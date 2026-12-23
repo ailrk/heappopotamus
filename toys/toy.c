@@ -11,6 +11,7 @@
  *                      exit: end after a few rounds instead of running on
  */
 
+#include <malloc.h>
 #include <pthread.h>
 #include <sys/mman.h>
 #include <stdio.h>
@@ -142,6 +143,10 @@ static void nap(long ms) {
 }
 
 int main(int argc, char **argv) {
+    /* big ones get a mapping of their own, always: glibc otherwise moves this line up as big chunks
+     * are freed, so whether the big buffer is mapped would depend on what came before (it differs
+     * between machines) */
+    mallopt(M_MMAP_THRESHOLD, 128 * 1024);
     long n = argc > 1 ? atol(argv[1]) : 2000;
     int ends = argc > 2 && strcmp(argv[2], "exit") == 0;
     if (n < 1)

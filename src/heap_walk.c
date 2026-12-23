@@ -352,7 +352,9 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
         if (!m->readable || !m->writable || m->hi - m->lo > (1ull << 32))
             continue;
         {
-            enum { BATCH = 1024 };
+            enum {
+                BATCH = 1024
+            };
             u64 src[BATCH];
             u8 heads[BATCH][16];
             u8 *dst[BATCH];
