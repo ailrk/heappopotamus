@@ -315,7 +315,7 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
             }
             continue;
         }
-        if (m->path.size)
+        if (!m->anonymous) /* glibc may name its own mappings ([anon: glibc: malloc]) */
             continue;
 
         /* a thread's heap: heap_info at the start of a mapping aligned on HEAP_MAX */

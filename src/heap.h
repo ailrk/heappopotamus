@@ -53,6 +53,7 @@ typedef struct {
     u64 lo, hi, offset;
     String8 path; /* the file, [heap], [stack]; empty: anonymous */
     b32 readable, writable, executable;
+    b32 anonymous; /* no file: no path, or a name the program gave it ("[anon: glibc: malloc]") */
 } Mapping;
 
 typedef struct {

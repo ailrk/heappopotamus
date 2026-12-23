@@ -429,7 +429,7 @@ internal String8 region_key(Arena *arena, Mappings maps, Chunk *c, String8 *name
         *name = Str8Lit("[heap]");
         return Str8Lit("heap");
     }
-    if (!m->path.size) {
+    if (m->anonymous) {
         if (c->size >= KB(128)) {
             *name = Str8Lit("mmapped chunks");
             return Str8Lit("mmapped");

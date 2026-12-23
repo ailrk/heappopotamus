@@ -505,6 +505,7 @@ Mappings Proc_Maps(Proc *p, Arena *arena) {
         one->readable = perms.size > 0 && perms.str[0] == 'r';
         one->writable = perms.size > 1 && perms.str[1] == 'w';
         one->executable = perms.size > 2 && perms.str[2] == 'x';
+        one->anonymous = !one->path.size || Str8HasPrefix(one->path, Str8Lit("[anon:"));
     }
     Sort(m.maps, m.count, sizeof(Mapping), map_cmp, 0);
     return m;

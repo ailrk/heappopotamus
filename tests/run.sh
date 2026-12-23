@@ -13,6 +13,7 @@ t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 tab=$(printf '\t')
 fails=0
+failed=""
 checks=0
 
 check() {
