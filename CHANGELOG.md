@@ -5,6 +5,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+## 0.3.1
+
 - Builds on arm64 again: the probes read Go's arguments by x86's register
   names on every machine; on arm64, Go passes them as C does.
 
