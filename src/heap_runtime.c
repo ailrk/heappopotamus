@@ -437,11 +437,27 @@ internal void ghc_describe(Proc *p, Chunk const *chunks, u8 *const *bytes, u32 c
     for (u32 i = 0; i < n; i++) {
         Chunk const *c = &chunks[i];
         Described *d = &out[i];
-        if (bgot[i] != GHC_BDESCR || GetLE(dst[i], 8) != c->addr)
-            continue;
-        u64 free = GetLE(dst[i] + 8, 8);
-        u32 gen = (u32)GetLE(dst[i] + 40, 2), flags = (u32)GetLE(dst[i] + 46, 2);
-        u64 used = free > c->addr && free <= c->addr + c->size ? free - c->addr : 0;
+        b32 here = bgot[i] == GHC_BDESCR && GetLE(dst[i], 8) == c->addr;
+        u64 used;
+        u32 gen, flags;
+        if (c->cls) {
+            /* walked: its kind and how full it was are the walk's, of the moment the chunks are of (a
+             * pause's too); only a large object's generation is read now */
+            used = c->used;
+            flags = c->cls == GHC_LARGE       ? GHC_BF_LARGE
+                    : c->cls == GHC_PINNED    ? GHC_BF_PINNED
+                    : c->cls == GHC_COMPACT   ? GHC_BF_COMPACT
+                    : c->cls == GHC_NONMOVING ? GHC_BF_NONMOVING
+                                              : 0;
+            gen = c->cls < 0x100 ? c->cls - 1u : here ? (u32)GetLE(dst[i] + 40, 2) : 0;
+        } else {
+            if (!here)
+                continue;
+            u64 free = GetLE(dst[i] + 8, 8);
+            gen = (u32)GetLE(dst[i] + 40, 2);
+            flags = (u32)GetLE(dst[i] + 46, 2);
+            used = free > c->addr && free <= c->addr + c->size ? free - c->addr : 0;
+        }
         String8 what = flags & GHC_BF_COMPACT     ? Str8Lit("compact region")
                        : flags & GHC_BF_NONMOVING ? Str8Lit("nonmoving segment")
                        : flags & GHC_BF_PINNED    ? Str8Lit("pinned")

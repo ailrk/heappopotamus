@@ -222,8 +222,10 @@ struct Map {
     u32 site_count, site_cap;
     Hash last;
     u64 last_ms;
-    b32 relative;    /* boxes from their parent's corner (lopan's boxes-relative) */
-    b32 frozen;      /* paused (Map_Freeze): built from the chunks of the build before, as they were */
+    b32 relative;            /* boxes from their parent's corner (lopan's boxes-relative) */
+    b32 frozen;              /* paused (Map_Freeze): built from the chunks of the build before, as they were */
+    u64 stack_seen[2 * 256]; /* mappings once seen with a thread's stack pointer in them: lo, hi */
+    u32 stacks_seen;
     Arena *fz_arena; /* what was kept at the pause */
     Chunk *fz_chunks;
     u32 fz_n;
@@ -232,6 +234,7 @@ struct Map {
     u64 *fz_addr; /* the bytes read of the chunks shown then, by address (sorted) */
     u8 **fz_bytes;
     u32 *fz_got, fz_read;
+    u8 *fz_late;  /* each: read during the pause, not before it */
     u64 runtimes; /* the specs' allocators the program has (bit i: allocator i), looked for once */
     b32 detected;
     Helper *helpers[64]; /* by allocator: their specs' helper programs, running */
@@ -617,8 +620,17 @@ internal void mapping_groups(Arena *arena, Map *map, Proc *p, Model *m, Mappings
             }
             /* a thread's stack: a thread's stack pointer is in it (the main thread's is [stack]) */
             b32 stack = b_false;
+            for (u32 k = 0; k < map->stacks_seen && !stack; k++)
+                stack = map->stack_seen[2 * k] == lo && map->stack_seen[2 * k + 1] == hi;
+            b32 known = stack;
             for (u32 k = 0; k < nsp && !stack; k++)
                 stack = sp[k] >= lo && sp[k] < hi;
+            /* known while its thread waits in a system call only: remembered, so it stays named so */
+            if (stack && !known && map->stacks_seen < 256) {
+                map->stack_seen[2 * map->stacks_seen] = lo;
+                map->stack_seen[2 * map->stacks_seen + 1] = hi;
+                map->stacks_seen++;
+            }
             /* right after a file's writable part: its zeroed data (.bss), past what the file holds */
             Mapping *before = i > 0 ? &maps.maps[i - 1] : 0;
             b32 bss = before && before->hi == lo && before->writable && before->path.size && before->path.str[0] != '[';
@@ -1231,6 +1243,8 @@ internal b32 view_reads(Visible const *vis) {
     return vis->scale * 2 >= READ_PX * ui;
 }
 
+internal void frozen_keep(Map *map, u64 addr, u8 const *bytes, u32 got);
+
 void Map_SetRelative(Map *map, b32 relative) {
     map->relative = relative;
 }
@@ -1560,9 +1574,11 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
                 if (lo < map->fz_read && map->fz_addr[lo] == src[i]) {
                     got[i] = Min(len[i], map->fz_got[lo]);
                     MemCopy(dst[i], map->fz_bytes[lo], got[i]);
+                    info[which[i]].late = map->fz_late[lo];
                 } else {
                     Proc_ReadMany(p, &src[i], &dst[i], &len[i], &got[i], 1);
                     info[which[i]].late = b_true;
+                    frozen_keep(map, src[i], dst[i], got[i]);
                 }
             }
         }
@@ -2024,6 +2040,37 @@ internal Bin *bucket_find(Map *map, String8 id) {
     return bin_find(&map->builds[map->cur], id);
 }
 
+/* paused: bytes read now (the chunk not read before the pause) kept, so they are these until it ends */
+internal void frozen_keep(Map *map, u64 addr, u8 const *bytes, u32 got) {
+    Arena *a = map->fz_arena;
+    u32 n = map->fz_read;
+    u32 at = 0;
+    while (at < n && map->fz_addr[at] < addr)
+        at++;
+    u64 *addrs = PushArrayNoZero(a, u64, n + 2);
+    u8 **bs = PushArrayNoZero(a, u8 *, n + 2);
+    u32 *gots = PushArrayNoZero(a, u32, n + 2);
+    u8 *lates = PushArrayNoZero(a, u8, n + 2);
+    MemCopy(addrs, map->fz_addr, at * sizeof(u64));
+    MemCopy(bs, map->fz_bytes, at * sizeof(u8 *));
+    MemCopy(gots, map->fz_got, at * sizeof(u32));
+    MemCopy(lates, map->fz_late, at);
+    addrs[at] = addr;
+    bs[at] = PushArrayNoZero(a, u8, got + 8);
+    MemCopy(bs[at], bytes, got);
+    gots[at] = got;
+    lates[at] = 1; /* read after the pause began: said so, each look */
+    MemCopy(addrs + at + 1, map->fz_addr + at, (n - at) * sizeof(u64));
+    MemCopy(bs + at + 1, map->fz_bytes + at, (n - at) * sizeof(u8 *));
+    MemCopy(gots + at + 1, map->fz_got + at, (n - at) * sizeof(u32));
+    MemCopy(lates + at + 1, map->fz_late + at, n - at);
+    map->fz_addr = addrs;
+    map->fz_bytes = bs;
+    map->fz_got = gots;
+    map->fz_late = lates;
+    map->fz_read = n + 1;
+}
+
 void Map_Freeze(Map *map, b32 on) {
     if (map->fz_arena) {
         ArenaRelease(map->fz_arena);
@@ -2058,6 +2105,7 @@ void Map_Freeze(Map *map, b32 on) {
     map->fz_addr = PushArrayNoZero(a, u64, k + 1);
     map->fz_bytes = PushArrayNoZero(a, u8 *, k + 1);
     map->fz_got = PushArrayNoZero(a, u32, k + 1);
+    map->fz_late = PushArray(a, u8, k + 1);
     for (u32 i = 0; i < k; i++) {
         u32 o = order[i];
         map->fz_addr[i] = b->read_addr[o];

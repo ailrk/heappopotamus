@@ -238,16 +238,22 @@ view="0${tab}0${tab}2000${tab}2000${tab}3${tab}${tab}150"
     sleep 1.2
     msg refresh "$view"
     msg index-delta "2"
+    sleep 2
+    msg refresh "$view"
+    msg index-delta "3"
     msg resume ""
     msg refresh ""
-    msg index-delta "3"
+    msg index-delta "4"
     msg quit ""
 } | "$hp" serve > "$t/pwire" 2>/dev/null
 awk '/^delta /{d=$2" "$3} /^(node|drop|shown|hidden)\t/{split($0, f, "\t"); print d, f[1], f[3]}' "$t/pwire" > "$t/pmarks"
 check "change kinds: a delta says what kind of change (new, removed...)" 'grep -q "^1 2 node new$" "$t/pmarks"'
 check "pause: paused, what the view opens is shown, and nothing is called a change" \
     'grep -q "^2 3 shown" "$t/pmarks" && ! grep -q "^2 3 \(node\|drop\)" "$t/pmarks"'
-check "pause: resumed, the delta brings what changed meanwhile" 'grep -q "^3 4 node new$" "$t/pmarks"'
+again=$(awk -F"\t" '/^(delta|full) /{d=$0} /^t\t/{ if (d ~ /^delta 2 /) seen[$2] = 1; else if (d ~ /^delta 3 / && ($2 in seen)) n++ } END{print n+0}' "$t/pwire")
+check "pause: and stays so: a bucket's text, once sent in the pause, is not sent again (got $again)" \
+    '[ "$again" = 0 ] && ! grep -q "^3 [0-9]* \(node\|drop\)" "$t/pmarks"'
+check "pause: resumed, the delta brings what changed meanwhile" 'grep -q "^[34] [0-9]* node new$" "$t/pmarks"'
 
 {
     msg open "/no/such/program$tab"
