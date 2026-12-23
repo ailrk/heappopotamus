@@ -1,12 +1,31 @@
-/* heappopotamus's site: the hippo's four greens, edges drawn as pixels */
+/* heappopotamus's site: the hippo's four greens and nothing else. Hard pixel shadows only where
+ * something is to be pressed or looked at first (the hero, the buttons); the rest is flat. */
 
 :root {
-  --ink: #081820;    /* the hippo's outline */
-  --deep: #346856;   /* its shade */
-  --green: #88c070;  /* its body */
-  --pale: #e0f8d0;   /* its teeth */
+  --ink: #081820;   /* the hippo's outline */
+  --deep: #346856;  /* its shade */
+  --green: #88c070; /* its body */
+  --pale: #e0f8d0;  /* its teeth */
   --paper: #f4f6ea;
+  --card: #ffffff;
+  --text: var(--ink);
+  --muted: var(--deep);
+  --rule: var(--green);
+  --frame: var(--green);
+  --code-bg: var(--ink);
   --line: 3px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #0b1c22;
+    --card: #10292f;
+    --text: var(--pale);
+    --muted: var(--green);
+    --rule: var(--green);
+    --frame: var(--deep);
+    --code-bg: #050f13;
+  }
 }
 
 * { box-sizing: border-box; }
@@ -17,95 +36,105 @@ body {
   margin: 0 auto;
   max-width: 980px;
   padding: 32px 24px 48px;
-  color: var(--ink);
+  color: var(--text);
   font: 17px/1.6 system-ui, -apple-system, "Segoe UI", "Noto Sans", sans-serif;
 }
 
-a { color: var(--deep); text-decoration-thickness: 2px; text-underline-offset: 3px; }
-a:hover { color: var(--ink); }
+a { color: var(--muted); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+a:hover { color: var(--text); }
 
 h1, h2, h3 { line-height: 1.2; letter-spacing: 0.01em; }
 h1 { font-size: 52px; margin: 0 0 6px; }
 h2 {
   font-size: 28px;
   margin: 56px 0 18px;
-  padding-bottom: 8px;
-  border-bottom: var(--line) solid var(--ink);
+  padding-bottom: 6px;
+  border-bottom: var(--line) solid var(--rule);
   display: inline-block;
 }
 h3 { font-size: 19px; margin: 0 0 8px; }
 
-/* a box with pixel corners: a border, and a shadow one pixel-step down and right */
-.pixel, .card, .shot img, pre, table, .button {
-  border: var(--line) solid var(--ink);
-  box-shadow: 6px 6px 0 var(--ink);
-}
-
+/* the hero stays light in the dark too: the hippo's dark outline would vanish on a dark page */
 .hero {
   display: grid;
   grid-template-columns: 256px 1fr;
   gap: 36px;
   align-items: center;
   padding: 28px;
+  color: var(--ink);
   background: var(--pale);
   border: var(--line) solid var(--ink);
   box-shadow: 8px 8px 0 var(--deep);
 }
-.hippo {
-  width: 256px;
-  height: 256px;
-  image-rendering: pixelated;
-}
+.hero a { color: var(--deep); }
+.hippo { width: 256px; height: 256px; image-rendering: pixelated; }
 .tag { font-size: 22px; font-weight: 600; color: var(--deep); margin: 0 0 12px; }
 .lead { margin: 0 0 20px; }
 .links { display: flex; gap: 14px; flex-wrap: wrap; margin: 0; }
+.note { margin: 14px 0 0; font-size: 14px; color: var(--deep); }
 
 .button {
   display: inline-block;
   padding: 8px 16px;
-  background: var(--green);
-  color: var(--ink);
+  background: var(--deep);
+  color: var(--pale);
   font-weight: 700;
   text-decoration: none;
+  border: var(--line) solid var(--ink);
   box-shadow: 4px 4px 0 var(--ink);
 }
-.button:hover { color: var(--ink); background: var(--pale); }
+.hero a.button { color: var(--pale); }
+.button:hover, .hero a.button:hover { background: var(--ink); color: var(--pale); }
 .button:active { transform: translate(4px, 4px); box-shadow: none; }
-.button.quiet { background: var(--paper); }
+.button.quiet { background: var(--paper); color: var(--text); }
+.hero a.button.quiet { background: #f4f6ea; color: var(--ink); } /* the hero is light either way */
+.button.quiet:hover, .hero a.button.quiet:hover { background: #fff; color: var(--ink); }
 
+/* screenshots: in a band of the hippo's green, so the app's warm beige sits on purpose */
 .shot { margin: 0 0 28px; }
-.shot img { display: block; width: 100%; height: auto; background: #fff; }
-.shot figcaption { margin-top: 12px; font-size: 15px; color: var(--deep); }
-.shot figcaption b { color: var(--ink); }
+.shot img, .shot video {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #fff;
+  border: 6px solid var(--frame);
+}
+.shot figcaption { margin-top: 10px; font-size: 15px; color: var(--muted); }
+.shot figcaption b { color: var(--text); }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
 
 pre {
-  background: var(--ink);
+  background: var(--code-bg);
   color: var(--pale);
   padding: 16px 18px;
   overflow-x: auto;
+  border: 2px solid var(--deep);
   font: 14px/1.55 ui-monospace, "JetBrains Mono", "Fira Code", Menlo, monospace;
-  box-shadow: 6px 6px 0 var(--green);
 }
 code { font-family: ui-monospace, "JetBrains Mono", Menlo, monospace; font-size: 0.92em; }
-p code, td code { background: var(--pale); padding: 1px 5px; border: 1px solid var(--green); }
+p code, td code { background: var(--card); padding: 1px 5px; border: 1px solid var(--green); }
 
 .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 22px; margin-bottom: 18px; }
-.card { background: #fff; padding: 18px; }
-.card:nth-child(2) { background: var(--pale); }
+.card { background: var(--card); padding: 18px; border: var(--line) solid var(--ink); }
 .card p { margin: 0; font-size: 15px; }
 
-table { border-collapse: collapse; width: 100%; background: #fff; }
+table { border-collapse: collapse; width: 100%; background: var(--card); border: var(--line) solid var(--ink); }
 th, td { text-align: left; padding: 10px 14px; border-bottom: 2px solid var(--pale); vertical-align: top; }
-th { width: 30%; white-space: nowrap; background: var(--pale); border-right: var(--line) solid var(--ink); }
+th { width: 30%; white-space: nowrap; background: var(--pale); color: var(--ink); border-right: var(--line) solid var(--ink); }
 tr:last-child th, tr:last-child td { border-bottom: none; }
+
+@media (prefers-color-scheme: dark) {
+  .card, table { border-color: var(--deep); }
+  th { background: #12333a; color: var(--pale); border-right-color: var(--deep); }
+  th, td { border-bottom-color: #18393f; }
+}
 
 footer {
   margin-top: 64px;
   display: flex;
   align-items: center;
   gap: 12px;
-  color: var(--deep);
+  color: var(--muted);
   font-size: 15px;
 }
 footer img { image-rendering: pixelated; }

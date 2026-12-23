@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>heappopotamus: a program's heap as a map</title>
 <meta name="description" content="heappopotamus shows a running program's heap as a map you can pan and zoom, live: regions, chunks, their bytes, and the pointers between them.">
 <link rel="icon" type="image/png" href="img/favicon.png">
@@ -18,9 +19,11 @@
     <p class="lead">See every chunk a running program has, what's in it, and what points to it.
       Watch it change as the program runs.</p>
     <p class="links">
-      <a class="button" href="https://github.com/ailrk/heappopotamus">Source on GitHub</a>
+      <a class="button" href="#try">Try it</a>
+      <a class="button quiet" href="https://github.com/ailrk/heappopotamus">Source on GitHub</a>
       <a class="button quiet" href="https://github.com/ailrk/lopan/">Made for lopan</a>
     </p>
+    <p class="note">Linux only · a plugin of lopan</p>
   </div>
 </header>
 
@@ -29,33 +32,29 @@
 <section>
   <h2>What you see</h2>
   <figure class="shot">
-    <img src="img/c-far.png" alt="The map of a C program: the main heap as columns of bucket boxes, the new ones outlined green, and the stats panel at the top right" loading="lazy">
-    <figcaption><b>The whole program.</b> Its heap in buckets of addresses, each change in its own
-      colour (the legend at the top says which), and a panel charting each region's share of the
-      heap.</figcaption>
+    <video src="img/live.mp4" poster="img/live-poster.png" width="920" height="500" autoplay muted loop playsinline
+      aria-label="A program's heap in lopan, its new chunks outlined green as they come and fading as they age"></video>
+    <figcaption><b>Live.</b> The heap of a running program; each chunk it allocates comes in green and
+      fades, freed ones go.</figcaption>
   </figure>
   <figure class="shot">
-    <img src="img/c-chunk.png" alt="Chunks of a linked list, each with its call site, size, first bytes, and a pointer line that links to the next chunk" loading="lazy">
+    <img src="img/c-chunk.png" width="1400" height="860" alt="Chunks of a linked list, each with its call site, size, first bytes, and a pointer line that links to the next chunk" loading="lazy">
     <figcaption><b>Chunks, up close.</b> Where each was allocated, how big, its first bytes, and the
       pointers in it: each one a link to the chunk it points to.</figcaption>
   </figure>
+  <div class="pair">
     <figure class="shot">
-      <img src="img/hs-block.png" alt="A GHC heap block opened: a list of its closures by constructor, such as Data.Map.Internal.Bin and Main.Person" loading="lazy">
-      <figcaption><b>Haskell.</b> GHC's heap, walked from its block descriptors: each block's closures
-        by constructor.</figcaption>
+      <img src="img/hs-block.png" width="650" height="400" alt="A GHC heap block opened: its closures by constructor, such as Data.Map.Internal.Bin and Main.Person" loading="lazy">
+      <figcaption><b>Haskell.</b> GHC's heap by generation, each block's closures by constructor.</figcaption>
     </figure>
     <figure class="shot">
-      <img src="img/py-objects.png" alt="Python objects on the map, each box named by its type: Person, str, code, property" loading="lazy">
+      <img src="img/py-objects.png" width="650" height="400" alt="Python objects on the map, each box named by its type: Person, str" loading="lazy">
       <figcaption><b>Python.</b> Each object named by its type, your classes too.</figcaption>
     </figure>
-  <figure class="shot">
-    <img src="img/hs-far.png" alt="The GHC heap split into regions: gen 0 (the nursery), gen 1, large objects, pinned" loading="lazy">
-    <figcaption><b>Generations.</b> A Haskell heap in its parts: the nursery, the old generation,
-      large and pinned objects.</figcaption>
-  </figure>
+  </div>
 </section>
 
-<section>
+<section id="try">
   <h2>Try it</h2>
   <p>heappopotamus is a plugin of <a href="https://github.com/ailrk/lopan/">lopan</a>, a map of
     code you zoom through: lopan draws, heappopotamus tells it what is in the heap.</p>

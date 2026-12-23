@@ -29,8 +29,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   region (`gen 0 x32`), not `(found)`.
 - What each kind of change means, sent to lopan for its legend of the
   colours (shown on hover).
-- A site for GitHub Pages, in `docs/`, its screenshots showing the
-  legend and the stats panel.
+- A site for GitHub Pages, in `docs/`: a loop of the map live, the
+  screenshots framed in the hippo's green, a dark mode, and a "Try it"
+  button.
 - CI on every push (format, nix build and tests on x86_64 and aarch64,
   the sanitizers, a plain Ubuntu build), and releases from a tag.
 
