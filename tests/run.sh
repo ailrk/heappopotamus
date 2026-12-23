@@ -42,6 +42,68 @@ for site in list_push tree_insert table_put leak_some worker big_buffer; do
 done
 check "index: the main heap, a thread's arena, and a chunk mmapped on its own" \
     'field n | cut -f2 | grep -qx heap && field n | cut -f2 | grep -q "^arena-" && field n | cut -f2 | grep -qx mmapped'
+# the rest of its memory: each mapping without chunks, named for what it is
+mapname() { field n | awk -F"$tab" '$2 ~ /^map-/' | cut -f8; }
+check "mappings: what it mapped itself, with where from, less what it gave back" \
+    'mapname | grep -qx "mapped by make_pool  768 KB  rw-"'
+check "mappings: the main thread's stack, a thread's stack (its stack pointer is in it)" \
+    'mapname | grep -q "^\[stack\]  the main thread" && mapname | grep -q "^a thread.s stack "'
+check "mappings: a library, its parts as one; its zeroed data" \
+    'mapname | grep -q "^libc.so.6  [0-9]* KB  r-- r-x rw-" && mapname | grep -q "^libc.so.6.s zeroed data (.bss)"'
+check "mappings: the end of the heap moved by the program itself" \
+    'field n | grep "^n${tab}heap$tab" | grep -q "its end moved by make_pool too, 2 times"'
+# ---- allocators: the specs, and runtimes known from the inside ----
+"$hp" allocators > "$t/allocs" 2>&1
+check "allocators: the built-in specs" \
+    'for a in jemalloc mimalloc python ghc go; do grep -q "^$a " "$t/allocs" || exit 1; done'
+mkdir -p "$t/xdg/heappopotamus/allocators"
+cat > "$t/xdg/heappopotamus/allocators/mine.spec" <<'SPEC'
+# a spec of the user's: the toy's table as an allocator of its own
+allocator toytable
+detect table_put
+alloc table_put size=16 addr=ret
+free table_drop addr=nonsense
+SPEC
+XDG_CONFIG_HOME="$t/xdg" "$hp" allocators "$toy" > "$t/mine" 2>&1
+check "allocators: one of the user's is read, and found in the program its detect names" \
+    'grep -q "^toytable  *1 probes" "$t/mine" && grep -q ": toytable; started with" "$t/mine"'
+check "allocators: what is wrong in a spec is said, with where" 'grep -q "mine.spec:5: not understood: addr=nonsense" "$t/mine"'
+# a helper of the user's: a program run with the pid, which names a region and adds a chunk
+cat > "$t/help.sh" <<'HELP'
+#!/bin/sh
+sed -n -e 's/^\([0-9a-f]*\)-\([0-9a-f]*\) .*\[stack\]$/region \1 \2 the main stack, says the helper/p' \
+    -e 's/^\([0-9a-f]*\)-.*\[vdso\]$/chunk \1 64 the vdso s start/p' "/proc/$1/maps"
+HELP
+chmod +x "$t/help.sh"
+mkdir -p "$t/xdg2/heappopotamus/allocators"
+printf 'allocator toyhelp\ndetect table_put\nhelper %s\n' "$t/help.sh" > "$t/xdg2/heappopotamus/allocators/help.spec"
+XDG_CONFIG_HOME="$t/xdg2" "$hp" index --after 500 "$toy" > "$t/helped" 2>/dev/null
+check "helper: what it says is on the map: a region's name, a chunk of its own with its name" \
+    'grep -q "${tab}the main stack, says the helper  " "$t/helped" && grep -q "${tab}chunk${tab}.*${tab}the vdso s start$" "$t/helped"'
+if py=$(command -v python3); then
+    printf 'import time\nclass Person:\n    pass\npeople = [Person() for i in range(500)]\ntime.sleep(20)\n' > "$t/toy.py"
+    PYTHONMALLOC=malloc "$hp" index --after 1500 "$py" "$t/toy.py" > "$t/py" 2>/dev/null
+    check "python: objects are named by their type, the program's classes too" \
+        '[ "$(awk -F"$tab" "\$1 == \"n\" && \$4 == \"chunk\" && \$8 == \"Person\"" "$t/py" | wc -l)" -ge 500 ] && grep -q "${tab}str$" "$t/py"'
+fi
+if [ -x dist/toy-hs ]; then
+    "$hp" index --after 1000 --texts dist/toy-hs > "$t/hs" 2>/dev/null
+    check "ghc: its heap is walked, without probes: block groups, and the closures in them by constructor" \
+        'grep -q "Data.Map.Internal.Bin x" "$t/hs" && grep -q "Main.Person" "$t/hs"'
+    check "ghc: its heap in parts: the young (gen 0, the nursery), the old, large objects" \
+        'grep -q "^n${tab}alloc-ghc-gen0${tab}.${tab}dir${tab}.*GHC gen 0, young (the nursery)  [0-9]* chunks" "$t/hs" &&
+         grep -q "^n${tab}alloc-ghc-gen1${tab}.${tab}dir${tab}.*GHC gen 1, old" "$t/hs" && grep -q "^n${tab}alloc-ghc-large${tab}" "$t/hs"'
+else
+    echo "skip  ghc: build dist/toy-hs first (just toy-hs)"
+fi
+if command -v go > /dev/null; then
+    printf 'package main\nimport "time"\nvar keep [][]byte\nfunc main() {\n\tfor i := 0; i < 1000; i++ { keep = append(keep, make([]byte, 1000)) }\n\ttime.Sleep(20 * time.Second)\n}\n' > "$t/toy.go"
+    (cd "$t" && GOCACHE="$t/gocache" GOPATH="$t/gopath" GOFLAGS=-mod=mod go build -o toy-go toy.go) 2>/dev/null
+    "$hp" index --after 800 "$t/toy-go" > "$t/go" 2> "$t/goerr"
+    check "go: its mappings named as Go names them, and why there is no tap" \
+        'grep -q "${tab}Go: heap  " "$t/go" && grep -q "is a Go program" "$t/goerr"'
+fi
+
 edges=$(field e | wc -l)
 check "index: pointers between chunks are edges (got $edges)" '[ "$edges" -gt 5000 ]'
 check "index: and mentions, marked as guesses" '[ "$(field r | grep -c "${tab}g$")" -gt 5000 ]'
@@ -88,22 +150,22 @@ msg() { # word body
     printf '%s\t%d\n%s' "$1" $((n)) "$2"
 }
 {
-    msg changed ""
-    msg open "$toy$tab"
-    msg index ""
-    sleep 1.2
-    msg changed ""
     msg refresh ""
-    msg text "heap/does-not-exist"
-    msg nonsense ""
+    msg open "$toy$tab"
+    msg index-delta ""
+    sleep 1.2
+    msg refresh ""
+    msg files "heap/does-not-exist"
+    msg changed ""
     msg quit ""
 } | "$hp" serve > "$t/wire" 2>/dev/null
 check "serve: nothing before open" 'head -2 "$t/wire" | grep -q "no program open"'
-check "serve: open says layout-given no-frontends" 'grep -aq "${tab}1${tab}0${tab}${tab}layout-given no-frontends" "$t/wire"'
+check "serve: open says protocol 2, layout-given no-frontends" 'grep -aq "${tab}2${tab}0${tab}${tab}layout-given no-frontends" "$t/wire"'
 check "serve: the root is the program asked for (lopan opens it again with it, at another grain)" 'grep -aqF "$toy${tab}toy (pid" "$t/wire"'
 check "serve: the index comes" 'grep -aq "^lopan${tab}1$" "$t/wire"'
-check "serve: after a while, something changed, and a refresh says so" 'grep -aq "^1ok${tab}" "$t/wire" && grep -aq "^1${tab}[0-9]*${tab}[0-9]*\(ok\)\?$" "$t/wire"'
-check "serve: a word it does not know is refused" 'grep -aq "does not know .nonsense." "$t/wire"'
+check "serve: after a while, something changed, and a refresh says so" 'grep -aq "^1${tab}[0-9]*${tab}[0-9]*\(ok\)\?$" "$t/wire"'
+check "serve: files answers each path with a t line, empty for one it has not" 'grep -aq "^t${tab}heap/does-not-exist${tab}${tab}${tab}$" "$t/wire"'
+check "serve: a word protocol 2 left out is refused (changed)" 'grep -aq "does not know .changed." "$t/wire"'
 served=$(grep -ao "toy (pid [0-9]*" "$t/wire" | head -1 | sed "s/.*pid //")
 sleep 0.2
 check "serve: the program it started is gone after quit (pid $served)" '[ -n "$served" ] && ! kill -0 "$served" 2>/dev/null'
@@ -113,7 +175,6 @@ check "serve: the program it started is gone after quit (pid $served)" '[ -n "$s
     msg open "$toy$tab"
     msg index-delta ""
     sleep 1.2
-    msg changed ""
     msg refresh ""
     msg index-delta "1"
     msg index-delta "77"
@@ -121,44 +182,49 @@ check "serve: the program it started is gone after quit (pid $served)" '[ -n "$s
 } | "$hp" serve > "$t/dwire" 2>/dev/null
 awk -v dir="$t" '/ok\t[0-9]+$/ { n++; next } { print > (dir "/d" n) }' "$t/dwire"
 check "delta: the first is whole" '[ "$(head -1 "$t/d2")" = "full 1" ]'
-check "delta: then what changed" '[ "$(head -1 "$t/d5")" = "delta 1 2" ]'
-check "delta: a version never sent gets it whole" '[ "$(head -1 "$t/d6")" = "full 3" ]'
-check "delta: smaller than the whole" '[ "$(wc -c < "$t/d5")" -lt "$(( $(wc -c < "$t/d6") / 4 ))" ]'
+check "delta: then what changed" '[ "$(head -1 "$t/d4")" = "delta 1 2" ]'
+check "delta: a version never sent gets it whole" '[ "$(head -1 "$t/d5")" = "full 3" ]'
+check "delta: smaller than the whole" '[ "$(wc -c < "$t/d4")" -lt "$(( $(wc -c < "$t/d5") / 4 ))" ]'
 owner='function owner(l,  f) { split(l, f, "\t"); return (f[1] == "e" || f[1] == "r") ? f[3] : f[2] }'
 awk "$owner"' FNR == 1 { next }
-    FILENAME ~ /d5$/ { if ($0 ~ /^(node|drop|shown|hidden)\t/) { split($0, f, "\t"); named[f[2]] = 1 } else rec[++nr] = $0; next }
+    FILENAME ~ /d4$/ { if ($0 ~ /^(node|drop|shown|hidden)\t/) { split($0, f, "\t"); named[f[2]] = 1 } else rec[++nr] = $0; next }
     /^lopan\t/ { next }
     { base[++nb] = $0 }
     END { for (i = 1; i <= nb; i++) if (!(owner(base[i]) in named)) print base[i]; for (i = 1; i <= nr; i++) print rec[i] }' \
-    "$t/d5" "$t/d2" | sort > "$t/applied"
-tail -n +2 "$t/d6" | grep -v "^lopan$tab" | sort > "$t/whole"
+    "$t/d4" "$t/d2" | sort > "$t/applied"
+tail -n +2 "$t/d5" | grep -v "^lopan$tab" | sort > "$t/whole"
 check "delta: the first with the delta applied is the whole index, line for line" 'cmp -s "$t/applied" "$t/whole"'
 
 # the source describes itself: its grains, switched in place (the same program); news for the log
 {
     msg open "$toy$tab"
-    msg news ""
+    msg refresh ""
     msg index-delta ""
     msg grain "site"
     msg index-delta "1"
-    msg news ""
     msg quit ""
 } | "$hp" serve > "$t/gwire" 2>/dev/null
-check "grains: open lists heappopotamus's own, and says it has news" 'grep -aq "says one-look${tab}address site" "$t/gwire"'
-check "news: the window is told the program was started" 'grep -aq "^say${tab}${tab}started toy (pid" "$t/gwire"'
+check "grains: open lists heappopotamus's own" 'grep -aq "boxes-relative${tab}address site" "$t/gwire"'
+check "news: the window is told the program was started (in refresh's answer)" 'grep -aq "^say${tab}${tab}started toy (pid" "$t/gwire"'
 check "grain: switched in place, the next index is whole and by call site" \
     'grep -aq "^full 1$" "$t/gwire" && grep -aq "^n${tab}site-list_push${tab}" "$t/gwire"'
 pids=$(grep -a "^n$tab.$tab$tab" "$t/gwire" | sed "s/.*(pid \([0-9]*\).*/\1/" | sort -u | wc -l)
 check "grain: the same program before and after (one pid, got $pids)" '[ "$pids" = 1 ]'
 
-# one-look: refresh brings the view and answers with the news after its first line
+# refresh brings the view and answers with the news after its first line
 {
     msg open "$toy$tab"
     msg refresh "0${tab}0${tab}4000${tab}4000${tab}1${tab}${tab}150"
     msg quit ""
 } | "$hp" serve > "$t/owire" 2>/dev/null
-check "one-look: refresh with a view builds it, and its answer carries the news" \
+check "refresh: with a view it builds it, and its answer carries the news" \
     'grep -aq "^ok${tab}[0-9]*$" "$t/owire" && grep -aA1 "^1${tab}[0-9]*${tab}[0-9]*$" "$t/owire" | grep -aq "^say${tab}${tab}started toy (pid"'
+
+# the window's stats: in refresh's answer, the heap, and its regions with their share and a place to go
+grep -a "^stat$tab" "$t/owire" > "$t/stats" || true
+check "stats: refresh's answer has the heap's live bytes, and each big region with its share and its node" \
+    'grep -q "^stat${tab}heap${tab}live${tab}[0-9]* [KM]\?B${tab}" "$t/stats" &&
+     grep -q "^stat${tab}by region${tab}\[heap\]${tab}[0-9]* [KM]\?B${tab}0\.[0-9]*${tab}heap${tab}" "$t/stats"'
 
 {
     msg open "/no/such/program$tab"
@@ -183,10 +249,20 @@ if getcap "$hp" 2>/dev/null | grep -q cap_bpf; then
     sed '/^# text /,$d' "$t/att" > "$t/attidx"
     achunks=$(grep "^n$tab" "$t/attidx" | awk -F"$tab" '$4 == "chunk"' | wc -l)
     check "attach: a running program's chunks, found by walking its heap (got $achunks)" '[ "$achunks" -gt 10000 ]'
-    check "attach: those from before are marked so" 'grep -q "^(before attach)  .*born before" "$t/att"'
+    check "attach: those from before are marked so" 'grep -q "^(found)  .*born before" "$t/att"'
     check "attach: those allocated since come with their call site, from the probes" 'grep -q "^table_put  .*born [0-9]" "$t/att"'
     check "attach: no event lost" 'grep -q " 0 events lost" "$t/atterr"'
     check "attach: the program goes on after (it is not ours to end)" 'kill -0 "$running"'
+    check "attach: the program's own mappings too (mmap, probed)" 'grep -q "${tab}mapped by make_pool  768 KB  rw-$" "$t/attidx"'
+    # other allocators: started with probes on theirs, as their specs say (the toy, its malloc taken over)
+    for lib in "${HEAPPOPOTAMUS_TEST_MIMALLOC:-}" "${HEAPPOPOTAMUS_TEST_JEMALLOC:-}"; do
+        [ -n "$lib" ] && [ -f "$lib" ] || continue
+        name=$(basename "$lib" | sed 's/^lib\([a-z]*\).*/\1/')
+        LD_PRELOAD="$lib" "$hp" index --after 1500 "$toy" > "$t/$name" 2> "$t/$name.err"
+        got=$(awk -F"$tab" '$1 == "n" && $4 == "chunk" && $3 ~ /^alloc-'"$name"'\//' "$t/$name" | wc -l)
+        check "$name: started with probes on it, its chunks in a region of their own, with call sites (got $got)" \
+            'grep -q "started with probes (glibc.s malloc, $name)" "$t/$name.err" && [ "$got" -gt 5000 ] && grep -q "${tab}list_push$" "$t/$name"'
+    done
 else
     "$hp" index --pid "$running" > /dev/null 2> "$t/atterr"
     check "attach: without the privileges, it says what to do" 'grep -q "just caps" "$t/atterr"'
@@ -220,10 +296,23 @@ if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
     # zoomed in to read, the texts come with the delta (t records): the window asks for none
     printf 'remote.heap env HEAPPOPOTAMUS_TRACE=%s/trace\nremote.heap.lopan %s\n' "$t" "$(realpath "$hp")" > "$t/config/lopan/settings"
     out=$(win "goto $bucket; refresh; goto $chunk; zoom 2; refresh; print")
-    asked=$(cut -f3 "$t/trace" | grep -cxE "text|file|paint|hunks")
-    check "lopan: zoomed in to read, the window asks for no text: it came with the delta (asked $asked)" \
+    asked=$(awk -F"$tab" '$3 == "files"' "$t/trace" | grep -cF "$bucket")
+    check "lopan: zoomed in to read, the window asks not for that bucket's text: it came with the delta (asked $asked)" \
         '[ "$asked" = 0 ] && grep -q "${tab}index-delta${tab}" "$t/trace" && [ "$(echo "$out" | tail -1)" = "$chunk" ]'
+    check "lopan: and texts are asked for together (files), never one by one" \
+        '! cut -f3 "$t/trace" | grep -qxE "text|file|paint|hunks|changed|view|news|index"'
     printf 'remote.heap env\nremote.heap.lopan %s\n' "$(realpath "$hp")" > "$t/config/lopan/settings"
+    # the stats panel: rows, a chart filling, and a row that is a way to its region
+    out=$(win "fit; refresh; sh sleep 2; refresh; state")
+    if echo "$out" | grep -q "^stats "; then
+        rows=$(echo "$out" | sed -n "s/^stats \([0-9]*\)$/\1/p")
+        check "lopan: the stats panel has the heap's rows and the regions' ($rows)" '[ "$rows" -ge 5 ]'
+        at=$(echo "$out" | sed -n "s/^stat_row //p")
+        out=$(win "fit; refresh; sh sleep 1; refresh; click $at; print")
+        check "lopan: a row is a way to its place (the first: the program)" '[ "$(echo "$out" | tail -1)" = "." ]'
+    else
+        echo "skip  lopan: this lopan has no stats panel"
+    fi
     # a bucket opened by the view is shown, not changed: the follow log does not fill with its chunks
     out=$(win "type f; goto $bucket; refresh; state")
     feed=$(echo "$out" | sed -n "s/^feed \([0-9]*\)$/\1/p")

@@ -57,7 +57,7 @@ heappopotamus can't load its tap into a program that is already running,
 so it attaches with eBPF instead: probes on the `malloc` family of the C
 library the program has mapped, for that process only. Then, with the
 program paused for a moment, it walks the heap for the chunks it had
-before (see below); those show as `(before attach)`, with no call site.
+before (see below); those show as `(found)`, with no call site.
 Closing the map takes the probes out and leaves the program running.
 
 The probes cost the program a trap into the kernel per call while they
@@ -105,8 +105,22 @@ the program (pid 1234)  11503 chunks  560 KB
 - **Messages** in lopan's log (follow mode, `f`): the program started,
   attached (with how many chunks were found from before), events lost,
   the program ended.
+- **Stats** in lopan's stats panel: the live bytes, chunks, events a
+  second (and events lost, attached); the biggest regions, each with its
+  share of the heap charted over the last minute. Click one to go there.
 - **Regions**: `[heap]` (the main arena), `arena 7f…` (a thread's
   arena), `mmapped chunks` (big ones malloc gives a mapping of their own).
+  If the program moves the end of the heap itself (`brk`, `sbrk`), the
+  `[heap]` box says from where and how often.
+- **The rest of its memory**: by region, every mapping without chunks is
+  a box of its own, in address order, as tall as it is big (a line for
+  each doubling from a page), named for what it is: `[stack]`, `a
+  thread's stack` (a thread's stack pointer is in it), a library (its
+  parts as one: `libc.so.6  2 MB  r-- r-x rw-`), a library's zeroed data
+  (`.bss`), `mapped by make_pool` (what the program mapped itself with
+  `mmap`, less what it gave back with `munmap`), `anonymous` (mapped by
+  something not seen doing it). Guard pages and the room arenas keep to
+  grow into are left out.
 - **Call sites**: the first function on the stack outside the C library,
   the C++ library and the tap. Functions are named from the ELF symbol
   tables; a program without symbols gets `toy+1234`.
@@ -189,6 +203,33 @@ Measured on the toy at about 10^4 and 10^5 chunks:
 What is left at 10^5 is the snapshot of the live chunks and their
 grouping, which still touch every chunk.
 
+## Other allocators and runtimes
+
+glibc's malloc is built in. Others are described by a spec each, in
+[`allocators/`](allocators/) (how to tell it is there, which functions
+give out and take back its chunks, where their sizes and addresses are);
+files of yours in `~/.config/heappopotamus/allocators/*.spec` are read
+after them, and replace a built-in one of the same name.
+[`allocators/README.md`](allocators/README.md) has the format.
+`heappopotamus allocators [PROGRAM]` lists them, says what is wrong in
+yours, and with a program, which it has.
+
+| | how it is seen | without `just caps` |
+|---|---|---|
+| **jemalloc**, **mimalloc** | probes on their functions (stock, or prefixed: `je_`, `_rjem_`, `mi_`): their chunks in a region of their own, with call sites | not seen: the tap would put glibc's malloc in their place |
+| **Python** | probes on pymalloc (`_PyObject_Malloc`...); each object named by its type (`str`, `dict`, your classes), read from its header | its type names for what goes through malloc (`PYTHONMALLOC=malloc`: everything) |
+| **GHC** | its heap walked each look, from the block descriptors at the start of each megablock, in regions by kind: `gen 0, young (the nursery)`, `gen 1, old`, large objects, pinned, compact; each block group's closures by constructor (`Data.Map.Internal.Bin x85`) | all of it: walking needs no probes |
+| **Go** | its mappings, named as Go names them (`Go: heap`, its stacks, the collector's) | the same |
+
+A program that uses one of these is started with probes in place of the
+tap (it waits before running while they are put in, so nothing is
+missed); `HEAPPOPOTAMUS_PROBES=0` starts it with the tap anyway, `=1`
+always with probes.
+
+Runtimes that need reading from the inside (`describe` in a spec) are
+built in, in `src/heap_runtime.c`; a spec's `helper` names a program of
+yours instead, which heappopotamus runs without its privileges.
+
 ## How it works
 
 ```
@@ -212,6 +253,13 @@ lopan's window
   it. The memory still comes from glibc (`__libc_malloc`...). Each call
   keeps up to 8 return addresses (`backtrace`, about a microsecond);
   `HEAPPOPOTAMUS_FRAMES=0` keeps only the caller, for next to nothing.
+  It stands in for `mmap`, `munmap`, `mremap`, `brk` and `sbrk` too: what
+  the program maps itself. malloc's own calls of them stay inside the C
+  library and never reach the tap, so they are not counted twice.
+- **The probes** (`src/heap_bpf.bpf.c`) do the same for a running
+  program: uprobes on the malloc family (with `valloc` and `pvalloc`) and
+  on `mmap`, `munmap`, `mremap`, `brk` and `sbrk`. Those last see malloc's
+  calls as well, so a call made from inside the C library is let be.
 - **The model** (`src/heap_model.c`) is a table of live chunks by address
   and a table of stacks, each kept once. Whoever wants them takes a
   snapshot under the lock and works on it outside, so the ring is drained
@@ -220,12 +268,13 @@ lopan's window
   buckets, chunks, their text, the pointers between them, and every box.
   heappopotamus places the boxes itself (columns in address order) and
   says `layout-given` when lopan opens it, so lopan lays nothing out.
-- **The protocol** (`src/heap_serve.c`): `open` starts the program,
-  `changed` says whether events came (or a second passed, for memory
-  written in place), `refresh` builds the map again, `index-delta` hands
-  over what changed since the version the window has (or all of it),
-  `view` says what the window shows,
-  and `text`, `paint` and `hunks` a bucket's contents. A bucket's hash
+- **The protocol** (`src/heap_serve.c`, lopan's remote protocol 2):
+  `open` starts the program; `refresh`, asked every look with what the
+  window shows when that changed, builds the map again if events came (or
+  a second passed, for memory written in place) and brings the messages
+  for the log; `index-delta` hands over what changed since the version
+  the window has (or all of it), with the texts of the buckets that can
+  be read; `files` the texts it still lacks, all at once. A bucket's hash
   covers its text and its change marks, so lopan asks again exactly when
   either changed.
 
@@ -252,8 +301,22 @@ tools/embed.c          a file as a C array (the probes, into the binary)
 
 ## Known limitations
 
-- glibc's malloc on Linux only. A program with its own allocator (Go, the
-  JVM, arenas of its own) shows only what goes through malloc.
+- Linux only. Allocators are glibc's malloc and those of the specs
+  (above); another (the JVM's, arenas of a program's own) shows as
+  mappings (`mapped by …`), not as chunks, until it has a spec.
+- GHC: its heap is read while it runs, so a walk may meet a block half
+  written; it says where it stopped understanding (`then ?`). What an
+  overwritten thunk left behind (slop, unmarked in an optimized runtime)
+  is skipped by looking for the next closure. Profiled programs (`-prof`)
+  have bigger headers and are not walked right.
+- Go: only its mappings; its objects are not on the map (a probe on
+  return can't be used in Go, which moves stacks, and it frees by
+  collecting).
+- The C library's allocations for itself (`fopen`'s buffer, `strdup`)
+  call its own malloc directly and escape the tap; attached, the probes
+  see them.
+- A thread's stack is told only while the thread waits in a system call
+  (its stack pointer is known then); a busy one is `anonymous`.
 - Attaching needs privileges (`just caps`), and glibc's malloc in the
   program.
 - The tap can't load into a program that has capabilities or is setuid

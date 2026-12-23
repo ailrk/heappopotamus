@@ -1,0 +1,62 @@
+# Allocators
+
+How heappopotamus knows an allocator other than glibc's malloc: a spec
+file each. These are built in; files of yours in
+`~/.config/heappopotamus/allocators/*.spec` are read after them (one with
+the same `allocator` name takes its place).
+
+A line is a word and what it says; `#` starts a comment.
+
+```
+allocator NAME            its name, short: what the map and the logs call it
+title TEXT                its region's name on the map (default: NAME)
+detect SYMBOL...          it is there when any of these functions is in the
+                          program or a library it loads
+abi sysv|go               how arguments are passed (default sysv: C's)
+runtime module GLOB...    frames in these files are the allocator's, not the
+                          call site (`*` at the end matches the rest)
+runtime function GLOB...  so are frames in functions with these names
+describe NAME             a built-in describer: what each chunk is (python,
+                          ghc), and for some what was there before attaching
+helper PROGRAM ARGS...    a program of yours that tells more (below)
+
+alloc SYMBOL... size=V addr=V        a chunk was given out
+realloc SYMBOL... old=V size=V addr=V   one moved (old freed, addr given out)
+free SYMBOL... addr=V                one went back
+```
+
+A function is probed in every file that has it (the program and its
+libraries). Each `SYMBOL...` is one function by its names (a library may
+call it `malloc`, `je_malloc` or `_rjem_malloc`); they are probed alike.
+
+Values `V`:
+
+```
+argN            the Nth argument (1 to 6)
+ret             what it returned (alloc, realloc: on return)
+argN*argM       their product (calloc)
+[argN+OFF]      the word at that address (OFF in bytes, may be 0, may be 0x..)
+[ret+OFF]:4     4 bytes there (1, 2, 4 or 8)
+V<<N            shifted left (blocks to bytes)
+```
+
+An allocation's values are worked out when it returns, from the arguments
+it was called with and what it returned; a free's when it is called,
+before the memory goes back.
+
+Probes are eBPF uprobes: a program using one of these allocators is
+started with them instead of the tap (`just caps` first), and a running
+one attached to as any other.
+
+## Helpers
+
+A helper is a program heappopotamus runs (without its privileges) with
+the pid as its last argument, every few seconds while the map is open. It
+reads what it likes (`/proc/PID/mem` and `process_vm_readv` work for the
+user who started the program) and prints a line for each thing it knows:
+
+```
+region LO HI NAME         a range of memory and what it is (hex addresses)
+chunk ADDR SIZE NAME      a chunk, and what it is: one not seen allocated is
+                          put on the map; one already there gets the name
+```

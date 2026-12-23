@@ -6,6 +6,10 @@
  * chunks takes a snapshot, a copy made under the lock; the work on it
  * (reading memory, building the map) is done outside it, so the ring is
  * drained all the while.
+ *
+ * Besides the chunks, the mappings the program made itself (mmap, not
+ * through malloc), as a list: there are few, and an munmap can take away
+ * part of one, or of several.
  */
 
 #define _GNU_SOURCE
@@ -41,6 +45,9 @@ struct Model {
     u64 start_ns; /* when events started (no ring: given) */
     ChunkTable chunks;
     StackTable stacks;
+    Arena *mapped_arena; /* the program's own mappings, one after another: addr, size, born, stack */
+    Chunk *mapped;
+    u32 mapped_count;
     ModelStats stats;
 };
 
@@ -162,10 +169,69 @@ internal u64 now_ms(void) {
     return (u64)ts.tv_sec * 1000 + (u64)ts.tv_nsec / 1000000;
 }
 
+/* [addr, addr + len) no longer mapped: each mapping in it gone, those across its edges cut */
+internal void mapped_cut(Model *m, u64 addr, u64 len) {
+    u64 end = addr + len;
+    for (u32 i = 0; i < m->mapped_count;) {
+        Chunk *c = &m->mapped[i];
+        u64 lo = c->addr, hi = c->addr + c->size;
+        if (hi <= addr || lo >= end) {
+            i++;
+            continue;
+        }
+        if (lo < addr && hi > end) {
+            /* a hole in the middle: the part after it, a mapping of its own */
+            Chunk after = *c;
+            after.addr = end;
+            after.size = hi - end;
+            c->size = addr - lo;
+            *PushArrayNoZero(m->mapped_arena, Chunk, 1) = after;
+            m->mapped_count++;
+            i++;
+        } else if (lo < addr) {
+            c->size = addr - lo;
+            i++;
+        } else if (hi > end) {
+            c->addr = end;
+            c->size = hi - end;
+            i++;
+        } else {
+            *c = m->mapped[--m->mapped_count];
+            ArenaPopTo(m->mapped_arena, ArenaPos(m->mapped_arena) - sizeof(Chunk));
+        }
+    }
+}
+
 internal void model_take(Model *m, TapEvent *e) {
     ModelStats *st = &m->stats;
     st->events++;
-    if (e->kind == Tap_Alloc) {
+    u32 kind = TAP_KIND(e->kind);
+    if (kind == Tap_Map || kind == Tap_Unmap || kind == Tap_Brk) {
+        Stack s = { 0 };
+        s.nframes = Min(e->nframes, (u32)TAP_FRAMES);
+        MemCopy(s.frames, e->frames, s.nframes * sizeof(u64));
+        u64 start = m->ring ? m->ring->start_ns : m->start_ns;
+        u64 len = (e->size + 4095) & ~4095ull; /* the kernel maps whole pages */
+        if (kind == Tap_Brk) {
+            st->brks++;
+            st->brk_stack = stacks_id(&m->stacks, &s);
+            st->brk_at = e->addr;
+        } else if (kind == Tap_Unmap) {
+            mapped_cut(m, e->addr, len);
+        } else {
+            mapped_cut(m, e->addr, len); /* MAP_FIXED over what was there */
+            Chunk c = { e->addr,
+                        len,
+                        e->time_ns > start ? e->time_ns - start : 0,
+                        stacks_id(&m->stacks, &s),
+                        (u16)TAP_ALLOCATOR(e->kind),
+                        0 };
+            *PushArrayNoZero(m->mapped_arena, Chunk, 1) = c;
+            m->mapped_count++;
+        }
+        return;
+    }
+    if (kind == Tap_Alloc) {
         Stack s = { 0 };
         s.nframes = Min(e->nframes, (u32)TAP_FRAMES);
         MemCopy(s.frames, e->frames, s.nframes * sizeof(u64));
@@ -175,6 +241,7 @@ internal void model_take(Model *m, TapEvent *e) {
         u64 start = m->ring ? m->ring->start_ns : m->start_ns;
         c.born_ns = e->time_ns > start ? e->time_ns - start : 0;
         c.stack = stacks_id(&m->stacks, &s);
+        c.allocator = TAP_ALLOCATOR(e->kind);
         Chunk was = chunks_take(&m->chunks, c.addr);
         if (was.addr) {
             st->live--;
@@ -184,7 +251,7 @@ internal void model_take(Model *m, TapEvent *e) {
         st->allocs++;
         st->live++;
         st->live_bytes += c.size;
-    } else if (e->kind == Tap_Free) {
+    } else if (kind == Tap_Free) {
         Chunk was = chunks_take(&m->chunks, e->addr);
         st->frees++;
         if (was.addr) {
@@ -233,6 +300,8 @@ internal Model *model_make(void) {
     chunks_init(&m->chunks, 1 << 16);
     m->stacks.arena = ArenaAlloc(GB(16));
     m->stacks.stacks = (Stack *)ArenaPush(m->stacks.arena, 0);
+    m->mapped_arena = ArenaAlloc(GB(4));
+    m->mapped = (Chunk *)ArenaPush(m->mapped_arena, 0);
     return m;
 }
 
@@ -259,6 +328,14 @@ void Model_Feed(Model *m, TapEvent const *events, u32 count) {
         model_take(m, (TapEvent *)&events[i]);
     m->stats.version++;
     pthread_mutex_unlock(&m->lock);
+}
+
+u32 Model_NoStack(Model *m) {
+    pthread_mutex_lock(&m->lock);
+    Stack none = { 0 };
+    u32 id = stacks_id(&m->stacks, &none);
+    pthread_mutex_unlock(&m->lock);
+    return id;
 }
 
 u32 Model_Seed(Model *m, Chunk const *chunks, u32 count) {
@@ -291,6 +368,7 @@ void Model_Stop(Model *m) {
         pthread_join(m->thread, 0);
     ArenaRelease(m->chunks.arena);
     ArenaRelease(m->stacks.arena);
+    ArenaRelease(m->mapped_arena);
     if (m->stacks.slot_arena)
         ArenaRelease(m->stacks.slot_arena);
     pthread_mutex_destroy(&m->lock);
@@ -335,6 +413,23 @@ Chunk *Model_Snapshot(Model *m, Arena *arena, u32 *count, ModelStats *stats) {
         *stats = m->stats;
     pthread_mutex_unlock(&m->lock);
     chunks_sort(arena, out, n);
+    *count = n;
+    return out;
+}
+
+internal int mapped_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = ((Chunk const *)a)->addr, y = ((Chunk const *)b)->addr;
+    return x < y ? -1 : x > y;
+}
+
+Chunk *Model_Mapped(Model *m, Arena *arena, u32 *count) {
+    pthread_mutex_lock(&m->lock);
+    u32 n = m->mapped_count;
+    Chunk *out = PushArrayNoZero(arena, Chunk, n + 1);
+    MemCopy(out, m->mapped, (usize)n * sizeof(Chunk));
+    pthread_mutex_unlock(&m->lock);
+    Sort(out, n, sizeof(Chunk), mapped_cmp, 0);
     *count = n;
     return out;
 }

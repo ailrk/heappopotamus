@@ -27,17 +27,27 @@
 #include "base_types.h"
 
 #define TAP_MAGIC   0x74707068u /* "hppt" */
-#define TAP_VERSION 1
+#define TAP_VERSION 2
 #define TAP_FRAMES  8 /* return addresses kept per event: the tap's own first */
 
 enum {
     Tap_Alloc = 1, /* addr, size: a chunk was given out */
     Tap_Free = 2,  /* addr: it went back */
+    /* memory the program itself asked the kernel for, not through malloc (malloc's own
+     * mmaps and sbrks are not these: they are its chunks' memory) */
+    Tap_Map = 3,   /* addr, size: mmap or mremap made a mapping */
+    Tap_Unmap = 4, /* addr, size: munmap or mremap took (part of) one away */
+    Tap_Brk = 5,   /* addr: brk or sbrk moved the end of the heap there */
 };
+
+/* an event's kind is in its low 8 bits; the allocator it came from above them (0: glibc's malloc,
+ * the tap's and the C library's own; others: heap_alloc.c's, from eBPF) */
+#define TAP_KIND(k)      ((k) & 0xff)
+#define TAP_ALLOCATOR(k) ((k) >> 8)
 
 typedef struct {
     u64 seq;  /* its number + 1, once written */
-    u32 kind; /* Tap_Alloc, Tap_Free */
+    u32 kind; /* Tap_Alloc ... Tap_Brk, and its allocator (TAP_KIND, TAP_ALLOCATOR) */
     u32 nframes;
     u64 addr, size;
     u64 time_ns; /* CLOCK_MONOTONIC */

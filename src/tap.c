@@ -8,6 +8,10 @@
  * It uses the C library and nothing of base_ but its types: it lives in
  * someone else's program, so it keeps no arenas and starts no threads.
  *
+ * It also stands in for mmap, munmap, mremap, brk and sbrk, for the memory
+ * a program maps itself (its own allocator, a runtime), so that has a call
+ * site too.
+ *
  * The environment:
  *   HEAPPOPOTAMUS_FD      the ring (a memfd heappopotamus made); without it the tap does nothing
  *   HEAPPOPOTAMUS_FRAMES  return addresses kept per call: 0 to 8 (default 8). 0: only the caller's,
@@ -29,6 +33,9 @@
 #include <unistd.h>
 #include <errno.h>
 #include <malloc.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <sys/syscall.h>
 
 extern void *__libc_malloc(size_t size);
 extern void __libc_free(void *ptr);
@@ -221,4 +228,66 @@ EXPORT void *pvalloc(size_t size) {
     void *p = __libc_memalign(page, (size + page - 1) & ~(page - 1));
     tap_record(Tap_Alloc, p, size, __builtin_return_address(0));
     return p;
+}
+
+/* ---- memory asked of the kernel directly ----
+ *
+ * The program's own calls, by the names it links to. malloc's calls of
+ * the same come from inside the C library, which binds them to itself, so
+ * they never get here: what is recorded is only what the program (or a
+ * library of its) maps for itself, its own allocator's heap, say. */
+
+EXPORT void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
+    void *p = (void *)syscall(SYS_mmap, addr, len, prot, flags, fd, off);
+    if (p != MAP_FAILED)
+        tap_record(Tap_Map, p, len, __builtin_return_address(0));
+    return p;
+}
+
+EXPORT void *mmap64(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
+    void *p = (void *)syscall(SYS_mmap, addr, len, prot, flags, fd, off);
+    if (p != MAP_FAILED)
+        tap_record(Tap_Map, p, len, __builtin_return_address(0));
+    return p;
+}
+
+EXPORT int munmap(void *addr, size_t len) {
+    /* before it goes, as a free: the range is unmapped in the ring before it can be mapped again */
+    tap_record(Tap_Unmap, addr, len, __builtin_return_address(0));
+    return (int)syscall(SYS_munmap, addr, len);
+}
+
+EXPORT void *mremap(void *old, size_t old_len, size_t new_len, int flags, ...) {
+    void *want = 0;
+    if (flags & MREMAP_FIXED) {
+        va_list ap;
+        va_start(ap, flags);
+        want = va_arg(ap, void *);
+        va_end(ap);
+    }
+    void *p = (void *)syscall(SYS_mremap, old, old_len, new_len, flags, want);
+    if (p != MAP_FAILED) {
+        void *caller = __builtin_return_address(0);
+        tap_record(Tap_Unmap, old, old_len, caller);
+        tap_record(Tap_Map, p, new_len, caller);
+    }
+    return p;
+}
+
+extern void *__sbrk(intptr_t increment);
+
+EXPORT void *sbrk(intptr_t increment) {
+    void *was = __sbrk(increment);
+    if (was != (void *)-1 && increment)
+        tap_record(Tap_Brk, (u8 *)was + increment, 0, __builtin_return_address(0));
+    return was;
+}
+
+EXPORT int brk(void *addr) {
+    /* through __sbrk, as glibc's own brk and sbrk share what they know of the break */
+    void *now = __sbrk(0);
+    if (now == (void *)-1 || __sbrk((u8 *)addr - (u8 *)now) == (void *)-1)
+        return -1;
+    tap_record(Tap_Brk, addr, 0, __builtin_return_address(0));
+    return 0;
 }

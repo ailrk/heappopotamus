@@ -7,6 +7,8 @@
  *     regions, or call sites          dir    (the view says which)
  *       buckets of addresses          file   its text: its chunks, one after another
  *         chunks                      chunk  a header, the first bytes, the pointers in it
+ *     mappings                        file   (by region only) the rest of its memory: each
+ *                                            mapping without chunks, as a box with its name
  *
  * A bucket is a range of addresses, aligned on its size, a power of two:
  * a region's range is halved until no half holds more than BUCKET_MAX
@@ -155,6 +157,9 @@ typedef struct {
     b32 pending;                 /* buckets the view would show are still to come (a few a build) */
     b32 texts;                   /* chunks shown have their text (the view is close enough to read it) */
     u64 *sight;                  /* ids (Str8Hash) of nodes that only came into or went out of sight, sorted */
+    MapRegion *regions;          /* the groups with chunks, biggest first: for the window's stats */
+    u32 region_count;
+    u64 live_bytes;
     u32 sight_count;
 } Build;
 
@@ -174,6 +179,11 @@ struct Map {
     Hash last;
     u64 last_ms;
     b32 relative; /* boxes from their parent's corner (lopan's boxes-relative) */
+    u64 runtimes; /* the specs' allocators the program has (bit i: allocator i), looked for once */
+    b32 detected;
+    Helper *helpers[64]; /* by allocator: their specs' helper programs, running */
+    HelperSays says;     /* what they said, for this build */
+    u32 *said_by;        /* each of says.chunks's allocator */
 };
 
 Map *Map_Make(void) {
@@ -192,6 +202,8 @@ void Map_Release(Map *map) {
         OS_MemRelease(map->site_of_stack, (usize)map->stack_cap * sizeof(u32));
     if (map->sites)
         OS_MemRelease(map->sites, (usize)map->site_cap * sizeof(Site));
+    for (u32 i = 0; i < ArrayCount(map->helpers); i++)
+        Helper_Stop(map->helpers[i]);
     ArenaRelease(map->keep);
 }
 
@@ -238,7 +250,7 @@ internal u32 site_of(Map *map, Proc *p, Model *m, Mappings maps, u32 stack) {
     ArenaTemp t = ScratchGet(0, 0);
     Stack s = Model_Stack(m, stack);
     /* no frames: a chunk found by walking the heap, there before heappopotamus came */
-    String8 name = s.nframes ? Str8Lit("?") : Str8Lit("(before attach)");
+    String8 name = s.nframes ? Str8Lit("?") : Str8Lit("(found)"); /* walked: there before, or kept by a runtime */
     b32 found = b_false;
     for (u32 i = 0; i < s.nframes && !found; i++) {
         Symbol sym = Proc_Symbol(p, maps, s.frames[i], t.arena);
@@ -266,7 +278,8 @@ typedef enum {
     N_Root,
     N_Group,
     N_Bucket,
-    N_Chunk
+    N_Chunk,
+    N_Mapping /* a mapping without chunks: its stack, a library, what it mapped itself; a leaf */
 } NodeKind;
 
 typedef struct {
@@ -284,6 +297,7 @@ typedef struct {
     f64 slot_w, slot_h; /* the room it is given in its parent: its size, or more (kept from before) */
     f64 column, gap;    /* a container's: how tall its columns may be, and the space between children */
     u32 col;            /* which of its parent's columns it is in */
+    u64 bytes;          /* a mapping's */
 } TNode;
 
 typedef struct {
@@ -292,6 +306,7 @@ typedef struct {
     u32 node;
     u32 got; /* bytes read */
     u8 *bytes;
+    Described desc; /* what its runtime says it is (heap_runtime.c) */
 } ChunkInfo;
 
 typedef struct {
@@ -301,6 +316,7 @@ typedef struct {
     u64 first_addr;
     u32 *chunks; /* in address order */
     u32 n;
+    b32 mapping; /* no chunks: a mapping of the program's other memory (N_Mapping) */
 } Group;
 
 internal String8 size_text(Arena *arena, u64 n) {
@@ -332,6 +348,18 @@ internal i64 chunk_at(Chunk *chunks, u32 n, u64 addr) {
 /* the region a chunk is in: the main heap, a mapping of its own (a big
  * chunk, mmapped by malloc), a thread's arena, or somewhere else */
 internal String8 region_key(Arena *arena, Mappings maps, Chunk *c, String8 *name) {
+    if (c->allocator) {
+        /* another allocator's: its heap is one region, whatever mappings it is in; or in parts, by
+         * what its runtime says its chunks are (GHC's generations) */
+        Allocator const *a = Alloc_Get(c->allocator);
+        Runtime const *rt = Runtime_Named(a->describe);
+        if (rt && rt->region && c->cls) {
+            String8 part = rt->region(c->cls, arena, name);
+            return Str8F(arena, "alloc-%.*s-%.*s", Str8Expand(a->name), Str8Expand(part));
+        }
+        *name = a->title;
+        return Str8F(arena, "alloc-%.*s", Str8Expand(a->name));
+    }
     Mapping *m = Maps_Find(maps, c->addr);
     if (!m) {
         *name = Str8Lit("unmapped");
@@ -351,6 +379,212 @@ internal String8 region_key(Arena *arena, Mappings maps, Chunk *c, String8 *name
     }
     *name = Str8Lit("elsewhere");
     return Str8Lit("elsewhere");
+}
+
+/* a region's name in a few letters, the same from one build to the next (the window's stats key their
+ * charts by it): "[heap]", "arena 7fffd0", "mmapped", "gen 0", "jemalloc"; a site's, cut */
+internal String8 region_short(Arena *arena, String8 key, String8 name, ViewKind view) {
+    if (view == View_Site)
+        return name.size > 12 ? Str8Prefix(name, 12) : name;
+    if (Str8Match(key, Str8Lit("heap")))
+        return Str8Lit("[heap]");
+    if (Str8HasPrefix(key, Str8Lit("arena-")))
+        return Str8F(arena, "arena %.*s", Str8Expand(Str8Prefix(Str8Skip(key, 6), 6)));
+    if (Str8HasPrefix(key, Str8Lit("alloc-"))) {
+        String8 rest = Str8Skip(key, 6);
+        usize dash = Str8FindByte(rest, '-');
+        if (dash == STR8_NOT_FOUND)
+            return rest.size > 12 ? Str8Prefix(rest, 12) : rest;
+        String8 part = Str8Skip(rest, dash + 1);
+        if (Str8HasPrefix(part, Str8Lit("gen")))
+            return Str8F(arena, "gen %.*s", Str8Expand(Str8Skip(part, 3)));
+        return part.size > 12 ? Str8Prefix(part, 12) : part;
+    }
+    return key.size > 12 ? Str8Prefix(key, 12) : key;
+}
+
+/* ---- the rest of the memory: mappings without chunks ---- */
+
+/* the runtime that describes a chunk: its allocator's, or for one of malloc's, a runtime of the
+ * program's that describes those too (Python's big objects) */
+internal Runtime const *runtime_of(Map *map, u32 allocator) {
+    if (allocator)
+        return Runtime_Named(Alloc_Get(allocator)->describe);
+    for (u32 id = 1; id < Alloc_Count(); id++) {
+        if (!(map->runtimes >> id & 1))
+            continue;
+        Runtime const *rt = Runtime_Named(Alloc_Get(id)->describe);
+        if (rt && rt->also_malloc)
+            return rt;
+    }
+    return 0;
+}
+
+internal int chunk_addr_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = ((Chunk const *)a)->addr, y = ((Chunk const *)b)->addr;
+    return x < y ? -1 : x > y;
+}
+
+/* the chunks of runtimes that walk their own (GHC's), as they are now, in place of what events
+ * said of them (a chunk the events knew keeps its stack and its birth). Sorted by address */
+internal Chunk *walked_in(Map *map, Proc *p, Model *m, Mappings maps, Chunk *chunks, u32 *n, u64 *live_bytes,
+                          Arena *arena) {
+    u32 none = Model_NoStack(m);
+    for (u32 id = 1; id < Alloc_Count(); id++) {
+        if (!(map->runtimes >> id & 1))
+            continue;
+        Runtime const *rt = Runtime_Named(Alloc_Get(id)->describe);
+        if (!rt || !rt->walk)
+            continue;
+        u32 got = 0;
+        Chunk *walked = rt->walk(p, maps, id, arena, &got);
+        Chunk *all = PushArrayNoZero(arena, Chunk, *n + got + 1);
+        u32 k = 0;
+        for (u32 i = 0; i < *n; i++)
+            if (chunks[i].allocator != id)
+                all[k++] = chunks[i];
+        for (u32 i = 0; i < got; i++) {
+            walked[i].stack = none;
+            i64 was = chunk_at(chunks, *n, walked[i].addr);
+            if (was >= 0 && chunks[was].addr == walked[i].addr && chunks[was].allocator == id) {
+                walked[i].stack = chunks[was].stack;
+                walked[i].born_ns = chunks[was].born_ns;
+            }
+            /* a walked chunk the events had as malloc's (it can't be both): the walk's */
+            all[k++] = walked[i];
+            *live_bytes += walked[i].size;
+        }
+        Sort(all, k, sizeof(Chunk), chunk_addr_cmp, 0);
+        /* where the two overlap (the walk is of now, events of a moment ago), the walk's */
+        u32 w = 0;
+        for (u32 i = 0; i < k; i++) {
+            if (w && all[i].addr < all[w - 1].addr + all[w - 1].size) {
+                if (all[i].allocator == id && all[w - 1].allocator != id)
+                    all[w - 1] = all[i];
+                continue;
+            }
+            all[w++] = all[i];
+        }
+        chunks = all;
+        *n = w;
+    }
+    return chunks;
+}
+
+/* rwx of a mapping, as /proc says it */
+internal String8 perms_text(Arena *arena, Mapping const *m) {
+    return Str8F(arena, "%c%c%c", m->readable ? 'r' : '-', m->writable ? 'w' : '-', m->executable ? 'x' : '-');
+}
+
+/* a chunk in [lo, hi)? */
+internal b32 holds_chunk(Chunk *chunks, u32 n, u64 lo, u64 hi) {
+    u32 a = 0, z = n;
+    while (a < z) {
+        u32 k = (a + z) / 2;
+        if (chunks[k].addr < lo)
+            a = k + 1;
+        else
+            z = k;
+    }
+    return a < n && chunks[a].addr < hi;
+}
+
+/* Each mapping of the program that holds no chunk, as a group of its own (Group.mapping): a
+ * library (its mappings one, the file's), a stack, what the program mapped itself (with where
+ * from, when it was seen doing it: Model_Mapped). Mappings with no access at all (guard pages,
+ * room kept for an arena to grow into) are left out. Into groups[*count...]. */
+internal void mapping_groups(Arena *arena, Map *map, Proc *p, Model *m, Mappings maps, Chunk *chunks, u32 n,
+                             Group *groups, u32 *count) {
+    u32 nmapped = 0, nsp = 0;
+    Chunk *mapped = Model_Mapped(m, arena, &nmapped);
+    u64 *sp = Proc_StackPointers(p, arena, &nsp);
+    for (u32 i = 0; i < maps.count;) {
+        Mapping *mp = &maps.maps[i];
+        if (!mp->readable && !mp->writable && !mp->executable) {
+            i++;
+            continue;
+        }
+        /* a file's mappings together (skipping its guard gaps), as one */
+        u64 lo = mp->lo, hi = mp->hi;
+        String8 perms = perms_text(arena, mp);
+        u32 j = i + 1;
+        if (mp->path.size && mp->path.str[0] != '[') {
+            for (; j < maps.count; j++) {
+                Mapping *q = &maps.maps[j];
+                b32 none = !q->readable && !q->writable && !q->executable;
+                if (!Str8Match(q->path, mp->path) &&
+                    !(none && !q->path.size && j + 1 < maps.count && Str8Match(maps.maps[j + 1].path, mp->path)))
+                    break;
+                if (none)
+                    continue;
+                hi = q->hi;
+                String8 more = perms_text(arena, q);
+                if (Str8FindSubstr(perms, more) == STR8_NOT_FOUND)
+                    perms = Str8F(arena, "%.*s %.*s", Str8Expand(perms), Str8Expand(more));
+            }
+        }
+        if (holds_chunk(chunks, n, lo, hi)) {
+            i = j;
+            continue;
+        }
+        String8 what = Str8(0, 0);
+        for (u32 k = 0; k < map->says.region_count && !what.size; k++)
+            if (lo >= map->says.regions[k].lo && lo < map->says.regions[k].hi)
+                what = map->says.regions[k].name; /* a helper's name for it */
+        for (u32 id = 1; id < Alloc_Count() && !what.size; id++) {
+            Runtime const *rt = (map->runtimes >> id & 1) ? Runtime_Named(Alloc_Get(id)->describe) : 0;
+            if (rt && rt->mapping)
+                what = rt->mapping(mp, arena);
+        }
+        if (what.size)
+            ;
+        else if (Str8Match(mp->path, Str8Lit("[stack]")))
+            what = Str8Lit("[stack]  the main thread's stack");
+        else if (Str8HasPrefix(mp->path, Str8Lit("[anon:")) && Str8Match(Str8Suffix(mp->path, 1), Str8Lit("]")))
+            what = Str8Trim(Str8Prefix(Str8Skip(mp->path, 6), mp->path.size - 7)); /* named by the program (prctl) */
+        else if (Str8HasPrefix(mp->path, Str8Lit("[")))
+            what = mp->path; /* [heap] without chunks, [vdso], [vvar]... */
+        else if (Str8FindSubstr(mp->path, Str8Lit("heappopotamus-ring")) != STR8_NOT_FOUND)
+            what = Str8Lit("heappopotamus's ring");
+        else if (mp->path.size)
+            what = Str8PathBase(mp->path);
+        else {
+            /* anonymous: who mapped it, if the program was seen doing it */
+            u32 sites = 0, best = 0; /* mmaps seen in it, and the first one's site */
+            for (u32 k = 0; k < nmapped; k++) {
+                if (mapped[k].addr < lo || mapped[k].addr >= hi)
+                    continue;
+                if (!sites++)
+                    best = site_of(map, p, m, maps, mapped[k].stack);
+            }
+            /* a thread's stack: a thread's stack pointer is in it (the main thread's is [stack]) */
+            b32 stack = b_false;
+            for (u32 k = 0; k < nsp && !stack; k++)
+                stack = sp[k] >= lo && sp[k] < hi;
+            /* right after a file's writable part: its zeroed data (.bss), past what the file holds */
+            Mapping *before = i > 0 ? &maps.maps[i - 1] : 0;
+            b32 bss = before && before->hi == lo && before->writable && before->path.size && before->path.str[0] != '[';
+            if (stack)
+                what = Str8Lit("a thread's stack");
+            else if (bss && !sites)
+                what = Str8F(arena, "%.*s's zeroed data (.bss)", Str8Expand(Str8PathBase(before->path)));
+            else if (sites)
+                what = sites == 1 ? Str8F(arena, "mapped by %.*s", Str8Expand(map->sites[best].name))
+                                  : Str8F(arena, "mapped by %.*s, %u mmaps", Str8Expand(map->sites[best].name), sites);
+            else
+                what = Str8Lit("anonymous");
+        }
+        Group *g = &groups[(*count)++];
+        MemZero(g, sizeof(*g));
+        g->key = Str8F(arena, "map-%llx", (unsigned long long)lo);
+        g->name = Str8F(arena, "%.*s  %.*s  %.*s", Str8Expand(what), Str8Expand(size_text(arena, hi - lo)),
+                        Str8Expand(perms));
+        g->bytes = hi - lo;
+        g->first_addr = lo;
+        g->mapping = b_true;
+        i = j;
+    }
 }
 
 /* ---- buckets: a group's chunks halved by address until each is small ---- */
@@ -438,8 +672,27 @@ internal void chunk_text(Arena *arena, TextOut *t, Chunk *chunks, u32 n, ChunkIn
     String8 id = nodes[in->node].id;
     ArenaTemp tmp = ScratchGet(&arena, 1);
 
-    /* the header: site, size, when, where */
-    head_line(tmp.arena, t, c, site);
+    /* the header: site, size, when, where (what it is first, if its runtime says) */
+    Described *d = &in->desc;
+    if (d->kind.size) {
+        String8 kind = d->kind.size > 40 ? Str8Prefix(d->kind, 40) : d->kind;
+        String8 both = Str8F(tmp.arena, "%.*s  %.*s", Str8Expand(kind), Str8Expand(site));
+        head_line(tmp.arena, t, c, both);
+    } else {
+        head_line(tmp.arena, t, c, site);
+    }
+    for (String8 rest = d->lines; rest.size;) {
+        String8 line = Str8Eat(&rest, '\n');
+        if (line.size > CHUNK_COLS)
+            line = Str8Prefix(line, CHUNK_COLS);
+        t->line++;
+        OutStr(&t->text, line);
+        OutStr(&t->text, Str8Lit("\n"));
+        if (line.size && line.str[0] == '+')
+            paint(t, 1, 5, Paint_Comment);
+        else
+            paint(t, 1, (u32)line.size, Paint_Comment);
+    }
 
     /* the pointers in it */
     u32 words = in->got / 8;
@@ -459,7 +712,7 @@ internal void chunk_text(Arena *arena, TextOut *t, Chunk *chunks, u32 n, ChunkIn
     }
 
     /* the first bytes */
-    u32 shown = Min(in->got, (u32)Min(c->size, (u64)HEX_BYTES));
+    u32 shown = d->no_bytes ? 0 : Min(in->got, (u32)Min(c->size, (u64)HEX_BYTES));
     if (c->size && !in->got) {
         t->line++;
         OutStr(&t->text, Str8Lit("(not readable)\n"));
@@ -495,7 +748,7 @@ internal void chunk_text(Arena *arena, TextOut *t, Chunk *chunks, u32 n, ChunkIn
         }
         paint(t, 57, row, Paint_String);
     }
-    if (c->size > shown && in->got) {
+    if (c->size > shown && in->got && !d->no_bytes) {
         String8 more = Str8F(tmp.arena, "... %llu more bytes", (unsigned long long)(c->size - shown));
         t->line++;
         OutStr(&t->text, more);
@@ -596,6 +849,11 @@ internal void flow_size(TNode *nodes, u32 i, Build *prev) {
     if (p->kind == N_Chunk) {
         p->w = CHUNK_COLS + 4;
         p->h = 2.0 * p->lines + 2;
+    } else if (p->kind == N_Mapping) {
+        /* as wide as a chunk, taller the bigger it is: a line for each doubling from a page */
+        f64 rows = Clamp(1.0, floor(log2(Max((f64)p->bytes, 4096.0) / 4096.0)) + 1, 24.0);
+        p->w = CHUNK_COLS + 4;
+        p->h = 2.0 * rows + 2;
     } else {
         f64 area = 0, tallest = 0, lowest = 1e30;
         for (u32 c = p->first; c < p->first + p->count; c++) {
@@ -930,13 +1188,76 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
     u32 n = 0;
     Chunk *chunks = Model_Snapshot(m, arena, &n, &stats);
     Mappings maps = Proc_Maps(p, arena);
+    if (!map->detected) {
+        /* which of the specs' allocators it has: looked for in its files, once */
+        u32 nfiles = 0;
+        String8 *files = Proc_MappedFiles(p, arena, &nfiles);
+        map->runtimes = Alloc_Detect(files, nfiles);
+        map->detected = nfiles > 0;
+        for (u32 id = 1; id < Alloc_Count() && id < ArrayCount(map->helpers); id++)
+            if (map->runtimes >> id & 1)
+                map->helpers[id] = Helper_Start(Alloc_Get(id), Proc_Pid(p));
+        /* the first map with what they have to say: their first run waited for, a moment */
+        for (u32 id = 1; id < ArrayCount(map->helpers); id++)
+            Helper_WaitFirst(map->helpers[id], 2000);
+    }
+    /* what the helpers said last: their chunks among the rest, their regions' names */
+    {
+        HelperSays all = { 0 };
+        all.regions = PushArrayNoZero(arena, HelperRegion, 1);
+        all.chunks = PushArrayNoZero(arena, HelperChunk, 1);
+        u32 *by = PushArrayNoZero(arena, u32, 1);
+        for (u32 id = 1; id < ArrayCount(map->helpers); id++) {
+            if (!map->helpers[id])
+                continue;
+            HelperSays one = Helper_Says(map->helpers[id], arena);
+            HelperRegion *rg = PushArrayNoZero(arena, HelperRegion, all.region_count + one.region_count + 1);
+            MemCopy(rg, all.regions, all.region_count * sizeof(HelperRegion));
+            MemCopy(rg + all.region_count, one.regions, one.region_count * sizeof(HelperRegion));
+            all.regions = rg;
+            all.region_count += one.region_count;
+            HelperChunk *ch = PushArrayNoZero(arena, HelperChunk, all.chunk_count + one.chunk_count + 1);
+            u32 *by2 = PushArrayNoZero(arena, u32, all.chunk_count + one.chunk_count + 1);
+            MemCopy(ch, all.chunks, all.chunk_count * sizeof(HelperChunk));
+            MemCopy(by2, by, all.chunk_count * sizeof(u32));
+            for (u32 k = 0; k < one.chunk_count; k++) {
+                ch[all.chunk_count + k] = one.chunks[k];
+                by2[all.chunk_count + k] = id;
+            }
+            all.chunks = ch;
+            by = by2;
+            all.chunk_count += one.chunk_count;
+        }
+        map->says = all;
+        map->said_by = by;
+        if (all.chunk_count) {
+            /* a chunk not on the map yet (one the events did not see): added, as found */
+            Chunk *more = PushArrayNoZero(arena, Chunk, n + all.chunk_count + 1);
+            MemCopy(more, chunks, (usize)n * sizeof(Chunk));
+            u32 k = n, none = Model_NoStack(m);
+            for (u32 i = 0; i < all.chunk_count; i++) {
+                HelperChunk *hc = &all.chunks[i];
+                i64 at = chunk_at(chunks, n, hc->addr);
+                if (at >= 0 || !hc->size)
+                    continue;
+                more[k++] = (Chunk){ hc->addr, hc->size, BORN_BEFORE, none, (u16)by[i], 0 };
+                stats.live_bytes += hc->size;
+            }
+            if (k > n) {
+                Sort(more, k, sizeof(Chunk), chunk_addr_cmp, 0);
+                chunks = more;
+                n = k;
+            }
+        }
+    }
+    chunks = walked_in(map, p, m, maps, chunks, &n, &stats.live_bytes, arena);
     ChunkInfo *info = PushArray(arena, ChunkInfo, n + 1);
 
     /* groups: regions or sites */
     u32 *site = PushArrayNoZero(arena, u32, n + 1);
     for (u32 i = 0; i < n; i++)
         site[i] = site_of(map, p, m, maps, chunks[i].stack);
-    Group *groups = PushArray(arena, Group, Max(map->site_count, 1u) + n + 1);
+    Group *groups = PushArray(arena, Group, Max(map->site_count, 1u) + n + maps.count + 1);
     u32 group_count = 0;
     {
         /* keys to groups: few of them, so a list looked through is enough (sites: by number) */
@@ -968,6 +1289,8 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             Group *g = &groups[info[i].group];
             g->chunks[g->n++] = i;
         }
+        if (view == View_Address)
+            mapping_groups(arena, map, p, m, maps, chunks, n, groups, &group_count);
         Sort(groups, group_count, sizeof(Group), view == View_Site ? group_name_cmp : group_cmp, 0);
         for (u32 g = 0; g < group_count; g++)
             for (u32 k = 0; k < groups[g].n; k++)
@@ -984,6 +1307,8 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
         s->ids = PushArrayNoZero(arena, String8, gr->n + 1);
         s->first = PushArrayNoZero(arena, u32, gr->n + 1);
         s->n = PushArrayNoZero(arena, u32, gr->n + 1);
+        if (!gr->n)
+            continue; /* a mapping: no buckets */
         u64 first = chunks[gr->chunks[0]].addr, last = chunks[gr->chunks[gr->n - 1]].addr;
         u64 span = 16;
         while (span && (first ^ last) >= span)
@@ -1015,11 +1340,17 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
     for (u32 g = 0; g < group_count; g++) {
         TNode *gn = &nodes[1 + g];
         Group *gr = &groups[g];
-        gn->kind = N_Group;
+        gn->kind = gr->mapping ? N_Mapping : N_Group;
         gn->id = view == View_Site ? Str8F(arena, "site-%.*s", Str8Expand(gr->key)) : gr->key;
         gn->key = Str8Hash(gn->id);
-        gn->name = Str8F(arena, "%.*s  %u chunks  %.*s", Str8Expand(gr->name), gr->count,
-                         Str8Expand(size_text(arena, gr->bytes)));
+        gn->bytes = gr->bytes;
+        gn->name = gr->mapping ? gr->name
+                               : Str8F(arena, "%.*s  %u chunks  %.*s", Str8Expand(gr->name), gr->count,
+                                       Str8Expand(size_text(arena, gr->bytes)));
+        if (Str8Match(gr->key, Str8Lit("heap")) && stats.brks)
+            gn->name = Str8F(arena, "%.*s  (its end moved by %.*s too, %llu times)", Str8Expand(gn->name),
+                             Str8Expand(map->sites[site_of(map, p, m, maps, stats.brk_stack)].name),
+                             (unsigned long long)stats.brks);
         gn->parent = 0;
         gn->first = next_bucket;
         gn->count = splits[g].count;
@@ -1127,7 +1458,8 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
                 continue;
             which[k2] = i;
             src[k2] = chunks[i].addr;
-            len[k2] = (u32)Min(chunks[i].size, (u64)SCAN_MAX);
+            Runtime const *rt = runtime_of(map, chunks[i].allocator);
+            len[k2] = (u32)Min(chunks[i].size, (u64)Max((u32)SCAN_MAX, rt ? rt->read_max : 0));
             dst[k2] = PushArrayNoZero(arena, u8, len[k2] + 8);
             k2++;
         }
@@ -1135,6 +1467,40 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
         for (u32 i = 0; i < k2; i++) {
             info[which[i]].bytes = dst[i];
             info[which[i]].got = got[i];
+        }
+        /* what their runtimes say they are: each runtime its chunks, all at once */
+        b32 *done = PushArray(arena, b32, k2 + 1);
+        for (u32 i = 0; i < k2; i++) {
+            Runtime const *rt = runtime_of(map, chunks[which[i]].allocator);
+            if (done[i] || !rt || !rt->describe)
+                continue;
+            u32 cnt = 0;
+            u32 *mine = PushArrayNoZero(arena, u32, k2 - i + 1);
+            for (u32 j = i; j < k2; j++)
+                if (!done[j] && runtime_of(map, chunks[which[j]].allocator) == rt) {
+                    mine[cnt++] = j;
+                    done[j] = b_true;
+                }
+            Chunk *cs = PushArrayNoZero(arena, Chunk, cnt + 1);
+            u8 **bs = PushArrayNoZero(arena, u8 *, cnt + 1);
+            u32 *gs = PushArrayNoZero(arena, u32, cnt + 1);
+            Described *ds = PushArray(arena, Described, cnt + 1);
+            for (u32 j = 0; j < cnt; j++) {
+                cs[j] = chunks[which[mine[j]]];
+                bs[j] = dst[mine[j]];
+                gs[j] = got[mine[j]];
+            }
+            rt->describe(p, cs, bs, gs, cnt, arena, ds);
+            for (u32 j = 0; j < cnt; j++)
+                info[which[mine[j]]].desc = ds[j];
+        }
+        /* what helpers call a chunk, where its runtime said nothing */
+        for (u32 h = 0; h < map->says.chunk_count; h++) {
+            HelperChunk *hc = &map->says.chunks[h];
+            i64 at = chunk_at(chunks, n, hc->addr);
+            if (at < 0 || chunks[at].addr != hc->addr || !hc->name.size || info[at].desc.kind.size)
+                continue;
+            info[at].desc.kind = hc->name;
         }
     }
 
@@ -1181,6 +1547,8 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             usize text_from = OutString(&t.text).size;
             cn->line0 = t.line + 1;
             chunk_text(arena, &t, chunks, n, info, nodes, cn->chunk, cn->name);
+            if (info[cn->chunk].desc.kind.size)
+                cn->name = info[cn->chunk].desc.kind; /* what it is, more than where it was made */
             cn->line1 = t.line;
             cn->lines = cn->line1 - cn->line0 + 1;
             if (!b->texts)
@@ -1242,7 +1610,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             HashUpdate(&ctx, nodes[c].hash);
             HashUpdate(&ctx, nodes[c].name);
         }
-        pn->hash = HashToHex(arena, HashEnd(&ctx));
+        pn->hash = pn->kind == N_Mapping ? hash_hex(arena, pn->name) : HashToHex(arena, HashEnd(&ctx));
     }
 
     /* boxes again, the chunks shown as they are (pass 2): sizes from the chunks up, then places from the root down */
@@ -1261,7 +1629,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
     /* the index */
     Out o = OutMake();
     OutStr(&o, Str8Lit("lopan\t1\n"));
-    char const *kinds[] = { "dir", "dir", "file", "chunk" };
+    char const *kinds[] = { "dir", "dir", "file", "chunk", "file" };
     for (u32 i = 0; i < node_count; i++) {
         TNode *nd = &nodes[i];
         if (nd->kind == N_Chunk && !nd->promoted)
@@ -1289,7 +1657,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             OutField(&o, nd->id);
             OutF(&o, "\tbytes\t%llu\n", (unsigned long long)chunks[nd->chunk].size);
         }
-        b32 leaf = nd->kind == N_Chunk || (nd->kind == N_Bucket && !nd->promoted);
+        b32 leaf = nd->kind == N_Chunk || nd->kind == N_Mapping || (nd->kind == N_Bucket && !nd->promoted);
         /* a summary is a leaf without text, a box with its name; so is a chunk while too far to read */
         b32 text = nd->kind == N_Chunk && b->texts;
         f64 x = map->relative ? nd->rx : nd->x, y = map->relative ? nd->ry : nd->y;
@@ -1326,6 +1694,25 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
     OutRelease(&refs);
     OutRelease(&edges);
     b->chunks = n;
+    b->live_bytes = stats.live_bytes;
+    /* the regions (or sites) with chunks, biggest first */
+    b->regions = PushArrayNoZero(arena, MapRegion, group_count + 1);
+    for (u32 g = 0; g < group_count; g++) {
+        if (groups[g].mapping)
+            continue;
+        MapRegion *rg = &b->regions[b->region_count++];
+        rg->id = nodes[1 + g].id;
+        rg->name = groups[g].name;
+        rg->short_name = region_short(arena, groups[g].key, groups[g].name, view);
+        rg->bytes = groups[g].bytes;
+        rg->chunks = groups[g].count;
+    }
+    for (u32 a = 1; a < b->region_count; a++)
+        for (u32 k = a; k > 0 && b->regions[k].bytes > b->regions[k - 1].bytes; k--) {
+            MapRegion sw = b->regions[k];
+            b->regions[k] = b->regions[k - 1];
+            b->regions[k - 1] = sw;
+        }
     b->nodes = emitted;
     b->snapshot = chunks;
     b->site = site;
@@ -1474,6 +1861,13 @@ u64 Map_LastMs(Map *map) {
 u32 Map_Chunks(Map *map) {
     return map->builds[map->cur].chunks;
 }
+MapRegion const *Map_Regions(Map *map, u32 *count, u64 *live_bytes) {
+    Build *b = &map->builds[map->cur];
+    *count = b->region_count;
+    *live_bytes = b->live_bytes;
+    return b->regions;
+}
+
 u32 Map_Nodes(Map *map) {
     return map->builds[map->cur].nodes;
 }

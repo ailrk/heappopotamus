@@ -10,6 +10,10 @@
  *   heappopotamus walkcheck [--after MS] PROG [ARGS]
  *                  start PROG with the tap, pause it, walk its heap (heap_walk.c) and
  *                  compare what the walk finds with what the tap saw: the test of the walk
+ *   heappopotamus allocators [PROG]
+ *                  the allocators it knows (allocators/, built in, then yours in
+ *                  ~/.config/heappopotamus/allocators/), what is wrong in their specs; with PROG,
+ *                  which of them PROG has, and how it would be started
  *   heappopotamus version
  */
 
@@ -23,6 +27,7 @@ internal void usage(void) {
                "       heappopotamus index [--after MS] [--site] [--texts] PROG [ARGS...]\n"
                "       heappopotamus index [--after MS] [--site] [--texts] --pid PID\n"
                "       heappopotamus walkcheck [--after MS] PROG [ARGS...]\n"
+               "       heappopotamus allocators [PROG]\n"
                "       heappopotamus version\n");
 }
 
@@ -74,11 +79,25 @@ internal int cmd_index(int argc, char **argv) {
         u32 pargc = 0;
         for (; i < argc; i++)
             pargv[pargc++] = Str8C(argv[i]);
-        p = Proc_Start(pargv, pargc, Tap_Path(arena), Str8(0, 0), 1u << 18, arena, &error);
-        if (p)
-            m = Model_Start(p);
+        u64 wants = Bpf_WantsProbes(pargv[0], arena);
+        if (wants && Bpf_Privileged()) {
+            bpf = Bpf_Start(pargv, pargc, Str8(0, 0), arena, &p, &m, &error);
+            if (bpf)
+                OS_EPrintF("heappopotamus: started with probes (glibc's malloc%s%.*s)\n",
+                           Bpf_Allocators(bpf) ? ", " : "", Str8Expand(Bpf_Summary(bpf, arena)));
+        } else {
+            if (wants >> 1)
+                OS_EPrintF("heappopotamus: it uses %.*s, seen only with probes (run `just caps`): the tap sees "
+                           "glibc's malloc alone\n",
+                           Str8Expand(Alloc_Names(wants, arena)));
+            p = Proc_Start(pargv, pargc, Tap_Path(arena), Str8(0, 0), 1u << 18, arena, &error);
+            if (p)
+                m = Model_Start(p);
+        }
     }
     if (!p || !m || (pid && !bpf)) {
+        if (!error.size)
+            error = Str8Lit("could not start it");
         OS_EPrintF("heappopotamus: %.*s\n", Str8Expand(error));
         Model_Stop(m);
         Proc_Stop(p);
@@ -203,6 +222,31 @@ internal int cmd_walkcheck(int argc, char **argv) {
     return 0;
 }
 
+internal int cmd_allocators(int argc, char **argv) {
+    Arena *arena = ArenaAlloc(GB(1));
+    Out o = OutMake();
+    for (u32 id = 0; id < Alloc_Count(); id++) {
+        Allocator const *a = Alloc_Get(id);
+        OutF(&o, "%-10.*s %2u probes  %-9.*s %.*s\n", Str8Expand(a->name), a->probe_count,
+             Str8Expand(a->describe.size ? a->describe : Str8Lit("-")), Str8Expand(a->source));
+    }
+    String8 problems = Alloc_Problems();
+    if (problems.size)
+        OutF(&o, "problems:\n%.*s", Str8Expand(problems));
+    if (argc > 0) {
+        u32 n = 0;
+        String8 *files = Proc_FilesOf(Str8C(argv[0]), arena, &n);
+        u64 has = Alloc_Detect(files, n), probes = Bpf_WantsProbes(Str8C(argv[0]), arena);
+        OutF(&o, "%s: %.*s; started with %s\n", argv[0],
+             Str8Expand(has ? Alloc_Names(has, arena) : Str8Lit("glibc's malloc alone")),
+             !probes            ? "the tap"
+             : Bpf_Privileged() ? "probes"
+                                : "the tap (probes need `just caps`)");
+    }
+    OS_WriteAll(OS_STDOUT, OutString(&o));
+    return problems.size ? 1 : 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         usage();
@@ -215,6 +259,8 @@ int main(int argc, char **argv) {
     }
     if (Str8Match(cmd, Str8Lit("index")))
         return cmd_index(argc - 2, argv + 2);
+    if (Str8Match(cmd, Str8Lit("allocators")))
+        return cmd_allocators(argc - 2, argv + 2);
     if (Str8Match(cmd, Str8Lit("walkcheck")))
         return cmd_walkcheck(argc - 2, argv + 2);
     if (Str8Match(cmd, Str8Lit("version"))) {

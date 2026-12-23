@@ -46,6 +46,9 @@
           buildInputs = [ pkgs.libbpf pkgs.elfutils pkgs.zlib ];
           BPF_CC = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
           BPF_CFLAGS = "-I${pkgs.libbpf}/include -I${pkgs.linuxHeaders}/include";
+          # other allocators, for the tests (run with probes: `just caps`)
+          HEAPPOPOTAMUS_TEST_MIMALLOC = "${pkgs.mimalloc}/lib/libmimalloc.so";
+          HEAPPOPOTAMUS_TEST_JEMALLOC = "${pkgs.jemalloc}/lib/libjemalloc.so.2";
         };
       });
     };

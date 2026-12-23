@@ -52,7 +52,7 @@ String8 OutString(Out *o);
 typedef struct {
     u64 lo, hi, offset;
     String8 path; /* the file, [heap], [stack]; empty: anonymous */
-    b32 readable, writable;
+    b32 readable, writable, executable;
 } Mapping;
 
 typedef struct {
@@ -65,6 +65,11 @@ typedef struct Proc Proc;
  * HEAPPOPOTAMUS_HOLD=1. Its stdin is /dev/null and what it prints goes to
  * `log` (empty: nowhere). 0, with *error, if it could not be started. */
 Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_events, Arena *arena, String8 *error);
+/* `tap` empty: no tap, no ring; it waits, stopped, before exec, for the probes to be put in. Then: */
+b32 Proc_Continue(Proc *p, String8 *error); /* it goes on: exec'd, its libraries loaded (false if exec failed) */
+/* the files a program will have, before it runs: itself, and the libraries its loader would load */
+String8 *Proc_FilesOf(String8 program, Arena *arena, u32 *count);
+String8 *Proc_MappedFiles(Proc *p, Arena *arena, u32 *count); /* the files it has mapped now, each once */
 /* A program already running, by pid: not started, so not ended either
  * (Proc_Stop lets it be). Reading its memory needs CAP_SYS_PTRACE unless
  * ptrace_scope is 0. 0, with *error, if there is no such process. */
@@ -82,6 +87,9 @@ b32 Proc_Held(Proc *p);      /* it ended and waits (HEAPPOPOTAMUS_HOLD) */
  * is likely, in a sentence (empty if loaded or attached). */
 String8 Proc_TapTrouble(Proc *p, Arena *arena);
 String8 Proc_Name(Proc *p);
+/* where its threads' stacks are now: the stack pointer of each thread waiting in a system call
+ * (/proc/PID/task/TID/syscall; needs the right to ptrace it); those running are not known */
+u64 *Proc_StackPointers(Proc *p, Arena *arena, u32 *count);
 Mappings Proc_Maps(Proc *p, Arena *arena); /* sorted by address */
 Mapping *Maps_Find(Mappings m, u64 addr);  /* 0 if none holds it */
 /* read n regions of its memory: dst[i] gets len[i] bytes from src[i];
@@ -106,6 +114,8 @@ String8 Tap_Path(Arena *arena);
 typedef struct {
     u64 addr, size, born_ns; /* born: since the events started; BORN_BEFORE if not known */
     u32 stack;               /* which stack (Model_Stack); a stack of no frames when not known */
+    u16 allocator;           /* whose it is (heap_alloc.c): 0 glibc's malloc */
+    u16 cls;                 /* what kind its runtime says it is (Runtime.region names it); 0 if none */
 } Chunk;
 
 typedef struct {
@@ -119,6 +129,10 @@ typedef struct {
     u64 live, live_bytes;
     u64 version; /* goes up with every batch of events taken */
     u64 waits;   /* the program found the ring full */
+    /* the program moving the end of its heap itself (brk, sbrk: not malloc doing it) */
+    u64 brks;      /* how often */
+    u32 brk_stack; /* from where, the last time */
+    u64 brk_at;    /* where to, the last time */
 } ModelStats;
 
 typedef struct Model Model;
@@ -130,8 +144,108 @@ u32 Model_Seed(Model *m, Chunk const *chunks, u32 count);
 void Model_Stop(Model *m);
 /* what is live now, sorted by address, in `arena` */
 Chunk *Model_Snapshot(Model *m, Arena *arena, u32 *count, ModelStats *stats);
+/* the mappings the program made itself (mmap, mremap; not malloc's), sorted by address: as chunks,
+ * addr and size (whole pages), born_ns, stack */
+Chunk *Model_Mapped(Model *m, Arena *arena, u32 *count);
 Stack Model_Stack(Model *m, u32 id);
+u32 Model_NoStack(Model *m); /* the stack of no frames: for chunks found, not seen allocated */
 ModelStats Model_Stats(Model *m);
+
+/* ---- allocators other than glibc's (heap_alloc.c) ---- */
+
+/* a term of a value: an argument, what was returned, a constant, or what one of those points to.
+ * Laid out as the probes' (heap_bpf.bpf.c struct term) */
+typedef struct {
+    u8 src; /* 0 none (1 in a product), 1..6 an argument, 7 what was returned, 8 the constant `off` */
+    u8 deref, width, pad;
+    i32 off;
+} AllocTerm;
+typedef struct {
+    AllocTerm a, b; /* a * b << shift */
+    u32 shift, pad;
+} AllocValue;
+typedef enum {
+    Probe_Alloc = 1,
+    Probe_Free = 2,
+    Probe_Realloc = 3
+} ProbeKind;
+typedef struct {
+    u32 kind;
+    String8 *names; /* one function, by each name it may have */
+    u32 name_count;
+    AllocValue size, addr, old;
+} AllocProbe;
+typedef struct {
+    u32 id; /* 0 glibc's malloc (the tap's, the probes' own); the rest from their specs */
+    String8 name, title, source;
+    String8 *detect; /* there if any of these functions is */
+    u32 detect_count;
+    u32 abi;                            /* 0 C's, 1 Go's */
+    String8 *rt_modules, *rt_functions; /* frames of its own, not call sites (GLOB: a prefix and *) */
+    u32 rt_module_count, rt_function_count;
+    AllocProbe *probes;
+    u32 probe_count;
+    String8 describe; /* a built-in describer: python, ghc, go */
+    String8 *helper;  /* a program of the user's, and its arguments */
+    u32 helper_argc;
+} Allocator;
+void Alloc_Load(void);        /* the built-in specs, then the user's; once (the others call it) */
+String8 Alloc_Problems(void); /* what was wrong in them, a line each (FILE:LINE: what) */
+u32 Alloc_Count(void);        /* ids are 0 .. this - 1 */
+Allocator const *Alloc_Get(u32 id);
+Allocator const *Alloc_Named(String8 name);  /* 0 if none */
+String8 Alloc_Names(u64 bits, Arena *arena); /* "jemalloc, python": those of the bits set (glibc's left out) */
+b32 Alloc_RuntimeModule(String8 base);       /* a file whose frames are an allocator's */
+b32 Alloc_RuntimeFunction(String8 name);     /* a function that is */
+/* which allocators these files have (any of their `detect` functions): bit i for allocator i */
+u64 Alloc_Detect(String8 const *paths, u32 count);
+b32 Elf_HasFunction(String8 path, String8 name);
+String8 Elf_Functions(Arena *arena, String8 path); /* its functions' names: "\nname\nname\n" */
+
+/* ---- runtimes known from the inside (heap_runtime.c): a spec's `describe` ---- */
+
+typedef struct {
+    String8 kind;  /* what it is, short: its node's name ("dict", "gen 1: Main.Person x40") */
+    String8 lines; /* what more is told, a line each ("\n"-ended): in its text, after the header */
+    b32 no_bytes;  /* the lines say it better than its first bytes do: those are left out */
+} Described;
+typedef struct {
+    char const *name;
+    u32 read_max; /* bytes of each of its chunks read (for describe, and for pointers) */
+    /* the chunks it keeps itself, as they are now: in place of its allocator's from events */
+    Chunk *(*walk)(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count);
+    /* each of n chunks shown (what was read of each in bytes[i], got[i] bytes): what it is */
+    void (*describe)(Proc *p, Chunk const *chunks, u8 *const *bytes, u32 const *got, u32 n, Arena *arena,
+                     Described *out);
+    /* a mapping of its own: its name; empty if not one */
+    String8 (*mapping)(Mapping const *m, Arena *arena);
+    /* the region of its chunks of a kind (Chunk.cls, as its walk set it): a key and a name, so its
+     * heap is shown in parts (GHC's generations); 0: its chunks are one region */
+    String8 (*region)(u32 cls, Arena *arena, String8 *name);
+    b32 also_malloc; /* describe glibc's chunks too (Python's big objects come from malloc) */
+} Runtime;
+Runtime const *Runtime_Named(String8 name); /* 0 if none */
+
+/* a spec's helper: a program of the user's, run every few seconds with the pid (its last argument) */
+typedef struct Helper Helper;
+typedef struct {
+    u64 lo, hi; /* `region LO HI NAME` */
+    String8 name;
+} HelperRegion;
+typedef struct {
+    u64 addr, size; /* `chunk ADDR SIZE NAME` */
+    String8 name;
+} HelperChunk;
+typedef struct {
+    HelperRegion *regions;
+    u32 region_count;
+    HelperChunk *chunks;
+    u32 chunk_count;
+} HelperSays;
+Helper *Helper_Start(Allocator const *a, i32 pid); /* 0 if the spec has none */
+void Helper_Stop(Helper *h);
+void Helper_WaitFirst(Helper *h, u64 ms);        /* until it has run once, ms at most */
+HelperSays Helper_Says(Helper *h, Arena *arena); /* what it printed last (nothing before its first run) */
 
 /* ---- the chunks already there (heap_walk.c) ---- */
 
@@ -153,8 +267,20 @@ typedef struct Bpf Bpf;
 /* Probes on the malloc family of the C library `p` runs, feeding `m`
  * from a thread of their own. Needs CAP_BPF and CAP_PERFMON (just caps).
  * 0, with *error, if they could not be put in. */
-Bpf *Bpf_Attach(Proc *p, Model *m, Arena *arena, String8 *error);
-void Bpf_Drain(Bpf *b); /* every event so far, into the model */
+/* `files`: those the program has (its own, its libraries), where the C library and the specs'
+ * allocators are looked for; 0: those it has mapped now */
+Bpf *Bpf_Attach(Proc *p, Model *m, String8 const *files, u32 nfiles, Arena *arena, String8 *error);
+void Bpf_SetLibc(Bpf *b, Proc *p); /* where its C library is now (again once it has exec'd) */
+b32 Bpf_Privileged(void);          /* heappopotamus can put probes in (just caps) */
+/* Should `program` be started with probes, not the tap: the specs' allocators its files have (bit i
+ * for allocator i); 0: the tap will do. $HEAPPOPOTAMUS_PROBES=1 always (bit 0 then), =0 never */
+u64 Bpf_WantsProbes(String8 program, Arena *arena);
+/* Start a program with probes instead of the tap: it waits before exec while they are put on the
+ * files it will have, then goes on. Its Proc and Model in *out_p, *out_m */
+Bpf *Bpf_Start(String8 *argv, u32 argc, String8 log, Arena *arena, Proc **out_p, Model **out_m, String8 *error);
+String8 Bpf_Summary(Bpf *b, Arena *arena); /* the specs' allocators probed, by name: "jemalloc, python" */
+u64 Bpf_Allocators(Bpf *b);                /* the same, bit i for allocator i */
+void Bpf_Drain(Bpf *b);                    /* every event so far, into the model */
 /* Bpf_Attach, then what the program had before: paused, its heap walked
  * (Heap_Walk) into the model (Model_Seed); then it goes on */
 Bpf *Bpf_Begin(Proc *p, Model *m, Arena *arena, WalkStats *walked, String8 *error);
@@ -196,6 +322,13 @@ String8 Map_Hunks(Map *map, String8 id); /* LINE0 LINE1 ONLY_REMOVED OLD, a line
 u64 Map_LastMs(Map *map);
 u32 Map_Chunks(Map *map); /* chunks on the map */
 u32 Map_Nodes(Map *map);
+/* the regions with chunks in the last build (or call sites, by site), biggest first */
+typedef struct {
+    String8 id, name, short_name; /* its node; its name; a few letters of it, the same each build */
+    u64 bytes;
+    u32 chunks;
+} MapRegion;
+MapRegion const *Map_Regions(Map *map, u32 *count, u64 *live_bytes);
 
 /* ---- lopan's protocol (heap_serve.c) ---- */
 

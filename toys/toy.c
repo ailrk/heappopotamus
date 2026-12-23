@@ -1,7 +1,9 @@
 /*
  * A program with a heap worth looking at: a linked list of named nodes, a
  * binary tree, a hash table (a few of its entries freed for good), a leak,
- * one big buffer (mmapped by malloc),
+ * one big buffer (mmapped by malloc), a pool it maps itself (mmap, not
+ * malloc: as an allocator of its own would; a quarter given back), the
+ * end of the heap moved by hand (sbrk),
  * and a thread with its own arena. Then it keeps changing: values in the
  * list are rewritten, table entries come and go, the list grows.
  *
@@ -10,6 +12,7 @@
  */
 
 #include <pthread.h>
+#include <sys/mman.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -119,6 +122,20 @@ static void *worker(void *arg) {
     return 0;
 }
 
+/* memory of its own, from the kernel: 1 MB, the last quarter given back */
+static char *pool;
+__attribute__((noinline)) static void make_pool(void) {
+    pool = mmap(0, 1 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (pool == MAP_FAILED)
+        return;
+    memset(pool, 0x5a, 4096);
+    munmap(pool + (3 << 18), 1 << 18);
+    /* and the end of the heap moved by hand, a page out and back (malloc copes: it was its own) */
+    if (sbrk(4096) != (void *)-1)
+        sbrk(-4096);
+    pool[1] = 1; /* after the call, so it is a call from here, not a jump (its return address is here) */
+}
+
 static void nap(long ms) {
     struct timespec ts = { ms / 1000, (ms % 1000) * 1000000 };
     nanosleep(&ts, 0);
@@ -142,6 +159,7 @@ int main(int argc, char **argv) {
     for (long i = n - 20; i < n; i++)
         table_drop(i);
     big_buffer();
+    make_pool();
     pthread_t th;
     pthread_create(&th, 0, worker, (void *)(n / 4));
     pthread_detach(th);

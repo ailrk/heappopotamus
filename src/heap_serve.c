@@ -13,18 +13,19 @@
  * spaces into its arguments. Its grain picks the view: `file` groups the
  * chunks by call site, anything else by region of memory.
  *
- * The answer to `open` says `layout-given no-frontends boxes-relative
- * wants-view`: the map comes with its boxes (each from its parent's
+ * Protocol 2. The answer to `open` says `layout-given no-frontends
+ * boxes-relative`: the map comes with its boxes (each from its parent's
  * corner), so lopan lays nothing out; no language frontends are missing,
- * there being no files of a language to read; and the window says what it
- * shows (`view`), so only the chunks there are built, and memory is read
- * for them alone. Before the first view, the map is its outline. It also
- * says `says` (the window asks for `news`: what heappopotamus has to tell,
- * as lines in the window's log) and `one-look`: a look for changes is one
- * `refresh`, the view as its body when it changed, the news after its
- * answer. It lists its own grains, `address` and
- * `site`, which the window switches in place (`grain NAME`): an attached
- * program stays attached.
+ * there being no files of a language to read. It lists its own grains,
+ * `address` and `site`, which the window switches in place (`grain NAME`):
+ * an attached program stays attached.
+ *
+ * The window asks `refresh` every look, with what it shows when that
+ * changed (so only the chunks there are built, and memory is read for
+ * them alone; before the first view, the map is its outline); the answer
+ * carries what heappopotamus has to tell, for the window's log. Then
+ * `index-delta` for what changed, and `files` for the texts it still
+ * lacks (most come with the delta).
  */
 
 #define _GNU_SOURCE
@@ -35,7 +36,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PROTOCOL 1
+#define PROTOCOL 2
 #define RING     (1u << 18) /* events */
 
 typedef struct {
@@ -196,9 +197,9 @@ typedef struct {
     b32 view_new; /* a view came that shows other chunks: say so at the next `changed` */
     /* news (says): what is to be told in the window's log, until it asks */
     Out news;
-    b32 asks_news;  /* the window asks `news` itself: refresh leaves it out (one-look puts it in refresh's answer) */
-    u64 lost_told;  /* events lost, as last told */
-    b32 ended_told; /* the program's end, told */
+    u64 lost_told;            /* events lost, as last told */
+    u64 rate_events, rate_ms; /* events taken and when, at the last stats: events a second since */
+    b32 ended_told;           /* the program's end, told */
     /* index-delta: what the window was sent last */
     Arena *owners_arena;
     Owners owners;
@@ -297,14 +298,37 @@ internal b32 session_open(Session *s, String8 what, String8 grain, Arena *arena,
         if (word.size)
             argv[argc++] = word;
     }
-    String8 log = log_path(arena, argc ? argv[0] : Str8Lit("program"));
-    s->proc = Proc_Start(argv, argc, Tap_Path(arena), log, RING, s->arena, error);
-    if (!s->proc)
+    if (!argc) {
+        *error = Str8Lit("no program to start");
         return b_false;
-    say(s, Str8(0, 0),
-        Str8F(arena, "started %.*s (pid %d) with the tap; what it prints goes to `%.*s`",
-              Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc), Str8Expand(log)));
-    s->model = Model_Start(s->proc);
+    }
+    String8 log = log_path(arena, argv[0]);
+    /* an allocator only probes see (a spec's): started with them, if heappopotamus may; else the tap */
+    u64 wants = Bpf_WantsProbes(argv[0], arena);
+    if (wants && Bpf_Privileged()) {
+        s->bpf = Bpf_Start(argv, argc, log, s->arena, &s->proc, &s->model, error);
+        if (!s->bpf)
+            return b_false;
+        String8 which = Bpf_Summary(s->bpf, arena);
+        say(s, Str8(0, 0),
+            Str8F(arena, "started %.*s (pid %d) with probes on glibc's malloc%s%.*s; what it prints goes to `%.*s`",
+                  Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc), which.size ? " and " : "", Str8Expand(which),
+                  Str8Expand(log)));
+    } else {
+        s->proc = Proc_Start(argv, argc, Tap_Path(arena), log, RING, s->arena, error);
+        if (!s->proc)
+            return b_false;
+        say(s, Str8(0, 0),
+            Str8F(arena, "started %.*s (pid %d) with the tap; what it prints goes to `%.*s`",
+                  Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc), Str8Expand(log)));
+        if (wants >> 1)
+            say(s, Str8Lit("."),
+                Str8F(arena,
+                      "%.*s uses %.*s, which heappopotamus sees only with probes, and putting them in needs "
+                      "privileges: run `just caps`. Until then the map has what goes through glibc's malloc alone",
+                      Str8Expand(Proc_Name(s->proc)), Str8Expand(Alloc_Names(wants, arena))));
+        s->model = Model_Start(s->proc);
+    }
     s->map = Map_Make();
     Map_SetRelative(s->map, b_true);
     /* let it get going, so the first map is not empty: until its allocations pause, a second at most */
@@ -383,6 +407,66 @@ internal b32 take_view(Session *s, Arena *arena, String8 body) {
     return other;
 }
 
+/* a size, short: "412 MB" */
+internal String8 bytes_short(Arena *arena, u64 n) {
+    if (n < 10 * 1024)
+        return Str8F(arena, "%llu B", (unsigned long long)n);
+    if (n < 10 * 1024 * 1024)
+        return Str8F(arena, "%llu KB", (unsigned long long)(n / 1024));
+    if (n < 10ull * 1024 * 1024 * 1024)
+        return Str8F(arena, "%llu MB", (unsigned long long)(n / (1024 * 1024)));
+    return Str8F(arena, "%llu GB", (unsigned long long)(n >> 30));
+}
+
+internal void stat_row(Out *o, String8 group, String8 name, String8 value, f64 fill, String8 place, String8 tip) {
+    OutStr(o, Str8Lit("stat\t"));
+    OutField(o, group);
+    OutStr(o, Str8Lit("\t"));
+    OutField(o, name);
+    OutStr(o, Str8Lit("\t"));
+    OutField(o, value);
+    OutStr(o, Str8Lit("\t"));
+    if (fill >= 0)
+        OutF(o, "%.3f", Clamp(0.0, fill, 1.0));
+    OutStr(o, Str8Lit("\t"));
+    OutField(o, place);
+    OutStr(o, Str8Lit("\t"));
+    OutField(o, tip);
+    OutStr(o, Str8Lit("\n"));
+}
+
+/* the window's stats panel (lopan's `stat` lines, after refresh's answer): the heap as a whole, and its
+ * biggest regions with each one's share of it (a chart of it over the last minute), a click away */
+internal void stats_of(Session *s, Arena *arena, Out *o) {
+    u32 count = 0;
+    u64 live = 0;
+    MapRegion const *rg = Map_Regions(s->map, &count, &live);
+    ModelStats st = Model_Stats(s->model);
+    u64 now = OS_NowMs();
+    f64 rate =
+        s->rate_ms && now > s->rate_ms ? (f64)(st.events - s->rate_events) * 1000.0 / (f64)(now - s->rate_ms) : 0;
+    s->rate_events = st.events;
+    s->rate_ms = now;
+    String8 heap = Str8Lit("heap");
+    stat_row(o, heap, Str8Lit("live"), bytes_short(arena, live), -1, Str8Lit("."),
+             Str8F(arena, "%llu bytes in %u chunks: allocated and not freed yet (or found by walking a runtime's heap)",
+                   (unsigned long long)live, Map_Chunks(s->map)));
+    stat_row(o, heap, Str8Lit("chunks"), Str8F(arena, "%u", Map_Chunks(s->map)), -1, Str8(0, 0), Str8(0, 0));
+    stat_row(o, heap, Str8Lit("events/s"),
+             rate >= 10000 ? Str8F(arena, "%.0fk", rate / 1000) : Str8F(arena, "%.0f", rate), -1, Str8(0, 0),
+             Str8F(arena, "allocations and frees a second, since the last look; %llu in all",
+                   (unsigned long long)st.events));
+    if (s->bpf)
+        stat_row(o, heap, Str8Lit("lost"), Str8F(arena, "%llu", (unsigned long long)Bpf_Lost(s->bpf)), -1, Str8(0, 0),
+                 Str8Lit("events the probes' ring had no room for"));
+    String8 by = s->view == View_Site ? Str8Lit("by call site") : Str8Lit("by region");
+    for (u32 i = 0; i < count && i < 6; i++)
+        stat_row(o, by, rg[i].short_name, bytes_short(arena, rg[i].bytes), live ? (f64)rg[i].bytes / (f64)live : 0,
+                 rg[i].id,
+                 Str8F(arena, "%.*s\n%u chunks, %llu bytes: the line is its share of the heap", Str8Expand(rg[i].name),
+                       rg[i].chunks, (unsigned long long)rg[i].bytes));
+}
+
 /* index-delta HAVE: the index whole (`full V`), or what changed since HAVE (`delta HAVE V`):
  * the nodes whose records changed or are new (`node ID`), those gone (`drop ID`), then the
  * records of the changed ones (lopan docs/remote.md, "Only what changed") */
@@ -459,70 +543,59 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         OutField(o, f[0]);
         OutStr(o, Str8Lit("\t"));
         OutField(o, Str8F(arena, "%.*s (pid %d)", Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc)));
-        OutF(o, "\t%u\t0\t\tlayout-given no-frontends boxes-relative wants-view says one-look\t" GRAINS, PROTOCOL);
+        OutF(o, "\t%u\t0\t\tlayout-given no-frontends boxes-relative\t" GRAINS, PROTOCOL);
         return Str8Lit("ok");
     }
     if (!s->proc) {
         OutStr(o, Str8Lit("no program open (ask `open` first)"));
         return Str8Lit("no");
     }
-    if (Str8Match(word, Str8Lit("changed"))) {
-        OutStr(o, session_changed(s) ? Str8Lit("1") : Str8Lit("0"));
-    } else if (Str8Match(word, Str8Lit("touch"))) {
+    if (Str8Match(word, Str8Lit("touch"))) {
         s->built_ms = 0;
     } else if (Str8Match(word, Str8Lit("refresh"))) {
-        /* refresh [VIEW]: CHANGED MS PARSED (the chunks whose memory was read: those shown). One-look
-         * asks it every look, the view with it when that changed: built only when something may have
-         * changed, and the news after the answer, a line each */
+        /* refresh [VIEW]: CHANGED MS PARSED (the chunks whose memory was read: those shown), then what
+         * there is to tell, a line each. Asked every look, the view with it when that changed: built
+         * only when something may have changed */
         if (Str8Trim(body).size)
             take_view(s, arena, body);
         b32 changed = session_changed(s) && session_refresh(s);
         OutF(o, "%u\t%llu\t%u", changed ? 1 : 0, (unsigned long long)Map_LastMs(s->map), Map_Promoted(s->map));
         String8 news = OutString(&s->news);
-        if (!s->asks_news && news.size) {
+        if (news.size || s->built)
             OutStr(o, Str8Lit("\n"));
+        if (news.size) {
             OutStr(o, news);
             OutRelease(&s->news);
             s->news = OutMake();
         }
-    } else if (Str8Match(word, Str8Lit("index"))) {
-        if (!s->built)
-            session_refresh(s);
-        OutStr(o, Map_Index(s->map));
-    } else if (Str8Match(word, Str8Lit("view"))) {
-        b32 other = take_view(s, arena, body);
-        OutStr(o, other ? Str8Lit("1") : Str8Lit("0"));
+        if (s->built)
+            stats_of(s, arena, o);
     } else if (Str8Match(word, Str8Lit("grain"))) {
         /* grain NAME: in place, the program and all that was learned of it kept; the next index whole */
         fields(arena, body, f, 1);
         s->view = view_of(f[0]);
         s->built = b_false;
         s->version = 0;
-    } else if (Str8Match(word, Str8Lit("news"))) {
-        s->asks_news = b_true;
-        OutStr(o, OutString(&s->news));
-        OutRelease(&s->news);
-        s->news = OutMake();
     } else if (Str8Match(word, Str8Lit("index-delta"))) {
         serve_index_delta(s, Str8Trim(body), o);
-    } else if (Str8Match(word, Str8Lit("text"))) {
-        fields(arena, body, f, 1);
-        OutStr(o, Map_Text(s->map, f[0]));
-    } else if (Str8Match(word, Str8Lit("paint"))) {
-        fields(arena, body, f, 1);
-        OutStr(o, Map_Paint(s->map, f[0]));
-    } else if (Str8Match(word, Str8Lit("file"))) {
-        /* file ID: text, paint and hunks in one round trip: their sizes on a line, then each */
-        fields(arena, body, f, 1);
-        String8 text = Map_Text(s->map, f[0]), paint = Map_Paint(s->map, f[0]), hunks = Map_Hunks(s->map, f[0]);
-        OutF(o, "%llu %llu %llu\n", (unsigned long long)text.size, (unsigned long long)paint.size,
-             (unsigned long long)hunks.size);
-        OutStr(o, text);
-        OutStr(o, paint);
-        OutStr(o, hunks);
-    } else if (Str8Match(word, Str8Lit("hunks"))) {
-        fields(arena, body, f, 1);
-        OutStr(o, Map_Hunks(s->map, f[0]));
+    } else if (Str8Match(word, Str8Lit("files"))) {
+        /* files: a path a line (raw); for each, `t ID TEXT PAINT HUNKS` as the deltas push them (empty if
+         * it has none: a summary, a mapping, or gone) */
+        String8 rest = body;
+        while (rest.size) {
+            String8 id = Str8Eat(&rest, '\n');
+            if (!id.size)
+                continue;
+            OutStr(o, Str8Lit("t\t"));
+            OutField(o, id);
+            OutStr(o, Str8Lit("\t"));
+            OutField(o, Map_Text(s->map, id));
+            OutStr(o, Str8Lit("\t"));
+            OutField(o, Map_Paint(s->map, id));
+            OutStr(o, Str8Lit("\t"));
+            OutField(o, Map_Hunks(s->map, id));
+            OutStr(o, Str8Lit("\n"));
+        }
     } else if (Str8Match(word, Str8Lit("edit"))) {
         /* DONE UNDO MESSAGE NOW */
         OutStr(o, Str8Lit("0\t\theappopotamus does not change the program's memory\t"));

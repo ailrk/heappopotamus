@@ -8,6 +8,10 @@
  * beforehand. It costs the program a trap into the kernel per call (a
  * microsecond or two) while the probes are in; taken out, it runs as
  * before. Putting them in needs CAP_BPF and CAP_PERFMON (`just caps`).
+ *
+ * The allocators of heap_alloc.c's specs found in the program's files get
+ * probes too: spec_in and spec_out on each of their functions, a cookie on
+ * each saying which entry of the probes' `specs` map describes it.
  */
 
 #define _GNU_SOURCE
@@ -37,13 +41,23 @@ typedef struct {
 } BpfEvent;
 
 #define BATCH 512
+#define LINKS 1024
+
+/* heap_bpf.bpf.c's struct spec */
+typedef struct {
+    u32 kind, allocator, abi, pad;
+    AllocValue size, addr, old;
+} BpfSpec;
 
 struct Bpf {
     Arena *arena;
     Model *model;
     struct bpf_object *obj;
-    struct bpf_link *links[32];
+    struct bpf_link *links[LINKS];
     u32 link_count;
+    u64 allocators;  /* bit i: allocator i has probes in */
+    u32 spec_probes; /* functions of theirs probed */
+    String8 libc;    /* the C library's path, as the program has it */
     struct ring_buffer *ring;
     int config_fd;
     pthread_t thread;
@@ -115,17 +129,6 @@ internal String8 caps_in_effect(Arena *arena) {
     return out;
 }
 
-/* the C library the program has mapped: its path */
-internal String8 libc_of(Proc *p, Arena *arena) {
-    Mappings maps = Proc_Maps(p, arena);
-    for (u32 i = 0; i < maps.count; i++) {
-        String8 base = Str8PathBase(maps.maps[i].path);
-        if (Str8HasPrefix(base, Str8Lit("libc.so")) || Str8HasPrefix(base, Str8Lit("libc-")))
-            return maps.maps[i].path;
-    }
-    return Str8(0, 0);
-}
-
 /* each function: its probe on entry and on return; the first two must be there */
 typedef struct {
     char const *func, *in, *out;
@@ -139,7 +142,18 @@ global Probe const g_probes[] = {
     { "memalign", "memalign_in", "memalign_out", b_false },
     { "aligned_alloc", "memalign_in", "memalign_out", b_false },
     { "posix_memalign", "posix_memalign_in", "posix_memalign_out", b_false },
+    { "valloc", "valloc_in", "valloc_out", b_false },
+    { "pvalloc", "valloc_in", "valloc_out", b_false },
+    /* memory the program maps for itself */
+    { "mmap", "mmap_in", "mmap_out", b_false },
+    { "munmap", "munmap_in", 0, b_false },
+    { "mremap", "mremap_in", "mremap_out", b_false },
+    { "sbrk", "sbrk_in", "sbrk_out", b_false },
+    { "brk", "brk_in", "brk_out", b_false },
 };
+
+internal struct bpf_link *attach_one(struct bpf_program *prog, i32 pid, char const *path, char const *func, u64 cookie,
+                                     b32 ret, b32 multi);
 
 internal void probes_out(Bpf *b) {
     for (u32 i = 0; i < b->link_count; i++)
@@ -176,9 +190,10 @@ internal b32 probes_in(Bpf *b, Proc *p, String8 const *paths, u32 path_count, b3
     u64 target = (u64)Proc_Pid(p);
     bpf_map_update_elem(b->config_fd, &zero, &target, BPF_ANY);
 
+    /* glibc's malloc family, in the C library */
     char *cpath = 0;
     String8 tried = Str8(0, 0);
-    for (u32 i = 0; i < ArrayCount(g_probes); i++) {
+    for (u32 i = 0; i < ArrayCount(g_probes) && path_count; i++) {
         for (u32 ret = 0; ret < 2; ret++) {
             char const *name = ret ? g_probes[i].out : g_probes[i].in;
             if (!name)
@@ -188,13 +203,7 @@ internal b32 probes_in(Bpf *b, Proc *p, String8 const *paths, u32 path_count, b3
             /* the first probe finds which name of the file works; the others use it */
             for (u32 k = 0; prog && !link && k < (cpath ? 1u : path_count); k++) {
                 char *try_path = cpath ? cpath : Str8CStr(arena, paths[k]);
-                if (multi) {
-                    LIBBPF_OPTS(bpf_uprobe_multi_opts, opts, .retprobe = ret != 0);
-                    link = bpf_program__attach_uprobe_multi(prog, Proc_Pid(p), try_path, g_probes[i].func, &opts);
-                } else {
-                    LIBBPF_OPTS(bpf_uprobe_opts, opts, .func_name = g_probes[i].func, .retprobe = ret != 0);
-                    link = bpf_program__attach_uprobe_opts(prog, Proc_Pid(p), try_path, 0, &opts);
-                }
+                link = attach_one(prog, Proc_Pid(p), try_path, g_probes[i].func, 0, ret != 0, multi);
                 if (link)
                     cpath = try_path;
                 else
@@ -209,18 +218,125 @@ internal b32 probes_in(Bpf *b, Proc *p, String8 const *paths, u32 path_count, b3
                 }
                 continue;
             }
-            b->links[b->link_count++] = link;
+            if (b->link_count < LINKS)
+                b->links[b->link_count++] = link;
         }
     }
     return b_true;
 }
 
-Bpf *Bpf_Attach(Proc *p, Model *m, Arena *arena, String8 *error) {
+/* One function's probe: on entry, or on return (`ret`), with a cookie. 0, errno set, if not. */
+internal struct bpf_link *attach_one(struct bpf_program *prog, i32 pid, char const *path, char const *func, u64 cookie,
+                                     b32 ret, b32 multi) {
+    if (multi) {
+        LIBBPF_OPTS(bpf_uprobe_multi_opts, opts, .retprobe = ret);
+        if (cookie) {
+            opts.syms = &func;
+            __u64 c = cookie;
+            opts.cookies = &c;
+            opts.cnt = 1;
+            return bpf_program__attach_uprobe_multi(prog, pid, path, 0, &opts);
+        }
+        return bpf_program__attach_uprobe_multi(prog, pid, path, func, &opts);
+    }
+    LIBBPF_OPTS(bpf_uprobe_opts, opts, .func_name = func, .retprobe = ret, .bpf_cookie = cookie);
+    return bpf_program__attach_uprobe_opts(prog, pid, path, 0, &opts);
+}
+
+/* The allocators of the specs that the program's files have: each function of theirs probed in
+ * every file that has it (by the name it has there). Its spec in the `specs` map, at its cookie. */
+internal void spec_probes_in(Bpf *b, Proc *p, String8 const *files, u32 nfiles, b32 multi, Arena *arena) {
+    u64 found = Alloc_Detect(files, nfiles);
+    if (!found)
+        return;
+    int specs_fd = bpf_map__fd(bpf_object__find_map_by_name(b->obj, "specs"));
+    struct bpf_program *in = bpf_object__find_program_by_name(b->obj, "spec_in");
+    struct bpf_program *out = bpf_object__find_program_by_name(b->obj, "spec_out");
+    /* each file's functions, once: "\nname\nname\n" */
+    String8 *funcs = PushArray(arena, String8, nfiles + 1);
+    for (u32 f = 0; f < nfiles; f++)
+        funcs[f] = Elf_Functions(arena, files[f]);
+    u32 cookie = 1; /* 0: none */
+    for (u32 id = 1; id < Alloc_Count(); id++) {
+        if (!(found >> id & 1))
+            continue;
+        Allocator const *a = Alloc_Get(id);
+        u32 before = b->spec_probes;
+        for (u32 k = 0; k < a->probe_count && cookie < 512; k++) {
+            AllocProbe const *pr = &a->probes[k];
+            BpfSpec spec = { pr->kind, id, a->abi, 0, pr->size, pr->addr, pr->old };
+            b32 used = b_false;
+            for (u32 nm = 0; nm < pr->name_count; nm++) {
+                String8 needle = Str8F(arena, "\n%.*s\n", Str8Expand(pr->names[nm]));
+                for (u32 f = 0; f < nfiles; f++) {
+                    if (Str8FindSubstr(funcs[f], needle) == STR8_NOT_FOUND)
+                        continue;
+                    char *path = Str8CStr(arena, files[f]);
+                    char *func = Str8CStr(arena, pr->names[nm]);
+                    struct bpf_link *lin = attach_one(in, Proc_Pid(p), path, func, cookie, b_false, multi);
+                    struct bpf_link *lout = 0;
+                    if (lin && pr->kind != Probe_Free) {
+                        lout = attach_one(out, Proc_Pid(p), path, func, cookie, b_true, multi);
+                        if (!lout) {
+                            bpf_link__destroy(lin);
+                            lin = 0;
+                        }
+                    }
+                    if (!lin || b->link_count + 2 > LINKS)
+                        continue;
+                    b->links[b->link_count++] = lin;
+                    if (lout)
+                        b->links[b->link_count++] = lout;
+                    used = b_true;
+                    b->spec_probes++;
+                }
+            }
+            if (used) {
+                bpf_map_update_elem(specs_fd, &cookie, &spec, BPF_ANY);
+                cookie++;
+            }
+        }
+        if (b->spec_probes > before)
+            b->allocators |= 1ull << id;
+    }
+}
+
+/* where the C library is: what it maps or moves for malloc is not the program's own (the probes on
+ * mmap and the like let those be). Again when the program has exec'd (started with the probes) */
+void Bpf_SetLibc(Bpf *b, Proc *p) {
+    ArenaTemp t = ScratchGet(0, 0);
+    Mappings maps = Proc_Maps(p, t.arena);
+    u64 lo = ~0ull, hi = 0;
+    for (u32 i = 0; i < maps.count; i++) {
+        if (!Str8Match(maps.maps[i].path, b->libc))
+            continue;
+        lo = Min(lo, maps.maps[i].lo);
+        hi = Max(hi, maps.maps[i].hi);
+    }
+    u32 k2 = 2, k3 = 3;
+    if (hi) {
+        bpf_map_update_elem(b->config_fd, &k2, &lo, BPF_ANY);
+        bpf_map_update_elem(b->config_fd, &k3, &hi, BPF_ANY);
+    }
+    ScratchRelease(t);
+}
+
+Bpf *Bpf_Attach(Proc *p, Model *m, String8 const *files, u32 nfiles, Arena *arena, String8 *error) {
     *error = Str8(0, 0);
     libbpf_set_print(quiet_print);
-    String8 libc = libc_of(p, arena);
-    if (!libc.size) {
-        *error = Str8F(arena, "%.*s has no C library mapped (a static program?): nothing to probe",
+    if (!files) {
+        files = Proc_MappedFiles(p, arena, &nfiles);
+    }
+    String8 libc = Str8(0, 0);
+    for (u32 i = 0; i < nfiles && !libc.size; i++) {
+        String8 base = Str8PathBase(files[i]);
+        if (Str8HasPrefix(base, Str8Lit("libc.so")) || Str8HasPrefix(base, Str8Lit("libc-")))
+            libc = files[i];
+    }
+    if (!libc.size && !Alloc_Detect(files, nfiles)) {
+        *error = Str8F(arena,
+                       "%.*s has no C library mapped (a static program?) and no allocator heappopotamus "
+                       "knows: nothing to probe",
                        Str8Expand(Proc_Name(p)));
         return 0;
     }
@@ -231,12 +347,14 @@ Bpf *Bpf_Attach(Proc *p, Model *m, Arena *arena, String8 *error) {
     Bpf *b = PushStruct(ba, Bpf);
     b->arena = ba;
     b->model = m;
+    b->libc = Str8Copy(ba, libc);
     pthread_mutex_init(&b->poll_lock, 0);
 
     /* multi links first: they need less; perf events on kernels without them */
     String8 why_multi, why_perf;
-    b->multi = probes_in(b, p, paths, ArrayCount(paths), b_true, arena, &why_multi);
-    if (!b->multi && !probes_in(b, p, paths, ArrayCount(paths), b_false, arena, &why_perf)) {
+    u32 npaths = libc.size ? ArrayCount(paths) : 0;
+    b->multi = probes_in(b, p, paths, npaths, b_true, arena, &why_multi);
+    if (!b->multi && !probes_in(b, p, paths, npaths, b_false, arena, &why_perf)) {
         String8 caps = caps_in_effect(arena);
         if (Str8FindSubstr(caps, Str8Lit("no")) != STR8_NOT_FOUND)
             *error = Str8F(arena,
@@ -251,6 +369,8 @@ Bpf *Bpf_Attach(Proc *p, Model *m, Arena *arena, String8 *error) {
         Bpf_Detach(b);
         return 0;
     }
+    spec_probes_in(b, p, files, nfiles, b->multi, arena);
+    Bpf_SetLibc(b, p);
     b->ring = ring_buffer__new(bpf_map__fd(bpf_object__find_map_by_name(b->obj, "events")), on_event, b, 0);
     if (!b->ring) {
         *error = Str8F(arena, "no ring for the probes: %s", strerror(errno));
@@ -259,6 +379,74 @@ Bpf *Bpf_Attach(Proc *p, Model *m, Arena *arena, String8 *error) {
     }
     pthread_create(&b->thread, 0, bpf_main, b);
     return b;
+}
+
+b32 Bpf_Privileged(void) {
+    ArenaTemp t = ScratchGet(0, 0);
+    b32 all = Str8FindSubstr(caps_in_effect(t.arena), Str8Lit("no")) == STR8_NOT_FOUND;
+    ScratchRelease(t);
+    return all;
+}
+
+u64 Bpf_WantsProbes(String8 program, Arena *arena) {
+    String8 force = OS_Env("HEAPPOPOTAMUS_PROBES");
+    if (force.size && force.str[0] == '0')
+        return 0;
+    u32 n = 0;
+    String8 *files = Proc_FilesOf(program, arena, &n);
+    u64 found = Alloc_Detect(files, n);
+    /* those whose runtime walks its own heap (GHC's) are seen without probes: no need for them */
+    for (u32 id = 1; id < Alloc_Count(); id++) {
+        Allocator const *a = Alloc_Get(id);
+        Runtime const *rt = Runtime_Named(a->describe);
+        if ((rt && rt->walk) || !a->probe_count)
+            found &= ~(1ull << id);
+    }
+    if (force.size && force.str[0] == '1')
+        found |= 1; /* glibc's alone, by request */
+    return found;
+}
+
+Bpf *Bpf_Start(String8 *argv, u32 argc, String8 log, Arena *arena, Proc **out_p, Model **out_m, String8 *error) {
+    *out_p = 0;
+    *out_m = 0;
+    u32 nfiles = 0;
+    String8 *files = Proc_FilesOf(argv[0], arena, &nfiles);
+    Proc *p = Proc_Start(argv, argc, Str8(0, 0), log, 0, arena, error);
+    if (!p)
+        return 0;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    Model *m = Model_Make((u64)now.tv_sec * 1000000000ull + (u64)now.tv_nsec);
+    /* probes on the files it will have: uprobes are on the file, for this process, mapped or not yet */
+    Bpf *b = Bpf_Attach(p, m, files, nfiles, arena, error);
+    if (!b) {
+        Model_Stop(m);
+        Proc_Stop(p);
+        return 0;
+    }
+    if (!Proc_Continue(p, error)) {
+        Bpf_Detach(b);
+        Model_Stop(m);
+        Proc_Stop(p);
+        return 0;
+    }
+    Bpf_SetLibc(b, p); /* where its C library is now that it has one */
+    *out_p = p;
+    *out_m = m;
+    return b;
+}
+
+String8 Bpf_Summary(Bpf *b, Arena *arena) {
+    String8 out = Str8(0, 0);
+    for (u32 id = 1; id < Alloc_Count(); id++)
+        if (b->allocators >> id & 1)
+            out = Str8F(arena, "%.*s%s%.*s", Str8Expand(out), out.size ? ", " : "", Str8Expand(Alloc_Get(id)->name));
+    return out;
+}
+
+u64 Bpf_Allocators(Bpf *b) {
+    return b->allocators;
 }
 
 void Bpf_Drain(Bpf *b) {
@@ -295,7 +483,7 @@ void Bpf_Detach(Bpf *b) {
  * walked for what it had before (heap_walk.c). A chunk the events already
  * know is theirs; a chunk freed since is not in the walk. Then it goes on. */
 Bpf *Bpf_Begin(Proc *p, Model *m, Arena *arena, WalkStats *walked, String8 *error) {
-    Bpf *b = Bpf_Attach(p, m, arena, error);
+    Bpf *b = Bpf_Attach(p, m, 0, 0, arena, error);
     if (!b)
         return 0;
     ArenaTemp t = ScratchGet(&arena, 1);

@@ -54,6 +54,7 @@ struct Proc {
     String8 name;
     String8 program; /* the file started, as found in PATH */
     Module *modules;
+    int report_fd; /* started without the tap, stopped before exec: says if exec failed, once it goes on */
 };
 
 /* ---- starting it ---- */
@@ -76,7 +77,8 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
         *error = Str8Lit("no program to start");
         return 0;
     }
-    if (OS_StatPath(tap).kind != OS_Kind_File) {
+    b32 probed = !tap.size; /* no tap: eBPF's probes, put in while it waits before exec */
+    if (!probed && OS_StatPath(tap).kind != OS_Kind_File) {
         *error = Str8F(arena, "the tap is not at %.*s (set HEAPPOPOTAMUS_TAP)", Str8Expand(tap));
         return 0;
     }
@@ -86,7 +88,7 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
     u64 bytes = TAP_RING_BYTES(cap);
 
     /* the ring: a memfd the program inherits (no close-on-exec) */
-    int fd = memfd_create("heappopotamus-ring", 0);
+    int fd = probed ? memfd_create("heappopotamus-unused", MFD_CLOEXEC) : memfd_create("heappopotamus-ring", 0);
     if (fd < 0 || ftruncate(fd, (off_t)bytes) != 0) {
         *error = Str8F(arena, "no memory for the ring: %s", strerror(errno));
         if (fd >= 0)
@@ -142,12 +144,16 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
         dup2(in, 0);
         dup2(out, 1);
         dup2(out, 2);
-        setenv("LD_PRELOAD", preload, 1);
-        setenv("HEAPPOPOTAMUS_FD", fd_text, 1);
-        setenv("HEAPPOPOTAMUS_HOLD", "1", 0);
+        if (!probed) {
+            setenv("LD_PRELOAD", preload, 1);
+            setenv("HEAPPOPOTAMUS_FD", fd_text, 1);
+            setenv("HEAPPOPOTAMUS_HOLD", "1", 0);
+        }
         /* the same addresses every run, as gdb does it: a chunk keeps its id (pins, the place on the map) */
         if (!aslr)
             personality(ADDR_NO_RANDOMIZE);
+        if (probed)
+            raise(SIGSTOP); /* until the probes are in (Proc_Continue) */
         execvp(cargv[0], cargv);
         int e = errno;
         ssize_t w = write(report[1], &e, sizeof(e));
@@ -163,9 +169,22 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
         munmap(ring, bytes);
         return 0;
     }
+    if (probed) {
+        int st = 0;
+        if (waitpid(pid, &st, WUNTRACED) != pid || !WIFSTOPPED(st)) {
+            close(report[0]);
+            *error = Str8F(arena, "could not start %.*s", Str8Expand(argv[0]));
+            ScratchRelease(t);
+            munmap(ring, bytes);
+            return 0;
+        }
+        munmap(ring, bytes);
+        ring = 0;
+    }
     int e = 0;
-    ssize_t got = read(report[0], &e, sizeof(e));
-    close(report[0]);
+    ssize_t got = probed ? 0 : read(report[0], &e, sizeof(e));
+    if (!probed)
+        close(report[0]);
     if (got == (ssize_t)sizeof(e)) {
         waitpid(pid, 0, 0);
         *error = Str8F(arena, "could not run %.*s: %s", Str8Expand(argv[0]), strerror(e));
@@ -180,11 +199,107 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
     p->arena = pa;
     p->pid = pid;
     p->ring = ring;
-    p->ring_bytes = bytes;
+    p->ring_bytes = ring ? bytes : 0;
+    p->report_fd = probed ? report[0] : -1;
     p->name = Str8Copy(pa, Str8PathBase(argv[0]));
     String8 found = Str8FindByte(argv[0], '/') == STR8_NOT_FOUND ? OS_FindProgram(arena, argv[0]) : argv[0];
     p->program = Str8Copy(pa, found.size ? found : argv[0]);
     return p;
+}
+
+internal String8 proc_file(Arena *arena, String8 path);
+
+b32 Proc_Continue(Proc *p, String8 *error) {
+    if (p->report_fd < 0)
+        return b_true;
+    kill(p->pid, SIGCONT);
+    int e = 0;
+    ssize_t got = read(p->report_fd, &e, sizeof(e));
+    close(p->report_fd);
+    p->report_fd = -1;
+    if (got == (ssize_t)sizeof(e)) {
+        waitpid(p->pid, 0, 0);
+        p->dead = b_true;
+        *error = Str8F(p->arena, "could not run %.*s: %s", Str8Expand(p->program), strerror(e));
+        return b_false;
+    }
+    /* exec'd: wait until the C library is mapped (the loader has done its work), a second at most */
+    for (u32 i = 0; i < 1000; i++) {
+        ArenaTemp t = ScratchGet(0, 0);
+        String8 maps = proc_file(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid));
+        b32 ready = Str8FindSubstr(maps, Str8Lit("/libc.so")) != STR8_NOT_FOUND || i > 200;
+        ScratchRelease(t);
+        if (ready)
+            break;
+        struct timespec ts = { 0, 1000000 };
+        nanosleep(&ts, 0);
+    }
+    return b_true;
+}
+
+String8 *Proc_MappedFiles(Proc *p, Arena *arena, u32 *count) {
+    Mappings maps = Proc_Maps(p, arena);
+    String8 *files = PushArrayNoZero(arena, String8, maps.count + 1);
+    u32 n = 0;
+    for (u32 i = 0; i < maps.count; i++) {
+        String8 path = maps.maps[i].path;
+        if (!path.size || path.str[0] != '/' || Str8FindSubstr(path, Str8Lit(" (deleted)")) != STR8_NOT_FOUND)
+            continue;
+        b32 seen = b_false;
+        for (u32 k = 0; k < n && !seen; k++)
+            seen = Str8Match(files[k], path);
+        if (!seen)
+            files[n++] = path;
+    }
+    *count = n;
+    return files;
+}
+
+/* the files a program will have, before it runs: itself, and the libraries its loader would load
+ * (asked of the loader: `LOADER --list PROGRAM` runs nothing of it) */
+String8 *Proc_FilesOf(String8 program, Arena *arena, u32 *count) {
+    String8 path = Str8FindByte(program, '/') == STR8_NOT_FOUND ? OS_FindProgram(arena, program) : program;
+    String8 *files = PushArrayNoZero(arena, String8, 256);
+    u32 n = 0;
+    if (!path.size) {
+        *count = 0;
+        return files;
+    }
+    files[n++] = path;
+    /* its loader: PT_INTERP */
+    String8 file = OS_FileRead(arena, path);
+    String8 interp = Str8(0, 0);
+    if (file.size >= sizeof(Elf64_Ehdr) && MemMatch(file.str, ELFMAG, SELFMAG) && file.str[EI_CLASS] == ELFCLASS64) {
+        Elf64_Ehdr eh;
+        MemCopy(&eh, file.str, sizeof(eh));
+        for (u32 i = 0; i < eh.e_phnum; i++) {
+            Elf64_Phdr ph;
+            if (eh.e_phoff + (u64)(i + 1) * sizeof(ph) > file.size)
+                break;
+            MemCopy(&ph, file.str + eh.e_phoff + (u64)i * sizeof(ph), sizeof(ph));
+            if (ph.p_type == PT_INTERP && ph.p_offset + ph.p_filesz <= file.size && ph.p_filesz > 1)
+                interp = Str8Copy(arena, Str8(file.str + ph.p_offset, ph.p_filesz - 1));
+        }
+    }
+    if (interp.size) {
+        String8 argv[3] = { interp, Str8Lit("--list"), path };
+        i32 code = 0;
+        String8 out = OS_RunCapture(arena, argv, 3, &code);
+        /*   libm.so.6 => /nix/store/.../libm.so.6 (0x...)    or    /lib64/ld-linux-x86-64.so.2 (0x...) */
+        while (out.size && n < 255) {
+            String8 line = Str8Trim(Str8Eat(&out, '\n'));
+            usize arrow = Str8FindSubstr(line, Str8Lit("=> "));
+            String8 lib = arrow != STR8_NOT_FOUND ? Str8Skip(line, arrow + 3) : line;
+            usize paren = Str8FindSubstr(lib, Str8Lit(" ("));
+            if (paren != STR8_NOT_FOUND)
+                lib = Str8Prefix(lib, paren);
+            lib = Str8Trim(lib);
+            if (lib.size && lib.str[0] == '/')
+                files[n++] = lib;
+        }
+    }
+    *count = n;
+    return files;
 }
 
 /* the first line of a file of /proc (they say they are empty: read until the end) */
@@ -209,6 +324,7 @@ Proc *Proc_Attach(i32 pid, Arena *arena, String8 *error) {
     p->arena = pa;
     p->pid = pid;
     p->attached = b_true;
+    p->report_fd = -1;
     p->name = Str8Copy(pa, Str8Trim(comm));
     return p;
 }
@@ -229,6 +345,27 @@ void Proc_Stop(Proc *p) {
 
 b32 Proc_Attached(Proc *p) {
     return p->attached;
+}
+
+u64 *Proc_StackPointers(Proc *p, Arena *arena, u32 *count) {
+    OS_DirEntries tasks = OS_DirListKinds(arena, Str8F(arena, "/proc/%d/task", p->pid));
+    u64 *sp = PushArrayNoZero(arena, u64, tasks.count + 1);
+    u32 n = 0;
+    for (u32 i = 0; i < tasks.count; i++) {
+        /* NR ARG1..ARG6 SP PC, while it waits in a system call; "running" or "-1 SP PC" otherwise */
+        String8 line =
+            Str8Trim(proc_file(arena, Str8F(arena, "/proc/%d/task/%.*s/syscall", p->pid, Str8Expand(tasks.names[i]))));
+        String8 f[9];
+        u32 k = 0;
+        while (line.size && k < 9) {
+            f[k++] = Str8Eat(&line, ' ');
+        }
+        String8 at = k == 9 ? f[7] : k == 3 ? f[1] : Str8(0, 0);
+        if (Str8HasPrefix(at, Str8Lit("0x")))
+            sp[n++] = Str8ToU64(Str8Skip(at, 2), 16);
+    }
+    *count = n;
+    return sp;
 }
 
 /* the state letter of each of its threads: true when every one is stopped (T or t) */
@@ -301,6 +438,12 @@ b32 Proc_Alive(Proc *p) {
 String8 Proc_TapTrouble(Proc *p, Arena *arena) {
     if (!p->ring || __atomic_load_n(&p->ring->pid, __ATOMIC_ACQUIRE))
         return Str8(0, 0);
+    if (Elf_HasFunction(p->program, Str8Lit("runtime.mallocgc")))
+        return Str8F(arena,
+                     "%.*s is a Go program: it has no malloc to tap (it maps its memory itself). The map shows its "
+                     "mappings, named as Go names them (its heap, its stacks, the collector's); its objects are not "
+                     "on it",
+                     Str8Expand(p->name));
     /* the loader ignores LD_PRELOAD in a program that runs with more rights than its user's */
     char *path = Str8CStr(arena, p->program);
     struct stat st;
@@ -361,6 +504,7 @@ Mappings Proc_Maps(Proc *p, Arena *arena) {
         one->path = Str8Trim(line);
         one->readable = perms.size > 0 && perms.str[0] == 'r';
         one->writable = perms.size > 1 && perms.str[1] == 'w';
+        one->executable = perms.size > 2 && perms.str[2] == 'x';
     }
     Sort(m.maps, m.count, sizeof(Mapping), map_cmp, 0);
     return m;
@@ -433,7 +577,7 @@ internal b32 module_is_runtime(String8 base) {
     for (u32 i = 0; i < ArrayCount(runtime); i++)
         if (Str8HasPrefix(base, Str8C(runtime[i])))
             return b_true;
-    return b_false;
+    return Alloc_RuntimeModule(base);
 }
 
 /* the functions of an ELF file, from .symtab, else .dynsym; its PT_LOAD segments */
@@ -534,5 +678,6 @@ Symbol Proc_Symbol(Proc *p, Mappings maps, u64 addr, Arena *arena) {
     if (best->size && vaddr >= best->addr + best->size)
         return s;
     s.name = Str8Copy(arena, best->name);
+    s.runtime = s.runtime || Alloc_RuntimeFunction(s.name); /* an allocator's own (its spec says) */
     return s;
 }
