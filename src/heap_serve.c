@@ -484,12 +484,19 @@ internal void stats_of(Session *s, Arena *arena, Out *o) {
     if (s->bpf)
         stat_row(o, heap, Str8Lit("lost"), Str8F(arena, "%llu", (unsigned long long)Bpf_Lost(s->bpf)), -1, Str8(0, 0),
                  Str8Lit("events the probes' ring had no room for"));
+    /* what the runtimes' helpers say (the JVM's heap and classes), after heappopotamus's own */
+    u32 hn = 0;
+    String8 const *hs = Map_HelperStats(s->map, &hn);
     String8 by = s->view == View_Site ? Str8Lit("by call site") : Str8Lit("by region");
     for (u32 i = 0; i < count && i < 6; i++)
         stat_row(o, by, rg[i].short_name, bytes_short(arena, rg[i].bytes), live ? (f64)rg[i].bytes / (f64)live : 0,
                  rg[i].id,
                  Str8F(arena, "%.*s\n%u chunks, %llu bytes: the line is its share of the heap", Str8Expand(rg[i].name),
                        rg[i].chunks, (unsigned long long)rg[i].bytes));
+    for (u32 i = 0; i < hn; i++) {
+        OutStr(o, hs[i]);
+        OutStr(o, Str8Lit("\n"));
+    }
 }
 
 /* index-delta HAVE: the index whole (`full V`), or what changed since HAVE (`delta HAVE V`):

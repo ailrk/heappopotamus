@@ -231,6 +231,11 @@ yours, and with a program, which it has.
 | **Python** | probes on pymalloc (`_PyObject_Malloc`...); each object named by its type (`str`, `dict`, your classes), read from its header | its type names for what goes through malloc (`PYTHONMALLOC=malloc`: everything) |
 | **GHC** | its heap walked each look, from the block descriptors at the start of each megablock, in regions by kind: `gen 0, young (the nursery)`, `gen 1, old`, large objects, pinned, compact; each block group's closures by constructor (`Data.Map.Internal.Bin x85`) | all of it: walking needs no probes |
 | **Go** | its mappings, named as Go names them (`Go: heap`, its stacks, the collector's) | the same |
+| **OCaml 5** | its heap walked each look: the minor heap's live blocks (the young) and the major heap's pools, each block by its tag (records and variants by tag and fields, strings with their text, closures by their code: `Closure camlToy.fun_1006`, custom blocks by their ops); big blocks among malloc's | all of it |
+| **JVM** | the JVM asked by a helper (`helpers/jvm`, with its own `jcmd`): the Java heap and the code heaps as regions, the heap's use and the classes that take the most of it in the stats panel | all of it |
+| **tcmalloc**, **TBB**, **musl**, **PHP** (Zend) | probes on their functions (musl's in a static program too) | not seen |
+| **Rust** | probes on its global allocator (`__rust_alloc`, mangled or not): Rust's own call sites, whatever allocator is underneath | what is underneath, through glibc's malloc |
+| **GLib** | `g_malloc` and its kin left out of call sites (the program's own show); `g_slice` blocks probed | the call sites |
 
 A program that uses one of these is started with probes in place of the
 tap (it waits before running while they are put in, so nothing is

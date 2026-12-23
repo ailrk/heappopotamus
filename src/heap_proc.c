@@ -54,7 +54,10 @@ struct Proc {
     String8 name;
     String8 program; /* the file started, as found in PATH */
     Module *modules;
-    int report_fd; /* started without the tap, stopped before exec: says if exec failed, once it goes on */
+    int report_fd;         /* started without the tap, stopped before exec: says if exec failed, once it goes on */
+    String8 sym_names[16]; /* symbols' addresses looked up (Proc_SymbolAddress), kept */
+    u64 sym_addrs[16];
+    u32 sym_count;
 };
 
 /* ---- starting it ---- */
@@ -235,6 +238,31 @@ b32 Proc_Continue(Proc *p, String8 *error) {
         nanosleep(&ts, 0);
     }
     return b_true;
+}
+
+u64 Proc_SymbolAddress(Proc *p, String8 name) {
+    for (u32 i = 0; i < p->sym_count; i++)
+        if (Str8Match(p->sym_names[i], name))
+            return p->sym_addrs[i];
+    ArenaTemp t = ScratchGet(0, 0);
+    Mappings maps = Proc_Maps(p, t.arena);
+    u64 addr = 0;
+    for (u32 i = 0; i < maps.count && !addr; i++) {
+        Mapping *m = &maps.maps[i];
+        /* each file once: at its mapping of offset 0, where it is loaded */
+        if (m->offset || !m->path.size || m->path.str[0] != '/')
+            continue;
+        b32 fixed = b_false;
+        u64 v = Elf_Symbol(m->path, name, &fixed);
+        if (v)
+            addr = fixed ? v : m->lo + v; /* a position-independent file: from where it is mapped */
+    }
+    ScratchRelease(t);
+    if (p->sym_count < ArrayCount(p->sym_names)) {
+        p->sym_names[p->sym_count] = Str8Copy(p->arena, name);
+        p->sym_addrs[p->sym_count++] = addr;
+    }
+    return addr;
 }
 
 String8 *Proc_MappedFiles(Proc *p, Arena *arena, u32 *count) {

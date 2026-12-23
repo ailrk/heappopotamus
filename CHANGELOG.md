@@ -5,6 +5,19 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- OCaml 5: its heap walked each look, without probes: the minor heap's
+  live blocks and the major heap's pools, each block by its tag, strings
+  with their text, closures by the function their code is, custom blocks
+  by their ops; big blocks among malloc's chunks too.
+- The JVM: a helper (`helpers/jvm`) asks it with its own `jcmd`, so the
+  Java heap and the code heaps are named regions, and the heap's use and
+  the classes that take the most of it are in the stats panel. Helpers
+  may now send `stat` lines, and one named without a path is found
+  beside heappopotamus.
+- Specs for tcmalloc, Rust's global allocator, musl, PHP's Zend heap,
+  GLib and Intel TBB. A spec's names may be `*SUFFIX` (Rust mangles its
+  allocator's), and two names of one address are probed once.
+
 ## 0.3.2
 
 - The test program's big buffer is 2 MB, always a mapping of its own

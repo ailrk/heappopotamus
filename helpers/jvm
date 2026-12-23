@@ -1,0 +1,47 @@
+#!/bin/sh
+# heappopotamus's helper for the JVM (allocators/jvm.spec): run every few
+# seconds with the JVM's pid. It asks the JVM itself, with the jcmd beside its
+# own java (the same version), and prints what heappopotamus takes from a helper:
+#   region LO HI NAME       the Java heap, the code heaps: names for their mappings
+#   stat GROUP NAME VALUE FILL PLACE TIP   rows for lopan's stats panel
+# The class histogram walks the whole heap (no collection: -all), so it is made
+# at most every 30 s and kept meanwhile.
+pid=$1
+java=$(readlink "/proc/$pid/exe" 2>/dev/null) || exit 0
+jcmd="$(dirname "$java")/jcmd"
+[ -x "$jcmd" ] || jcmd=$(command -v jcmd) || exit 0
+tab=$(printf '\t')
+
+heap=$("$jcmd" "$pid" GC.heap_info 2>/dev/null)
+# " garbage-first heap   total 516096K, used 7155K [0x000000060c800000, 0x0000000800000000)"
+echo "$heap" | awk '/ heap .*total .*used .*\[0x/ {
+    match($0, /\[0x[0-9a-f]+, 0x[0-9a-f]+/); r = substr($0, RSTART + 1, RLENGTH - 1); split(r, a, ", ")
+    name = $1; for (i = 2; $i != "total"; i++) name = name " " $i
+    printf "region %s %s Java heap (%s)\n", substr(a[1], 3), substr(a[2], 3), name }'
+used=$(echo "$heap" | sed -n 's/.* heap .*total \([0-9]*\)K, used \([0-9]*\)K.*/\2 \1/p' | head -1)
+set -- $used
+if [ -n "$1" ]; then
+    echo "stat${tab}Java heap${tab}used${tab}$(($1 / 1024)) MB${tab}$(awk "BEGIN { printf \"%.3f\", $1 / $2 }")${tab}${tab}of $(($2 / 1024)) MB committed (GC.heap_info)"
+fi
+# "CodeHeap 'non-profiled nmethods': size=..."  then  " bounds [0x.., 0x.., 0x..]"
+"$jcmd" "$pid" Compiler.codecache 2>/dev/null | awk '
+    /^CodeHeap/ { n = $0; sub(/^CodeHeap /, "", n); sub(/:.*/, "", n); gsub(/'"'"'/, "", n) }
+    /bounds \[0x/ { match($0, /\[0x[0-9a-f]+, 0x[0-9a-f]+, 0x[0-9a-f]+/); split(substr($0, RSTART + 1, RLENGTH - 1), a, ", ")
+        printf "region %s %s JVM code heap: %s\n", substr(a[1], 3), substr(a[3], 3), n }'
+
+# the classes that take the most of the heap, the histogram kept 30 s
+cache="${XDG_RUNTIME_DIR:-/tmp}/heappopotamus-jvm-$pid"
+if [ ! -f "$cache" ] || [ $(( $(date +%s) - $(stat -c %Y "$cache") )) -ge 30 ]; then
+    "$jcmd" "$pid" GC.class_histogram -all 2>/dev/null > "$cache.new" && mv "$cache.new" "$cache"
+fi
+[ -f "$cache" ] && awk -v used="${1:-0}" -v t="$tab" '
+    NR > 1 && $1 ~ /^[0-9]+:$/ && $4 !~ /FillerElement/ {
+        c = $4; sub(/ \(.*/, "", c)
+        if (c == "[B") c = "byte[]"; else if (c == "[C") c = "char[]"; else if (c == "[I") c = "int[]"; else if (c == "[J") c = "long[]"
+        else if (c ~ /^\[L.*;$/) { c = substr(c, 3, length(c) - 3) "[]" }
+        short = c; sub(/.*[.$]/, "", short); if (short == "") short = c
+        kb = int($3 / 1024)
+        fill = used > 0 ? $3 / (used * 1024) : 0; if (fill > 1) fill = 1
+        printf "stat%sJava classes%s%s%s%s%s%.3f%s%s%s instances, %d bytes\n", t, t, short, t, (kb >= 10240 ? int(kb / 1024) " MB" : kb " KB"), t, fill, t, t, c "\\n" $2, $3
+        if (++n == 6) exit }' "$cache"
+exit 0

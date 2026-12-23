@@ -595,7 +595,7 @@ internal void mapping_groups(Arena *arena, Map *map, Proc *p, Model *m, Mappings
         for (u32 id = 1; id < Alloc_Count() && !what.size; id++) {
             Runtime const *rt = (map->runtimes >> id & 1) ? Runtime_Named(Alloc_Get(id)->describe) : 0;
             if (rt && rt->mapping)
-                what = rt->mapping(mp, arena);
+                what = rt->mapping(p, mp, arena);
         }
         if (what.size)
             ;
@@ -1293,6 +1293,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             HelperSays all = { 0 };
             all.regions = PushArrayNoZero(arena, HelperRegion, 1);
             all.chunks = PushArrayNoZero(arena, HelperChunk, 1);
+            all.stats = PushArrayNoZero(arena, String8, 1);
             u32 *by = PushArrayNoZero(arena, u32, 1);
             for (u32 id = 1; id < ArrayCount(map->helpers); id++) {
                 if (!map->helpers[id])
@@ -1314,6 +1315,13 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
                 all.chunks = ch;
                 by = by2;
                 all.chunk_count += one.chunk_count;
+                /* their stats, for the window's panel */
+                String8 *st = PushArrayNoZero(arena, String8, all.stat_count + one.stat_count + 1);
+                MemCopy(st, all.stats, all.stat_count * sizeof(String8));
+                for (u32 k = 0; k < one.stat_count; k++)
+                    st[all.stat_count + k] = one.stats[k];
+                all.stats = st;
+                all.stat_count += one.stat_count;
             }
             map->says = all;
             map->said_by = by;
@@ -2194,6 +2202,11 @@ u64 Map_LastMs(Map *map) {
 u32 Map_Chunks(Map *map) {
     return map->builds[map->cur].chunks;
 }
+String8 const *Map_HelperStats(Map *map, u32 *count) {
+    *count = map->says.stat_count;
+    return map->says.stats;
+}
+
 MapRegion const *Map_Regions(Map *map, u32 *count, u64 *live_bytes) {
     Build *b = &map->builds[map->cur];
     *count = b->region_count;

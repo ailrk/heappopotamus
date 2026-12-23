@@ -51,6 +51,12 @@ toy-hs ghc="ghc":
     mkdir -p dist/hs
     {{ghc}} -O -threaded -rtsopts -outputdir dist/hs -o dist/toy-hs toys/hs/Toy.hs
 
+# an OCaml 5 program to look at, if OCaml is there (the tests use it when it is built) -> dist/toy-ml
+toy-ml ocamlopt="ocamlopt":
+    mkdir -p dist/ml
+    cp toys/ml/toy.ml dist/ml/
+    cd dist/ml && {{ocamlopt}} -g -I +unix unix.cmxa toy.ml -o ../toy-ml
+
 # -O0 + AddressSanitizer/UBSan for heappopotamus itself (the tap stays plain: it lives in another program)
 debug: (tap "-O0 -g") toy bpf
     {{cc}} {{warn}} -g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer {{srcs}} {{libs}} -o dist/heappopotamus
@@ -68,6 +74,8 @@ package:
     cp dist/libheappopotamus.so dist/pkg/heappopotamus-{{version}}/lib/
     cp README.md CHANGELOG.md dist/pkg/heappopotamus-{{version}}/
     cp -r allocators dist/pkg/heappopotamus-{{version}}/
+    mkdir -p dist/pkg/heappopotamus-{{version}}/libexec/heappopotamus
+    cp helpers/* dist/pkg/heappopotamus-{{version}}/libexec/heappopotamus/
     tar -C dist/pkg -czf dist/heappopotamus-{{version}}-$(uname -m)-linux.tar.gz heappopotamus-{{version}}
     @echo dist/heappopotamus-{{version}}-$(uname -m)-linux.tar.gz
 

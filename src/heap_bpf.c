@@ -256,7 +256,9 @@ internal void spec_probes_in(Bpf *b, Proc *p, String8 const *files, u32 nfiles, 
     String8 *funcs = PushArray(arena, String8, nfiles + 1);
     for (u32 f = 0; f < nfiles; f++)
         funcs[f] = Elf_Functions(arena, files[f]);
-    u32 cookie = 1; /* 0: none */
+    u32 cookie = 1;    /* 0: none */
+    u64 done_at[1024]; /* the functions probed: by file and address, each once */
+    u32 done_file[1024], done_count = 0;
     for (u32 id = 1; id < Alloc_Count(); id++) {
         if (!(found >> id & 1))
             continue;
@@ -267,28 +269,42 @@ internal void spec_probes_in(Bpf *b, Proc *p, String8 const *files, u32 nfiles, 
             BpfSpec spec = { pr->kind, id, a->abi, 0, pr->size, pr->addr, pr->old };
             b32 used = b_false;
             for (u32 nm = 0; nm < pr->name_count; nm++) {
-                String8 needle = Str8F(arena, "\n%.*s\n", Str8Expand(pr->names[nm]));
                 for (u32 f = 0; f < nfiles; f++) {
-                    if (Str8FindSubstr(funcs[f], needle) == STR8_NOT_FOUND)
-                        continue;
-                    char *path = Str8CStr(arena, files[f]);
-                    char *func = Str8CStr(arena, pr->names[nm]);
-                    struct bpf_link *lin = attach_one(in, Proc_Pid(p), path, func, cookie, b_false, multi);
-                    struct bpf_link *lout = 0;
-                    if (lin && pr->kind != Probe_Free) {
-                        lout = attach_one(out, Proc_Pid(p), path, func, cookie, b_true, multi);
-                        if (!lout) {
-                            bpf_link__destroy(lin);
-                            lin = 0;
+                    /* the names this one has in the file: itself, or for "*SUFFIX" each that ends so */
+                    String8 names[16];
+                    u32 nfound = Alloc_FindNames(funcs[f], pr->names[nm], names, ArrayCount(names));
+                    for (u32 q = 0; q < nfound; q++) {
+                        /* one probe a function: two names of one address (malloc and tc_malloc) are one */
+                        b32 fixed;
+                        u64 at = Elf_Symbol(files[f], names[q], &fixed);
+                        b32 seen = b_false;
+                        for (u32 d = 0; d < done_count && !seen; d++)
+                            seen = done_file[d] == f && done_at[d] == at;
+                        if (seen || !at)
+                            continue;
+                        if (done_count < ArrayCount(done_at)) {
+                            done_file[done_count] = f;
+                            done_at[done_count++] = at;
                         }
+                        char *path = Str8CStr(arena, files[f]);
+                        char *func = Str8CStr(arena, names[q]);
+                        struct bpf_link *lin = attach_one(in, Proc_Pid(p), path, func, cookie, b_false, multi);
+                        struct bpf_link *lout = 0;
+                        if (lin && pr->kind != Probe_Free) {
+                            lout = attach_one(out, Proc_Pid(p), path, func, cookie, b_true, multi);
+                            if (!lout) {
+                                bpf_link__destroy(lin);
+                                lin = 0;
+                            }
+                        }
+                        if (!lin || b->link_count + 2 > LINKS)
+                            continue;
+                        b->links[b->link_count++] = lin;
+                        if (lout)
+                            b->links[b->link_count++] = lout;
+                        used = b_true;
+                        b->spec_probes++;
                     }
-                    if (!lin || b->link_count + 2 > LINKS)
-                        continue;
-                    b->links[b->link_count++] = lin;
-                    if (lout)
-                        b->links[b->link_count++] = lout;
-                    used = b_true;
-                    b->spec_probes++;
                 }
             }
             if (used) {

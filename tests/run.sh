@@ -28,6 +28,11 @@ check() {
     fi
 }
 
+msg() { # word body: a question of lopan's protocol
+    n=$(printf '%s' "$2" | wc -c)
+    printf '%s\t%d\n%s' "$1" $((n)) "$2"
+}
+
 field() { # the records of type $1
     grep "^$1$tab" "$t/idx" || true
 }
@@ -102,6 +107,41 @@ if [ -x dist/toy-hs ]; then
          grep -q "^n${tab}alloc-ghc-gen1${tab}.${tab}dir${tab}.*GHC gen 1, old" "$t/hs" && grep -q "^n${tab}alloc-ghc-large${tab}" "$t/hs"'
 else
     echo "skip  ghc: build dist/toy-hs first (just toy-hs)"
+fi
+if [ -x dist/toy-ml ]; then
+    person='String "person-'
+    "$hp" index --after 1500 --texts dist/toy-ml > "$t/ml" 2>/dev/null
+    check "ocaml: the young (the minor heap, walked) and the major heap's pools, without probes" \
+        'grep -q "^n${tab}alloc-ocaml-minor${tab}.${tab}dir${tab}.*OCaml minor heap (young)" "$t/ml"'
+    check "ocaml: blocks by kind: records by tag, strings with their text, closures by their code" \
+        'grep -q "tag 0, 3 fields x" "$t/ml" && grep -qF "$person" "$t/ml" && grep -q "Closure camlToy" "$t/ml"'
+else
+    echo "skip  ocaml: build dist/toy-ml first (just toy-ml)"
+fi
+java=$(command -v java || true)
+if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x "$(dirname "$(readlink -f "$java")")/jcmd" ]; then
+    jbin=$(dirname "$(readlink -f "$java")")
+    mkdir -p "$t/java" && cp toys/java/Toy.java "$t/java/" && "$jbin/javac" -d "$t/java" "$t/java/Toy.java"
+    {
+        msg open "$jbin/java -cp $t/java Toy$tab"
+        msg index-delta ""
+        sleep 3
+        msg refresh ""
+        msg index-delta "1"
+        msg quit ""
+    } | "$hp" serve > "$t/jwire" 2>/dev/null
+    check "jvm: the Java heap named, by the JVM itself (its jcmd, from heappopotamus's helper)" \
+        'grep -q "${tab}Java heap (.*heap)  " "$t/jwire"'
+    check "jvm: the classes that take the most of it, in the stats panel" \
+        'grep -q "^stat${tab}Java classes${tab}Person${tab}" "$t/jwire"'
+else
+    echo "skip  jvm: no JDK with javac and jcmd"
+fi
+if command -v rustc > /dev/null; then
+    printf 'fn main() { let v: Vec<String> = (0..100).map(|i| i.to_string()).collect(); println!("{}", v.len()); }\n' > "$t/toy.rs"
+    rustc -o "$t/toy-rs" "$t/toy.rs" 2>/dev/null
+    check "rust: a Rust program found to have Rust's allocator (its mangled names)" \
+        '"$hp" allocators "$t/toy-rs" | grep -q ": rust"'
 fi
 if command -v go > /dev/null; then
     printf 'package main\nimport "time"\nvar keep [][]byte\nfunc main() {\n\tfor i := 0; i < 1000; i++ { keep = append(keep, make([]byte, 1000)) }\n\ttime.Sleep(20 * time.Second)\n}\n' > "$t/toy.go"

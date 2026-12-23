@@ -27,7 +27,10 @@ free SYMBOL... addr=V                one went back
 
 A function is probed in every file that has it (the program and its
 libraries). Each `SYMBOL...` is one function by its names (a library may
-call it `malloc`, `je_malloc` or `_rjem_malloc`); they are probed alike.
+call it `malloc`, `je_malloc` or `_rjem_malloc`); they are probed alike,
+and two names of one address are one probe. A name starting with `*`
+matches every function whose name ends so (`*___rust_alloc` matches
+Rust's mangled `_RNv..._7___rustc12___rust_alloc`), in `detect` too.
 
 Values `V`:
 
@@ -59,4 +62,12 @@ user who started the program) and prints a line for each thing it knows:
 region LO HI NAME         a range of memory and what it is (hex addresses)
 chunk ADDR SIZE NAME      a chunk, and what it is: one not seen allocated is
                           put on the map; one already there gets the name
+stat GROUP NAME VALUE [FILL] [PLACE] [TIP]
+                          a row for lopan's stats panel, fields separated by
+                          tabs (lopan's docs/remote.md has the widths)
 ```
+
+A helper named without a path is one of heappopotamus's own: `helpers/`
+in the source, `libexec/heappopotamus/` installed (`helpers/jvm` asks the
+JVM with its own `jcmd`). Its first run is waited for, a moment, before
+the first map.

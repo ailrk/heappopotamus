@@ -71,6 +71,8 @@ b32 Proc_Continue(Proc *p, String8 *error); /* it goes on: exec'd, its libraries
 /* the files a program will have, before it runs: itself, and the libraries its loader would load */
 String8 *Proc_FilesOf(String8 program, Arena *arena, u32 *count);
 String8 *Proc_MappedFiles(Proc *p, Arena *arena, u32 *count); /* the files it has mapped now, each once */
+/* where a symbol (a function or a variable: a runtime's global) is in its memory; 0 if not found. Kept */
+u64 Proc_SymbolAddress(Proc *p, String8 name);
 /* A program already running, by pid: not started, so not ended either
  * (Proc_Stop lets it be). Reading its memory needs CAP_SYS_PTRACE unless
  * ptrace_scope is 0. 0, with *error, if there is no such process. */
@@ -202,7 +204,12 @@ b32 Alloc_RuntimeFunction(String8 name);     /* a function that is */
 /* which allocators these files have (any of their `detect` functions): bit i for allocator i */
 u64 Alloc_Detect(String8 const *paths, u32 count);
 b32 Elf_HasFunction(String8 path, String8 name);
+/* the names a spec's function has among a file's (Elf_Functions): `name` if there, or for "*SUFFIX" each
+ * that ends so; into out, max at most */
+u32 Alloc_FindNames(String8 funcs, String8 name, String8 *out, u32 max);
 String8 Elf_Functions(Arena *arena, String8 path); /* its functions' names: "\nname\nname\n" */
+/* a symbol's value in a file (0 if none); *fixed: the file is loaded where it says (not position-independent) */
+u64 Elf_Symbol(String8 path, String8 name, b32 *fixed);
 
 /* ---- runtimes known from the inside (heap_runtime.c): a spec's `describe` ---- */
 
@@ -220,7 +227,7 @@ typedef struct {
     void (*describe)(Proc *p, Chunk const *chunks, u8 *const *bytes, u32 const *got, u32 n, Arena *arena,
                      Described *out);
     /* a mapping of its own: its name; empty if not one */
-    String8 (*mapping)(Mapping const *m, Arena *arena);
+    String8 (*mapping)(Proc *p, Mapping const *m, Arena *arena);
     /* the region of its chunks of a kind (Chunk.cls, as its walk set it): a key and a name, so its
      * heap is shown in parts (GHC's generations); 0: its chunks are one region */
     String8 (*region)(u32 cls, Arena *arena, String8 *name);
@@ -243,6 +250,8 @@ typedef struct {
     u32 region_count;
     HelperChunk *chunks;
     u32 chunk_count;
+    String8 *stats; /* `stat GROUP NAME VALUE ...` lines, for lopan's stats panel, as they came */
+    u32 stat_count;
 } HelperSays;
 Helper *Helper_Start(Allocator const *a, i32 pid); /* 0 if the spec has none */
 void Helper_Stop(Helper *h);
@@ -338,6 +347,7 @@ typedef struct {
     u32 chunks;
 } MapRegion;
 MapRegion const *Map_Regions(Map *map, u32 *count, u64 *live_bytes);
+String8 const *Map_HelperStats(Map *map, u32 *count); /* the helpers' `stat` lines, as they said them last */
 
 /* ---- lopan's protocol (heap_serve.c) ---- */
 

@@ -103,7 +103,10 @@ lopan heap:1234</code></pre>
     <tr><th>jemalloc, mimalloc</th><td>probes on their functions, stock or prefixed</td></tr>
     <tr><th>Python</th><td>pymalloc probed; every object named by its type</td></tr>
     <tr><th>GHC</th><td>its heap walked each look, by generation; closures by constructor</td></tr>
+    <tr><th>OCaml 5</th><td>its heap walked: the young and the major heap, blocks by tag, strings with their text, closures by their code</td></tr>
+    <tr><th>JVM</th><td>the Java heap and code heaps named, the classes that take the most of it, from the JVM itself</td></tr>
     <tr><th>Go</th><td>its mappings, as Go names them</td></tr>
+    <tr><th>tcmalloc, TBB, musl, PHP, Rust, GLib</th><td>probes on their functions, their own call sites</td></tr>
     <tr><th>yours</th><td>a spec file of a few lines: which functions give out and take back
       memory, and where their sizes and addresses are
       (<a href="https://github.com/ailrk/heappopotamus/tree/master/allocators">the format</a>)</td></tr>

@@ -384,6 +384,68 @@ internal void elf_functions(Arena *arena, String8 path, Out *out) {
     ScratchRelease(t);
 }
 
+u64 Elf_Symbol(String8 path, String8 name, b32 *fixed) {
+    ArenaTemp t = ScratchGet(0, 0);
+    String8 file = OS_FileRead(t.arena, path);
+    u64 found = 0;
+    *fixed = b_false;
+    if ((usize)file.str & 15) {
+        u8 *aligned = (u8 *)ArenaPushAligned(t.arena, file.size, 16);
+        MemCopy(aligned, file.str, file.size);
+        file.str = aligned;
+    }
+    if (file.size >= sizeof(Elf64_Ehdr) && MemMatch(file.str, ELFMAG, SELFMAG) && file.str[EI_CLASS] == ELFCLASS64) {
+        Elf64_Ehdr *eh = (Elf64_Ehdr *)file.str;
+        *fixed = eh->e_type == ET_EXEC;
+        if (eh->e_shoff + (u64)eh->e_shnum * sizeof(Elf64_Shdr) <= file.size) {
+            Elf64_Shdr *sh = (Elf64_Shdr *)(file.str + eh->e_shoff);
+            for (u32 i = 0; i < eh->e_shnum && !found; i++) {
+                if ((sh[i].sh_type != SHT_SYMTAB && sh[i].sh_type != SHT_DYNSYM) || sh[i].sh_link >= eh->e_shnum)
+                    continue;
+                Elf64_Shdr *strs = &sh[sh[i].sh_link];
+                if (sh[i].sh_offset + sh[i].sh_size > file.size || strs->sh_offset + strs->sh_size > file.size)
+                    continue;
+                Elf64_Sym *syms = (Elf64_Sym *)(file.str + sh[i].sh_offset);
+                u64 n = sh[i].sh_size / sizeof(Elf64_Sym);
+                for (u64 k = 0; k < n && !found; k++) {
+                    if (!syms[k].st_value || syms[k].st_name >= strs->sh_size)
+                        continue;
+                    char const *nm = (char const *)file.str + strs->sh_offset + syms[k].st_name;
+                    if (Str8Match(Str8(nm, strnlen(nm, strs->sh_size - syms[k].st_name)), name))
+                        found = syms[k].st_value;
+                }
+            }
+        }
+    }
+    ScratchRelease(t);
+    return found;
+}
+
+u32 Alloc_FindNames(String8 funcs, String8 name, String8 *out, u32 max) {
+    u32 n = 0;
+    if (!name.size)
+        return 0;
+    if (name.str[0] != '*') {
+        String8 needle = Str8F(g_alloc_arena, "\n%.*s\n", Str8Expand(name));
+        if (Str8FindSubstr(funcs, needle) != STR8_NOT_FOUND && max)
+            out[n++] = name;
+        return n;
+    }
+    /* "*SUFFIX": each name that ends so (Rust mangles its allocator's: _RNv..._7___rustc12___rust_alloc) */
+    String8 suffix = Str8Skip(name, 1);
+    for (String8 rest = funcs; rest.size && n < max;) {
+        String8 line = Str8Eat(&rest, '\n');
+        if (line.size > suffix.size && Str8Match(Str8Suffix(line, suffix.size), suffix)) {
+            b32 dup = b_false;
+            for (u32 k = 0; k < n && !dup; k++)
+                dup = Str8Match(out[k], line);
+            if (!dup)
+                out[n++] = line;
+        }
+    }
+    return n;
+}
+
 String8 Elf_Functions(Arena *arena, String8 path) {
     Out o = OutMake();
     OutStr(&o, Str8Lit("\n"));
@@ -414,9 +476,14 @@ u64 Alloc_Detect(String8 const *paths, u32 count) {
         while (all.size) {
             String8 name = Str8Eat(&all, '\n');
             for (u32 i = 1; i < g_alloc_count; i++)
-                for (u32 k = 0; k < g_allocs[i].detect_count; k++)
-                    if (Str8Match(g_allocs[i].detect[k], name))
+                for (u32 k = 0; k < g_allocs[i].detect_count; k++) {
+                    String8 d = g_allocs[i].detect[k];
+                    b32 hit = d.size && d.str[0] == '*'
+                                  ? name.size >= d.size && Str8Match(Str8Suffix(name, d.size - 1), Str8Skip(d, 1))
+                                  : Str8Match(d, name);
+                    if (hit)
                         found |= 1ull << i;
+                }
         }
         OutRelease(&o);
     }
