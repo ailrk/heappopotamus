@@ -248,6 +248,8 @@ view="0${tab}0${tab}2000${tab}2000${tab}3${tab}${tab}150"
 } | "$hp" serve > "$t/pwire" 2>/dev/null
 awk '/^delta /{d=$2" "$3} /^(node|drop|shown|hidden)\t/{split($0, f, "\t"); print d, f[1], f[3]}' "$t/pwire" > "$t/pmarks"
 check "change kinds: a delta says what kind of change (new, removed...)" 'grep -q "^1 2 node new$" "$t/pmarks"'
+check "change kinds: what each means here, told once (for the window's legend)" \
+    '[ "$(grep -c "^kind${tab}" "$t/pwire")" = 6 ] && grep -q "^kind${tab}busy${tab}filled and emptied" "$t/pwire"'
 check "pause: paused, what the view opens is shown, and nothing is called a change" \
     'grep -q "^2 3 shown" "$t/pmarks" && ! grep -q "^2 3 \(node\|drop\)" "$t/pmarks"'
 again=$(awk -F"\t" '/^(delta|full) /{d=$0} /^t\t/{ if (d ~ /^delta 2 /) seen[$2] = 1; else if (d ~ /^delta 3 / && ($2 in seen)) n++ } END{print n+0}' "$t/pwire")
@@ -342,6 +344,12 @@ if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
     if echo "$out" | grep -q "^sel_change\|^sel_box"; then
         check "lopan: after a look, the program is lit with a kind of change (got: $lit)" \
             'echo "$lit" | grep -qxE "new|removed|written|busy|grew|shrank"'
+    fi
+    # the legend: a row for each kind of change lit lately (what each means, from heappopotamus, on hover)
+    out=$(win "fit; refresh; sh sleep 1.5; refresh; sh sleep 1; refresh; state")
+    if echo "$out" | grep -q "^legend "; then
+        rows=$(echo "$out" | sed -n "s/^legend \([0-9]*\)$/\1/p")
+        check "lopan: a legend of the kinds of change lit ($rows rows)" '[ "$rows" -ge 1 ]'
     fi
     # the stats panel: rows, a chart filling, and a row that is a way to its region
     out=$(win "fit; refresh; sh sleep 2; refresh; state")

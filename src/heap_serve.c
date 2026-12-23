@@ -199,6 +199,7 @@ typedef struct {
     Out news;
     u64 lost_told;            /* events lost, as last told */
     b32 paused;               /* the window paused (Space): the map as it was then, the view still followed */
+    b32 kinds_told;           /* what each kind of change means here, told (once, after open) */
     u64 rate_events, rate_ms; /* events taken and when, at the last stats: events a second since */
     b32 ended_told;           /* the program's end, told */
     /* index-delta: what the window was sent last */
@@ -237,6 +238,7 @@ internal void session_close(Session *s) {
     s->version = 0; /* another program: the next index is whole */
     s->lost_told = 0;
     s->ended_told = b_false;
+    s->kinds_told = b_false;
     MemZero(&s->vis, sizeof(s->vis));
     s->view_new = b_false;
     s->model = 0;
@@ -436,6 +438,28 @@ internal void stat_row(Out *o, String8 group, String8 name, String8 value, f64 f
     OutStr(o, Str8Lit("\n"));
 }
 
+/* what each kind of change means on heappopotamus's map: the window's legend says it on hover */
+internal void kinds_of(Out *o) {
+    static char const *kinds[][2] = {
+        { "new", "born since the last look: allocated, or freed and given out again at the same address; a "
+                 "box: chunks came into it" },
+        { "removed", "a box some chunks went from: freed (the chunks themselves are gone from the map)" },
+        { "written", "bytes changed in place: the same chunks, other contents (zoom in: the bars beside the "
+                     "lines say which)" },
+        { "busy", "filled and emptied, nothing new: a runtime reusing its memory in place, as GHC's nursery "
+                  "between collections" },
+        { "grew", "a region or the program got bigger by 5% or more since the last look" },
+        { "shrank", "a region or the program got smaller by 5% or more since the last look" },
+    };
+    for (u32 i = 0; i < ArrayCount(kinds); i++) {
+        OutStr(o, Str8Lit("kind\t"));
+        OutStr(o, Str8C(kinds[i][0]));
+        OutStr(o, Str8Lit("\t"));
+        OutField(o, Str8C(kinds[i][1]));
+        OutStr(o, Str8Lit("\n"));
+    }
+}
+
 /* the window's stats panel (lopan's `stat` lines, after refresh's answer): the heap as a whole, and its
  * biggest regions with each one's share of it (a chart of it over the last minute), a click away */
 internal void stats_of(Session *s, Arena *arena, Out *o) {
@@ -592,6 +616,10 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         }
         if (s->built)
             stats_of(s, arena, o);
+        if (s->built && !s->kinds_told) {
+            kinds_of(o);
+            s->kinds_told = b_true;
+        }
     } else if (Str8Match(word, Str8Lit("pause"))) {
         /* the map stays as it is now; events go on being taken (nothing queues up) */
         if (!s->built)
