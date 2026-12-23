@@ -1,0 +1,965 @@
+/*
+ * The map: the live chunks as lopan's index (lopan docs/format.md), laid
+ * out here, so lopan draws the boxes as given (`layout-given`) and runs no
+ * layout of its own.
+ *
+ *   the program                       dir
+ *     regions, or call sites          dir    (the view says which)
+ *       buckets of addresses          file   its text: its chunks, one after another
+ *         chunks                      chunk  a header, the first bytes, the pointers in it
+ *
+ * A bucket is a range of addresses, aligned on its size, a power of two:
+ * a region's range is halved until no half holds more than BUCKET_MAX
+ * chunks. So a bucket keeps its name while what is around it changes.
+ *
+ * Pointers: every aligned word of a chunk (its first SCAN_MAX bytes) that
+ * falls inside a live chunk is a pointer to it, as far as anyone can tell
+ * from outside: an edge between the two chunks, and in the text a line
+ * with the address, a mention lopan links to the chunk it points to. A
+ * number that happens to look like an address is a pointer too, so the
+ * mentions are marked as guesses.
+ *
+ * Boxes, in lopan's units (a character 1 wide, a line 2 high): a chunk is
+ * a text leaf, CHUNK_COLS wide; a container has a title strip (HEAD) and
+ * its children in columns, in address order, top to bottom and then
+ * left to right, as many columns as make it about as wide as a screen.
+ */
+
+#define _GNU_SOURCE
+#include "heap.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <time.h>
+
+#define BUCKET_MAX  32   /* chunks in a bucket at most (unless they sit closer than 16 bytes, which they cannot) */
+#define SCAN_MAX    1024 /* bytes of a chunk read for pointers */
+#define HEX_BYTES   64   /* shown */
+#define PTR_LINES   4    /* pointer lines shown per chunk */
+#define CHUNK_COLS  72
+#define GAP         2
+#define CHANGE_KEEP 10000 /* ms a change is shown as one (lopan's change marks) */
+
+/* lopan's paint classes */
+enum {
+    Paint_Comment = 1,
+    Paint_String,
+    Paint_Number,
+    Paint_Keyword,
+    Paint_Type
+};
+
+/* ---- Out ---- */
+
+Out OutMake(void) {
+    Out o;
+    o.arena = ArenaAlloc(GB(8));
+    o.from = ArenaPos(o.arena);
+    o.start = (u8 *)ArenaPushAligned(o.arena, 0, 1);
+    return o;
+}
+
+void OutRelease(Out *o) {
+    ArenaRelease(o->arena);
+    o->arena = 0;
+}
+
+void OutStr(Out *o, String8 s) {
+    u8 *p = (u8 *)ArenaPushAligned(o->arena, s.size, 1);
+    MemCopy(p, s.str, s.size);
+}
+
+void OutF(Out *o, char const *fmt, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n < 0)
+        return;
+    if ((usize)n < sizeof(buf)) {
+        OutStr(o, Str8(buf, n));
+        return;
+    }
+    u8 *p = (u8 *)ArenaPushAligned(o->arena, (usize)n + 1, 1);
+    va_start(ap, fmt);
+    vsnprintf((char *)p, (usize)n + 1, fmt, ap);
+    va_end(ap);
+    ArenaPopTo(o->arena, ArenaPos(o->arena) - 1); /* the NUL */
+}
+
+void OutField(Out *o, String8 s) {
+    for (usize i = 0; i < s.size; i++) {
+        u8 c = s.str[i];
+        if (c == '\\')
+            OutStr(o, Str8Lit("\\\\"));
+        else if (c == '\t')
+            OutStr(o, Str8Lit("\\t"));
+        else if (c == '\n')
+            OutStr(o, Str8Lit("\\n"));
+        else if (c == '\r')
+            OutStr(o, Str8Lit("\\r"));
+        else
+            OutStr(o, Str8(&s.str[i], 1));
+    }
+}
+
+String8 OutString(Out *o) {
+    return Str8(o->start, ArenaPos(o->arena) - o->from);
+}
+
+/* ---- what a build leaves ---- */
+
+typedef struct {
+    String8 id, text, paint, hunks;
+} Bin;
+
+/* a chunk's text as it was, to show what changed in it */
+typedef struct {
+    u64 addr;
+    String8 text, prev; /* prev: before its last change; empty if none */
+    u64 changed_ms;
+} Memo;
+
+typedef struct {
+    Arena *arena;
+    String8 index;
+    Bin *buckets;
+    u32 bucket_count;
+    u32 *table; /* bucket + 1 by id hash */
+    u32 table_cap;
+    Memo *memos; /* by address */
+    u32 memo_count;
+    u32 chunks, nodes;
+} Build;
+
+/* a call site: the first function of the program's own on a stack */
+typedef struct {
+    String8 name;
+} Site;
+
+struct Map {
+    Arena *keep;     /* sites, and the site of each stack */
+    Build builds[2]; /* the last one and the one before */
+    u32 cur;
+    u32 *site_of_stack; /* site + 1 by stack id: 0 not known yet */
+    u32 stack_cap;
+    Site *sites;
+    u32 site_count, site_cap;
+    Hash last;
+    u64 last_ms;
+};
+
+Map *Map_Make(void) {
+    Arena *keep = ArenaAlloc(GB(4));
+    Map *map = PushStruct(keep, Map);
+    map->keep = keep;
+    map->builds[0].arena = ArenaAlloc(GB(16));
+    map->builds[1].arena = ArenaAlloc(GB(16));
+    return map;
+}
+
+void Map_Release(Map *map) {
+    ArenaRelease(map->builds[0].arena);
+    ArenaRelease(map->builds[1].arena);
+    if (map->site_of_stack)
+        OS_MemRelease(map->site_of_stack, (usize)map->stack_cap * sizeof(u32));
+    if (map->sites)
+        OS_MemRelease(map->sites, (usize)map->site_cap * sizeof(Site));
+    ArenaRelease(map->keep);
+}
+
+/* ---- sites ---- */
+
+internal u32 site_named(Map *map, String8 name) {
+    for (u32 i = 0; i < map->site_count; i++)
+        if (Str8Match(map->sites[i].name, name))
+            return i;
+    if (map->site_count == map->site_cap) {
+        u32 cap = map->site_cap ? map->site_cap * 2 : 256;
+        Site *grown = (Site *)OS_MemReserve((usize)cap * sizeof(Site));
+        OS_MemCommit(grown, (usize)cap * sizeof(Site));
+        if (map->sites) {
+            MemCopy(grown, map->sites, (usize)map->site_count * sizeof(Site));
+            OS_MemRelease(map->sites, (usize)map->site_cap * sizeof(Site));
+        }
+        map->sites = grown;
+        map->site_cap = cap;
+    }
+    map->sites[map->site_count].name = Str8Copy(map->keep, name);
+    return map->site_count++;
+}
+
+/* the site of a stack: its first frame outside the C library, the C++ one and the tap */
+internal u32 site_of(Map *map, Proc *p, Model *m, Mappings maps, u32 stack) {
+    if (stack >= map->stack_cap) {
+        u32 cap = map->stack_cap ? map->stack_cap : 1024;
+        while (cap <= stack)
+            cap *= 2;
+        u32 *grown = (u32 *)OS_MemReserve((usize)cap * sizeof(u32));
+        OS_MemCommit(grown, (usize)cap * sizeof(u32));
+        MemZero(grown, (usize)cap * sizeof(u32));
+        if (map->site_of_stack) {
+            MemCopy(grown, map->site_of_stack, (usize)map->stack_cap * sizeof(u32));
+            OS_MemRelease(map->site_of_stack, (usize)map->stack_cap * sizeof(u32));
+        }
+        map->site_of_stack = grown;
+        map->stack_cap = cap;
+    }
+    if (map->site_of_stack[stack])
+        return map->site_of_stack[stack] - 1;
+
+    ArenaTemp t = ScratchGet(0, 0);
+    Stack s = Model_Stack(m, stack);
+    String8 name = Str8Lit("?");
+    b32 found = b_false;
+    for (u32 i = 0; i < s.nframes && !found; i++) {
+        Symbol sym = Proc_Symbol(p, maps, s.frames[i], t.arena);
+        if (sym.runtime || !sym.module.size)
+            continue;
+        name = sym.name.size ? sym.name
+                             : Str8F(t.arena, "%.*s+%llx", Str8Expand(sym.module), (unsigned long long)s.frames[i]);
+        found = b_true;
+    }
+    if (!found && s.nframes) {
+        /* all of it in the runtime: the outermost frame says the most */
+        Symbol sym = Proc_Symbol(p, maps, s.frames[s.nframes - 1], t.arena);
+        if (sym.name.size)
+            name = sym.name;
+    }
+    u32 site = site_named(map, name);
+    ScratchRelease(t);
+    map->site_of_stack[stack] = site + 1;
+    return site;
+}
+
+/* ---- the tree being built ---- */
+
+typedef enum {
+    N_Root,
+    N_Group,
+    N_Bucket,
+    N_Chunk
+} NodeKind;
+
+typedef struct {
+    String8 id, name, hash;
+    u32 kind;
+    u32 parent;
+    u32 first, count; /* children: nodes first .. first + count - 1 */
+    u32 line0, line1;
+    u32 lines; /* a chunk's lines; a bucket's: all of them */
+    u32 chunk; /* a chunk node's chunk */
+    f64 x, y, w, h, head;
+} TNode;
+
+typedef struct {
+    u32 group; /* its region or site */
+    u32 bucket;
+    u32 node;
+    u32 got; /* bytes read */
+    u8 *bytes;
+} ChunkInfo;
+
+typedef struct {
+    String8 key, name;
+    u64 bytes;
+    u32 count;
+    u64 first_addr;
+    u32 *chunks; /* in address order */
+    u32 n;
+} Group;
+
+internal String8 size_text(Arena *arena, u64 n) {
+    if (n < 10 * 1024)
+        return Str8F(arena, "%llu B", (unsigned long long)n);
+    if (n < 10 * 1024 * 1024)
+        return Str8F(arena, "%llu KB", (unsigned long long)(n / 1024));
+    return Str8F(arena, "%llu MB", (unsigned long long)(n / (1024 * 1024)));
+}
+
+/* the chunk holding addr (an interior pointer too); -1 if none */
+internal i64 chunk_at(Chunk *chunks, u32 n, u64 addr) {
+    u32 lo = 0, hi = n;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (chunks[mid].addr <= addr)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo == 0)
+        return -1;
+    Chunk *c = &chunks[lo - 1];
+    if (addr < c->addr + Max(c->size, 1ull))
+        return lo - 1;
+    return -1;
+}
+
+/* the region a chunk is in: the main heap, a mapping of its own (a big
+ * chunk, mmapped by malloc), a thread's arena, or somewhere else */
+internal String8 region_key(Arena *arena, Mappings maps, Chunk *c, String8 *name) {
+    Mapping *m = Maps_Find(maps, c->addr);
+    if (!m) {
+        *name = Str8Lit("unmapped");
+        return Str8Lit("unmapped");
+    }
+    if (Str8Match(m->path, Str8Lit("[heap]"))) {
+        *name = Str8Lit("[heap]");
+        return Str8Lit("heap");
+    }
+    if (!m->path.size) {
+        if (c->size >= KB(128)) {
+            *name = Str8Lit("mmapped chunks");
+            return Str8Lit("mmapped");
+        }
+        *name = Str8F(arena, "arena %llx", (unsigned long long)m->lo);
+        return Str8F(arena, "arena-%llx", (unsigned long long)m->lo);
+    }
+    *name = Str8Lit("elsewhere");
+    return Str8Lit("elsewhere");
+}
+
+/* ---- buckets: a group's chunks halved by address until each is small ---- */
+
+typedef struct {
+    u32 *bucket_of; /* by position in the group */
+    String8 *ids;
+    u32 count;
+    u32 *first, *n; /* per bucket: position of its first chunk in the group, how many */
+} Split;
+
+internal void split_range(Arena *arena, Chunk *chunks, Group *g, u32 i0, u32 i1, u64 lo, u64 span, String8 key,
+                          Split *s) {
+    if (i1 - i0 <= BUCKET_MAX || span <= 16) {
+        u32 b = s->count++;
+        s->ids[b] = Str8F(arena, "%.*s/%llx+%llx", Str8Expand(key), (unsigned long long)lo, (unsigned long long)span);
+        s->first[b] = i0;
+        s->n[b] = i1 - i0;
+        for (u32 i = i0; i < i1; i++)
+            s->bucket_of[i] = b;
+        return;
+    }
+    u64 mid = lo + span / 2;
+    u32 at = i0;
+    {
+        u32 a = i0, z = i1;
+        while (a < z) {
+            u32 k = (a + z) / 2;
+            if (chunks[g->chunks[k]].addr < mid)
+                a = k + 1;
+            else
+                z = k;
+        }
+        at = a;
+    }
+    if (at > i0)
+        split_range(arena, chunks, g, i0, at, lo, span / 2, key, s);
+    if (i1 > at)
+        split_range(arena, chunks, g, at, i1, mid, span / 2, key, s);
+}
+
+/* ---- the text of a chunk ---- */
+
+typedef struct {
+    Out text, paint, refs, edges;
+    u32 line; /* lines of the bucket so far */
+} TextOut;
+
+internal void paint(TextOut *t, u32 col, u32 len, u32 cls) {
+    OutF(&t->paint, "%u\t%u\t%u\t%u\n", t->line, col, len, cls);
+}
+
+typedef struct {
+    u64 off, target;
+    i64 to; /* the chunk */
+} Ptr;
+
+internal int ptr_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    i64 x = ((Ptr const *)a)->to, y = ((Ptr const *)b)->to;
+    return x < y ? -1 : x > y;
+}
+
+/* The chunk's lines into t (t->line moves on), its mentions and edges; its node's id is `id` */
+internal void chunk_text(Arena *arena, TextOut *t, Chunk *chunks, u32 n, ChunkInfo *info, TNode *nodes, u32 ci,
+                         String8 site) {
+    Chunk *c = &chunks[ci];
+    ChunkInfo *in = &info[ci];
+    String8 id = nodes[in->node].id;
+    ArenaTemp tmp = ScratchGet(&arena, 1);
+
+    /* the header: site, size, when, where */
+    String8 site_shown = site.size > 28 ? Str8Prefix(site, 28) : site;
+    String8 head = Str8F(tmp.arena, "%.*s  %.*s  born %.3fs  0x%llx", Str8Expand(site_shown),
+                         Str8Expand(size_text(tmp.arena, c->size)), (f64)c->born_ns / 1e9, (unsigned long long)c->addr);
+    t->line++;
+    OutStr(&t->text, head);
+    OutStr(&t->text, Str8Lit("\n"));
+    paint(t, 1, (u32)site_shown.size, Paint_Keyword);
+    usize addr_at = Str8FindByteRev(head, ' ') + 1;
+    paint(t, (u32)addr_at + 1, (u32)(head.size - addr_at), Paint_Number);
+
+    /* the pointers in it */
+    u32 words = in->got / 8;
+    Ptr *ptrs = PushArrayNoZero(tmp.arena, Ptr, words + 1);
+    u32 nptr = 0;
+    u8 is_ptr[HEX_BYTES / 8] = { 0 };
+    for (u32 w = 0; w < words; w++) {
+        u64 v = GetLE(in->bytes + w * 8, 8);
+        if (v < chunks[0].addr)
+            continue;
+        i64 to = chunk_at(chunks, n, v);
+        if (to < 0 || (u32)to == ci)
+            continue;
+        ptrs[nptr++] = (Ptr){ (u64)w * 8, v, to };
+        if (w < HEX_BYTES / 8)
+            is_ptr[w] = 1;
+    }
+
+    /* the first bytes */
+    u32 shown = Min(in->got, (u32)Min(c->size, (u64)HEX_BYTES));
+    if (c->size && !in->got) {
+        t->line++;
+        OutStr(&t->text, Str8Lit("(not readable)\n"));
+        paint(t, 1, 14, Paint_Comment);
+    }
+    for (u32 off = 0; off < shown; off += 16) {
+        char line[CHUNK_COLS + 8];
+        MemSet(line, ' ', sizeof(line));
+        snprintf(line, 5, "+%03x", off);
+        line[4] = ' ';
+        u32 row = Min(16u, shown - off);
+        t->line++;
+        for (u32 k = 0; k < row; k++) {
+            u8 byte = in->bytes[off + k];
+            u32 col = 6 + k * 3 + (k >= 8);
+            char hex[3];
+            snprintf(hex, 3, "%02x", byte);
+            line[col] = hex[0];
+            line[col + 1] = hex[1];
+            line[56 + k] = (byte >= 32 && byte < 127) ? (char)byte : '.';
+        }
+        u32 len = 56 + row;
+        OutStr(&t->text, Str8(line, len));
+        OutStr(&t->text, Str8Lit("\n"));
+        paint(t, 1, 4, Paint_Comment);
+        for (u32 k = 0; k < row; k++) {
+            u32 col = 6 + k * 3 + (k >= 8) + 1;
+            u32 w = (off + k) / 8;
+            if (w < HEX_BYTES / 8 && is_ptr[w])
+                paint(t, col, 2, Paint_Type);
+            else if (in->bytes[off + k] == 0)
+                paint(t, col, 2, Paint_Comment);
+        }
+        paint(t, 57, row, Paint_String);
+    }
+    if (c->size > shown && in->got) {
+        String8 more = Str8F(tmp.arena, "... %llu more bytes", (unsigned long long)(c->size - shown));
+        t->line++;
+        OutStr(&t->text, more);
+        OutStr(&t->text, Str8Lit("\n"));
+        paint(t, 1, (u32)more.size, Paint_Comment);
+    }
+
+    /* a line for each of the first pointers: the address is a mention of the chunk it points to */
+    for (u32 k = 0; k < nptr && k < PTR_LINES; k++) {
+        Ptr *pt = &ptrs[k];
+        Chunk *to = &chunks[pt->to];
+        String8 addr = Str8F(tmp.arena, "0x%llx", (unsigned long long)pt->target);
+        String8 where = pt->target == to->addr
+                            ? Str8Lit("")
+                            : Str8F(tmp.arena, " (+%llu)", (unsigned long long)(pt->target - to->addr));
+        String8 line =
+            Str8F(tmp.arena, "+%03llx -> %.*s%.*s", (unsigned long long)pt->off, Str8Expand(addr), Str8Expand(where));
+        t->line++;
+        OutStr(&t->text, line);
+        OutStr(&t->text, Str8Lit("\n"));
+        paint(t, 1, 4, Paint_Comment);
+        String8 dst = nodes[info[pt->to].node].id;
+        OutStr(&t->refs, Str8Lit("r\tuse\t"));
+        OutField(&t->refs, id);
+        OutF(&t->refs, "\t%u\t9\t", t->line);
+        OutField(&t->refs, addr);
+        OutStr(&t->refs, Str8Lit("\t"));
+        OutField(&t->refs, dst);
+        OutStr(&t->refs, Str8Lit("\tg\n"));
+    }
+    if (nptr > PTR_LINES) {
+        String8 more = Str8F(tmp.arena, "... %u more pointers", nptr - PTR_LINES);
+        t->line++;
+        OutStr(&t->text, more);
+        OutStr(&t->text, Str8Lit("\n"));
+        paint(t, 1, (u32)more.size, Paint_Comment);
+    }
+
+    /* the edges: one per chunk pointed to, with how many times */
+    Sort(ptrs, nptr, sizeof(Ptr), ptr_cmp, 0);
+    for (u32 k = 0; k < nptr;) {
+        u32 same = k;
+        while (same < nptr && ptrs[same].to == ptrs[k].to)
+            same++;
+        OutStr(&t->edges, Str8Lit("e\tuse\t"));
+        OutField(&t->edges, id);
+        OutStr(&t->edges, Str8Lit("\t"));
+        OutField(&t->edges, nodes[info[ptrs[k].to].node].id);
+        OutF(&t->edges, "\t%u\tscan\n", same - k);
+        k = same;
+    }
+    ScratchRelease(tmp);
+}
+
+/* ---- boxes ---- */
+
+/* the children of node i in columns; its size from theirs (sizes first, for every node below).
+ * The gap between children grows with the container, as lopan's own
+ * layout makes it (lopan_layout.c, pack_gap), and the title strip with it:
+ * a big region gets a title that can be read from far away. */
+internal void flow_size(TNode *nodes, u32 i) {
+    TNode *p = &nodes[i];
+    if (p->kind == N_Chunk) {
+        p->w = CHUNK_COLS + 4;
+        p->h = 2.0 * p->lines + 2;
+        return;
+    }
+    f64 area = 0, tallest = 0, lowest = 1e30;
+    for (u32 c = p->first; c < p->first + p->count; c++) {
+        area += nodes[c].w * nodes[c].h;
+        tallest = Max(tallest, nodes[c].h);
+        lowest = Min(lowest, nodes[c].h);
+    }
+    f64 gap = Max((f64)GAP, floor(0.03 * sqrt(area) * 4 + 0.5) / 4);
+    if (p->count)
+        gap = Max((f64)GAP, Min(gap, floor(2 * lowest * 4 + 0.5) / 4));
+    f64 head = 2 * gap;
+    p->head = head;
+    /* columns about LAY_ASPECT times as wide as they are tall, all together */
+    f64 column = Max(tallest, sqrt((area + p->count * gap * gap * 4) / 1.5));
+    f64 x = gap, y = head + gap, colw = 0, bottom = y;
+    for (u32 c = p->first; c < p->first + p->count; c++) {
+        TNode *k = &nodes[c];
+        if (y > head + gap && y + k->h > head + gap + column) {
+            x += colw + gap;
+            y = head + gap;
+            colw = 0;
+        }
+        k->x = x; /* relative to the parent, until flow_place */
+        k->y = y;
+        y += k->h + gap;
+        colw = Max(colw, k->w);
+        bottom = Max(bottom, y);
+    }
+    p->w = p->count ? x + colw + gap : 30;
+    p->h = p->count ? bottom : 12;
+}
+
+internal void flow_place(TNode *nodes, u32 i) {
+    TNode *p = &nodes[i];
+    for (u32 c = p->first; c < p->first + p->count; c++) {
+        nodes[c].x += p->x;
+        nodes[c].y += p->y;
+        flow_place(nodes, c);
+    }
+}
+
+/* ---- the build ---- */
+
+internal String8 hash_hex(Arena *arena, String8 s) {
+    return HashToHex(arena, HashBytes(s));
+}
+
+internal u64 clock_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (u64)ts.tv_sec * 1000 + (u64)ts.tv_nsec / 1000000;
+}
+
+internal int memo_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = ((Memo const *)a)->addr, y = ((Memo const *)b)->addr;
+    return x < y ? -1 : x > y;
+}
+
+internal Memo *memo_find(Build *b, u64 addr) {
+    u32 lo = 0, hi = b->memo_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (b->memos[mid].addr < addr)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < b->memo_count && b->memos[lo].addr == addr ? &b->memos[lo] : 0;
+}
+
+/* line i (0-based) of a text; empty past its end */
+internal String8 line_of(String8 text, u32 i) {
+    for (u32 k = 0; k < i && text.size; k++)
+        Str8Eat(&text, '\n');
+    usize nl = Str8FindByte(text, '\n');
+    return nl == STR8_NOT_FOUND ? text : Str8Prefix(text, nl);
+}
+
+internal u32 line_count(String8 text) {
+    u32 n = 0;
+    for (usize i = 0; i < text.size; i++)
+        n += text.str[i] == '\n';
+    return n;
+}
+
+/* what changed in a chunk lately, as hunks of its bucket's lines: line by line when it has as many lines as before */
+internal void chunk_hunks(Out *o, Memo *memo, u32 line0, u64 now) {
+    if (!memo || now - memo->changed_ms > CHANGE_KEEP)
+        return;
+    u32 n_new = line_count(memo->text), n_old = line_count(memo->prev);
+    if (!memo->prev.size) {
+        OutF(o, "%u\t%u\t0\t\n", line0, line0 + n_new - 1); /* new */
+        return;
+    }
+    if (n_new != n_old) {
+        OutF(o, "%u\t%u\t0\t", line0, line0 + n_new - 1);
+        OutField(o, memo->prev);
+        OutStr(o, Str8Lit("\n"));
+        return;
+    }
+    for (u32 i = 0; i < n_new; i++) {
+        String8 a = line_of(memo->text, i), b = line_of(memo->prev, i);
+        if (Str8Match(a, b))
+            continue;
+        OutF(o, "%u\t%u\t0\t", line0 + i, line0 + i);
+        OutField(o, b);
+        OutStr(o, Str8Lit("\n"));
+    }
+}
+
+internal int group_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    Group const *x = (Group const *)a, *y = (Group const *)b;
+    if (x->first_addr != y->first_addr)
+        return x->first_addr < y->first_addr ? -1 : 1;
+    return Str8Cmp(x->key, y->key);
+}
+
+internal int group_name_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    return Str8Cmp(((Group const *)a)->key, ((Group const *)b)->key);
+}
+
+b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view) {
+    u64 t0 = clock_ms();
+    Build *prev = &map->builds[map->cur];
+    map->cur ^= 1;
+    Build *b = &map->builds[map->cur];
+    Arena *arena = b->arena;
+    ArenaClear(arena);
+    Arena *a_keep = b->arena;
+    MemZero(b, sizeof(*b));
+    b->arena = a_keep;
+
+    ModelStats stats;
+    u32 n = 0;
+    Chunk *chunks = Model_Snapshot(m, arena, &n, &stats);
+    Mappings maps = Proc_Maps(p, arena);
+    ChunkInfo *info = PushArray(arena, ChunkInfo, n + 1);
+
+    /* their first bytes */
+    {
+        u64 *src = PushArrayNoZero(arena, u64, n + 1);
+        u8 **dst = PushArrayNoZero(arena, u8 *, n + 1);
+        u32 *len = PushArrayNoZero(arena, u32, n + 1);
+        u32 *got = PushArray(arena, u32, n + 1);
+        for (u32 i = 0; i < n; i++) {
+            src[i] = chunks[i].addr;
+            len[i] = (u32)Min(chunks[i].size, (u64)SCAN_MAX);
+            dst[i] = PushArrayNoZero(arena, u8, len[i] + 8);
+        }
+        Proc_ReadMany(p, src, dst, len, got, n);
+        for (u32 i = 0; i < n; i++) {
+            info[i].bytes = dst[i];
+            info[i].got = got[i];
+        }
+    }
+
+    /* groups: regions or sites */
+    u32 *site = PushArrayNoZero(arena, u32, n + 1);
+    for (u32 i = 0; i < n; i++)
+        site[i] = site_of(map, p, m, maps, chunks[i].stack);
+    Group *groups = PushArray(arena, Group, Max(map->site_count, 1u) + n + 1);
+    u32 group_count = 0;
+    {
+        /* keys to groups: few of them, so a list looked through is enough (sites: by number) */
+        for (u32 i = 0; i < n; i++) {
+            String8 name, key;
+            if (view == View_Site) {
+                key = map->sites[site[i]].name;
+                name = key;
+            } else {
+                key = region_key(arena, maps, &chunks[i], &name);
+            }
+            u32 g = 0;
+            for (; g < group_count; g++)
+                if (Str8Match(groups[g].key, key))
+                    break;
+            if (g == group_count) {
+                groups[g].key = key;
+                groups[g].name = name;
+                groups[g].first_addr = chunks[i].addr;
+                group_count++;
+            }
+            info[i].group = g;
+            groups[g].count++;
+            groups[g].bytes += chunks[i].size;
+        }
+        for (u32 g = 0; g < group_count; g++)
+            groups[g].chunks = PushArrayNoZero(arena, u32, groups[g].count);
+        for (u32 i = 0; i < n; i++) {
+            Group *g = &groups[info[i].group];
+            g->chunks[g->n++] = i;
+        }
+        Sort(groups, group_count, sizeof(Group), view == View_Site ? group_name_cmp : group_cmp, 0);
+        for (u32 g = 0; g < group_count; g++)
+            for (u32 k = 0; k < groups[g].n; k++)
+                info[groups[g].chunks[k]].group = g;
+    }
+
+    /* buckets in each group */
+    Split *splits = PushArray(arena, Split, group_count + 1);
+    u32 bucket_total = 0;
+    for (u32 g = 0; g < group_count; g++) {
+        Group *gr = &groups[g];
+        Split *s = &splits[g];
+        s->bucket_of = PushArrayNoZero(arena, u32, gr->n + 1);
+        s->ids = PushArrayNoZero(arena, String8, gr->n + 1);
+        s->first = PushArrayNoZero(arena, u32, gr->n + 1);
+        s->n = PushArrayNoZero(arena, u32, gr->n + 1);
+        u64 first = chunks[gr->chunks[0]].addr, last = chunks[gr->chunks[gr->n - 1]].addr;
+        u64 span = 16;
+        while (span && (first ^ last) >= span)
+            span <<= 1;
+        if (!span)
+            span = 1ull << 63;
+        String8 key = view == View_Site ? Str8F(arena, "site-%.*s", Str8Expand(gr->key)) : gr->key;
+        split_range(arena, chunks, gr, 0, gr->n, first & ~(span - 1), span, key, s);
+        bucket_total += s->count;
+    }
+
+    /* the nodes: the root, the groups, the buckets of each group, the chunks of each bucket */
+    u32 node_count = 1 + group_count + bucket_total + n;
+    TNode *nodes = PushArray(arena, TNode, node_count + 1);
+    nodes[0].kind = N_Root;
+    nodes[0].id = Str8Lit(".");
+    nodes[0].parent = ~0u;
+    {
+        String8 how = Proc_Held(p) ? Str8Lit(", ended") : Proc_Alive(p) ? Str8Lit("") : Str8Lit(", gone");
+        nodes[0].name = Str8F(arena, "%.*s (pid %d%.*s)  %u chunks  %.*s", Str8Expand(Proc_Name(p)), Proc_Pid(p),
+                              Str8Expand(how), n, Str8Expand(size_text(arena, stats.live_bytes)));
+    }
+    nodes[0].first = 1;
+    nodes[0].count = group_count;
+    u32 next_bucket = 1 + group_count, next_chunk = 1 + group_count + bucket_total;
+    for (u32 g = 0; g < group_count; g++) {
+        TNode *gn = &nodes[1 + g];
+        Group *gr = &groups[g];
+        gn->kind = N_Group;
+        gn->id = view == View_Site ? Str8F(arena, "site-%.*s", Str8Expand(gr->key)) : gr->key;
+        gn->name = Str8F(arena, "%.*s  %u chunks  %.*s", Str8Expand(gr->name), gr->count,
+                         Str8Expand(size_text(arena, gr->bytes)));
+        gn->parent = 0;
+        gn->first = next_bucket;
+        gn->count = splits[g].count;
+        for (u32 k = 0; k < splits[g].count; k++) {
+            TNode *bn = &nodes[next_bucket++];
+            bn->kind = N_Bucket;
+            bn->id = splits[g].ids[k];
+            u64 lo = chunks[gr->chunks[splits[g].first[k]]].addr;
+            bn->name = Str8F(arena, "%llx", (unsigned long long)lo);
+            bn->parent = 1 + g;
+            bn->first = next_chunk;
+            bn->count = splits[g].n[k];
+            for (u32 j = 0; j < splits[g].n[k]; j++) {
+                u32 ci = gr->chunks[splits[g].first[k] + j];
+                TNode *cn = &nodes[next_chunk];
+                cn->kind = N_Chunk;
+                cn->id = Str8F(arena, "0x%llx", (unsigned long long)chunks[ci].addr);
+                cn->name = map->sites[site[ci]].name;
+                cn->parent = (u32)(bn - nodes);
+                cn->chunk = ci;
+                info[ci].node = next_chunk;
+                info[ci].bucket = (u32)(bn - nodes);
+                next_chunk++;
+            }
+        }
+    }
+
+    /* the texts of the buckets, with what they mention and point to */
+    u64 now = clock_ms();
+    b->buckets = PushArray(arena, Bin, bucket_total + 1);
+    b->memos = PushArray(arena, Memo, n + 1);
+    Out refs = OutMake(), edges = OutMake();
+    for (u32 bi = 1 + group_count; bi < 1 + group_count + bucket_total; bi++) {
+        TNode *bn = &nodes[bi];
+        TextOut t = { 0 };
+        t.text = OutMake();
+        t.paint = OutMake();
+        t.refs = refs;
+        t.edges = edges;
+        Out hunks = OutMake();
+        for (u32 c = bn->first; c < bn->first + bn->count; c++) {
+            TNode *cn = &nodes[c];
+            usize text_from = OutString(&t.text).size;
+            cn->line0 = t.line + 1;
+            chunk_text(arena, &t, chunks, n, info, nodes, cn->chunk, cn->name);
+            cn->line1 = t.line;
+            cn->lines = cn->line1 - cn->line0 + 1;
+            String8 text = Str8Skip(OutString(&t.text), text_from);
+            cn->hash = hash_hex(arena, text);
+
+            /* what it was: kept, and what changed shown for a while */
+            Memo *memo = &b->memos[b->memo_count++];
+            memo->addr = chunks[cn->chunk].addr;
+            memo->text = Str8Copy(arena, text);
+            Memo *was = memo_find(prev, memo->addr);
+            if (was && !Str8Match(was->text, memo->text)) {
+                memo->prev = Str8Copy(arena, was->text);
+                memo->changed_ms = now;
+            } else if (was) {
+                memo->prev = Str8Copy(arena, was->prev);
+                memo->changed_ms = was->changed_ms;
+            } else if (prev->index.size) {
+                memo->changed_ms = now; /* new since the last look */
+            }
+            if (memo->changed_ms)
+                chunk_hunks(&hunks, memo, cn->line0, now);
+        }
+        refs = t.refs;
+        edges = t.edges;
+        bn->line0 = 1;
+        bn->line1 = t.line;
+        bn->lines = t.line;
+        Bin *bk = &b->buckets[b->bucket_count++];
+        bk->id = bn->id;
+        bk->text = Str8Copy(arena, OutString(&t.text));
+        bk->paint = Str8Copy(arena, OutString(&t.paint));
+        bk->hunks = Str8Copy(arena, OutString(&hunks));
+        bn->hash = hash_hex(arena, bk->text);
+        OutRelease(&t.text);
+        OutRelease(&t.paint);
+        OutRelease(&hunks);
+    }
+    Sort(b->memos, b->memo_count, sizeof(Memo), memo_cmp, 0);
+
+    /* hashes of the groups and the root: of their children's */
+    for (i64 i = 1 + group_count - 1; i >= 0; i--) {
+        TNode *pn = &nodes[i];
+        HashCtx ctx;
+        HashBegin(&ctx);
+        for (u32 c = pn->first; c < pn->first + pn->count; c++) {
+            HashUpdate(&ctx, nodes[c].hash);
+            HashUpdate(&ctx, nodes[c].name);
+        }
+        pn->hash = HashToHex(arena, HashEnd(&ctx));
+    }
+
+    /* boxes: sizes from the chunks up, then places from the root down */
+    for (i64 i = node_count - 1; i >= 0; i--)
+        flow_size(nodes, (u32)i);
+    nodes[0].x = 0;
+    nodes[0].y = 0;
+    flow_place(nodes, 0);
+
+    /* the index */
+    Out o = OutMake();
+    OutStr(&o, Str8Lit("lopan\t1\n"));
+    char const *kinds[] = { "dir", "dir", "file", "chunk" };
+    for (u32 i = 0; i < node_count; i++) {
+        TNode *nd = &nodes[i];
+        OutStr(&o, Str8Lit("n\t"));
+        OutField(&o, nd->id);
+        OutStr(&o, Str8Lit("\t"));
+        if (nd->parent != ~0u)
+            OutField(&o, nodes[nd->parent].id);
+        OutF(&o, "\t%s\t%.*s\t%u\t%u\t", kinds[nd->kind], Str8Expand(nd->hash), nd->line0, nd->line1);
+        OutField(&o, nd->name);
+        OutStr(&o, Str8Lit("\n"));
+    }
+    for (u32 i = 0; i < node_count; i++) {
+        TNode *nd = &nodes[i];
+        if (nd->kind == N_Chunk) {
+            OutStr(&o, Str8Lit("a\t"));
+            OutField(&o, nd->id);
+            OutF(&o, "\tcols\t%u\n", CHUNK_COLS);
+            OutStr(&o, Str8Lit("a\t"));
+            OutField(&o, nd->id);
+            OutF(&o, "\tbytes\t%llu\n", (unsigned long long)chunks[nd->chunk].size);
+        }
+        b32 leaf = nd->kind == N_Chunk;
+        OutStr(&o, Str8Lit("b\t"));
+        OutField(&o, nd->id);
+        OutF(&o, "\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%u\t%u\n", nd->x, nd->y, nd->w, nd->h, leaf ? 0 : nd->head,
+             leaf ? 1 : 0, leaf ? CHUNK_COLS : 0);
+    }
+    OutStr(&o, OutString(&edges));
+    OutStr(&o, OutString(&refs));
+    b->index = Str8Copy(arena, OutString(&o));
+    OutRelease(&o);
+    OutRelease(&refs);
+    OutRelease(&edges);
+    b->chunks = n;
+    b->nodes = node_count;
+
+    /* buckets by id */
+    b->table_cap = 16;
+    while (b->table_cap < b->bucket_count * 2)
+        b->table_cap *= 2;
+    b->table = PushArray(arena, u32, b->table_cap);
+    for (u32 i = 0; i < b->bucket_count; i++) {
+        u32 mask = b->table_cap - 1;
+        u32 s = (u32)Str8Hash(b->buckets[i].id) & mask;
+        while (b->table[s])
+            s = (s + 1) & mask;
+        b->table[s] = i + 1;
+    }
+
+    Hash h = HashBytes(b->index);
+    b32 changed = !MemMatch(h.b, map->last.b, sizeof(h.b));
+    map->last = h;
+    map->last_ms = clock_ms() - t0;
+    return changed;
+}
+
+internal Bin *bucket_find(Map *map, String8 id) {
+    Build *b = &map->builds[map->cur];
+    if (!b->table_cap)
+        return 0;
+    u32 mask = b->table_cap - 1;
+    for (u32 s = (u32)Str8Hash(id) & mask; b->table[s]; s = (s + 1) & mask)
+        if (Str8Match(b->buckets[b->table[s] - 1].id, id))
+            return &b->buckets[b->table[s] - 1];
+    return 0;
+}
+
+String8 Map_Index(Map *map) {
+    return map->builds[map->cur].index;
+}
+String8 Map_Text(Map *map, String8 id) {
+    Bin *bk = bucket_find(map, id);
+    return bk ? bk->text : Str8(0, 0);
+}
+String8 Map_Paint(Map *map, String8 id) {
+    Bin *bk = bucket_find(map, id);
+    return bk ? bk->paint : Str8(0, 0);
+}
+String8 Map_Hunks(Map *map, String8 id) {
+    Bin *bk = bucket_find(map, id);
+    return bk ? bk->hunks : Str8(0, 0);
+}
+u64 Map_LastMs(Map *map) {
+    return map->last_ms;
+}
+u32 Map_Chunks(Map *map) {
+    return map->builds[map->cur].chunks;
+}
+u32 Map_Nodes(Map *map) {
+    return map->builds[map->cur].nodes;
+}

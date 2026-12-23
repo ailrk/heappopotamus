@@ -1,0 +1,285 @@
+/*
+ * The live chunks. A thread takes the tap's events off the ring as they
+ * come and keeps two tables: the chunks live now, by address, and the
+ * stacks they were allocated from, each kept once. Whoever wants the
+ * chunks takes a snapshot, a copy made under the lock; the work on it
+ * (reading memory, building the map) is done outside it, so the ring is
+ * drained all the while.
+ */
+
+#define _GNU_SOURCE
+#include "heap.h"
+
+#include <pthread.h>
+#include <time.h>
+
+/* open addressing, linear probing; addr 0 is a free slot */
+typedef struct {
+    Arena *arena;
+    Chunk *slots;
+    u64 cap, count; /* cap: a power of two */
+} ChunkTable;
+
+typedef struct {
+    Arena *arena;  /* the stacks, one after another: an array by id */
+    Stack *stacks; /* = arena's start */
+    u32 count;
+    Arena *slot_arena;
+    u32 *slots; /* id + 1 by hash; 0 free */
+    u32 cap;
+} StackTable;
+
+struct Model {
+    Arena *arena; /* the one it lives in */
+    Proc *proc;
+    TapRing *ring;
+    pthread_t thread;
+    pthread_mutex_t lock;
+    b32 stop;
+    ChunkTable chunks;
+    StackTable stacks;
+    ModelStats stats;
+};
+
+internal u64 hash_u64(u64 x) {
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdull;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ull;
+    x ^= x >> 33;
+    return x;
+}
+
+/* ---- chunks by address ---- */
+
+internal void chunks_init(ChunkTable *t, u64 cap) {
+    t->arena = ArenaAlloc(GB(64));
+    t->cap = cap;
+    t->count = 0;
+    t->slots = PushArray(t->arena, Chunk, cap);
+}
+
+internal Chunk *chunks_slot(ChunkTable *t, u64 addr) {
+    u64 mask = t->cap - 1;
+    for (u64 i = hash_u64(addr) & mask;; i = (i + 1) & mask)
+        if (t->slots[i].addr == addr || t->slots[i].addr == 0)
+            return &t->slots[i];
+}
+
+internal void chunks_put(ChunkTable *t, Chunk c);
+
+internal void chunks_grow(ChunkTable *t) {
+    ChunkTable old = *t;
+    chunks_init(t, old.cap * 2);
+    for (u64 i = 0; i < old.cap; i++)
+        if (old.slots[i].addr)
+            chunks_put(t, old.slots[i]);
+    ArenaRelease(old.arena);
+}
+
+/* in, or in place of the one at its address */
+internal void chunks_put(ChunkTable *t, Chunk c) {
+    if ((t->count + 1) * 2 > t->cap)
+        chunks_grow(t);
+    Chunk *s = chunks_slot(t, c.addr);
+    if (!s->addr)
+        t->count++;
+    *s = c;
+}
+
+/* the chunk taken out (size 0 if it was not there); later slots of its run shift back */
+internal Chunk chunks_take(ChunkTable *t, u64 addr) {
+    Chunk *s = chunks_slot(t, addr);
+    Chunk was = *s;
+    if (!s->addr)
+        return was;
+    u64 mask = t->cap - 1;
+    u64 hole = (u64)(s - t->slots);
+    for (u64 i = (hole + 1) & mask; t->slots[i].addr; i = (i + 1) & mask) {
+        u64 home = hash_u64(t->slots[i].addr) & mask;
+        /* it may move back to the hole if its home is not between the hole and it */
+        b32 stays = hole <= i ? (hole < home && home <= i) : (hole < home || home <= i);
+        if (!stays) {
+            t->slots[hole] = t->slots[i];
+            hole = i;
+        }
+    }
+    MemZero(&t->slots[hole], sizeof(Chunk));
+    t->count--;
+    return was;
+}
+
+/* ---- stacks, each kept once ---- */
+
+internal u64 stack_hash(Stack const *s) {
+    u64 h = s->nframes;
+    for (u32 i = 0; i < s->nframes; i++)
+        h = hash_u64(h ^ s->frames[i]);
+    return h;
+}
+
+internal b32 stack_same(Stack const *a, Stack const *b) {
+    return a->nframes == b->nframes && MemMatch(a->frames, b->frames, a->nframes * sizeof(u64));
+}
+
+internal void stacks_rehash(StackTable *t, u32 cap) {
+    if (t->slot_arena)
+        ArenaRelease(t->slot_arena);
+    t->slot_arena = ArenaAlloc(GB(4));
+    t->cap = cap;
+    t->slots = PushArray(t->slot_arena, u32, cap);
+    for (u32 id = 0; id < t->count; id++) {
+        u32 mask = cap - 1;
+        u32 i = (u32)stack_hash(&t->stacks[id]) & mask;
+        while (t->slots[i])
+            i = (i + 1) & mask;
+        t->slots[i] = id + 1;
+    }
+}
+
+internal u32 stacks_id(StackTable *t, Stack const *s) {
+    if ((t->count + 1) * 2 > t->cap)
+        stacks_rehash(t, t->cap ? t->cap * 2 : 1024);
+    u32 mask = t->cap - 1;
+    u32 i = (u32)stack_hash(s) & mask;
+    for (; t->slots[i]; i = (i + 1) & mask)
+        if (stack_same(&t->stacks[t->slots[i] - 1], s))
+            return t->slots[i] - 1;
+    Stack *kept = PushStruct(t->arena, Stack);
+    *kept = *s;
+    t->slots[i] = ++t->count;
+    return t->count - 1;
+}
+
+/* ---- the thread ---- */
+
+internal u64 now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (u64)ts.tv_sec * 1000 + (u64)ts.tv_nsec / 1000000;
+}
+
+internal void model_take(Model *m, TapEvent *e) {
+    ModelStats *st = &m->stats;
+    st->events++;
+    if (e->kind == Tap_Alloc) {
+        Stack s = { 0 };
+        s.nframes = Min(e->nframes, (u32)TAP_FRAMES);
+        MemCopy(s.frames, e->frames, s.nframes * sizeof(u64));
+        Chunk c = { 0 };
+        c.addr = e->addr;
+        c.size = e->size;
+        u64 start = m->ring->start_ns;
+        c.born_ns = e->time_ns > start ? e->time_ns - start : 0;
+        c.stack = stacks_id(&m->stacks, &s);
+        Chunk was = chunks_take(&m->chunks, c.addr);
+        if (was.addr) {
+            st->live--;
+            st->live_bytes -= was.size;
+        }
+        chunks_put(&m->chunks, c);
+        st->allocs++;
+        st->live++;
+        st->live_bytes += c.size;
+    } else if (e->kind == Tap_Free) {
+        Chunk was = chunks_take(&m->chunks, e->addr);
+        st->frees++;
+        if (was.addr) {
+            st->live--;
+            st->live_bytes -= was.size;
+        } else {
+            st->unknown_frees++;
+        }
+    }
+}
+
+internal void *model_main(void *arg) {
+    Model *m = (Model *)arg;
+    TapRing *r = m->ring;
+    while (!__atomic_load_n(&m->stop, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&r->beat_ms, now_ms(), __ATOMIC_RELAXED);
+        u32 taken = 0;
+        pthread_mutex_lock(&m->lock);
+        u64 tail = r->tail;
+        while (taken < 8192) {
+            TapEvent *e = &r->ev[tail & (r->cap - 1)];
+            if (__atomic_load_n(&e->seq, __ATOMIC_ACQUIRE) != tail + 1)
+                break;
+            model_take(m, e);
+            tail++;
+            taken++;
+            __atomic_store_n(&r->tail, tail, __ATOMIC_RELEASE);
+        }
+        if (taken)
+            m->stats.version++;
+        m->stats.waits = __atomic_load_n(&r->waits, __ATOMIC_RELAXED);
+        pthread_mutex_unlock(&m->lock);
+        if (!taken) {
+            struct timespec ts = { 0, 1000000 }; /* a millisecond */
+            nanosleep(&ts, 0);
+        }
+    }
+    return 0;
+}
+
+Model *Model_Start(Proc *p) {
+    Arena *a = ArenaAlloc(MB(1));
+    Model *m = PushStruct(a, Model);
+    m->arena = a;
+    m->proc = p;
+    m->ring = Proc_Ring(p);
+    pthread_mutex_init(&m->lock, 0);
+    chunks_init(&m->chunks, 1 << 16);
+    m->stacks.arena = ArenaAlloc(GB(16));
+    m->stacks.stacks = (Stack *)ArenaPush(m->stacks.arena, 0);
+    pthread_create(&m->thread, 0, model_main, m);
+    return m;
+}
+
+void Model_Stop(Model *m) {
+    if (!m)
+        return;
+    __atomic_store_n(&m->stop, b_true, __ATOMIC_RELEASE);
+    pthread_join(m->thread, 0);
+    ArenaRelease(m->chunks.arena);
+    ArenaRelease(m->stacks.arena);
+    if (m->stacks.slot_arena)
+        ArenaRelease(m->stacks.slot_arena);
+    pthread_mutex_destroy(&m->lock);
+    ArenaRelease(m->arena); /* m itself: last */
+}
+
+internal int chunk_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = ((Chunk const *)a)->addr, y = ((Chunk const *)b)->addr;
+    return x < y ? -1 : x > y;
+}
+
+Chunk *Model_Snapshot(Model *m, Arena *arena, u32 *count, ModelStats *stats) {
+    pthread_mutex_lock(&m->lock);
+    Chunk *out = PushArrayNoZero(arena, Chunk, m->chunks.count + 1);
+    u32 n = 0;
+    for (u64 i = 0; i < m->chunks.cap; i++)
+        if (m->chunks.slots[i].addr)
+            out[n++] = m->chunks.slots[i];
+    if (stats)
+        *stats = m->stats;
+    pthread_mutex_unlock(&m->lock);
+    Sort(out, n, sizeof(Chunk), chunk_cmp, 0);
+    *count = n;
+    return out;
+}
+
+Stack Model_Stack(Model *m, u32 id) {
+    pthread_mutex_lock(&m->lock);
+    Stack s = id < m->stacks.count ? m->stacks.stacks[id] : (Stack){ 0 };
+    pthread_mutex_unlock(&m->lock);
+    return s;
+}
+
+ModelStats Model_Stats(Model *m) {
+    pthread_mutex_lock(&m->lock);
+    ModelStats s = m->stats;
+    pthread_mutex_unlock(&m->lock);
+    return s;
+}

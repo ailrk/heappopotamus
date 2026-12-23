@@ -1,0 +1,45 @@
+{
+  description = "heappopotamus - a program's heap as a lopan map";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  outputs = { self, nixpkgs }:
+    let
+      # Linux only: the tap is an LD_PRELOAD library, the rest reads /proc
+      systems = [ "x86_64-linux" "aarch64-linux" ];
+      forAll = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      # the version, in one place: VERSION
+      version = nixpkgs.lib.removeSuffix "\n" (builtins.readFile ./VERSION);
+    in
+    {
+      packages = forAll (pkgs: rec {
+        heappopotamus = pkgs.clangStdenv.mkDerivation {
+          pname = "heappopotamus";
+          inherit version;
+          src = pkgs.lib.cleanSource ./.;
+          nativeBuildInputs = [ pkgs.just ];
+          buildPhase = ''
+            runHook preBuild
+            just cc=$CC build
+            runHook postBuild
+          '';
+          doCheck = true;
+          checkPhase = "sh tests/run.sh dist";
+          installPhase = ''
+            install -Dm755 dist/heappopotamus $out/bin/heappopotamus
+            install -Dm755 dist/libheappopotamus.so $out/lib/libheappopotamus.so
+          '';
+          # the tap is found beside the program or in ../lib; keep its symbols for the stacks it takes
+          dontStrip = true;
+          meta.mainProgram = "heappopotamus";
+        };
+        default = heappopotamus;
+      });
+
+      devShells = forAll (pkgs: {
+        default = pkgs.mkShell.override { stdenv = pkgs.clangStdenv; } {
+          packages = [ pkgs.just pkgs.clang-tools pkgs.gdb pkgs.python3 ];
+        };
+      });
+    };
+}

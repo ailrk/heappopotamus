@@ -1,0 +1,29 @@
+# lopan's C layout. One statement a line, and every if, loop and function
+# body on lines of its own: code is read far more often than it is written.
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 120
+UseTab: Never
+BreakBeforeBraces: Attach
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortFunctionsOnASingleLine: None
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortEnumsOnASingleLine: false
+AlwaysBreakAfterReturnType: None
+PointerAlignment: Right
+SortIncludes: Never
+ReflowComments: false
+IndentCaseLabels: false
+AlignConsecutiveMacros: Consecutive
+AlignTrailingComments: true
+AlignOperands: Align
+BinPackArguments: true
+BinPackParameters: true
+SpaceBeforeParens: ControlStatements
+Cpp11BracedListStyle: false
+IndentPPDirectives: None
+MaxEmptyLinesToKeep: 1
+KeepEmptyLinesAtTheStartOfBlocks: false
+AttributeMacros: ['internal', 'global']

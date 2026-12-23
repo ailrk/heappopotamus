@@ -1,0 +1,428 @@
+/*
+ * The program: started with the tap, and read from outside. Linux only:
+ * memfd for the ring, /proc for the mappings, process_vm_readv for the
+ * memory. heappopotamus starts the program itself, so it is the program's
+ * parent and may read it under any ptrace_scope below 2.
+ */
+
+#define _GNU_SOURCE
+#include "heap.h"
+
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/personality.h>
+#include <sys/prctl.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+/* a file's functions, from its symbol table */
+typedef struct {
+    u64 addr, size;
+    String8 name;
+} Sym;
+typedef struct {
+    u64 vaddr, offset, filesz;
+} Load;
+typedef struct Module Module;
+struct Module {
+    Module *next;
+    String8 path, base;
+    b32 runtime;
+    Sym *syms;
+    u32 sym_count;
+    Load *loads;
+    u32 load_count;
+};
+
+struct Proc {
+    Arena *arena; /* the modules, the name */
+    i32 pid;
+    b32 dead;
+    TapRing *ring;
+    u64 ring_bytes;
+    String8 name;
+    Module *modules;
+};
+
+/* ---- starting it ---- */
+
+String8 Tap_Path(Arena *arena) {
+    String8 env = OS_Env("HEAPPOPOTAMUS_TAP");
+    if (env.size)
+        return Str8Copy(arena, env);
+    /* next to this program (dist/), else in ../lib (installed) */
+    String8 dir = Str8PathDir(OS_ExePath(arena));
+    String8 here = Str8PathJoin(arena, dir, Str8Lit("libheappopotamus.so"));
+    if (OS_StatPath(here).kind == OS_Kind_File)
+        return here;
+    return Str8PathJoin(arena, Str8PathDir(dir), Str8Lit("lib/libheappopotamus.so"));
+}
+
+Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_events, Arena *arena, String8 *error) {
+    *error = Str8(0, 0);
+    if (!argc) {
+        *error = Str8Lit("no program to start");
+        return 0;
+    }
+    if (OS_StatPath(tap).kind != OS_Kind_File) {
+        *error = Str8F(arena, "the tap is not at %.*s (set HEAPPOPOTAMUS_TAP)", Str8Expand(tap));
+        return 0;
+    }
+    u64 cap = 1;
+    while (cap < ring_events)
+        cap <<= 1;
+    u64 bytes = TAP_RING_BYTES(cap);
+
+    /* the ring: a memfd the program inherits (no close-on-exec) */
+    int fd = memfd_create("heappopotamus-ring", 0);
+    if (fd < 0 || ftruncate(fd, (off_t)bytes) != 0) {
+        *error = Str8F(arena, "no memory for the ring: %s", strerror(errno));
+        if (fd >= 0)
+            close(fd);
+        return 0;
+    }
+    TapRing *ring = (TapRing *)mmap(0, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (ring == MAP_FAILED) {
+        *error = Str8F(arena, "no memory for the ring: %s", strerror(errno));
+        close(fd);
+        return 0;
+    }
+    ring->magic = TAP_MAGIC;
+    ring->version = TAP_VERSION;
+    ring->cap = cap;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    ring->beat_ms = (u64)ts.tv_sec * 1000 + (u64)ts.tv_nsec / 1000000;
+
+    ArenaTemp t = ScratchGet(&arena, 1);
+    char **cargv = PushArray(t.arena, char *, argc + 1);
+    for (u32 i = 0; i < argc; i++)
+        cargv[i] = Str8CStr(t.arena, argv[i]);
+    String8 old_preload = OS_Env("LD_PRELOAD");
+    char *preload = Str8CStr(
+        t.arena, old_preload.size ? Str8F(t.arena, "%.*s:%.*s", Str8Expand(tap), Str8Expand(old_preload)) : tap);
+    char *fd_text = Str8CStr(t.arena, Str8F(t.arena, "%d", fd));
+    String8 aslr_env = OS_Env("HEAPPOPOTAMUS_ASLR");
+    b32 aslr = aslr_env.size && aslr_env.str[0] == '1';
+    char *log_c = log.size ? Str8CStr(t.arena, log) : "/dev/null";
+
+    /* a pipe closed on exec: the child writes errno to it if exec fails */
+    int report[2];
+    if (pipe2(report, O_CLOEXEC) != 0) {
+        *error = Str8Lit("no pipe");
+        ScratchRelease(t);
+        munmap(ring, bytes);
+        close(fd);
+        return 0;
+    }
+    pid_t parent = getpid();
+    pid_t pid = fork();
+    if (pid == 0) {
+        /* it goes when heappopotamus goes, however that happens (lopan may kill it, not ask it to quit) */
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (getppid() != parent)
+            _exit(127);
+        close(report[0]);
+        int in = open("/dev/null", O_RDONLY);
+        int out = open(log_c, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (out < 0)
+            out = open("/dev/null", O_WRONLY);
+        dup2(in, 0);
+        dup2(out, 1);
+        dup2(out, 2);
+        setenv("LD_PRELOAD", preload, 1);
+        setenv("HEAPPOPOTAMUS_FD", fd_text, 1);
+        setenv("HEAPPOPOTAMUS_HOLD", "1", 0);
+        /* the same addresses every run, as gdb does it: a chunk keeps its id (pins, the place on the map) */
+        if (!aslr)
+            personality(ADDR_NO_RANDOMIZE);
+        execvp(cargv[0], cargv);
+        int e = errno;
+        ssize_t w = write(report[1], &e, sizeof(e));
+        Unused(w);
+        _exit(127);
+    }
+    close(report[1]);
+    close(fd);
+    if (pid < 0) {
+        close(report[0]);
+        *error = Str8F(arena, "could not start it: %s", strerror(errno));
+        ScratchRelease(t);
+        munmap(ring, bytes);
+        return 0;
+    }
+    int e = 0;
+    ssize_t got = read(report[0], &e, sizeof(e));
+    close(report[0]);
+    if (got == (ssize_t)sizeof(e)) {
+        waitpid(pid, 0, 0);
+        *error = Str8F(arena, "could not run %.*s: %s", Str8Expand(argv[0]), strerror(e));
+        ScratchRelease(t);
+        munmap(ring, bytes);
+        return 0;
+    }
+    ScratchRelease(t);
+
+    Arena *pa = ArenaAlloc(GB(4));
+    Proc *p = PushStruct(pa, Proc);
+    p->arena = pa;
+    p->pid = pid;
+    p->ring = ring;
+    p->ring_bytes = bytes;
+    p->name = Str8Copy(pa, Str8PathBase(argv[0]));
+    return p;
+}
+
+void Proc_Stop(Proc *p) {
+    if (!p)
+        return;
+    if (!p->dead) {
+        kill(p->pid, SIGKILL);
+        waitpid(p->pid, 0, 0);
+    }
+    munmap(p->ring, p->ring_bytes);
+    ArenaRelease(p->arena);
+}
+
+i32 Proc_Pid(Proc *p) {
+    return p->pid;
+}
+TapRing *Proc_Ring(Proc *p) {
+    return p->ring;
+}
+String8 Proc_Name(Proc *p) {
+    return p->name;
+}
+
+b32 Proc_Alive(Proc *p) {
+    if (p->dead)
+        return b_false;
+    int status;
+    pid_t r = waitpid(p->pid, &status, WNOHANG);
+    if (r == p->pid && (WIFEXITED(status) || WIFSIGNALED(status)))
+        p->dead = b_true;
+    return !p->dead;
+}
+
+b32 Proc_Held(Proc *p) {
+    return __atomic_load_n(&p->ring->held, __ATOMIC_ACQUIRE) != 0;
+}
+
+/* ---- its mappings ---- */
+
+internal int map_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = ((Mapping const *)a)->lo, y = ((Mapping const *)b)->lo;
+    return x < y ? -1 : x > y;
+}
+
+Mappings Proc_Maps(Proc *p, Arena *arena) {
+    Mappings m = { 0 };
+    if (p->dead)
+        return m;
+    /* /proc says its files are empty: read until the end, not by their size */
+    String8 text = Str8(0, 0);
+    int fd = open(Str8CStr(arena, Str8F(arena, "/proc/%d/maps", p->pid)), O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        text = OS_ReadAll(arena, fd);
+        close(fd);
+    }
+    u32 lines = 0;
+    for (usize i = 0; i < text.size; i++)
+        lines += text.str[i] == '\n';
+    m.maps = PushArray(arena, Mapping, lines + 1);
+    while (text.size) {
+        /* lo-hi perms offset dev inode   path */
+        String8 line = Str8Eat(&text, '\n');
+        String8 range = Str8Eat(&line, ' ');
+        Str8Eat(&line, ' '); /* perms */
+        String8 offset = Str8Eat(&line, ' ');
+        Str8Eat(&line, ' '); /* dev */
+        Str8Eat(&line, ' '); /* inode */
+        Mapping *one = &m.maps[m.count++];
+        one->lo = Str8ToU64(Str8Eat(&range, '-'), 16);
+        one->hi = Str8ToU64(range, 16);
+        one->offset = Str8ToU64(offset, 16);
+        one->path = Str8Trim(line);
+    }
+    Sort(m.maps, m.count, sizeof(Mapping), map_cmp, 0);
+    return m;
+}
+
+Mapping *Maps_Find(Mappings m, u64 addr) {
+    u32 lo = 0, hi = m.count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (m.maps[mid].hi <= addr)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo < m.count && m.maps[lo].lo <= addr && addr < m.maps[lo].hi)
+        return &m.maps[lo];
+    return 0;
+}
+
+/* ---- its memory ---- */
+
+void Proc_ReadMany(Proc *p, u64 const *src, u8 **dst, u32 const *len, u32 *got, u32 n) {
+    struct iovec local[1024], remote[1024];
+    u32 i = 0;
+    while (i < n) {
+        if (p->dead) {
+            for (; i < n; i++)
+                got[i] = 0;
+            return;
+        }
+        u32 batch = Min(n - i, 1024u);
+        for (u32 k = 0; k < batch; k++) {
+            local[k].iov_base = dst[i + k];
+            local[k].iov_len = len[i + k];
+            remote[k].iov_base = (void *)src[i + k];
+            remote[k].iov_len = len[i + k];
+        }
+        ssize_t r = process_vm_readv(p->pid, local, batch, remote, batch, 0);
+        if (r < 0) {
+            /* the first is not there (freed and unmapped since): skip it */
+            got[i] = 0;
+            i++;
+            continue;
+        }
+        /* what arrived fills them in order; a short read stopped at one that is not there */
+        u64 left = (u64)r;
+        u32 k = 0;
+        for (; k < batch && left >= len[i + k]; k++) {
+            got[i + k] = len[i + k];
+            left -= len[i + k];
+        }
+        if (k < batch) {
+            got[i + k] = (u32)left;
+            k++;
+        }
+        i += k;
+    }
+}
+
+/* ---- the names of its functions ---- */
+
+internal int sym_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = ((Sym const *)a)->addr, y = ((Sym const *)b)->addr;
+    return x < y ? -1 : x > y;
+}
+
+internal b32 module_is_runtime(String8 base) {
+    char const *runtime[] = { "libc.so", "libc-", "libstdc++", "libgcc_s", "ld-linux", "libheappopotamus" };
+    for (u32 i = 0; i < ArrayCount(runtime); i++)
+        if (Str8HasPrefix(base, Str8C(runtime[i])))
+            return b_true;
+    return b_false;
+}
+
+/* the functions of an ELF file, from .symtab, else .dynsym; its PT_LOAD segments */
+internal Module *module_load(Proc *p, String8 path) {
+    Arena *a = p->arena;
+    Module *mod = PushStruct(a, Module);
+    mod->path = Str8Copy(a, path);
+    mod->base = Str8PathBase(mod->path);
+    mod->runtime = module_is_runtime(mod->base);
+    mod->next = p->modules;
+    p->modules = mod;
+
+    String8 file = OS_FileRead(a, path);
+    if ((usize)file.str & 15) {
+        /* the headers are read in place: aligned as their types want */
+        u8 *aligned = (u8 *)ArenaPushAligned(a, file.size, 16);
+        MemCopy(aligned, file.str, file.size);
+        file.str = aligned;
+    }
+    if (file.size < sizeof(Elf64_Ehdr) || !MemMatch(file.str, ELFMAG, SELFMAG) || file.str[EI_CLASS] != ELFCLASS64)
+        return mod;
+    Elf64_Ehdr *eh = (Elf64_Ehdr *)file.str;
+    if (eh->e_phoff + (u64)eh->e_phnum * sizeof(Elf64_Phdr) > file.size ||
+        eh->e_shoff + (u64)eh->e_shnum * sizeof(Elf64_Shdr) > file.size)
+        return mod;
+
+    Elf64_Phdr *ph = (Elf64_Phdr *)(file.str + eh->e_phoff);
+    mod->loads = PushArray(a, Load, eh->e_phnum + 1);
+    for (u32 i = 0; i < eh->e_phnum; i++)
+        if (ph[i].p_type == PT_LOAD)
+            mod->loads[mod->load_count++] = (Load){ ph[i].p_vaddr, ph[i].p_offset, ph[i].p_filesz };
+
+    Elf64_Shdr *sh = (Elf64_Shdr *)(file.str + eh->e_shoff);
+    Elf64_Shdr *table = 0;
+    for (u32 pass = 0; pass < 2 && !table; pass++)
+        for (u32 i = 0; i < eh->e_shnum; i++)
+            if (sh[i].sh_type == (pass == 0 ? SHT_SYMTAB : SHT_DYNSYM))
+                table = &sh[i];
+    if (!table || table->sh_link >= eh->e_shnum)
+        return mod;
+    Elf64_Shdr *strs = &sh[table->sh_link];
+    if (table->sh_offset + table->sh_size > file.size || strs->sh_offset + strs->sh_size > file.size)
+        return mod;
+    u64 n = table->sh_size / sizeof(Elf64_Sym);
+    Elf64_Sym *syms = (Elf64_Sym *)(file.str + table->sh_offset);
+    mod->syms = PushArray(a, Sym, n + 1);
+    for (u64 i = 0; i < n; i++) {
+        if (ELF64_ST_TYPE(syms[i].st_info) != STT_FUNC || !syms[i].st_value || syms[i].st_name >= strs->sh_size)
+            continue;
+        char const *name = (char const *)file.str + strs->sh_offset + syms[i].st_name;
+        Sym *s = &mod->syms[mod->sym_count++];
+        s->addr = syms[i].st_value;
+        s->size = syms[i].st_size;
+        s->name = Str8(name, strnlen(name, strs->sh_size - syms[i].st_name));
+    }
+    Sort(mod->syms, mod->sym_count, sizeof(Sym), sym_cmp, 0);
+    return mod;
+}
+
+Symbol Proc_Symbol(Proc *p, Mappings maps, u64 addr, Arena *arena) {
+    Symbol s = { 0 };
+    Mapping *m = Maps_Find(maps, addr);
+    if (!m || !m->path.size || m->path.str[0] != '/')
+        return s;
+    Module *mod = 0;
+    for (Module *x = p->modules; x && !mod; x = x->next)
+        if (Str8Match(x->path, m->path))
+            mod = x;
+    if (!mod)
+        mod = module_load(p, m->path);
+    s.module = Str8Copy(arena, mod->base);
+    s.runtime = mod->runtime;
+
+    /* the address in the file, then where the file puts it: the segment that holds it */
+    u64 at = addr - 1 - m->lo + m->offset;
+    u64 vaddr = 0;
+    b32 found = b_false;
+    for (u32 i = 0; i < mod->load_count && !found; i++) {
+        Load *l = &mod->loads[i];
+        if (l->offset <= at && at < l->offset + l->filesz) {
+            vaddr = at - l->offset + l->vaddr;
+            found = b_true;
+        }
+    }
+    if (!found || !mod->sym_count)
+        return s;
+    u32 lo = 0, hi = mod->sym_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (mod->syms[mid].addr <= vaddr)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo == 0)
+        return s;
+    Sym *best = &mod->syms[lo - 1];
+    if (best->size && vaddr >= best->addr + best->size)
+        return s;
+    s.name = Str8Copy(arena, best->name);
+    return s;
+}
