@@ -5,6 +5,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+## 0.3.2
+
 - Attaching finds a big chunk (one malloc gave a mapping of its own)
   anywhere in an anonymous mapping, not only at its start: the kernel
   merges neighbouring mappings, differently by machine (arm64).
