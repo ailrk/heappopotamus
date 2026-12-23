@@ -13,9 +13,16 @@
  * spaces into its arguments. Its grain picks the view: `file` groups the
  * chunks by call site, anything else by region of memory.
  *
- * The answer to `open` says `layout-given no-frontends`: the map comes with
- * its boxes, so lopan lays nothing out, and no language frontends are
- * missing, there being no files of a language to read.
+ * The answer to `open` says `layout-given no-frontends boxes-relative
+ * wants-view`: the map comes with its boxes (each from its parent's
+ * corner), so lopan lays nothing out; no language frontends are missing,
+ * there being no files of a language to read; and the window says what it
+ * shows (`view`), so only the chunks there are built, and memory is read
+ * for them alone. Before the first view, the map is its outline. It also
+ * says `says` (the window asks for `news`: what heappopotamus has to tell,
+ * as lines in the window's log) and lists its own grains, `address` and
+ * `site`, which the window switches in place (`grain NAME`): an attached
+ * program stays attached.
  */
 
 #define _GNU_SOURCE
@@ -83,6 +90,11 @@ internal void wire_write(String8 word, String8 body) {
     int n = snprintf(head, sizeof(head), "%.*s\t%llu\n", Str8Expand(word), (unsigned long long)body.size);
     OS_WriteAll(OS_STDOUT, Str8(head, n));
     OS_WriteAll(OS_STDOUT, body);
+}
+
+/* a number with a fraction; fields() leaves a NUL after each field, so strtod can read it */
+internal f64 to_f64(String8 s) {
+    return s.size ? strtod((char const *)s.str, 0) : 0;
 }
 
 /* the fields of a body, unescaped */
@@ -168,11 +180,35 @@ typedef struct {
     ViewKind view;
     u64 built_version, built_ms;
     b32 built;
+    /* what the window shows (wants-view): before it says, nothing but the outline */
+    Visible vis;
+    u8 sel[1024]; /* vis.sel's bytes */
+    b32 view_new; /* a view came that shows other chunks: say so at the next `changed` */
+    /* news (says): what is to be told in the window's log, until it asks */
+    Out news;
+    u64 lost_told;  /* events lost, as last told */
+    b32 ended_told; /* the program's end, told */
     /* index-delta: what the window was sent last */
     Arena *owners_arena;
     Owners owners;
     u64 version; /* 0: nothing sent */
 } Session;
+
+/* the source's own grains (the answer to `open` lists them): `file` too, as a window that does
+ * not know them asks for the call sites */
+#define GRAINS "address site"
+internal ViewKind view_of(String8 grain) {
+    return Str8Match(grain, Str8Lit("site")) || Str8Match(grain, Str8Lit("file")) ? View_Site : View_Address;
+}
+
+/* a line for the window's log: news */
+internal void say(Session *s, String8 place, String8 text) {
+    OutStr(&s->news, Str8Lit("say\t"));
+    OutField(&s->news, place);
+    OutStr(&s->news, Str8Lit("\t"));
+    OutField(&s->news, text);
+    OutStr(&s->news, Str8Lit("\n"));
+}
 
 internal void session_close(Session *s) {
     Bpf_Detach(s->bpf); /* first: its thread feeds the model */
@@ -186,6 +222,10 @@ internal void session_close(Session *s) {
     s->owners_arena = 0;
     MemZero(&s->owners, sizeof(s->owners));
     s->version = 0; /* another program: the next index is whole */
+    s->lost_told = 0;
+    s->ended_told = b_false;
+    MemZero(&s->vis, sizeof(s->vis));
+    s->view_new = b_false;
     s->model = 0;
     s->proc = 0;
     s->map = 0;
@@ -223,8 +263,19 @@ internal b32 session_open(Session *s, String8 what, String8 grain, Arena *arena,
             *error = why;
             return b_false;
         }
+        ArenaTemp t = ScratchGet(0, 0);
+        say(s, Str8(0, 0),
+            Str8F(
+                t.arena,
+                "attached to %.*s (pid %d): its heap had **%u chunks** from before, found by walking it (%u heaps, %u "
+                "kept aside by malloc and left out, %u big ones mapped on their own). From now on each "
+                "allocation comes with where it was made",
+                Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc), walked.chunks, walked.heaps, walked.cached,
+                walked.mmapped));
+        ScratchRelease(t);
         s->map = Map_Make();
-        s->view = Str8Match(grain, Str8Lit("file")) ? View_Site : View_Address;
+        Map_SetRelative(s->map, b_true);
+        s->view = view_of(grain);
         return b_true;
     }
     String8 argv[64];
@@ -239,8 +290,12 @@ internal b32 session_open(Session *s, String8 what, String8 grain, Arena *arena,
     s->proc = Proc_Start(argv, argc, Tap_Path(arena), log, RING, s->arena, error);
     if (!s->proc)
         return b_false;
+    say(s, Str8(0, 0),
+        Str8F(arena, "started %.*s (pid %d) with the tap; what it prints goes to `%.*s`",
+              Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc), Str8Expand(log)));
     s->model = Model_Start(s->proc);
     s->map = Map_Make();
+    Map_SetRelative(s->map, b_true);
     /* let it get going, so the first map is not empty: until its allocations pause, a second at most */
     u64 last = ~0ull;
     for (u32 quiet = 0, i = 0; quiet < 3 && i < 20; i++) {
@@ -250,14 +305,35 @@ internal b32 session_open(Session *s, String8 what, String8 grain, Arena *arena,
         quiet = v == last ? quiet + 1 : 0;
         last = v;
     }
-    s->view = Str8Match(grain, Str8Lit("file")) ? View_Site : View_Address;
+    s->view = view_of(grain);
     return b_true;
 }
 
 /* rebuilt if anything could have changed; true if the map did */
 internal b32 session_refresh(Session *s) {
     ModelStats st = Model_Stats(s->model);
-    b32 changed = Map_Build(s->map, s->proc, s->model, s->view);
+    b32 changed = Map_Build(s->map, s->proc, s->model, s->view, &s->vis);
+    s->view_new = b_false;
+    ArenaTemp t = ScratchGet(0, 0);
+    if (s->bpf) {
+        u64 lost = Bpf_Lost(s->bpf);
+        if (lost > s->lost_told) {
+            say(s, Str8(0, 0),
+                Str8F(t.arena,
+                      "%llu events lost (the probes' ring was full): chunks may be missing or stale until "
+                      "it is reopened",
+                      (unsigned long long)(lost - s->lost_told)));
+            s->lost_told = lost;
+        }
+    }
+    if (!s->ended_told && (Proc_Held(s->proc) || !Proc_Alive(s->proc))) {
+        say(s, Str8Lit("."),
+            Proc_Held(s->proc) ? Str8Lit("the program has ended and waits, its memory as it left it: what is still on "
+                                         "the map was never freed")
+                               : Str8Lit("the program is gone: the map is as it last was"));
+        s->ended_told = b_true;
+    }
+    ScratchRelease(t);
     s->built = b_true;
     s->built_version = st.version;
     s->built_ms = OS_NowMs();
@@ -266,7 +342,7 @@ internal b32 session_refresh(Session *s) {
 
 /* something new: events came, or a second has passed while it runs (memory written in place shows only so) */
 internal b32 session_changed(Session *s) {
-    if (!s->built)
+    if (!s->built || s->view_new)
         return b_true;
     ModelStats st = Model_Stats(s->model);
     if (st.version != s->built_version)
@@ -345,7 +421,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         OutField(o, f[0]);
         OutStr(o, Str8Lit("\t"));
         OutField(o, Str8F(arena, "%.*s (pid %d)", Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc)));
-        OutF(o, "\t%u\t0\t\tlayout-given no-frontends", PROTOCOL);
+        OutF(o, "\t%u\t0\t\tlayout-given no-frontends boxes-relative wants-view says\t" GRAINS, PROTOCOL);
         return Str8Lit("ok");
     }
     if (!s->proc) {
@@ -357,13 +433,39 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
     } else if (Str8Match(word, Str8Lit("touch"))) {
         s->built_ms = 0;
     } else if (Str8Match(word, Str8Lit("refresh"))) {
-        /* refresh: CHANGED MS PARSED */
+        /* refresh: CHANGED MS PARSED (the chunks whose memory was read: those shown) */
         b32 changed = session_refresh(s);
-        OutF(o, "%u\t%llu\t%u", changed ? 1 : 0, (unsigned long long)Map_LastMs(s->map), Map_Chunks(s->map));
+        OutF(o, "%u\t%llu\t%u", changed ? 1 : 0, (unsigned long long)Map_LastMs(s->map), Map_Promoted(s->map));
     } else if (Str8Match(word, Str8Lit("index"))) {
         if (!s->built)
             session_refresh(s);
         OutStr(o, Map_Index(s->map));
+    } else if (Str8Match(word, Str8Lit("view"))) {
+        /* view X0 Y0 X1 Y1 SCALE SEL OPEN: 1 if it shows other chunks than the map has now */
+        String8 v[7];
+        fields(arena, body, v, 7);
+        s->vis.open = to_f64(v[6]); /* OPEN: the window's own threshold (0 from a window that does not send it) */
+        s->vis.x0 = to_f64(v[0]);
+        s->vis.y0 = to_f64(v[1]);
+        s->vis.x1 = to_f64(v[2]);
+        s->vis.y1 = to_f64(v[3]);
+        s->vis.scale = to_f64(v[4]);
+        usize n = Min(v[5].size, sizeof(s->sel));
+        MemCopy(s->sel, v[5].str, n);
+        s->vis.sel = Str8(s->sel, n);
+        b32 other = !s->built || Map_ViewChanges(s->map, &s->vis);
+        s->view_new = s->view_new || other;
+        OutStr(o, other ? Str8Lit("1") : Str8Lit("0"));
+    } else if (Str8Match(word, Str8Lit("grain"))) {
+        /* grain NAME: in place, the program and all that was learned of it kept; the next index whole */
+        fields(arena, body, f, 1);
+        s->view = view_of(f[0]);
+        s->built = b_false;
+        s->version = 0;
+    } else if (Str8Match(word, Str8Lit("news"))) {
+        OutStr(o, OutString(&s->news));
+        OutRelease(&s->news);
+        s->news = OutMake();
     } else if (Str8Match(word, Str8Lit("index-delta"))) {
         serve_index_delta(s, Str8Trim(body), o);
     } else if (Str8Match(word, Str8Lit("text"))) {
@@ -389,6 +491,7 @@ void Heap_Serve(void) {
     Arena *arena = ArenaAlloc(GB(1));
     Session *s = PushStruct(arena, Session);
     s->arena = arena;
+    s->news = OutMake();
     Wire *in = PushStruct(arena, Wire);
     in->fd = OS_STDIN;
     for (;;) {
@@ -405,5 +508,6 @@ void Heap_Serve(void) {
         ScratchRelease(t);
     }
     session_close(s);
+    OutRelease(&s->news);
     ArenaRelease(arena);
 }

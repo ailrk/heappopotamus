@@ -297,10 +297,31 @@ void Model_Stop(Model *m) {
     ArenaRelease(m->arena); /* m itself: last */
 }
 
-internal int chunk_cmp(void const *a, void const *b, void *ctx) {
-    Unused(ctx);
-    u64 x = ((Chunk const *)a)->addr, y = ((Chunk const *)b)->addr;
-    return x < y ? -1 : x > y;
+/* by address: a radix sort, 16 bits at a time (addresses are 48 bits), as fast as reading them a few times */
+internal void chunks_sort(Arena *arena, Chunk *c, u32 n) {
+    ArenaTemp t = ScratchGet(&arena, 1);
+    Chunk *tmp = PushArrayNoZero(t.arena, Chunk, n + 1);
+    u32 *count = PushArrayNoZero(t.arena, u32, 1 << 16);
+    Chunk *from = c, *to = tmp;
+    for (u32 shift = 0; shift < 48; shift += 16) {
+        MemZero(count, sizeof(u32) << 16);
+        for (u32 i = 0; i < n; i++)
+            count[(from[i].addr >> shift) & 0xffff]++;
+        u32 at = 0;
+        for (u32 k = 0; k < (1u << 16); k++) {
+            u32 here = count[k];
+            count[k] = at;
+            at += here;
+        }
+        for (u32 i = 0; i < n; i++)
+            to[count[(from[i].addr >> shift) & 0xffff]++] = from[i];
+        Chunk *swap = from;
+        from = to;
+        to = swap;
+    }
+    if (from != c)
+        MemCopy(c, from, (usize)n * sizeof(Chunk));
+    ScratchRelease(t);
 }
 
 Chunk *Model_Snapshot(Model *m, Arena *arena, u32 *count, ModelStats *stats) {
@@ -313,7 +334,7 @@ Chunk *Model_Snapshot(Model *m, Arena *arena, u32 *count, ModelStats *stats) {
     if (stats)
         *stats = m->stats;
     pthread_mutex_unlock(&m->lock);
-    Sort(out, n, sizeof(Chunk), chunk_cmp, 0);
+    chunks_sort(arena, out, n);
     *count = n;
     return out;
 }

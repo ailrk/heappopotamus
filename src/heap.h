@@ -168,12 +168,25 @@ typedef enum {
 typedef struct Map Map;
 Map *Map_Make(void);
 void Map_Release(Map *map);
-/* look at the program again: true if the map is not what it was */
-b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view);
-String8 Map_Index(Map *map);             /* lopan's format: nodes, boxes, attributes, edges, mentions */
-String8 Map_Text(Map *map, String8 id);  /* a bucket's text; empty if no such */
-String8 Map_Paint(Map *map, String8 id); /* LINE COL LEN CLASS, a line each */
-String8 Map_Hunks(Map *map, String8 id); /* LINE0 LINE1 ONLY_REMOVED OLD, a line each */
+/* What lopan shows (its `view`): the map from x0, y0 to x1, y1 (map units),
+ * at `scale` pixels a unit, and the selection's id. The map shows the
+ * chunks of the buckets in and around it, open at that scale; the rest
+ * stay summaries. */
+typedef struct {
+    f64 x0, y0, x1, y1, scale;
+    f64 open; /* a box is open (its children shown) when sqrt(w*h)*scale >= open; 0: not said */
+    String8 sel;
+} Visible;
+/* look at the program again: true if the map is not what it was. `vis` 0: every chunk shown */
+b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis);
+/* would `vis` show other chunks than the last build did? */
+b32 Map_ViewChanges(Map *map, Visible const *vis);
+void Map_SetRelative(Map *map, b32 relative); /* boxes from their parent's corner (lopan's boxes-relative) */
+u32 Map_Promoted(Map *map);                   /* chunks shown as nodes */
+String8 Map_Index(Map *map);                  /* lopan's format: nodes, boxes, attributes, edges, mentions */
+String8 Map_Text(Map *map, String8 id);       /* a bucket's text; empty if no such */
+String8 Map_Paint(Map *map, String8 id);      /* LINE COL LEN CLASS, a line each */
+String8 Map_Hunks(Map *map, String8 id);      /* LINE0 LINE1 ONLY_REMOVED OLD, a line each */
 u64 Map_LastMs(Map *map);
 u32 Map_Chunks(Map *map); /* chunks on the map */
 u32 Map_Nodes(Map *map);

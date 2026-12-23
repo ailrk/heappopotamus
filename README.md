@@ -91,6 +91,13 @@ the program (pid 1234)  11503 chunks  560 KB
       +010 -> 0x55555556bfd0                           a pointer in it: a link to that chunk
 ```
 
+- **Grains**: lopan's `g` picker offers heappopotamus's own: `address`
+  (regions of memory) and `site` (call sites). Switching keeps the
+  connection, so an attached program stays attached and nothing learned
+  about it is lost.
+- **Messages** in lopan's log (follow mode, `f`): the program started,
+  attached (with how many chunks were found from before), events lost,
+  the program ended.
 - **Regions**: `[heap]` (the main arena), `arena 7f…` (a thread's
   arena), `mmapped chunks` (big ones malloc gives a mapping of their own).
 - **Call sites**: the first function on the stack outside the C library,
@@ -125,6 +132,34 @@ fastbins are taken out too. Big chunks are found by their own mappings.
 walks its heap, and compares. On the toy, every one of the tap's 11,477
 chunks is found, and the walk finds 7 more: what was allocated before
 the tap was loaded.
+
+### Only what is in sight
+
+lopan tells heappopotamus what part of the map it shows (`view`), and
+heappopotamus builds only that. The map always has its outline: the
+program, its regions or call sites, and their buckets. A bucket's chunks
+become nodes only while the bucket is in sight (or a screen around it)
+and big enough there to be open, or holds the selection; any other bucket
+is a single box whose text, a line per chunk, is made only if lopan asks
+for it. Memory is read for the chunks shown, and for no others.
+
+Boxes are placed as if every chunk were shown, from what is known of
+them without reading their memory, and keep their size after, so a bucket
+opening or closing moves nothing around it. Each box's place is given
+from its parent's corner (lopan's `boxes-relative`), so a box that does
+move takes nothing inside it along into the delta.
+
+Measured on the toy at about 10^4 and 10^5 chunks:
+
+| | 10^4 chunks | 10^5 chunks |
+|---|---|---|
+| everything shown (as before) | 84 ms, 3.3 MB | 884 ms, 34 MB |
+| the outline, at open | 6 ms, 64 KB | 42 ms, 640 KB |
+| zoomed in on a bucket | 7 ms, 210 KB | 43 ms, 170 KB |
+| panning, a quiet refresh | 6 to 8 ms, 4 to 50 KB | 33 ms, 4 to 6 KB |
+
+What is left at 10^5 is the snapshot of the live chunks and their
+grouping, which still touch every chunk.
 
 ## How it works
 
@@ -161,6 +196,7 @@ lopan's window
   `changed` says whether events came (or a second passed, for memory
   written in place), `refresh` builds the map again, `index-delta` hands
   over what changed since the version the window has (or all of it),
+  `view` says what the window shows,
   and `text`, `paint` and `hunks` a bucket's contents. A bucket's hash
   covers its text and its change marks, so lopan asks again exactly when
   either changed.
@@ -191,17 +227,11 @@ tools/embed.c          a file as a C array (the probes, into the binary)
 - glibc's malloc on Linux only. A program with its own allocator (Go, the
   JVM, arenas of its own) shows only what goes through malloc.
 - Attaching needs privileges (`just caps`), and glibc's malloc in the
-  program. Switching grain in lopan opens the program again, so it is
-  attached to afresh and what was learned of call sites is lost. A chunk allocated before attaching has no call site, and on a
+  program. A chunk allocated before attaching has no call site, and on a
   glibc older than 2.43 without its main arena found, its fastbins'
   chunks would count as live.
-- lopan asks whether anything changed at most every half second. A
-  refresh takes about 85 ms to build at 10^4 chunks; lopan gets only the
-  nodes that changed (`index-delta`), some 100 to 400 KB where the whole
-  index is 3.3 MB. Boxes keep their places between refreshes so that a
-  chunk coming or going moves little else. Beyond a few 10^4 chunks the
-  map would need lopan to say what it shows (a viewport), so that only
-  that part is built.
+- lopan asks whether anything changed about once a second, and is
+  answered with only the nodes that changed (`index-delta`).
 - Pointers are found by looking, not by types: a number that looks like
   an address is taken for one, and a pointer past a chunk's first
   kilobyte is not seen.

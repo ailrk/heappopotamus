@@ -132,6 +132,23 @@ awk "$owner"' FNR == 1 { next }
 tail -n +2 "$t/d6" | grep -v "^lopan$tab" | sort > "$t/whole"
 check "delta: the first with the delta applied is the whole index, line for line" 'cmp -s "$t/applied" "$t/whole"'
 
+# the source describes itself: its grains, switched in place (the same program); news for the log
+{
+    msg open "$toy$tab"
+    msg news ""
+    msg index-delta ""
+    msg grain "site"
+    msg index-delta "1"
+    msg news ""
+    msg quit ""
+} | "$hp" serve > "$t/gwire" 2>/dev/null
+check "grains: open lists heappopotamus's own, and says it has news" 'grep -aq "says${tab}address site" "$t/gwire"'
+check "news: the window is told the program was started" 'grep -aq "^say${tab}${tab}started toy (pid" "$t/gwire"'
+check "grain: switched in place, the next index is whole and by call site" \
+    'grep -aq "^full 1$" "$t/gwire" && grep -aq "^n${tab}site-list_push${tab}" "$t/gwire"'
+pids=$(grep -a "^n$tab.$tab$tab" "$t/gwire" | sed "s/.*(pid \([0-9]*\).*/\1/" | sort -u | wc -l)
+check "grain: the same program before and after (one pid, got $pids)" '[ "$pids" = 1 ]'
+
 {
     msg open "/no/such/program$tab"
     msg open "999999$tab"
@@ -171,16 +188,24 @@ if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
     mkdir -p "$t/config/lopan" "$t/state"
     printf 'remote.heap env\nremote.heap.lopan %s\n' "$(realpath "$hp")" > "$t/config/lopan/settings"
     chunk=$(field n | awk -F"$tab" '$4 == "chunk" && $8 == "list_push"' | sed -n 100p | cut -f2)
-    out=$(XDG_CONFIG_HOME="$t/config" XDG_STATE_HOME="$t/state" "$LOPAN_APP" "heap:$toy" --size 1200x800 \
-        --script "goto $chunk; state" 2>/dev/null) || true
-    check "lopan: the window goes to a chunk (same address every run: no ASLR)" \
-        'echo "$out" | grep -qx "selected $chunk"'
-    want=$(field b | awk -F"$tab" -v id="$chunk" '$2 == id { printf "%.2f %.2f %.2f %.2f", $3, $4, $5, $6 }')
-    check "lopan: at the box heappopotamus gave it ($want)" 'echo "$out" | grep -qx "sel_box $want"'
-    out=$(XDG_CONFIG_HOME="$t/config" XDG_STATE_HOME="$t/state" "$LOPAN_APP" "heap:$toy" --size 1200x800 \
-        --script "goto $chunk; sh sleep 1.2; refresh; goto $chunk; state" 2>/dev/null) || true
-    check "lopan: after a refresh by delta, the chunk is still there, where it was" \
-        'echo "$out" | grep -qx "selected $chunk" && echo "$out" | grep -qx "sel_box $want"'
+    bucket=$(field n | awk -F"$tab" -v id="$chunk" '$2 == id { print $3 }')
+    win() {
+        XDG_CONFIG_HOME="$t/config" XDG_STATE_HOME="$t/state" "$LOPAN_APP" "heap:$toy" --size 1200x800 --script "$1" 2>/dev/null || true
+    }
+    # the window shows the outline first: a bucket as one box, its chunks not yet nodes
+    out=$(win "fit; goto $chunk; print")
+    check "lopan: at first, the outline alone (a chunk is not a node yet)" '[ -z "$(echo "$out" | sed -n 1p)" ]'
+    # gone to, the bucket is in sight and open: told so (view), heappopotamus shows its chunks
+    out=$(win "goto $bucket; refresh; goto $chunk; state; sh sleep 1.2; refresh; goto $chunk; state")
+    check "lopan: told what is in sight, the window gets that bucket's chunks (no ASLR: the same chunk every run)" \
+        '[ "$(echo "$out" | grep -c "^selected $chunk$")" = 2 ]'
+    want=$(field b | awk -F"$tab" -v id="$chunk" '$2 == id { printf "%.2f %.2f", $5, $6 }')
+    boxes=$(echo "$out" | grep "^sel_box" | cut -d" " -f2- | tr "\n" "|")
+    check "lopan: the chunk as big as it is ($want; got $boxes)" '[ "$(echo "$boxes" | cut -d"|" -f1 | cut -d" " -f3,4)" = "$want" ]'
+    check "lopan: and after another refresh, by delta, where it was" '[ "$(echo "$boxes" | cut -d"|" -f1)" = "$(echo "$boxes" | cut -d"|" -f2)" ]'
+    # the picker offers heappopotamus's grains; s (site) groups by call site, on the same connection
+    out=$(win "type g; type s; refresh; goto site-list_push; print")
+    check "lopan: the grain picker's site groups the chunks by call site" '[ "$(echo "$out" | tail -1)" = "site-list_push" ]'
 fi
 
 echo "$((checks - fails)) of $checks passed"

@@ -87,7 +87,7 @@ internal int cmd_index(int argc, char **argv) {
     struct timespec ts = { (time_t)(after / 1000), (long)(after % 1000) * 1000000 };
     nanosleep(&ts, 0);
     Map *map = Map_Make();
-    Map_Build(map, p, m, view);
+    Map_Build(map, p, m, view, 0);
     ModelStats st = Model_Stats(m);
 
     String8 index = Map_Index(map);
