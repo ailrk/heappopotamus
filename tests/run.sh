@@ -104,7 +104,9 @@ check "serve: the root is the program asked for (lopan opens it again with it, a
 check "serve: the index comes" 'grep -aq "^lopan${tab}1$" "$t/wire"'
 check "serve: after a while, something changed, and a refresh says so" 'grep -aq "^1ok${tab}" "$t/wire" && grep -aq "^1${tab}[0-9]*${tab}[0-9]*ok" "$t/wire"'
 check "serve: a word it does not know is refused" 'grep -aq "does not know .nonsense." "$t/wire"'
-check "serve: the program is gone after quit" '! pgrep -f "^$toy" > /dev/null'
+served=$(grep -ao "toy (pid [0-9]*" "$t/wire" | head -1 | sed "s/.*pid //")
+sleep 0.2
+check "serve: the program it started is gone after quit (pid $served)" '[ -n "$served" ] && ! kill -0 "$served" 2>/dev/null'
 
 # index-delta: whole the first time, then what changed; applied to the first, it is the second whole
 {
@@ -206,6 +208,13 @@ if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
     # the picker offers heappopotamus's grains; s (site) groups by call site, on the same connection
     out=$(win "type g; type s; refresh; goto site-list_push; print")
     check "lopan: the grain picker's site groups the chunks by call site" '[ "$(echo "$out" | tail -1)" = "site-list_push" ]'
+    # zoomed in to read, the texts come with the delta (t records): the window asks for none
+    printf 'remote.heap env HEAPPOPOTAMUS_TRACE=%s/trace\nremote.heap.lopan %s\n' "$t" "$(realpath "$hp")" > "$t/config/lopan/settings"
+    out=$(win "goto $bucket; refresh; goto $chunk; zoom 2; refresh; print")
+    asked=$(cut -f3 "$t/trace" | grep -cxE "text|file|paint|hunks")
+    check "lopan: zoomed in to read, the window asks for no text: it came with the delta (asked $asked)" \
+        '[ "$asked" = 0 ] && grep -q "${tab}index-delta${tab}" "$t/trace" && [ "$(echo "$out" | tail -1)" = "$chunk" ]'
+    printf 'remote.heap env\nremote.heap.lopan %s\n' "$(realpath "$hp")" > "$t/config/lopan/settings"
     # a bucket opened by the view is shown, not changed: the follow log does not fill with its chunks
     out=$(win "type f; goto $bucket; refresh; state")
     feed=$(echo "$out" | sed -n "s/^feed \([0-9]*\)$/\1/p")

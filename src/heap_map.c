@@ -152,6 +152,8 @@ typedef struct {
     u32 *site;                   /* each one's site */
     u32 *bucket_of;              /* each one's bucket */
     u64 latest_born;             /* the youngest chunk's birth: younger ones next time are new */
+    b32 pending;                 /* buckets the view would show are still to come (a few a build) */
+    b32 texts;                   /* chunks shown have their text (the view is close enough to read it) */
     u64 *sight;                  /* ids (Str8Hash) of nodes that only came into or went out of sight, sorted */
     u32 sight_count;
 } Build;
@@ -775,11 +777,20 @@ internal int key_cmp(void const *a, void const *b, void *ctx) {
 }
 
 internal Bin *bin_find(Build *b, String8 id);
+internal b32 view_reads(Visible const *vis);
 
 /* a bucket this big on screen shows its chunks, when the window does not say how big an open
  * box is (OPEN in its view): lopan opens one at 150 px times its interface scale (1 to 2) */
 #define OPEN_PX     120.0
 #define PROMOTE_MAX 40000 /* chunks shown at most: the buckets nearest the middle of the view first */
+#define MARGIN      0.33  /* around the view, this much of it again on each side: shown ahead of a pan */
+#define PROMOTE_AT                                                                                                     \
+    2.5 /* a bucket shows its chunks once this many times as big as lopan opens a box: smaller, its
+                           chunks are too small for lopan to draw, and it is better seen as a box with its name */
+#define READ_PX                                                                                                        \
+    4.0               /* chunks get their text (lopan draws it, as bars at first) when a line is this high:
+                           smaller, they are boxes with names, and lopan fetches no text to draw them */
+#define MARGIN_STEP 8 /* buckets in the margin newly shown per build: the rest at the next ones */
 
 /* the lines a chunk will have, before its memory is read: as if it held no pointer */
 internal u32 est_lines(Chunk const *c) {
@@ -791,6 +802,7 @@ typedef struct {
     f64 x, y, w, h;
     u32 count;
     b32 selected;
+    b32 was; /* shown in the build before */
 } BucketBox;
 
 typedef struct {
@@ -804,18 +816,24 @@ internal int near_cmp(void const *a, void const *b, void *ctx) {
     return x < y ? -1 : x > y;
 }
 
-/* Which buckets show their chunks: the selection's always (lopan keeps nothing of a node
- * dropped, so a demoted selection would be lost); those that touch the view or a screen
- * around it and are big enough there to be open, nearest first, up to PROMOTE_MAX chunks.
+/* Which buckets show their chunks, given what is in view:
+ *   the selection's, always (lopan keeps nothing of a node dropped, so a demoted selection is lost)
+ *   those in view and big enough there to be open, all at once
+ *   those in a margin around the view (MARGIN of it), to have them when it pans: those already
+ *   shown stay, and MARGIN_STEP more each build, nearest first, so a zoom does not bring in a
+ *   screenful of buckets around it in one go (each a text lopan must fetch)
+ * nearest the middle first, up to PROMOTE_MAX chunks. *pending: margin buckets still to come.
  * No view: all of them. */
-internal void decide(Arena *arena, BucketBox const *bx, u32 n, Visible const *vis, u8 *shown) {
+internal void decide(Arena *arena, BucketBox const *bx, u32 n, Visible const *vis, u8 *shown, b32 *pending) {
+    *pending = b_false;
     if (!vis) {
         for (u32 i = 0; i < n; i++)
             shown[i] = 1;
         return;
     }
-    f64 mx = vis->x1 - vis->x0, my = vis->y1 - vis->y0;
+    f64 mx = (vis->x1 - vis->x0) * MARGIN, my = (vis->y1 - vis->y0) * MARGIN;
     f64 cx = (vis->x0 + vis->x1) / 2, cy = (vis->y0 + vis->y1) / 2;
+    f64 open = vis->open > 0 ? vis->open : OPEN_PX;
     ArenaTemp t = ScratchGet(&arena, 1);
     Near *near = PushArrayNoZero(t.arena, Near, n + 1);
     u32 count = 0, budget = PROMOTE_MAX;
@@ -827,15 +845,28 @@ internal void decide(Arena *arena, BucketBox const *bx, u32 n, Visible const *vi
             budget = budget > b->count ? budget - b->count : 0;
             continue;
         }
-        b32 touches =
-            b->x < vis->x1 + mx && b->x + b->w > vis->x0 - mx && b->y < vis->y1 + my && b->y + b->h > vis->y0 - my;
-        if (!touches || sqrt(b->w * b->h) * vis->scale < (vis->open > 0 ? vis->open : OPEN_PX))
+        if (sqrt(b->w * b->h) * vis->scale < open * PROMOTE_AT)
             continue;
+        b32 in_view = b->x < vis->x1 && b->x + b->w > vis->x0 && b->y < vis->y1 && b->y + b->h > vis->y0;
+        b32 in_margin =
+            b->x < vis->x1 + mx && b->x + b->w > vis->x0 - mx && b->y < vis->y1 + my && b->y + b->h > vis->y0 - my;
+        if (!in_margin)
+            continue;
+        /* in view, or kept: first (class 0); new in the margin: after (class 1), a few a build */
         f64 dx = b->x + b->w / 2 - cx, dy = b->y + b->h / 2 - cy;
-        near[count++] = (Near){ dx * dx + dy * dy, i };
+        f64 cls = in_view || b->was ? 0 : 1e300;
+        near[count++] = (Near){ cls + dx * dx + dy * dy, i };
     }
     Sort(near, count, sizeof(Near), near_cmp, 0);
+    u32 step = MARGIN_STEP;
     for (u32 k = 0; k < count && bx[near[k].bucket].count <= budget; k++) {
+        if (near[k].distance >= 1e300) {
+            if (!step) {
+                *pending = b_true;
+                break;
+            }
+            step--;
+        }
         shown[near[k].bucket] = 1;
         budget -= bx[near[k].bucket].count;
     }
@@ -857,15 +888,27 @@ b32 Map_ViewChanges(Map *map, Visible const *vis) {
     for (u32 i = 0; i < b->bucket_count; i++) {
         Bin *bk = &b->buckets[i];
         b32 selected = sel == (i64)i || (vis && Str8Match(bk->id, vis->sel));
-        bx[i] = (BucketBox){ bk->x, bk->y, bk->w, bk->h, bk->count, selected };
+        bx[i] = (BucketBox){ bk->x, bk->y, bk->w, bk->h, bk->count, selected, bk->promoted };
     }
     u8 *shown = PushArray(t.arena, u8, b->bucket_count);
-    decide(t.arena, bx, b->bucket_count, vis, shown);
-    b32 differs = b_false;
+    b32 pending = b_false;
+    decide(t.arena, bx, b->bucket_count, vis, shown, &pending);
+    b32 differs = view_reads(vis) != b->texts && b->promoted > 0;
     for (u32 i = 0; i < b->bucket_count && !differs; i++)
         differs = (b32)shown[i] != b->buckets[i].promoted;
     ScratchRelease(t);
     return differs;
+}
+
+/* Close enough for chunks to be read: a line of text (2 map units) at least READ_PX high, times
+ * lopan's interface scale (its OPEN is 150 px times that). Farther, a chunk is a box with its name:
+ * lopan draws a text leaf's lines even far away, as grey bars, and fetches its text to know them,
+ * a round trip for every bucket on screen. No view: always. */
+internal b32 view_reads(Visible const *vis) {
+    if (!vis)
+        return b_true;
+    f64 ui = vis->open > 0 ? vis->open / 150.0 : 1.0;
+    return vis->scale * 2 >= READ_PX * ui;
 }
 
 void Map_SetRelative(Map *map, b32 relative) {
@@ -986,7 +1029,24 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             bn->id = splits[g].ids[k];
             bn->key = Str8Hash(bn->id);
             u64 lo = chunks[gr->chunks[splits[g].first[k]]].addr;
-            bn->name = Str8F(arena, "%llx", (unsigned long long)lo);
+            /* its name says what is in it: the site most of its chunks come from, how many, and where */
+            u32 best = 0, best_n = 0;
+            for (u32 j = 0; j < splits[g].n[k]; j++) {
+                u32 sj = site[gr->chunks[splits[g].first[k] + j]], same = 0;
+                for (u32 q = 0; q < splits[g].n[k]; q++)
+                    same += site[gr->chunks[splits[g].first[k] + q]] == sj;
+                if (same > best_n) {
+                    best_n = same;
+                    best = sj;
+                }
+                if (best_n * 2 > splits[g].n[k])
+                    break;
+            }
+            String8 most = map->sites[best].name;
+            bn->name = best_n == splits[g].n[k]
+                           ? Str8F(arena, "%.*s x%u  %llx", Str8Expand(most), best_n, (unsigned long long)lo)
+                           : Str8F(arena, "%.*s x%u +%u  %llx", Str8Expand(most), best_n, splits[g].n[k] - best_n,
+                                   (unsigned long long)lo);
             bn->parent = 1 + g;
             bn->first = next_chunk;
             bn->count = splits[g].n[k];
@@ -1026,10 +1086,13 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
         }
         for (u32 k2 = 0; k2 < bucket_total; k2++) {
             TNode *bn = &nodes[bucket_first + k2];
-            bx[k2] = (BucketBox){ bn->x, bn->y, bn->w, bn->h, bn->count, (i64)(bucket_first + k2) == sel_bucket };
+            Bin *was = prev->index.size ? bin_find(prev, bn->id) : 0;
+            bx[k2] = (BucketBox){
+                bn->x, bn->y, bn->w, bn->h, bn->count, (i64)(bucket_first + k2) == sel_bucket, was && was->promoted
+            };
         }
         u8 *shown = PushArray(arena, u8, bucket_total + 1);
-        decide(arena, bx, bucket_total, vis, shown);
+        decide(arena, bx, bucket_total, vis, shown, &b->pending);
         for (u32 k2 = 0; k2 < bucket_total; k2++) {
             TNode *bn = &nodes[bucket_first + k2];
             bn->promoted = shown[k2];
@@ -1047,6 +1110,8 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
                 b->promoted += bn->count;
         }
     }
+
+    b->texts = view_reads(vis);
 
     /* the first bytes of the chunks shown: the only memory read */
     {
@@ -1096,9 +1161,12 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
                 HashUpdate(&ctx, map->sites[site[ci]].name);
             }
             bn->hash = HashToHex(arena, HashEnd(&ctx));
-            bn->line0 = 1;
-            bn->line1 = bn->count;
-            bn->lines = bn->count;
+            /* no lines: lopan draws it as a box with its name and asks nothing for it. With lines
+             * it would draw them as grey bars, and to know their lengths fetch its text: three round
+             * trips for every summary on screen, which over a slow link is what makes zooming lag */
+            bn->line0 = 0;
+            bn->line1 = 0;
+            bn->lines = 0;
             continue;
         }
         TextOut t = { 0 };
@@ -1107,6 +1175,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
         t.refs = refs;
         t.edges = edges;
         Out hunks = OutMake();
+        usize refs_from = ArenaPos(refs.arena);
         for (u32 c = bn->first; c < bn->first + bn->count; c++) {
             TNode *cn = &nodes[c];
             usize text_from = OutString(&t.text).size;
@@ -1114,6 +1183,8 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             chunk_text(arena, &t, chunks, n, info, nodes, cn->chunk, cn->name);
             cn->line1 = t.line;
             cn->lines = cn->line1 - cn->line0 + 1;
+            if (!b->texts)
+                cn->line0 = cn->line1 = 0; /* far: a box with its name; its size as if it had its lines */
             String8 text = Str8Skip(OutString(&t.text), text_from);
             cn->hash = hash_hex(arena, text);
 
@@ -1137,9 +1208,11 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
         }
         refs = t.refs;
         edges = t.edges;
-        bn->line0 = 1;
-        bn->line1 = t.line;
+        bn->line0 = b->texts ? 1 : 0;
+        bn->line1 = b->texts ? t.line : 0;
         bn->lines = t.line;
+        if (!b->texts)
+            ArenaPopTo(refs.arena, refs_from); /* mentions are of lines, and far there are none */
         Bin *bk = &b->buckets[b->bucket_count++];
         bk->id = bn->id;
         bk->text = Str8Copy(arena, OutString(&t.text));
@@ -1217,16 +1290,37 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             OutF(&o, "\tbytes\t%llu\n", (unsigned long long)chunks[nd->chunk].size);
         }
         b32 leaf = nd->kind == N_Chunk || (nd->kind == N_Bucket && !nd->promoted);
+        /* a summary is a leaf without text, a box with its name; so is a chunk while too far to read */
+        b32 text = nd->kind == N_Chunk && b->texts;
         f64 x = map->relative ? nd->rx : nd->x, y = map->relative ? nd->ry : nd->y;
         if (i == 0)
             x = y = 0;
         OutStr(&o, Str8Lit("b\t"));
         OutField(&o, nd->id);
-        OutF(&o, "\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%u\t%u\n", x, y, nd->w, nd->h, leaf ? 0 : nd->head, leaf ? 1 : 0,
-             leaf ? CHUNK_COLS : 0);
+        OutF(&o, "\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%u\t%u\n", x, y, nd->w, nd->h, leaf ? 0 : nd->head, text ? 1 : 0,
+             text ? CHUNK_COLS : 0);
     }
     OutStr(&o, OutString(&edges));
     OutStr(&o, OutString(&refs));
+    /* the texts of the buckets whose chunks can be read, sent along (t records): lopan keeps them as if it
+     * had asked, so it asks nothing for them, a round trip each saved. In a delta a bucket's t goes only
+     * when the bucket changed (it is one of its records) */
+    if (b->texts) {
+        for (u32 k2 = 0; k2 < b->bucket_count; k2++) {
+            Bin *bk = &b->buckets[k2];
+            if (bk->summary)
+                continue;
+            OutStr(&o, Str8Lit("t\t"));
+            OutField(&o, bk->id);
+            OutStr(&o, Str8Lit("\t"));
+            OutField(&o, bk->text);
+            OutStr(&o, Str8Lit("\t"));
+            OutField(&o, bk->paint);
+            OutStr(&o, Str8Lit("\t"));
+            OutField(&o, bk->hunks);
+            OutStr(&o, Str8Lit("\n"));
+        }
+    }
     b->index = Str8Copy(arena, OutString(&o));
     OutRelease(&o);
     OutRelease(&refs);
@@ -1273,9 +1367,10 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
         ArenaTemp t = ScratchGet(&arena, 1);
         u64 *sight = PushArrayNoZero(arena, u64, b->bucket_count + b->promoted + prev->memo_count + 1);
         u32 ns = 0;
+        b32 reading = b->texts != prev->texts; /* zoomed close enough to read, or out again: lines come or go */
         for (u32 k2 = 0; k2 < b->bucket_count; k2++) {
             Bin *was = bin_find(prev, b->buckets[k2].id);
-            if (was && was->promoted != b->buckets[k2].promoted)
+            if (was && (was->promoted != b->buckets[k2].promoted || (reading && was->promoted)))
                 sight[ns++] = Str8Hash(b->buckets[k2].id);
         }
         for (u32 i = 0; i < node_count; i++) {
@@ -1283,7 +1378,8 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
                 continue;
             u64 addr = chunks[nodes[i].chunk].addr;
             i64 before = chunk_at(prev->snapshot, prev->chunks, addr);
-            if (!memo_find(prev, addr) && before >= 0 && prev->snapshot[before].addr == addr)
+            b32 was_shown = memo_find(prev, addr) != 0;
+            if (before >= 0 && prev->snapshot[before].addr == addr && (!was_shown || reading))
                 sight[ns++] = nodes[i].key;
         }
         for (u32 k2 = 0; k2 < prev->memo_count; k2++) {
@@ -1383,4 +1479,7 @@ u32 Map_Nodes(Map *map) {
 }
 u32 Map_Promoted(Map *map) {
     return map->builds[map->cur].promoted;
+}
+b32 Map_Pending(Map *map) {
+    return map->builds[map->cur].pending;
 }

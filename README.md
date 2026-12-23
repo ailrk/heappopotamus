@@ -159,6 +159,24 @@ or went out of sight, or only moved, goes to lopan as `shown` and
 `hidden`: lopan shows it without calling it a change, so follow mode
 and `c` keep to what the program did.
 
+How a bucket looks depends on how close it is, so that lopan has to ask
+for as little as possible:
+
+- far: a box with its name, the call site most of its chunks come from,
+  how many, and its address (`tree_insert x21 555555585c10`); lopan
+  asks nothing for it
+- closer (two and a half times as big as lopan opens a box): its chunks,
+  as boxes with their call sites, still without text
+- close enough to read: the chunks' lines. Their text, colours and
+  change marks come with the update that shows them (`t` records), so
+  lopan asks for none of them; on a slow link, each would be a round
+  trip on lopan's window thread
+
+Over a link of 80 ms a round trip (lopan to burrita through tssh, say),
+zooming in from the whole heap and panning took 30 s when every bucket
+on screen was fetched as text, colours and changes apart, and takes
+3.5 s now.
+
 Measured on the toy at about 10^4 and 10^5 chunks:
 
 | | 10^4 chunks | 10^5 chunks |

@@ -353,7 +353,7 @@ internal b32 session_refresh(Session *s) {
 
 /* something new: events came, or a second has passed while it runs (memory written in place shows only so) */
 internal b32 session_changed(Session *s) {
-    if (!s->built || s->view_new)
+    if (!s->built || s->view_new || Map_Pending(s->map))
         return b_true;
     ModelStats st = Model_Stats(s->model);
     if (st.version != s->built_version)
@@ -490,6 +490,15 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
     } else if (Str8Match(word, Str8Lit("paint"))) {
         fields(arena, body, f, 1);
         OutStr(o, Map_Paint(s->map, f[0]));
+    } else if (Str8Match(word, Str8Lit("file"))) {
+        /* file ID: text, paint and hunks in one round trip: their sizes on a line, then each */
+        fields(arena, body, f, 1);
+        String8 text = Map_Text(s->map, f[0]), paint = Map_Paint(s->map, f[0]), hunks = Map_Hunks(s->map, f[0]);
+        OutF(o, "%llu %llu %llu\n", (unsigned long long)text.size, (unsigned long long)paint.size,
+             (unsigned long long)hunks.size);
+        OutStr(o, text);
+        OutStr(o, paint);
+        OutStr(o, hunks);
     } else if (Str8Match(word, Str8Lit("hunks"))) {
         fields(arena, body, f, 1);
         OutStr(o, Map_Hunks(s->map, f[0]));
@@ -510,6 +519,9 @@ void Heap_Serve(void) {
     s->news = OutMake();
     Wire *in = PushStruct(arena, Wire);
     in->fd = OS_STDIN;
+    /* $HEAPPOPOTAMUS_TRACE: a file to write each question to, with what it cost (to see where time goes) */
+    String8 trace = OS_Env("HEAPPOPOTAMUS_TRACE");
+    u64 start_ms = OS_NowMs(), last_ms = start_ms;
     for (;;) {
         ArenaTemp t = ScratchGet(&arena, 1);
         String8 word, body;
@@ -517,9 +529,25 @@ void Heap_Serve(void) {
             ScratchRelease(t);
             break;
         }
+        u64 asked_ms = OS_NowMs();
         Out o = OutMake();
         String8 answer = serve_one(s, t.arena, word, body, &o);
         wire_write(answer, OutString(&o));
+        if (trace.size) {
+            u64 done_ms = OS_NowMs();
+            /* at (ms since start), idle before it, the question, its body's size, the answer's size, time to
+             * answer, and the start of its body */
+            String8 what = Str8Prefix(body, Min(body.size, (usize)60));
+            for (usize k = 0; k < what.size; k++)
+                if (what.str[k] == '\t' || what.str[k] == '\n')
+                    what.str[k] = ' ';
+            OS_FileAppend(trace,
+                          Str8F(t.arena, "%llu\t%llu\t%.*s\t%llu\t%llu\t%llu\t%.*s\n",
+                                (unsigned long long)(asked_ms - start_ms), (unsigned long long)(asked_ms - last_ms),
+                                Str8Expand(word), (unsigned long long)body.size, (unsigned long long)OutString(&o).size,
+                                (unsigned long long)(done_ms - asked_ms), Str8Expand(what)));
+            last_ms = done_ms;
+        }
         OutRelease(&o);
         ScratchRelease(t);
     }

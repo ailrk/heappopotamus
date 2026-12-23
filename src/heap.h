@@ -186,6 +186,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis);
 b32 Map_ViewChanges(Map *map, Visible const *vis);
 void Map_SetRelative(Map *map, b32 relative); /* boxes from their parent's corner (lopan's boxes-relative) */
 u32 Map_Promoted(Map *map);                   /* chunks shown as nodes */
+b32 Map_Pending(Map *map);                    /* buckets the view would show still to come: build again soon */
 /* did the node only come into or go out of sight in the last build (no change of its own)? */
 b32 Map_InSight(Map *map, String8 id);
 String8 Map_Index(Map *map);             /* lopan's format: nodes, boxes, attributes, edges, mentions */
