@@ -152,6 +152,8 @@ typedef struct {
     u32 *site;                   /* each one's site */
     u32 *bucket_of;              /* each one's bucket */
     u64 latest_born;             /* the youngest chunk's birth: younger ones next time are new */
+    u64 *sight;                  /* ids (Str8Hash) of nodes that only came into or went out of sight, sorted */
+    u32 sight_count;
 } Build;
 
 /* a call site: the first function of the program's own on a stack */
@@ -766,6 +768,14 @@ internal int group_name_cmp(void const *a, void const *b, void *ctx) {
 
 /* ---- what a view shows ---- */
 
+internal int key_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = *(u64 const *)a, y = *(u64 const *)b;
+    return x < y ? -1 : x > y;
+}
+
+internal Bin *bin_find(Build *b, String8 id);
+
 /* a bucket this big on screen shows its chunks, when the window does not say how big an open
  * box is (OPEN in its view): lopan opens one at 150 px times its interface scale (1 to 2) */
 #define OPEN_PX     120.0
@@ -951,6 +961,8 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
     nodes[0].parent = ~0u;
     {
         String8 how = Proc_Held(p) ? Str8Lit(", ended") : Proc_Alive(p) ? Str8Lit("") : Str8Lit(", gone");
+        if (Proc_TapTrouble(p, arena).size)
+            how = Str8Cat2(arena, how, Str8Lit(", the tap did not load"));
         nodes[0].name = Str8F(arena, "%.*s (pid %d%.*s)  %u chunks  %.*s", Str8Expand(Proc_Name(p)), Proc_Pid(p),
                               Str8Expand(how), n, Str8Expand(size_text(arena, stats.live_bytes)));
     }
@@ -1254,6 +1266,38 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
         b->table[s] = i + 1;
     }
 
+    /* what only came into or went out of sight since the last build: a bucket opened or closed by
+     * the view, a chunk shown that was alive before (or no longer shown, though still alive). lopan
+     * shows these without calling them changes (index-delta's shown and hidden) */
+    if (prev->index.size) {
+        ArenaTemp t = ScratchGet(&arena, 1);
+        u64 *sight = PushArrayNoZero(arena, u64, b->bucket_count + b->promoted + prev->memo_count + 1);
+        u32 ns = 0;
+        for (u32 k2 = 0; k2 < b->bucket_count; k2++) {
+            Bin *was = bin_find(prev, b->buckets[k2].id);
+            if (was && was->promoted != b->buckets[k2].promoted)
+                sight[ns++] = Str8Hash(b->buckets[k2].id);
+        }
+        for (u32 i = 0; i < node_count; i++) {
+            if (nodes[i].kind != N_Chunk || !nodes[i].promoted)
+                continue;
+            u64 addr = chunks[nodes[i].chunk].addr;
+            i64 before = chunk_at(prev->snapshot, prev->chunks, addr);
+            if (!memo_find(prev, addr) && before >= 0 && prev->snapshot[before].addr == addr)
+                sight[ns++] = nodes[i].key;
+        }
+        for (u32 k2 = 0; k2 < prev->memo_count; k2++) {
+            u64 addr = prev->memos[k2].addr;
+            i64 now_at = chunk_at(chunks, n, addr);
+            if (!memo_find(b, addr) && now_at >= 0 && chunks[now_at].addr == addr)
+                sight[ns++] = Str8Hash(Str8F(t.arena, "0x%llx", (unsigned long long)addr));
+        }
+        Sort(sight, ns, sizeof(u64), key_cmp, 0);
+        b->sight = sight;
+        b->sight_count = ns;
+        ScratchRelease(t);
+    }
+
     Hash h = HashBytes(b->index);
     b32 changed = !MemMatch(h.b, map->last.b, sizeof(h.b));
     map->last = h;
@@ -1261,8 +1305,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
     return changed;
 }
 
-internal Bin *bucket_find(Map *map, String8 id) {
-    Build *b = &map->builds[map->cur];
+internal Bin *bin_find(Build *b, String8 id) {
     if (!b->table_cap)
         return 0;
     u32 mask = b->table_cap - 1;
@@ -1270,6 +1313,24 @@ internal Bin *bucket_find(Map *map, String8 id) {
         if (Str8Match(b->buckets[b->table[s] - 1].id, id))
             return &b->buckets[b->table[s] - 1];
     return 0;
+}
+
+internal Bin *bucket_find(Map *map, String8 id) {
+    return bin_find(&map->builds[map->cur], id);
+}
+
+b32 Map_InSight(Map *map, String8 id) {
+    Build *b = &map->builds[map->cur];
+    u64 key = Str8Hash(id);
+    u32 lo = 0, hi = b->sight_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (b->sight[mid] < key)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < b->sight_count && b->sight[lo] == key;
 }
 
 String8 Map_Index(Map *map) {

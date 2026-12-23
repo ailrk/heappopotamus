@@ -88,6 +88,9 @@ internal int cmd_index(int argc, char **argv) {
     nanosleep(&ts, 0);
     Map *map = Map_Make();
     Map_Build(map, p, m, view, 0);
+    String8 trouble = Proc_TapTrouble(p, arena);
+    if (trouble.size)
+        OS_EPrintF("heappopotamus: %.*s\n", Str8Expand(trouble));
     ModelStats st = Model_Stats(m);
 
     String8 index = Map_Index(map);

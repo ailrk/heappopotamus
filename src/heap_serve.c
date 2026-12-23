@@ -115,10 +115,11 @@ internal String8 record_owner(String8 line) {
     return Str8Eat(&line, '\t');
 }
 
-/* nodes by id, each with a hash of its records: open addressing */
+/* nodes by id, each with a hash of its records, and one of them less its box (`b`): a node
+ * whose records changed in its box alone was moved, not changed. Open addressing */
 typedef struct {
     String8 *keys;
-    u64 *vals;
+    u64 *vals, *content;
     u32 cap;
 } Owners;
 
@@ -134,6 +135,7 @@ internal u64 *owners_at(Owners *t, String8 key, b32 make) {
                 return 0;
             t->keys[at] = key; /* points into the index it was made from, kept as long as the table */
             t->vals[at] = FNV_START;
+            t->content[at] = FNV_START;
             return &t->vals[at];
         }
         if (Str8Match(t->keys[at], key))
@@ -152,6 +154,7 @@ internal Owners owners_of(Arena *arena, String8 index) {
         t.cap *= 2;
     t.keys = PushArray(arena, String8, t.cap);
     t.vals = PushArrayNoZero(arena, u64, t.cap);
+    t.content = PushArrayNoZero(arena, u64, t.cap);
     String8 text = Str8Copy(arena, index);
     for (String8 rest = text; rest.size;) {
         String8 line = Str8Eat(&rest, '\n');
@@ -159,8 +162,13 @@ internal Owners owners_of(Arena *arena, String8 index) {
         if (!owner.size)
             continue;
         u64 *h = owners_at(&t, owner, b_true);
-        for (usize i = 0; i < line.size; i++)
+        u64 *c = &t.content[h - t.vals];
+        b32 box = line.str[0] == 'b';
+        for (usize i = 0; i < line.size; i++) {
             *h = (*h ^ line.str[i]) * 1099511628211ull;
+            if (!box)
+                *c = (*c ^ line.str[i]) * 1099511628211ull;
+        }
         *h = (*h ^ '\n') * 1099511628211ull;
     }
     return t;
@@ -305,6 +313,9 @@ internal b32 session_open(Session *s, String8 what, String8 grain, Arena *arena,
         quiet = v == last ? quiet + 1 : 0;
         last = v;
     }
+    String8 trouble = Proc_TapTrouble(s->proc, arena);
+    if (trouble.size)
+        say(s, Str8Lit("."), trouble);
     s->view = view_of(grain);
     return b_true;
 }
@@ -372,12 +383,17 @@ internal void serve_index_delta(Session *s, String8 have, Out *o) {
             if (!now.keys[i].str)
                 continue;
             u64 *was = owners_at(&s->owners, now.keys[i], b_false);
-            if (!was || *was != now.vals[i])
-                mark[marks++] = Str8F(t.arena, "node\t%.*s", Str8Expand(now.keys[i]));
+            if (was && *was == now.vals[i])
+                continue;
+            /* no change to call one (shown): in or out of sight only (a bucket the view opened), or moved */
+            b32 moved = was && s->owners.content[was - s->owners.vals] == now.content[i];
+            b32 quiet = moved || Map_InSight(s->map, now.keys[i]);
+            mark[marks++] = Str8F(t.arena, "%s\t%.*s", quiet ? "shown" : "node", Str8Expand(now.keys[i]));
         }
         for (u32 i = 0; i < s->owners.cap; i++)
             if (s->owners.keys[i].str && !owners_at(&now, s->owners.keys[i], b_false))
-                mark[marks++] = Str8F(t.arena, "drop\t%.*s", Str8Expand(s->owners.keys[i]));
+                mark[marks++] = Str8F(t.arena, "%s\t%.*s", Map_InSight(s->map, s->owners.keys[i]) ? "hidden" : "drop",
+                                      Str8Expand(s->owners.keys[i]));
         Sort(mark, marks, sizeof(String8), mark_cmp, 0);
         u64 from = s->version;
         if (marks)

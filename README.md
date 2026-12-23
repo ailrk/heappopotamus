@@ -32,8 +32,15 @@ Then:
 ```sh
 lopan heap:/path/to/program          # start it and show its heap
 lopan "heap:/path/to/program arg1"   # with arguments
+lopan heap:1234                      # attach to process 1234 (just caps, below)
 just run                             # the toy, in a lopan window
 ```
+
+What follows `heap:` is the program to look at, `heap:PROGRAM` or
+`heap:PID`, not heappopotamus itself: lopan finds heappopotamus through
+`remote.heap.lopan`. (`heap` is only the name these settings give it.
+`remote.heap` can be any command that reaches another machine, `ssh
+host` or `tssh host`, to look at programs there.)
 
 The program's output goes to `~/.local/state/heappopotamus/NAME.log`.
 When it ends it waits there (with its memory) until you close the map,
@@ -147,7 +154,10 @@ Boxes are placed as if every chunk were shown, from what is known of
 them without reading their memory, and keep their size after, so a bucket
 opening or closing moves nothing around it. Each box's place is given
 from its parent's corner (lopan's `boxes-relative`), so a box that does
-move takes nothing inside it along into the delta.
+move takes nothing inside it along into the delta. What only came into
+or went out of sight, or only moved, goes to lopan as `shown` and
+`hidden`: lopan shows it without calling it a change, so follow mode
+and `c` keep to what the program did.
 
 Measured on the toy at about 10^4 and 10^5 chunks:
 
@@ -227,7 +237,12 @@ tools/embed.c          a file as a C array (the probes, into the binary)
 - glibc's malloc on Linux only. A program with its own allocator (Go, the
   JVM, arenas of its own) shows only what goes through malloc.
 - Attaching needs privileges (`just caps`), and glibc's malloc in the
-  program. A chunk allocated before attaching has no call site, and on a
+  program.
+- The tap can't load into a program that has capabilities or is setuid
+  (the loader ignores `LD_PRELOAD` there), nor into a static one; the map
+  says so, and such a program can be attached to instead (unless static).
+- `heap:` takes the program to look at, not heappopotamus: lopan finds
+  heappopotamus through `remote.heap.lopan`. A chunk allocated before attaching has no call site, and on a
   glibc older than 2.43 without its main arena found, its fastbins'
   chunks would count as live.
 - lopan asks whether anything changed about once a second, and is

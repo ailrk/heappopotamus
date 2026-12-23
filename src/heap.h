@@ -78,6 +78,9 @@ i32 Proc_Pid(Proc *p);
 TapRing *Proc_Ring(Proc *p); /* 0 when attached */
 b32 Proc_Alive(Proc *p);     /* not exited (held at its end still counts: its memory is there) */
 b32 Proc_Held(Proc *p);      /* it ended and waits (HEAPPOPOTAMUS_HOLD) */
+/* Started: did the tap load in it (its ring says so)? When not, why that
+ * is likely, in a sentence (empty if loaded or attached). */
+String8 Proc_TapTrouble(Proc *p, Arena *arena);
 String8 Proc_Name(Proc *p);
 Mappings Proc_Maps(Proc *p, Arena *arena); /* sorted by address */
 Mapping *Maps_Find(Mappings m, u64 addr);  /* 0 if none holds it */
@@ -183,10 +186,12 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis);
 b32 Map_ViewChanges(Map *map, Visible const *vis);
 void Map_SetRelative(Map *map, b32 relative); /* boxes from their parent's corner (lopan's boxes-relative) */
 u32 Map_Promoted(Map *map);                   /* chunks shown as nodes */
-String8 Map_Index(Map *map);                  /* lopan's format: nodes, boxes, attributes, edges, mentions */
-String8 Map_Text(Map *map, String8 id);       /* a bucket's text; empty if no such */
-String8 Map_Paint(Map *map, String8 id);      /* LINE COL LEN CLASS, a line each */
-String8 Map_Hunks(Map *map, String8 id);      /* LINE0 LINE1 ONLY_REMOVED OLD, a line each */
+/* did the node only come into or go out of sight in the last build (no change of its own)? */
+b32 Map_InSight(Map *map, String8 id);
+String8 Map_Index(Map *map);             /* lopan's format: nodes, boxes, attributes, edges, mentions */
+String8 Map_Text(Map *map, String8 id);  /* a bucket's text; empty if no such */
+String8 Map_Paint(Map *map, String8 id); /* LINE COL LEN CLASS, a line each */
+String8 Map_Hunks(Map *map, String8 id); /* LINE0 LINE1 ONLY_REMOVED OLD, a line each */
 u64 Map_LastMs(Map *map);
 u32 Map_Chunks(Map *map); /* chunks on the map */
 u32 Map_Nodes(Map *map);

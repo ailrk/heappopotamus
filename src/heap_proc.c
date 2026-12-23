@@ -17,6 +17,8 @@
 #include <sys/mman.h>
 #include <sys/personality.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/xattr.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -50,6 +52,7 @@ struct Proc {
     TapRing *ring;
     u64 ring_bytes;
     String8 name;
+    String8 program; /* the file started, as found in PATH */
     Module *modules;
 };
 
@@ -179,6 +182,8 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
     p->ring = ring;
     p->ring_bytes = bytes;
     p->name = Str8Copy(pa, Str8PathBase(argv[0]));
+    String8 found = Str8FindByte(argv[0], '/') == STR8_NOT_FOUND ? OS_FindProgram(arena, argv[0]) : argv[0];
+    p->program = Str8Copy(pa, found.size ? found : argv[0]);
     return p;
 }
 
@@ -291,6 +296,25 @@ b32 Proc_Alive(Proc *p) {
     if (r == p->pid && (WIFEXITED(status) || WIFSIGNALED(status)))
         p->dead = b_true;
     return !p->dead;
+}
+
+String8 Proc_TapTrouble(Proc *p, Arena *arena) {
+    if (!p->ring || __atomic_load_n(&p->ring->pid, __ATOMIC_ACQUIRE))
+        return Str8(0, 0);
+    /* the loader ignores LD_PRELOAD in a program that runs with more rights than its user's */
+    char *path = Str8CStr(arena, p->program);
+    struct stat st;
+    b32 setid = stat(path, &st) == 0 && (st.st_mode & (S_ISUID | S_ISGID));
+    b32 caps = getxattr(path, "security.capability", 0, 0) > 0;
+    if (setid || caps)
+        return Str8F(arena,
+                     "the tap did not load in %.*s: it is %s, and the loader ignores LD_PRELOAD in such programs. "
+                     "Start a copy without that, or attach to it running (heap:PID)",
+                     Str8Expand(p->name), caps ? "given capabilities (setcap)" : "setuid or setgid");
+    return Str8F(arena,
+                 "the tap did not load in %.*s: it may be linked statically, or not use glibc's malloc in a shared "
+                 "libc, which is what heappopotamus sees (attaching needs that too)",
+                 Str8Expand(p->name));
 }
 
 b32 Proc_Held(Proc *p) {

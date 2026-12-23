@@ -124,7 +124,7 @@ check "delta: a version never sent gets it whole" '[ "$(head -1 "$t/d6")" = "ful
 check "delta: smaller than the whole" '[ "$(wc -c < "$t/d5")" -lt "$(( $(wc -c < "$t/d6") / 4 ))" ]'
 owner='function owner(l,  f) { split(l, f, "\t"); return (f[1] == "e" || f[1] == "r") ? f[3] : f[2] }'
 awk "$owner"' FNR == 1 { next }
-    FILENAME ~ /d5$/ { if ($0 ~ /^(node|drop)\t/) { split($0, f, "\t"); named[f[2]] = 1 } else rec[++nr] = $0; next }
+    FILENAME ~ /d5$/ { if ($0 ~ /^(node|drop|shown|hidden)\t/) { split($0, f, "\t"); named[f[2]] = 1 } else rec[++nr] = $0; next }
     /^lopan\t/ { next }
     { base[++nb] = $0 }
     END { for (i = 1; i <= nb; i++) if (!(owner(base[i]) in named)) print base[i]; for (i = 1; i <= nr; i++) print rec[i] }' \
@@ -206,6 +206,10 @@ if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
     # the picker offers heappopotamus's grains; s (site) groups by call site, on the same connection
     out=$(win "type g; type s; refresh; goto site-list_push; print")
     check "lopan: the grain picker's site groups the chunks by call site" '[ "$(echo "$out" | tail -1)" = "site-list_push" ]'
+    # a bucket opened by the view is shown, not changed: the follow log does not fill with its chunks
+    out=$(win "type f; goto $bucket; refresh; state")
+    feed=$(echo "$out" | sed -n "s/^feed \([0-9]*\)$/\1/p")
+    check "lopan: chunks that only came into sight are no change to follow (log: $feed)" '[ "$feed" -lt 10 ]'
 fi
 
 echo "$((checks - fails)) of $checks passed"
