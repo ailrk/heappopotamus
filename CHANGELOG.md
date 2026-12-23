@@ -5,6 +5,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+## 0.3.0
+
 - Pause holds: the bytes of a chunk first read during a pause are kept
   until it ends, GHC's block texts come from the walk made at the pause,
   and a thread's stack, once known, keeps its name.
