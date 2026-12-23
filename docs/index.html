@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>heappopotamus: a program's heap as a map</title>
+<meta name="description" content="heappopotamus shows a running program's heap as a map you can pan and zoom, live: regions, chunks, their bytes, and the pointers between them.">
+<link rel="icon" type="image/png" href="img/favicon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="hero">
+  <img class="hippo" src="img/hippo.png" alt="" width="256" height="256">
+  <div>
+    <h1>heappopotamus</h1>
+    <p class="tag">A program's heap as a map you can pan and zoom, live.</p>
+    <p class="lead">Zoomed out you see the program; zoom in and its regions of memory open into
+      buckets of addresses, buckets into chunks, chunks into their bytes. A pointer in a chunk is a
+      link to the chunk it points to. While the program runs, the map follows it: chunks come and
+      go, and what was written lights up.</p>
+    <p class="links">
+      <a class="button" href="https://github.com/ailrk/heappopotamus">Source on GitHub</a>
+      <a class="button quiet" href="https://github.com/ailrk/lopan/">Made for lopan</a>
+    </p>
+  </div>
+</header>
+
+<main>
+
+<section>
+  <h2>What you see</h2>
+  <figure class="shot">
+    <img src="img/c-far.png" alt="The map of a C program: the main heap as columns of bucket boxes, the new ones outlined green, and the stats panel at the top right" loading="lazy">
+    <figcaption><b>The whole program.</b> Its heap in buckets of addresses; what was just allocated
+      is green. The stats panel charts each region's share of the heap.</figcaption>
+  </figure>
+  <figure class="shot">
+    <img src="img/c-chunk.png" alt="Chunks of a linked list, each with its call site, size, first bytes, and a pointer line that links to the next chunk" loading="lazy">
+    <figcaption><b>Chunks, up close.</b> Where each was allocated, how big, its first bytes, and the
+      pointers in it: each one a link to the chunk it points to.</figcaption>
+  </figure>
+    <figure class="shot">
+      <img src="img/hs-block.png" alt="A GHC heap block opened: a list of its closures by constructor, such as Data.Map.Internal.Bin and Main.Person" loading="lazy">
+      <figcaption><b>Haskell.</b> GHC's heap, walked from its block descriptors: each block's closures
+        by constructor.</figcaption>
+    </figure>
+    <figure class="shot">
+      <img src="img/py-objects.png" alt="Python objects on the map, each box named by its type: Person, str, code, property" loading="lazy">
+      <figcaption><b>Python.</b> Each object named by its type, your classes too.</figcaption>
+    </figure>
+  <figure class="shot">
+    <img src="img/hs-far.png" alt="The GHC heap split into regions: gen 0 (the nursery), gen 1, large objects, pinned" loading="lazy">
+    <figcaption><b>Generations.</b> A Haskell heap in its parts: the nursery, the old generation,
+      large and pinned objects.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>Try it</h2>
+  <p>heappopotamus is a plugin of <a href="https://github.com/ailrk/lopan/">lopan</a>, a map of
+    code you zoom through: lopan draws, heappopotamus tells it what is in the heap.</p>
+<pre><code>git clone https://github.com/ailrk/heappopotamus
+cd heappopotamus
+nix develop          # or: direnv allow
+just build           # dist/heappopotamus, its tap, a toy program
+just caps            # optional: to attach to running programs (eBPF)</code></pre>
+  <p>Tell lopan where it is, in <code>~/.config/lopan/settings</code>:</p>
+<pre><code>remote.heap        env
+remote.heap.lopan  /path/to/heappopotamus/dist/heappopotamus</code></pre>
+  <p>Then open a program, or one already running:</p>
+<pre><code>lopan heap:./dist/toy
+lopan heap:1234</code></pre>
+</section>
+
+<section>
+  <h2>How it sees memory</h2>
+  <div class="cards">
+    <div class="card">
+      <h3>The tap</h3>
+      <p>A program started with heappopotamus gets a small library (<code>LD_PRELOAD</code>) that
+        writes each malloc and free into a ring of shared memory, with where it was called from.
+        About a microsecond a call.</p>
+    </div>
+    <div class="card">
+      <h3>Probes</h3>
+      <p>A program already running is probed with eBPF, and its heap walked for what it had
+        before. No restart, nothing loaded into it.</p>
+    </div>
+    <div class="card">
+      <h3>From the inside</h3>
+      <p>Runtimes are read the way they lay out their memory: GHC's blocks and closures, Python's
+        objects, Go's named mappings.</p>
+    </div>
+  </div>
+  <p>Only what is on screen is read: the map builds the chunks in sight and reads their bytes, so a
+    heap of millions of chunks costs what a screenful does.</p>
+</section>
+
+<section>
+  <h2>Allocators</h2>
+  <table>
+    <tr><th>glibc malloc</th><td>built in: the tap, or probes</td></tr>
+    <tr><th>jemalloc, mimalloc</th><td>probes on their functions, stock or prefixed</td></tr>
+    <tr><th>Python</th><td>pymalloc probed; every object named by its type</td></tr>
+    <tr><th>GHC</th><td>its heap walked each look, by generation; closures by constructor</td></tr>
+    <tr><th>Go</th><td>its mappings, as Go names them</td></tr>
+    <tr><th>yours</th><td>a spec file of a few lines: which functions give out and take back
+      memory, and where their sizes and addresses are
+      (<a href="https://github.com/ailrk/heappopotamus/tree/master/allocators">the format</a>)</td></tr>
+  </table>
+</section>
+
+</main>
+
+<footer>
+  <img src="img/hippo-64.png" alt="" width="32" height="32">
+  <span>heappopotamus · Linux · for <a href="https://github.com/ailrk/lopan/">lopan</a></span>
+</footer>
+
+</body>
+</html>

@@ -1448,6 +1448,13 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
                     break;
             }
             String8 most = map->sites[best].name;
+            if (Str8Match(most, Str8Lit("(found)")) && splits[g].n[k]) {
+                /* found by walking (no call site): named by what they are, their region's few letters */
+                Chunk *c0 = &chunks[gr->chunks[splits[g].first[k]]];
+                String8 rname;
+                String8 rkey = region_key(arena, maps, c0, &rname);
+                most = region_short(arena, rkey, rname, View_Address);
+            }
             bn->name = best_n == splits[g].n[k]
                            ? Str8F(arena, "%.*s x%u  %llx", Str8Expand(most), best_n, (unsigned long long)lo)
                            : Str8F(arena, "%.*s x%u +%u  %llx", Str8Expand(most), best_n, splits[g].n[k] - best_n,
