@@ -73,8 +73,7 @@ internal b32 term_parse(String8 s, AllocTerm *t) {
         String8 base = plus == STR8_NOT_FOUND ? inside : Str8Prefix(inside, plus);
         if (plus != STR8_NOT_FOUND) {
             String8 off = Str8Trim(Str8Skip(inside, plus + 1));
-            t->off = Str8HasPrefix(off, Str8Lit("0x")) ? (i32)Str8ToU64(Str8Skip(off, 2), 16)
-                                                        : (i32)Str8ToU64(off, 10);
+            t->off = Str8HasPrefix(off, Str8Lit("0x")) ? (i32)Str8ToU64(Str8Skip(off, 2), 16) : (i32)Str8ToU64(off, 10);
         }
         AllocTerm b;
         if (!term_parse(Str8Trim(base), &b) || b.deref || b.src == 8)

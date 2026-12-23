@@ -225,6 +225,7 @@ internal void model_take(Model *m, TapEvent *e) {
                         e->time_ns > start ? e->time_ns - start : 0,
                         stacks_id(&m->stacks, &s),
                         (u16)TAP_ALLOCATOR(e->kind),
+                        0,
                         0 };
             *PushArrayNoZero(m->mapped_arena, Chunk, 1) = c;
             m->mapped_count++;

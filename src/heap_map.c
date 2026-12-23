@@ -111,6 +111,42 @@ String8 OutString(Out *o) {
     return Str8(o->start, ArenaPos(o->arena) - o->from);
 }
 
+/* a node's kind of change (lopan's delta `node ID KIND`), most telling first */
+enum {
+    Kind_None,
+    Kind_Grew,
+    Kind_Shrank,
+    Kind_New,
+    Kind_Removed,
+    Kind_Written,
+    Kind_Busy,
+};
+global char const *g_kind_words[] = { "", "grew", "shrank", "new", "removed", "written", "busy" };
+
+typedef struct {
+    u64 key;
+    u64 bytes;
+    u8 kind;
+} Mark;
+
+internal int mark_key_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = ((Mark const *)a)->key, y = ((Mark const *)b)->key;
+    return x < y ? -1 : x > y;
+}
+
+internal Mark *mark_find(Mark *marks, u32 n, u64 key) {
+    u32 lo = 0, hi = n;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (marks[mid].key < key)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < n && marks[lo].key == key ? &marks[lo] : 0;
+}
+
 /* ---- what a build leaves ---- */
 
 /* a bucket: its chunks shown (promoted: text, paint and hunks made), or a
@@ -129,6 +165,7 @@ typedef struct {
     u64 addr;
     String8 text, prev; /* prev: before its last change; empty if none */
     u64 changed_ms;
+    b32 late; /* its bytes read during a pause, not kept from before it: not to be compared with */
 } Memo;
 
 /* where a node was laid out, to lay it out the same way next time */
@@ -157,7 +194,14 @@ typedef struct {
     b32 pending;                 /* buckets the view would show are still to come (a few a build) */
     b32 texts;                   /* chunks shown have their text (the view is close enough to read it) */
     u64 *sight;                  /* ids (Str8Hash) of nodes that only came into or went out of sight, sorted */
-    MapRegion *regions;          /* the groups with chunks, biggest first: for the window's stats */
+    Mark *marks;                 /* each node's bytes, and what kind of change it had since the build before */
+    Mappings maps;               /* the program's mappings, and its figures, when it was built */
+    ModelStats stats;
+    u64 *read_addr; /* the chunks whose bytes were read, by address, and what was read */
+    u8 **read_bytes;
+    u32 *read_got, read_count;
+    u32 mark_count;
+    MapRegion *regions; /* the groups with chunks, biggest first: for the window's stats */
     u32 region_count;
     u64 live_bytes;
     u32 sight_count;
@@ -178,7 +222,16 @@ struct Map {
     u32 site_count, site_cap;
     Hash last;
     u64 last_ms;
-    b32 relative; /* boxes from their parent's corner (lopan's boxes-relative) */
+    b32 relative;    /* boxes from their parent's corner (lopan's boxes-relative) */
+    b32 frozen;      /* paused (Map_Freeze): built from the chunks of the build before, as they were */
+    Arena *fz_arena; /* what was kept at the pause */
+    Chunk *fz_chunks;
+    u32 fz_n;
+    ModelStats fz_stats;
+    Mappings fz_maps;
+    u64 *fz_addr; /* the bytes read of the chunks shown then, by address (sorted) */
+    u8 **fz_bytes;
+    u32 *fz_got, fz_read;
     u64 runtimes; /* the specs' allocators the program has (bit i: allocator i), looked for once */
     b32 detected;
     Helper *helpers[64]; /* by allocator: their specs' helper programs, running */
@@ -204,6 +257,8 @@ void Map_Release(Map *map) {
         OS_MemRelease(map->sites, (usize)map->site_cap * sizeof(Site));
     for (u32 i = 0; i < ArrayCount(map->helpers); i++)
         Helper_Stop(map->helpers[i]);
+    if (map->fz_arena)
+        ArenaRelease(map->fz_arena);
     ArenaRelease(map->keep);
 }
 
@@ -284,6 +339,7 @@ typedef enum {
 
 typedef struct {
     String8 id, name, hash;
+    String8 set; /* a bucket's: of its chunks (where, how big, whose), shown or not: what its parents hash */
     u32 kind;
     u32 parent;
     u32 first, count; /* children: nodes first .. first + count - 1 */
@@ -306,6 +362,7 @@ typedef struct {
     u32 node;
     u32 got; /* bytes read */
     u8 *bytes;
+    b32 late;       /* paused, and read after the pause began (not kept from before it) */
     Described desc; /* what its runtime says it is (heap_runtime.c) */
 } ChunkInfo;
 
@@ -680,6 +737,11 @@ internal void chunk_text(Arena *arena, TextOut *t, Chunk *chunks, u32 n, ChunkIn
         head_line(tmp.arena, t, c, both);
     } else {
         head_line(tmp.arena, t, c, site);
+    }
+    if (in->late) {
+        t->line++;
+        OutStr(&t->text, Str8Lit("(read after the pause: the program has gone on since)\n"));
+        paint(t, 1, 54, Paint_Comment);
     }
     for (String8 rest = d->lines; rest.size;) {
         String8 line = Str8Eat(&rest, '\n');
@@ -1186,71 +1248,83 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
 
     ModelStats stats;
     u32 n = 0;
-    Chunk *chunks = Model_Snapshot(m, arena, &n, &stats);
-    Mappings maps = Proc_Maps(p, arena);
-    if (!map->detected) {
-        /* which of the specs' allocators it has: looked for in its files, once */
-        u32 nfiles = 0;
-        String8 *files = Proc_MappedFiles(p, arena, &nfiles);
-        map->runtimes = Alloc_Detect(files, nfiles);
-        map->detected = nfiles > 0;
-        for (u32 id = 1; id < Alloc_Count() && id < ArrayCount(map->helpers); id++)
-            if (map->runtimes >> id & 1)
-                map->helpers[id] = Helper_Start(Alloc_Get(id), Proc_Pid(p));
-        /* the first map with what they have to say: their first run waited for, a moment */
-        for (u32 id = 1; id < ArrayCount(map->helpers); id++)
-            Helper_WaitFirst(map->helpers[id], 2000);
-    }
-    /* what the helpers said last: their chunks among the rest, their regions' names */
-    {
-        HelperSays all = { 0 };
-        all.regions = PushArrayNoZero(arena, HelperRegion, 1);
-        all.chunks = PushArrayNoZero(arena, HelperChunk, 1);
-        u32 *by = PushArrayNoZero(arena, u32, 1);
-        for (u32 id = 1; id < ArrayCount(map->helpers); id++) {
-            if (!map->helpers[id])
-                continue;
-            HelperSays one = Helper_Says(map->helpers[id], arena);
-            HelperRegion *rg = PushArrayNoZero(arena, HelperRegion, all.region_count + one.region_count + 1);
-            MemCopy(rg, all.regions, all.region_count * sizeof(HelperRegion));
-            MemCopy(rg + all.region_count, one.regions, one.region_count * sizeof(HelperRegion));
-            all.regions = rg;
-            all.region_count += one.region_count;
-            HelperChunk *ch = PushArrayNoZero(arena, HelperChunk, all.chunk_count + one.chunk_count + 1);
-            u32 *by2 = PushArrayNoZero(arena, u32, all.chunk_count + one.chunk_count + 1);
-            MemCopy(ch, all.chunks, all.chunk_count * sizeof(HelperChunk));
-            MemCopy(by2, by, all.chunk_count * sizeof(u32));
-            for (u32 k = 0; k < one.chunk_count; k++) {
-                ch[all.chunk_count + k] = one.chunks[k];
-                by2[all.chunk_count + k] = id;
-            }
-            all.chunks = ch;
-            by = by2;
-            all.chunk_count += one.chunk_count;
+    Chunk *chunks;
+    Mappings maps;
+    if (map->frozen) {
+        /* paused: the chunks, mappings and figures of the build the pause began at (what helpers said
+         * then, too) */
+        n = map->fz_n;
+        chunks = PushArrayNoZero(arena, Chunk, n + 1);
+        MemCopy(chunks, map->fz_chunks, (usize)n * sizeof(Chunk));
+        stats = map->fz_stats;
+        maps = map->fz_maps;
+    } else {
+        chunks = Model_Snapshot(m, arena, &n, &stats);
+        maps = Proc_Maps(p, arena);
+        if (!map->detected) {
+            /* which of the specs' allocators it has: looked for in its files, once */
+            u32 nfiles = 0;
+            String8 *files = Proc_MappedFiles(p, arena, &nfiles);
+            map->runtimes = Alloc_Detect(files, nfiles);
+            map->detected = nfiles > 0;
+            for (u32 id = 1; id < Alloc_Count() && id < ArrayCount(map->helpers); id++)
+                if (map->runtimes >> id & 1)
+                    map->helpers[id] = Helper_Start(Alloc_Get(id), Proc_Pid(p));
+            /* the first map with what they have to say: their first run waited for, a moment */
+            for (u32 id = 1; id < ArrayCount(map->helpers); id++)
+                Helper_WaitFirst(map->helpers[id], 2000);
         }
-        map->says = all;
-        map->said_by = by;
-        if (all.chunk_count) {
-            /* a chunk not on the map yet (one the events did not see): added, as found */
-            Chunk *more = PushArrayNoZero(arena, Chunk, n + all.chunk_count + 1);
-            MemCopy(more, chunks, (usize)n * sizeof(Chunk));
-            u32 k = n, none = Model_NoStack(m);
-            for (u32 i = 0; i < all.chunk_count; i++) {
-                HelperChunk *hc = &all.chunks[i];
-                i64 at = chunk_at(chunks, n, hc->addr);
-                if (at >= 0 || !hc->size)
+        /* what the helpers said last: their chunks among the rest, their regions' names */
+        {
+            HelperSays all = { 0 };
+            all.regions = PushArrayNoZero(arena, HelperRegion, 1);
+            all.chunks = PushArrayNoZero(arena, HelperChunk, 1);
+            u32 *by = PushArrayNoZero(arena, u32, 1);
+            for (u32 id = 1; id < ArrayCount(map->helpers); id++) {
+                if (!map->helpers[id])
                     continue;
-                more[k++] = (Chunk){ hc->addr, hc->size, BORN_BEFORE, none, (u16)by[i], 0 };
-                stats.live_bytes += hc->size;
+                HelperSays one = Helper_Says(map->helpers[id], arena);
+                HelperRegion *rg = PushArrayNoZero(arena, HelperRegion, all.region_count + one.region_count + 1);
+                MemCopy(rg, all.regions, all.region_count * sizeof(HelperRegion));
+                MemCopy(rg + all.region_count, one.regions, one.region_count * sizeof(HelperRegion));
+                all.regions = rg;
+                all.region_count += one.region_count;
+                HelperChunk *ch = PushArrayNoZero(arena, HelperChunk, all.chunk_count + one.chunk_count + 1);
+                u32 *by2 = PushArrayNoZero(arena, u32, all.chunk_count + one.chunk_count + 1);
+                MemCopy(ch, all.chunks, all.chunk_count * sizeof(HelperChunk));
+                MemCopy(by2, by, all.chunk_count * sizeof(u32));
+                for (u32 k = 0; k < one.chunk_count; k++) {
+                    ch[all.chunk_count + k] = one.chunks[k];
+                    by2[all.chunk_count + k] = id;
+                }
+                all.chunks = ch;
+                by = by2;
+                all.chunk_count += one.chunk_count;
             }
-            if (k > n) {
-                Sort(more, k, sizeof(Chunk), chunk_addr_cmp, 0);
-                chunks = more;
-                n = k;
+            map->says = all;
+            map->said_by = by;
+            if (all.chunk_count) {
+                /* a chunk not on the map yet (one the events did not see): added, as found */
+                Chunk *more = PushArrayNoZero(arena, Chunk, n + all.chunk_count + 1);
+                MemCopy(more, chunks, (usize)n * sizeof(Chunk));
+                u32 k = n, none = Model_NoStack(m);
+                for (u32 i = 0; i < all.chunk_count; i++) {
+                    HelperChunk *hc = &all.chunks[i];
+                    i64 at = chunk_at(chunks, n, hc->addr);
+                    if (at >= 0 || !hc->size)
+                        continue;
+                    more[k++] = (Chunk){ hc->addr, hc->size, BORN_BEFORE, none, (u16)by[i], 0, 0 };
+                    stats.live_bytes += hc->size;
+                }
+                if (k > n) {
+                    Sort(more, k, sizeof(Chunk), chunk_addr_cmp, 0);
+                    chunks = more;
+                    n = k;
+                }
             }
         }
+        chunks = walked_in(map, p, m, maps, chunks, &n, &stats.live_bytes, arena);
     }
-    chunks = walked_in(map, p, m, maps, chunks, &n, &stats.live_bytes, arena);
     ChunkInfo *info = PushArray(arena, ChunkInfo, n + 1);
 
     /* groups: regions or sites */
@@ -1463,7 +1537,33 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             dst[k2] = PushArrayNoZero(arena, u8, len[k2] + 8);
             k2++;
         }
-        Proc_ReadMany(p, src, dst, len, got, k2);
+        if (!map->frozen) {
+            Proc_ReadMany(p, src, dst, len, got, k2);
+        } else {
+            /* paused: the bytes as they were at the pause where they were read then; the rest now */
+            for (u32 i = 0; i < k2; i++) {
+                u32 lo = 0, hi = map->fz_read;
+                while (lo < hi) {
+                    u32 mid = (lo + hi) / 2;
+                    if (map->fz_addr[mid] < src[i])
+                        lo = mid + 1;
+                    else
+                        hi = mid;
+                }
+                if (lo < map->fz_read && map->fz_addr[lo] == src[i]) {
+                    got[i] = Min(len[i], map->fz_got[lo]);
+                    MemCopy(dst[i], map->fz_bytes[lo], got[i]);
+                } else {
+                    Proc_ReadMany(p, &src[i], &dst[i], &len[i], &got[i], 1);
+                    info[which[i]].late = b_true;
+                }
+            }
+        }
+        /* kept, for a pause */
+        b->read_addr = src;
+        b->read_bytes = dst;
+        b->read_got = got;
+        b->read_count = k2;
         for (u32 i = 0; i < k2; i++) {
             info[which[i]].bytes = dst[i];
             info[which[i]].got = got[i];
@@ -1511,22 +1611,26 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
     Out refs = OutMake(), edges = OutMake();
     for (u32 bi = 1 + group_count; bi < 1 + group_count + bucket_total; bi++) {
         TNode *bn = &nodes[bi];
+        {
+            HashCtx ctx;
+            HashBegin(&ctx);
+            for (u32 c = bn->first; c < bn->first + bn->count; c++) {
+                u32 ci = nodes[c].chunk;
+                HashUpdate(&ctx, Str8((u8 *)&chunks[ci], sizeof(Chunk)));
+                HashUpdate(&ctx, map->sites[site[ci]].name);
+            }
+            bn->set = HashToHex(arena, HashEnd(&ctx));
+        }
         if (!bn->promoted) {
-            /* a summary: a line per chunk, made when asked for; its hash of what those lines say */
+            /* a summary: a line per chunk, made when asked for; its hash, of its chunks */
             Bin *bk = &b->buckets[b->bucket_count++];
             bk->id = bn->id;
             bk->summary = b_true;
             bk->count = bn->count;
             bk->chunk_of = PushArrayNoZero(arena, u32, bn->count + 1);
-            HashCtx ctx;
-            HashBegin(&ctx);
-            for (u32 c = bn->first; c < bn->first + bn->count; c++) {
-                u32 ci = nodes[c].chunk;
-                bk->chunk_of[c - bn->first] = ci;
-                HashUpdate(&ctx, Str8((u8 *)&chunks[ci], sizeof(Chunk)));
-                HashUpdate(&ctx, map->sites[site[ci]].name);
-            }
-            bn->hash = HashToHex(arena, HashEnd(&ctx));
+            for (u32 c = bn->first; c < bn->first + bn->count; c++)
+                bk->chunk_of[c - bn->first] = nodes[c].chunk;
+            bn->hash = bn->set;
             /* no lines: lopan draws it as a box with its name and asks nothing for it. With lines
              * it would draw them as grey bars, and to know their lengths fetch its text: three round
              * trips for every summary on screen, which over a slow link is what makes zooming lag */
@@ -1560,7 +1664,10 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             Memo *memo = &b->memos[b->memo_count++];
             memo->addr = chunks[cn->chunk].addr;
             memo->text = Str8Copy(arena, text);
+            memo->late = info[cn->chunk].late;
             Memo *was = memo_find(prev, memo->addr);
+            if (was && was->late)
+                was = 0; /* read during a pause: nothing to compare with */
             if (was && !Str8Match(was->text, memo->text)) {
                 memo->prev = Str8Copy(arena, was->text);
                 memo->changed_ms = now;
@@ -1601,16 +1708,110 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
     }
     Sort(b->memos, b->memo_count, sizeof(Memo), memo_cmp, 0);
 
-    /* hashes of the groups and the root: of their children's */
+    /* hashes of the groups and the root: of their children's (a bucket's of its chunks, open or not:
+     * zooming into one changes nothing above it) */
     for (i64 i = 1 + group_count - 1; i >= 0; i--) {
         TNode *pn = &nodes[i];
         HashCtx ctx;
         HashBegin(&ctx);
         for (u32 c = pn->first; c < pn->first + pn->count; c++) {
-            HashUpdate(&ctx, nodes[c].hash);
+            HashUpdate(&ctx, nodes[c].kind == N_Bucket ? nodes[c].set : nodes[c].hash);
             HashUpdate(&ctx, nodes[c].name);
         }
         pn->hash = pn->kind == N_Mapping ? hash_hex(arena, pn->name) : HashToHex(arena, HashEnd(&ctx));
+    }
+
+    /* what kind of change each node had since the build before (none while frozen: the view only) */
+    {
+        b->marks = PushArray(arena, Mark, node_count + 1);
+        b->mark_count = node_count;
+        b32 compare = prev->index.size && !map->frozen;
+        Chunk *was = prev->snapshot;
+        u32 nwas = prev->chunks;
+        u8 *kind = PushArray(arena, u8, node_count + 1);
+        u64 *bytes = PushArray(arena, u64, node_count + 1);
+        /* chunks: born since, filled or emptied, written */
+        for (u32 i = 1 + group_count + bucket_total; i < node_count; i++) {
+            TNode *cn = &nodes[i];
+            Chunk *c = &chunks[cn->chunk];
+            bytes[i] = c->size;
+            if (!compare)
+                continue;
+            i64 at = chunk_at(was, nwas, c->addr);
+            Chunk *w = at >= 0 && was[at].addr == c->addr ? &was[at] : 0;
+            /* freed and given out again at the same address since: a chunk of its own, as new */
+            if (!w || w->size != c->size || w->allocator != c->allocator || w->born_ns != c->born_ns)
+                kind[i] = Kind_New;
+            else if (w->used != c->used)
+                kind[i] = Kind_Busy;
+            else if (cn->promoted) {
+                Memo *mw = memo_find(prev, c->addr), *mn = memo_find(b, c->addr);
+                if (mw && mn && !mw->late && !Str8Match(mw->text, mn->text))
+                    kind[i] = Kind_Written;
+            }
+        }
+        /* buckets: chunks come or gone (against the build before, in its range of addresses), else as
+         * their chunks */
+        for (u32 i = 1 + group_count; i < 1 + group_count + bucket_total; i++) {
+            TNode *bn = &nodes[i];
+            u32 kept = 0, busy = 0, written = 0;
+            for (u32 c = bn->first; c < bn->first + bn->count; c++) {
+                bytes[i] += bytes[c];
+                kept += kind[c] != Kind_New;
+                busy += kind[c] == Kind_Busy;
+                written += kind[c] == Kind_Written;
+            }
+            if (!compare)
+                continue;
+            usize slash = Str8FindByteRev(bn->id, '/');
+            String8 range = slash == STR8_NOT_FOUND ? Str8(0, 0) : Str8Skip(bn->id, slash + 1);
+            u64 lo = Str8ToU64(Str8Eat(&range, '+'), 16), span = Str8ToU64(range, 16);
+            u32 before = 0;
+            u32 site0 = bn->count ? site[nodes[bn->first].chunk] : 0;
+            u16 alloc0 = bn->count ? chunks[nodes[bn->first].chunk].allocator : 0;
+            i64 from = chunk_at(was, nwas, lo);
+            u32 k = from >= 0 ? (u32)from : 0;
+            while (k < nwas && was[k].addr < lo)
+                k++;
+            for (; k < nwas && was[k].addr < lo + span; k++)
+                if (was[k].allocator == alloc0 && (view != View_Site || prev->site[k] == site0))
+                    before++;
+            u32 added = bn->count - kept, gone = before > kept ? before - kept : 0;
+            if (added || gone)
+                kind[i] = added >= gone ? Kind_New : Kind_Removed;
+            else if (written)
+                kind[i] = Kind_Written;
+            else if (busy)
+                kind[i] = Kind_Busy;
+        }
+        /* regions and the program: grew or shrank by a step (5%), else their most telling child's */
+        for (i64 i = 1 + group_count - 1; i >= 0; i--) {
+            TNode *pn = &nodes[i];
+            if (pn->kind == N_Mapping)
+                bytes[i] = pn->bytes;
+            u8 best = Kind_None;
+            for (u32 c = pn->first; c < pn->first + pn->count; c++) {
+                if (pn->kind != N_Mapping)
+                    bytes[i] += bytes[c];
+                if (kind[c] && (!best || kind[c] < best) && kind[c] != Kind_Grew && kind[c] != Kind_Shrank)
+                    best = kind[c];
+                else if ((kind[c] == Kind_Grew || kind[c] == Kind_Shrank) && (!best || best == Kind_Busy))
+                    best = Kind_Written; /* a region inside that grew: here, something changed */
+            }
+            if (!compare)
+                continue;
+            Mark *mw = mark_find(prev->marks, prev->mark_count, pn->key);
+            u64 then = mw ? mw->bytes : 0, now_b = bytes[i];
+            if (then && now_b * 20 >= then * 21)
+                kind[i] = Kind_Grew;
+            else if (then && now_b * 20 <= then * 19)
+                kind[i] = Kind_Shrank;
+            else
+                kind[i] = best;
+        }
+        for (u32 i = 0; i < node_count; i++)
+            b->marks[i] = (Mark){ nodes[i].key, bytes[i], kind[i] };
+        Sort(b->marks, b->mark_count, sizeof(Mark), mark_key_cmp, 0);
     }
 
     /* boxes again, the chunks shown as they are (pass 2): sizes from the chunks up, then places from the root down */
@@ -1695,6 +1896,8 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
     OutRelease(&edges);
     b->chunks = n;
     b->live_bytes = stats.live_bytes;
+    b->maps = maps;
+    b->stats = stats;
     /* the regions (or sites) with chunks, biggest first */
     b->regions = PushArrayNoZero(arena, MapRegion, group_count + 1);
     for (u32 g = 0; g < group_count; g++) {
@@ -1752,7 +1955,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
      * shows these without calling them changes (index-delta's shown and hidden) */
     if (prev->index.size) {
         ArenaTemp t = ScratchGet(&arena, 1);
-        u64 *sight = PushArrayNoZero(arena, u64, b->bucket_count + b->promoted + prev->memo_count + 1);
+        u64 *sight = PushArrayNoZero(arena, u64, b->bucket_count + 3 * b->promoted + prev->memo_count + 1);
         u32 ns = 0;
         b32 reading = b->texts != prev->texts; /* zoomed close enough to read, or out again: lines come or go */
         for (u32 k2 = 0; k2 < b->bucket_count; k2++) {
@@ -1768,6 +1971,18 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             b32 was_shown = memo_find(prev, addr) != 0;
             if (before >= 0 && prev->snapshot[before].addr == addr && (!was_shown || reading))
                 sight[ns++] = nodes[i].key;
+        }
+        /* read during the pause, and now again as it is: no change of its own (its note went), unless its
+         * kind says (and its bucket's text changed with it) */
+        for (u32 i = 0; i < node_count; i++) {
+            if (nodes[i].kind != N_Chunk || !nodes[i].promoted)
+                continue;
+            Memo *mw = memo_find(prev, chunks[nodes[i].chunk].addr);
+            Mark *mk = mark_find(b->marks, b->mark_count, nodes[i].key);
+            if (mw && mw->late && (!mk || !mk->kind)) {
+                sight[ns++] = nodes[i].key;
+                sight[ns++] = nodes[nodes[i].parent].key;
+            }
         }
         for (u32 k2 = 0; k2 < prev->memo_count; k2++) {
             u64 addr = prev->memos[k2].addr;
@@ -1800,6 +2015,69 @@ internal Bin *bin_find(Build *b, String8 id) {
 
 internal Bin *bucket_find(Map *map, String8 id) {
     return bin_find(&map->builds[map->cur], id);
+}
+
+void Map_Freeze(Map *map, b32 on) {
+    if (map->fz_arena) {
+        ArenaRelease(map->fz_arena);
+        map->fz_arena = 0;
+    }
+    map->frozen = b_false;
+    Build *b = &map->builds[map->cur];
+    if (!on || !b->index.size)
+        return;
+    Arena *a = map->fz_arena = ArenaAlloc(GB(16));
+    map->fz_n = b->chunks;
+    map->fz_chunks = PushArrayNoZero(a, Chunk, b->chunks + 1);
+    MemCopy(map->fz_chunks, b->snapshot, (usize)b->chunks * sizeof(Chunk));
+    map->fz_stats = b->stats;
+    map->fz_maps.count = b->maps.count;
+    map->fz_maps.maps = PushArrayNoZero(a, Mapping, b->maps.count + 1);
+    for (u32 i = 0; i < b->maps.count; i++) {
+        map->fz_maps.maps[i] = b->maps.maps[i];
+        map->fz_maps.maps[i].path = Str8Copy(a, b->maps.maps[i].path);
+    }
+    /* the bytes read for the chunks shown, sorted by address */
+    u32 k = b->read_count;
+    u32 *order = PushArrayNoZero(a, u32, k + 1);
+    for (u32 i = 0; i < k; i++)
+        order[i] = i;
+    for (u32 i = 1; i < k; i++)
+        for (u32 j = i; j > 0 && b->read_addr[order[j]] < b->read_addr[order[j - 1]]; j--) {
+            u32 sw = order[j];
+            order[j] = order[j - 1];
+            order[j - 1] = sw;
+        }
+    map->fz_addr = PushArrayNoZero(a, u64, k + 1);
+    map->fz_bytes = PushArrayNoZero(a, u8 *, k + 1);
+    map->fz_got = PushArrayNoZero(a, u32, k + 1);
+    for (u32 i = 0; i < k; i++) {
+        u32 o = order[i];
+        map->fz_addr[i] = b->read_addr[o];
+        map->fz_got[i] = b->read_got[o];
+        map->fz_bytes[i] = PushArrayNoZero(a, u8, b->read_got[o] + 8);
+        MemCopy(map->fz_bytes[i], b->read_bytes[o], b->read_got[o]);
+    }
+    map->fz_read = k;
+    /* what the helpers said, kept too */
+    HelperSays was = map->says;
+    map->says.regions = PushArrayNoZero(a, HelperRegion, was.region_count + 1);
+    map->says.chunks = PushArrayNoZero(a, HelperChunk, was.chunk_count + 1);
+    for (u32 i = 0; i < was.region_count; i++)
+        map->says.regions[i] = (HelperRegion){ was.regions[i].lo, was.regions[i].hi, Str8Copy(a, was.regions[i].name) };
+    for (u32 i = 0; i < was.chunk_count; i++)
+        map->says.chunks[i] = (HelperChunk){ was.chunks[i].addr, was.chunks[i].size, Str8Copy(a, was.chunks[i].name) };
+    map->frozen = b_true;
+}
+
+b32 Map_Frozen(Map *map) {
+    return map->frozen;
+}
+
+String8 Map_Kind(Map *map, String8 id) {
+    Build *b = &map->builds[map->cur];
+    Mark *m = mark_find(b->marks, b->mark_count, Str8Hash(id));
+    return m ? Str8C(g_kind_words[m->kind]) : Str8(0, 0);
 }
 
 b32 Map_InSight(Map *map, String8 id) {

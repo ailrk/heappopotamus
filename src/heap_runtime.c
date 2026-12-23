@@ -143,10 +143,18 @@ internal u32 ghc_class(u32 gen, u32 flags) {
 internal String8 ghc_region(u32 cls, Arena *arena, String8 *name) {
     switch (cls) {
     /* large: a block group each; pinned: what may not move (bytestrings, buffers) */
-    case GHC_LARGE: *name = Str8Lit("GHC large objects"); return Str8Lit("large");
-    case GHC_PINNED: *name = Str8Lit("GHC pinned"); return Str8Lit("pinned");
-    case GHC_COMPACT: *name = Str8Lit("GHC compact regions"); return Str8Lit("compact");
-    case GHC_NONMOVING: *name = Str8Lit("GHC nonmoving"); return Str8Lit("nonmoving");
+    case GHC_LARGE:
+        *name = Str8Lit("GHC large objects");
+        return Str8Lit("large");
+    case GHC_PINNED:
+        *name = Str8Lit("GHC pinned");
+        return Str8Lit("pinned");
+    case GHC_COMPACT:
+        *name = Str8Lit("GHC compact regions");
+        return Str8Lit("compact");
+    case GHC_NONMOVING:
+        *name = Str8Lit("GHC nonmoving");
+        return Str8Lit("nonmoving");
     }
     /* gen 0: the nursery, and what has lived through a collection or two; older: copied there */
     u32 gen = cls - 1;
@@ -196,7 +204,9 @@ internal Chunk *ghc_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u3
                         out = grown;
                         cap *= 2;
                     }
-                    out[n++] = (Chunk){ start, size, BORN_BEFORE, 0, (u16)allocator, (u16)ghc_class(gen, flags) };
+                    /* how full: a nursery block is filled and emptied in place, its set of blocks the same */
+                    u64 used = free > start && free <= start + size ? free - start : 0;
+                    out[n++] = (Chunk){ start, size, BORN_BEFORE, 0, (u16)allocator, (u16)ghc_class(gen, flags), used };
                 }
                 k += Min(blocks, 256 - k);
             }
@@ -262,16 +272,71 @@ internal GhcInfo *ghc_info(GhcCtx *g, u64 info) {
 
 internal char const *ghc_type_name(u32 type) {
     static char const *names[] = {
-        "INVALID",   "CONSTR",       "CONSTR",      "CONSTR",       "CONSTR",       "CONSTR",       "CONSTR",
-        "CONSTR",    "FUN",          "FUN",         "FUN",          "FUN",          "FUN",          "FUN",
-        "FUN_STATIC", "THUNK",       "THUNK",       "THUNK",        "THUNK",        "THUNK",        "THUNK",
-        "THUNK_STATIC", "THUNK_SELECTOR", "BCO",    "AP",           "PAP",          "AP_STACK",     "IND",
-        "IND_STATIC", "RET_BCO",     "RET_SMALL",   "RET_BIG",      "RET_FUN",      "UPDATE_FRAME", "CATCH_FRAME",
-        "UNDERFLOW_FRAME", "STOP_FRAME", "BLOCKING_QUEUE", "BLACKHOLE", "MVAR",     "MVAR",         "TVAR",
-        "ARR_WORDS", "MUT_ARR_PTRS", "MUT_ARR_PTRS", "MUT_ARR_PTRS", "MUT_ARR_PTRS", "MUT_VAR",     "MUT_VAR",
-        "WEAK",      "PRIM",         "MUT_PRIM",    "TSO",          "STACK",        "TREC_CHUNK",   "ATOMICALLY_FRAME",
-        "CATCH_RETRY_FRAME", "CATCH_STM_FRAME", "WHITEHOLE", "SMALL_MUT_ARR_PTRS", "SMALL_MUT_ARR_PTRS",
-        "SMALL_MUT_ARR_PTRS", "SMALL_MUT_ARR_PTRS", "COMPACT_NFDATA", "CONTINUATION",
+        "INVALID",
+        "CONSTR",
+        "CONSTR",
+        "CONSTR",
+        "CONSTR",
+        "CONSTR",
+        "CONSTR",
+        "CONSTR",
+        "FUN",
+        "FUN",
+        "FUN",
+        "FUN",
+        "FUN",
+        "FUN",
+        "FUN_STATIC",
+        "THUNK",
+        "THUNK",
+        "THUNK",
+        "THUNK",
+        "THUNK",
+        "THUNK",
+        "THUNK_STATIC",
+        "THUNK_SELECTOR",
+        "BCO",
+        "AP",
+        "PAP",
+        "AP_STACK",
+        "IND",
+        "IND_STATIC",
+        "RET_BCO",
+        "RET_SMALL",
+        "RET_BIG",
+        "RET_FUN",
+        "UPDATE_FRAME",
+        "CATCH_FRAME",
+        "UNDERFLOW_FRAME",
+        "STOP_FRAME",
+        "BLOCKING_QUEUE",
+        "BLACKHOLE",
+        "MVAR",
+        "MVAR",
+        "TVAR",
+        "ARR_WORDS",
+        "MUT_ARR_PTRS",
+        "MUT_ARR_PTRS",
+        "MUT_ARR_PTRS",
+        "MUT_ARR_PTRS",
+        "MUT_VAR",
+        "MUT_VAR",
+        "WEAK",
+        "PRIM",
+        "MUT_PRIM",
+        "TSO",
+        "STACK",
+        "TREC_CHUNK",
+        "ATOMICALLY_FRAME",
+        "CATCH_RETRY_FRAME",
+        "CATCH_STM_FRAME",
+        "WHITEHOLE",
+        "SMALL_MUT_ARR_PTRS",
+        "SMALL_MUT_ARR_PTRS",
+        "SMALL_MUT_ARR_PTRS",
+        "SMALL_MUT_ARR_PTRS",
+        "COMPACT_NFDATA",
+        "CONTINUATION",
     };
     return type < ArrayCount(names) ? names[type] : "?";
 }
@@ -288,29 +353,42 @@ internal u64 ghc_size(GhcInfo *gi, u8 const *b, u32 got, u32 at) {
     if (t >= 50 && t <= 51)
         return 1 + payload;
     switch (t) {
-    case 22: return 3;                                          /* THUNK_SELECTOR */
-    case 24: return 4 + (word_at(b, got, at + 16) >> 32);       /* AP: thunk header, arity, n_args, fun */
-    case 25: return 3 + (word_at(b, got, at + 8) >> 32);        /* PAP: header, arity, n_args, fun */
-    case 26: return 4 + word_at(b, got, at + 16);               /* AP_STACK: thunk header, size, fun */
+    case 22:
+        return 3; /* THUNK_SELECTOR */
+    case 24:
+        return 4 + (word_at(b, got, at + 16) >> 32); /* AP: thunk header, arity, n_args, fun */
+    case 25:
+        return 3 + (word_at(b, got, at + 8) >> 32); /* PAP: header, arity, n_args, fun */
+    case 26:
+        return 4 + word_at(b, got, at + 16); /* AP_STACK: thunk header, size, fun */
     case 27:
-    case 38: return 2;                                          /* IND, BLACKHOLE */
-    case 37: return 5;                                          /* BLOCKING_QUEUE */
+    case 38:
+        return 2; /* IND, BLACKHOLE */
+    case 37:
+        return 5; /* BLOCKING_QUEUE */
     case 39:
     case 40:
-    case 41: return 4;                                          /* MVAR, TVAR */
-    case 42: return 2 + (word_at(b, got, at + 8) + 7) / 8;      /* ARR_WORDS: header, bytes */
+    case 41:
+        return 4; /* MVAR, TVAR */
+    case 42:
+        return 2 + (word_at(b, got, at + 8) + 7) / 8; /* ARR_WORDS: header, bytes */
     case 43:
     case 44:
     case 45:
-    case 46: return 3 + word_at(b, got, at + 16);               /* MUT_ARR_PTRS: header, ptrs, size */
+    case 46:
+        return 3 + word_at(b, got, at + 16); /* MUT_ARR_PTRS: header, ptrs, size */
     case 47:
-    case 48: return 2;                                          /* MUT_VAR */
-    case 49: return 6;                                          /* WEAK */
-    case 53: return 3 + (word_at(b, got, at + 8) & 0xffffffff); /* STACK: header, size, sp, the stack */
+    case 48:
+        return 2; /* MUT_VAR */
+    case 49:
+        return 6; /* WEAK */
+    case 53:
+        return 3 + (word_at(b, got, at + 8) & 0xffffffff); /* STACK: header, size, sp, the stack */
     case 59:
     case 60:
     case 61:
-    case 62: return 2 + word_at(b, got, at + 8);                /* SMALL_MUT_ARR_PTRS: header, ptrs */
+    case 62:
+        return 2 + word_at(b, got, at + 8); /* SMALL_MUT_ARR_PTRS: header, ptrs */
     }
     return 0;
 }

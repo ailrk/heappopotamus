@@ -198,6 +198,7 @@ typedef struct {
     /* news (says): what is to be told in the window's log, until it asks */
     Out news;
     u64 lost_told;            /* events lost, as last told */
+    b32 paused;               /* the window paused (Space): the map as it was then, the view still followed */
     u64 rate_events, rate_ms; /* events taken and when, at the last stats: events a second since */
     b32 ended_told;           /* the program's end, told */
     /* index-delta: what the window was sent last */
@@ -494,7 +495,21 @@ internal void serve_index_delta(Session *s, String8 have, Out *o) {
             /* no change to call one (shown): in or out of sight only (a bucket the view opened), or moved */
             b32 moved = was && s->owners.content[was - s->owners.vals] == now.content[i];
             b32 quiet = moved || Map_InSight(s->map, now.keys[i]);
-            mark[marks++] = Str8F(t.arena, "%s\t%.*s", quiet ? "shown" : "node", Str8Expand(now.keys[i]));
+            String8 kind = quiet ? Str8(0, 0) : Map_Kind(s->map, now.keys[i]);
+            mark[marks++] = kind.size ? Str8F(t.arena, "node\t%.*s\t%.*s", Str8Expand(now.keys[i]), Str8Expand(kind))
+                                      : Str8F(t.arena, "%s\t%.*s", quiet ? "shown" : "node", Str8Expand(now.keys[i]));
+        }
+        /* a node with a kind of change and no record changed (busy: filled and emptied again) is lit by
+         * its kind alone */
+        for (u32 i = 0; i < now.cap; i++) {
+            if (!now.keys[i].str)
+                continue;
+            u64 *was = owners_at(&s->owners, now.keys[i], b_false);
+            if (!was || *was != now.vals[i])
+                continue;
+            String8 kind = Map_Kind(s->map, now.keys[i]);
+            if (kind.size)
+                mark[marks++] = Str8F(t.arena, "node\t%.*s\t%.*s", Str8Expand(now.keys[i]), Str8Expand(kind));
         }
         for (u32 i = 0; i < s->owners.cap; i++)
             if (s->owners.keys[i].str && !owners_at(&now, s->owners.keys[i], b_false))
@@ -543,7 +558,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         OutField(o, f[0]);
         OutStr(o, Str8Lit("\t"));
         OutField(o, Str8F(arena, "%.*s (pid %d)", Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc)));
-        OutF(o, "\t%u\t0\t\tlayout-given no-frontends boxes-relative\t" GRAINS, PROTOCOL);
+        OutF(o, "\t%u\t0\t\tlayout-given no-frontends boxes-relative in-sight\t" GRAINS, PROTOCOL);
         return Str8Lit("ok");
     }
     if (!s->proc) {
@@ -558,6 +573,13 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
          * only when something may have changed */
         if (Str8Trim(body).size)
             take_view(s, arena, body);
+        if (s->paused) {
+            /* paused: built again only for what the view opens or closes, of the map as it was;
+             * nothing to tell and no stats until it goes on (what there is waits) */
+            b32 sight = (s->view_new || Map_Pending(s->map)) && session_refresh(s);
+            OutF(o, "%u\t%llu\t%u", sight ? 1 : 0, (unsigned long long)Map_LastMs(s->map), Map_Promoted(s->map));
+            return Str8Lit("ok");
+        }
         b32 changed = session_changed(s) && session_refresh(s);
         OutF(o, "%u\t%llu\t%u", changed ? 1 : 0, (unsigned long long)Map_LastMs(s->map), Map_Promoted(s->map));
         String8 news = OutString(&s->news);
@@ -570,6 +592,17 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         }
         if (s->built)
             stats_of(s, arena, o);
+    } else if (Str8Match(word, Str8Lit("pause"))) {
+        /* the map stays as it is now; events go on being taken (nothing queues up) */
+        if (!s->built)
+            session_refresh(s);
+        Map_Freeze(s->map, b_true);
+        s->paused = b_true;
+    } else if (Str8Match(word, Str8Lit("resume"))) {
+        /* the program as it is now: the next refresh builds it, and the delta brings all that changed */
+        Map_Freeze(s->map, b_false);
+        s->paused = b_false;
+        s->built_ms = 0;
     } else if (Str8Match(word, Str8Lit("grain"))) {
         /* grain NAME: in place, the program and all that was learned of it kept; the next index whole */
         fields(arena, body, f, 1);

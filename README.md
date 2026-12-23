@@ -130,9 +130,20 @@ the program (pid 1234)  11503 chunks  560 KB
 - **Pointers**: every aligned word of a chunk (its first kilobyte) that
   falls inside a live chunk. A number that only looks like an address
   counts too, so these are marked as guesses (lopan's dotted underline).
-- **Changes**: a chunk whose bytes changed since the last look, or that
-  is new, is marked as changed for ten seconds (lopan's bars beside
-  changed lines; hover them for what was there before).
+- **Changes**, each of its kind and colour (lopan's): `new` (green:
+  chunks or blocks born, or freed and given out again at the same
+  address), `removed` (red: some went), `written` (orange: bytes changed
+  in place), `busy` (grey, quiet: filled and emptied, as GHC's nursery;
+  not a change to follow), `grew` and `shrank` (blue, violet: a region's
+  size moved by 5% or more). A region takes its most telling child's
+  kind, so one busy nursery doesn't light up the whole program. Inside a
+  chunk shown, lopan's bars beside changed lines say what changed (hover
+  them for what was there before).
+- **Pause** (Space in the window): the map stays as it was, and the view
+  is still followed: zoom in and the chunks there are shown, as they were
+  (their bytes as read before the pause; a chunk first read during it
+  says so). The program goes on and its events are taken all the while;
+  Space again, and all that changed comes at once.
 - **Addresses** are the same on every run: the program is started without
   address randomization, as gdb does (`HEAPPOPOTAMUS_ASLR=1` keeps it).
   So a chunk's id, its place on the map and your pins hold across runs.

@@ -116,6 +116,7 @@ typedef struct {
     u32 stack;               /* which stack (Model_Stack); a stack of no frames when not known */
     u16 allocator;           /* whose it is (heap_alloc.c): 0 glibc's malloc */
     u16 cls;                 /* what kind its runtime says it is (Runtime.region names it); 0 if none */
+    u64 used;                /* how much of it is filled, if its runtime says (GHC's blocks); 0 if not */
 } Chunk;
 
 typedef struct {
@@ -315,6 +316,13 @@ u32 Map_Promoted(Map *map);                   /* chunks shown as nodes */
 b32 Map_Pending(Map *map);                    /* buckets the view would show still to come: build again soon */
 /* did the node only come into or go out of sight in the last build (no change of its own)? */
 b32 Map_InSight(Map *map, String8 id);
+/* what kind of change the node had in the last build: "new", "removed", "written", "busy", "grew",
+ * "shrank" (lopan's delta kinds); empty if none */
+String8 Map_Kind(Map *map, String8 id);
+/* paused: builds from now on are of the chunks, mappings and figures of the last one (and the bytes it
+ * read), however the program goes on; only the view changes what they show. Off: the program as it is */
+void Map_Freeze(Map *map, b32 on);
+b32 Map_Frozen(Map *map);
 String8 Map_Index(Map *map);             /* lopan's format: nodes, boxes, attributes, edges, mentions */
 String8 Map_Text(Map *map, String8 id);  /* a bucket's text; empty if no such */
 String8 Map_Paint(Map *map, String8 id); /* LINE COL LEN CLASS, a line each */

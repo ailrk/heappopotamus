@@ -204,7 +204,7 @@ check "delta: the first with the delta applied is the whole index, line for line
     msg index-delta "1"
     msg quit ""
 } | "$hp" serve > "$t/gwire" 2>/dev/null
-check "grains: open lists heappopotamus's own" 'grep -aq "boxes-relative${tab}address site" "$t/gwire"'
+check "grains: open lists heappopotamus's own, and says it builds what is in sight" 'grep -aq "boxes-relative in-sight${tab}address site" "$t/gwire"'
 check "news: the window is told the program was started (in refresh's answer)" 'grep -aq "^say${tab}${tab}started toy (pid" "$t/gwire"'
 check "grain: switched in place, the next index is whole and by call site" \
     'grep -aq "^full 1$" "$t/gwire" && grep -aq "^n${tab}site-list_push${tab}" "$t/gwire"'
@@ -225,6 +225,29 @@ grep -a "^stat$tab" "$t/owire" > "$t/stats" || true
 check "stats: refresh's answer has the heap's live bytes, and each big region with its share and its node" \
     'grep -q "^stat${tab}heap${tab}live${tab}[0-9]* [KM]\?B${tab}" "$t/stats" &&
      grep -q "^stat${tab}by region${tab}\[heap\]${tab}[0-9]* [KM]\?B${tab}0\.[0-9]*${tab}heap${tab}" "$t/stats"'
+
+# pause: the map as it was, the view still followed (shown, hidden: no change); resume: all that changed
+view="0${tab}0${tab}2000${tab}2000${tab}3${tab}${tab}150"
+{
+    msg open "$toy$tab"
+    msg index-delta ""
+    sleep 1.2
+    msg refresh ""
+    msg index-delta "1"
+    msg pause ""
+    sleep 1.2
+    msg refresh "$view"
+    msg index-delta "2"
+    msg resume ""
+    msg refresh ""
+    msg index-delta "3"
+    msg quit ""
+} | "$hp" serve > "$t/pwire" 2>/dev/null
+awk '/^delta /{d=$2" "$3} /^(node|drop|shown|hidden)\t/{split($0, f, "\t"); print d, f[1], f[3]}' "$t/pwire" > "$t/pmarks"
+check "change kinds: a delta says what kind of change (new, removed...)" 'grep -q "^1 2 node new$" "$t/pmarks"'
+check "pause: paused, what the view opens is shown, and nothing is called a change" \
+    'grep -q "^2 3 shown" "$t/pmarks" && ! grep -q "^2 3 \(node\|drop\)" "$t/pmarks"'
+check "pause: resumed, the delta brings what changed meanwhile" 'grep -q "^3 4 node new$" "$t/pmarks"'
 
 {
     msg open "/no/such/program$tab"
@@ -301,6 +324,11 @@ if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
         '[ "$asked" = 0 ] && grep -q "${tab}index-delta${tab}" "$t/trace" && [ "$(echo "$out" | tail -1)" = "$chunk" ]'
     check "lopan: and texts are asked for together (files), never one by one" \
         '! cut -f3 "$t/trace" | grep -qxE "text|file|paint|hunks|changed|view|news|index"'
+    # paused (space), what the view opens is still found: the chunks of a bucket gone to, as they were
+    printf 'remote.heap env HEAPPOPOTAMUS_TRACE=%s/ptrace\nremote.heap.lopan %s\n' "$t" "$(realpath "$hp")" > "$t/config/lopan/settings"
+    out=$(win "fit; refresh; key space; goto $bucket; refresh; sh sleep 1; refresh; goto $chunk; print; key space; refresh")
+    check "lopan: paused, going to a bucket still finds its chunks; told pause and resume" \
+        '[ "$(echo "$out" | tail -1)" = "$chunk" ] && cut -f3 "$t/ptrace" | grep -qx pause && cut -f3 "$t/ptrace" | grep -qx resume'
     printf 'remote.heap env\nremote.heap.lopan %s\n' "$(realpath "$hp")" > "$t/config/lopan/settings"
     # the stats panel: rows, a chart filling, and a row that is a way to its region
     out=$(win "fit; refresh; sh sleep 2; refresh; state")
