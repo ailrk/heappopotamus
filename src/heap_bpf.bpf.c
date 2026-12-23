@@ -379,6 +379,8 @@ int brk_out(struct pt_regs *ctx) {
 /* ---- the specs' functions ---- */
 
 static __always_inline void args_of(struct pt_regs *ctx, u32 abi, u64 *a) {
+    (void)abi;
+#if defined(__TARGET_ARCH_x86)
     if (abi == 1) {
         /* Go's ABIInternal on amd64: RAX, RBX, RCX, RDI, RSI, R8 */
         a[0] = ctx->rax;
@@ -387,7 +389,11 @@ static __always_inline void args_of(struct pt_regs *ctx, u32 abi, u64 *a) {
         a[3] = ctx->rdi;
         a[4] = ctx->rsi;
         a[5] = ctx->r8;
-    } else {
+        return;
+    }
+#endif
+    /* C's, and Go's on arm64 too (ABIInternal: R0 up, as C) */
+    {
         a[0] = PT_REGS_PARM1(ctx);
         a[1] = PT_REGS_PARM2(ctx);
         a[2] = PT_REGS_PARM3(ctx);
