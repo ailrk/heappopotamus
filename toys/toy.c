@@ -1,6 +1,7 @@
 /*
  * A program with a heap worth looking at: a linked list of named nodes, a
- * binary tree, a hash table, a leak, one big buffer (mmapped by malloc),
+ * binary tree, a hash table (a few of its entries freed for good), a leak,
+ * one big buffer (mmapped by malloc),
  * and a thread with its own arena. Then it keeps changing: values in the
  * list are rewritten, table entries come and go, the list grows.
  *
@@ -137,6 +138,9 @@ int main(int argc, char **argv) {
     for (long i = 0; i < n; i++)
         table_put(i);
     leak_some((int)(n / 2));
+    /* some freed for good: malloc keeps a few aside for reuse (its tcache) */
+    for (long i = n - 20; i < n; i++)
+        table_drop(i);
     big_buffer();
     pthread_t th;
     pthread_create(&th, 0, worker, (void *)(n / 4));

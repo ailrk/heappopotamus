@@ -1,20 +1,37 @@
 cc     := env_var_or_default("CC", "clang")
 # the version, in one place: VERSION
 version := `cat VERSION`
-warn   := "-std=c11 -Wall -Wextra -Wshadow -Wno-unused-function -Isrc -DHEAP_VERSION=\\\"" + version + "\\\""
+warn   := "-std=c11 -Wall -Wextra -Wshadow -Wno-unused-function -Isrc -Idist -DHEAP_VERSION=\\\"" + version + "\\\""
+# the probes are compiled for the BPF machine: clang (unwrapped under nix), with libbpf's and the kernel's headers
+bpfcc    := env_var_or_default("BPF_CC", "clang")
+bpfflags := env_var_or_default("BPF_CFLAGS", "")
+bpfarch  := if arch() == "aarch64" { "arm64" } else { "x86" }
 
 # lopan's base and OS layer (copied from lopan: keep them as they are there)
 base   := "src/base_arena.c src/base_string.c src/base_hash.c src/base_intern.c src/base_sort.c src/os_posix.c"
-srcs   := base + " src/heap_proc.c src/heap_model.c src/heap_map.c src/heap_serve.c src/main.c"
+srcs   := base + " src/heap_proc.c src/heap_model.c src/heap_walk.c src/heap_bpf.c src/heap_map.c src/heap_serve.c src/main.c"
+libs   := "-lm -lpthread $(pkg-config --libs libbpf)"
 
 # list recipes
 default:
     @just --list
 
 # optimized build -> dist/heappopotamus, dist/libheappopotamus.so, dist/toy
-build: (tap "-O2 -g") toy
+build: (tap "-O2 -g") toy bpf
+    {{cc}} {{warn}} -O2 -g {{srcs}} {{libs}} -o dist/heappopotamus
+
+# the probes for attaching to a running program (src/heap_bpf.bpf.c), as a C array -> dist/heap_bpf_o.h
+bpf:
     mkdir -p dist
-    {{cc}} {{warn}} -O2 -g {{srcs}} -lm -lpthread -o dist/heappopotamus
+    {{bpfcc}} -target bpf -D__TARGET_ARCH_{{bpfarch}} -O2 -g -Wall {{bpfflags}} -c src/heap_bpf.bpf.c -o dist/heap_bpf.o
+    {{cc}} -O1 tools/embed.c -o dist/embed
+    ./dist/embed dist/heap_bpf.o heap_bpf_o > dist/heap_bpf_o.h
+
+# let heappopotamus attach to running programs: eBPF and reading another process's memory need these
+# (asks for your password; again after every build, which writes a new binary)
+caps:
+    sudo setcap cap_bpf,cap_perfmon,cap_sys_ptrace+ep dist/heappopotamus
+    getcap dist/heappopotamus
 
 # the tap, loaded into the program with LD_PRELOAD -> dist/libheappopotamus.so
 tap flags="-O2 -g":
@@ -27,9 +44,8 @@ toy:
     {{cc}} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer toys/toy.c -lpthread -o dist/toy
 
 # -O0 + AddressSanitizer/UBSan for heappopotamus itself (the tap stays plain: it lives in another program)
-debug: (tap "-O0 -g") toy
-    mkdir -p dist
-    {{cc}} {{warn}} -g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer {{srcs}} -lm -lpthread -o dist/heappopotamus
+debug: (tap "-O0 -g") toy bpf
+    {{cc}} {{warn}} -g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer {{srcs}} {{libs}} -o dist/heappopotamus
 
 # end to end: the toy's map, and the protocol as lopan speaks it
 test: debug

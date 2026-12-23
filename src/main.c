@@ -3,9 +3,13 @@
  *
  *   heappopotamus serve                          lopan's remote protocol on stdin and stdout
  *   heappopotamus index [options] PROG [ARGS]    start PROG, wait, print the map as lopan's index
+ *   heappopotamus index [options] --pid PID      attach to a running program instead (eBPF)
  *       --after MS     how long to let it run first (500)
  *       --site         group the chunks by call site, not by region
  *       --texts        after the index, each bucket's text, under a line `# text ID`
+ *   heappopotamus walkcheck [--after MS] PROG [ARGS]
+ *                  start PROG with the tap, pause it, walk its heap (heap_walk.c) and
+ *                  compare what the walk finds with what the tap saw: the test of the walk
  *   heappopotamus version
  */
 
@@ -17,6 +21,8 @@
 internal void usage(void) {
     OS_EPrintF("usage: heappopotamus serve\n"
                "       heappopotamus index [--after MS] [--site] [--texts] PROG [ARGS...]\n"
+               "       heappopotamus index [--after MS] [--site] [--texts] --pid PID\n"
+               "       heappopotamus walkcheck [--after MS] PROG [ARGS...]\n"
                "       heappopotamus version\n");
 }
 
@@ -25,6 +31,7 @@ internal int cmd_index(int argc, char **argv) {
     u64 after = 500;
     ViewKind view = View_Address;
     b32 texts = b_false;
+    i32 pid = 0;
     int i = 0;
     for (; i < argc && argv[i][0] == '-'; i++) {
         String8 a = Str8C(argv[i]);
@@ -34,27 +41,49 @@ internal int cmd_index(int argc, char **argv) {
             view = View_Site;
         else if (Str8Match(a, Str8Lit("--texts")))
             texts = b_true;
+        else if (Str8Match(a, Str8Lit("--pid")) && i + 1 < argc)
+            pid = (i32)Str8ToU64(Str8C(argv[++i]), 10);
         else {
             usage();
             return 2;
         }
     }
-    if (i >= argc) {
+    if (i >= argc && !pid) {
         usage();
         return 2;
     }
-    String8 *pargv = PushArray(arena, String8, (u32)(argc - i));
-    u32 pargc = 0;
-    for (; i < argc; i++)
-        pargv[pargc++] = Str8C(argv[i]);
-
     String8 error;
-    Proc *p = Proc_Start(pargv, pargc, Tap_Path(arena), Str8(0, 0), 1u << 18, arena, &error);
-    if (!p) {
+    Proc *p = 0;
+    Model *m = 0;
+    Bpf *bpf = 0;
+    if (pid) {
+        p = Proc_Attach(pid, arena, &error);
+        if (p) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            m = Model_Make((u64)now.tv_sec * 1000000000ull + (u64)now.tv_nsec);
+            WalkStats ws;
+            bpf = Bpf_Begin(p, m, arena, &ws, &error);
+            if (bpf)
+                OS_EPrintF("heappopotamus: attached to %d; its heap had %u chunks (%u heaps, %u cached taken out, %u "
+                           "mmapped)\n",
+                           pid, ws.chunks, ws.heaps, ws.cached, ws.mmapped);
+        }
+    } else {
+        String8 *pargv = PushArray(arena, String8, (u32)(argc - i));
+        u32 pargc = 0;
+        for (; i < argc; i++)
+            pargv[pargc++] = Str8C(argv[i]);
+        p = Proc_Start(pargv, pargc, Tap_Path(arena), Str8(0, 0), 1u << 18, arena, &error);
+        if (p)
+            m = Model_Start(p);
+    }
+    if (!p || !m || (pid && !bpf)) {
         OS_EPrintF("heappopotamus: %.*s\n", Str8Expand(error));
+        Model_Stop(m);
+        Proc_Stop(p);
         return 1;
     }
-    Model *m = Model_Start(p);
     struct timespec ts = { (time_t)(after / 1000), (long)(after % 1000) * 1000000 };
     nanosleep(&ts, 0);
     Map *map = Map_Make();
@@ -84,9 +113,90 @@ internal int cmd_index(int argc, char **argv) {
                Map_Chunks(map), Map_Nodes(map), (unsigned long long)st.events, (unsigned long long)st.allocs,
                (unsigned long long)st.frees, (unsigned long long)st.unknown_frees, (unsigned long long)st.waits,
                (unsigned long long)Map_LastMs(map));
+    if (bpf)
+        OS_EPrintF("heappopotamus: %llu events lost (the ring was full)\n", (unsigned long long)Bpf_Lost(bpf));
+    Bpf_Detach(bpf);
     Model_Stop(m);
     Proc_Stop(p);
     Map_Release(map);
+    return 0;
+}
+
+internal int addr_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = ((Chunk const *)a)->addr, y = ((Chunk const *)b)->addr;
+    return x < y ? -1 : x > y;
+}
+
+internal int cmd_walkcheck(int argc, char **argv) {
+    Arena *arena = ArenaAlloc(GB(8));
+    u64 after = 500;
+    int i = 0;
+    if (i + 1 < argc && Str8Match(Str8C(argv[i]), Str8Lit("--after"))) {
+        after = Str8ToU64(Str8C(argv[i + 1]), 10);
+        i += 2;
+    }
+    if (i >= argc) {
+        usage();
+        return 2;
+    }
+    String8 *pargv = PushArray(arena, String8, (u32)(argc - i));
+    u32 pargc = 0;
+    for (; i < argc; i++)
+        pargv[pargc++] = Str8C(argv[i]);
+    String8 error;
+    Proc *p = Proc_Start(pargv, pargc, Tap_Path(arena), Str8(0, 0), 1u << 18, arena, &error);
+    if (!p) {
+        OS_EPrintF("heappopotamus: %.*s\n", Str8Expand(error));
+        return 1;
+    }
+    Model *m = Model_Start(p);
+    struct timespec ts = { (time_t)(after / 1000), (long)(after % 1000) * 1000000 };
+    nanosleep(&ts, 0);
+    Proc_Pause(p);
+    /* every event written, taken */
+    TapRing *ring = Proc_Ring(p);
+    for (u32 k = 0;
+         k < 200 && __atomic_load_n(&ring->tail, __ATOMIC_ACQUIRE) != __atomic_load_n(&ring->head, __ATOMIC_ACQUIRE);
+         k++) {
+        struct timespec one = { 0, 1000000 };
+        nanosleep(&one, 0);
+    }
+    u32 n_tap = 0, n_walk = 0;
+    Chunk *tap = Model_Snapshot(m, arena, &n_tap, 0);
+    WalkStats ws;
+    Chunk *walk = Heap_Walk(p, Proc_Maps(p, arena), arena, &n_walk, &ws);
+    Proc_Resume(p);
+    Sort(walk, n_walk, sizeof(Chunk), addr_cmp, 0);
+
+    u32 both = 0, only_tap = 0, only_walk = 0, size_ok = 0;
+    for (u32 a = 0, b = 0; a < n_tap || b < n_walk;) {
+        if (b >= n_walk || (a < n_tap && tap[a].addr < walk[b].addr)) {
+            if (only_tap < 5)
+                OS_EPrintF("  only the tap: 0x%llx (%llu B)\n", (unsigned long long)tap[a].addr,
+                           (unsigned long long)tap[a].size);
+            only_tap++;
+            a++;
+        } else if (a >= n_tap || walk[b].addr < tap[a].addr) {
+            if (only_walk < 5)
+                OS_EPrintF("  only the walk: 0x%llx (%llu B)\n", (unsigned long long)walk[b].addr,
+                           (unsigned long long)walk[b].size);
+            only_walk++;
+            b++;
+        } else {
+            both++;
+            size_ok += walk[b].size >= tap[a].size && walk[b].size < tap[a].size + 64;
+            a++;
+            b++;
+        }
+    }
+    OS_WriteAll(OS_STDOUT, Str8F(arena,
+                                 "tap %u walk %u both %u only-tap %u only-walk %u sizes-agree %u heaps %u cached %u "
+                                 "mmapped %u main-arena %u\n",
+                                 n_tap, n_walk, both, only_tap, only_walk, size_ok, ws.heaps, ws.cached, ws.mmapped,
+                                 ws.found_main_arena));
+    Model_Stop(m);
+    Proc_Stop(p);
     return 0;
 }
 
@@ -102,6 +212,8 @@ int main(int argc, char **argv) {
     }
     if (Str8Match(cmd, Str8Lit("index")))
         return cmd_index(argc - 2, argv + 2);
+    if (Str8Match(cmd, Str8Lit("walkcheck")))
+        return cmd_walkcheck(argc - 2, argv + 2);
     if (Str8Match(cmd, Str8Lit("version"))) {
         OS_WriteAll(OS_STDOUT, Str8Lit("heappopotamus " HEAP_VERSION "\n"));
         return 0;

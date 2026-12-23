@@ -122,9 +122,18 @@ typedef struct {
     u64 changed_ms;
 } Memo;
 
+/* where a node was laid out, to lay it out the same way next time */
+typedef struct {
+    u64 key; /* its id's hash */
+    f64 slot_w, slot_h, column, gap;
+    u32 col; /* which of its parent's columns it is in */
+} Place;
+
 typedef struct {
     Arena *arena;
     String8 index;
+    Place *places; /* by key */
+    u32 place_count;
     Bin *buckets;
     u32 bucket_count;
     u32 *table; /* bucket + 1 by id hash */
@@ -212,7 +221,8 @@ internal u32 site_of(Map *map, Proc *p, Model *m, Mappings maps, u32 stack) {
 
     ArenaTemp t = ScratchGet(0, 0);
     Stack s = Model_Stack(m, stack);
-    String8 name = Str8Lit("?");
+    /* no frames: a chunk found by walking the heap, there before heappopotamus came */
+    String8 name = s.nframes ? Str8Lit("?") : Str8Lit("(before attach)");
     b32 found = b_false;
     for (u32 i = 0; i < s.nframes && !found; i++) {
         Symbol sym = Proc_Symbol(p, maps, s.frames[i], t.arena);
@@ -252,6 +262,9 @@ typedef struct {
     u32 lines; /* a chunk's lines; a bucket's: all of them */
     u32 chunk; /* a chunk node's chunk */
     f64 x, y, w, h, head;
+    f64 slot_w, slot_h; /* the room it is given in its parent: its size, or more (kept from before) */
+    f64 column, gap;    /* a container's: how tall its columns may be, and the space between children */
+    u32 col;            /* which of its parent's columns it is in */
 } TNode;
 
 typedef struct {
@@ -392,8 +405,10 @@ internal void chunk_text(Arena *arena, TextOut *t, Chunk *chunks, u32 n, ChunkIn
 
     /* the header: site, size, when, where */
     String8 site_shown = site.size > 28 ? Str8Prefix(site, 28) : site;
-    String8 head = Str8F(tmp.arena, "%.*s  %.*s  born %.3fs  0x%llx", Str8Expand(site_shown),
-                         Str8Expand(size_text(tmp.arena, c->size)), (f64)c->born_ns / 1e9, (unsigned long long)c->addr);
+    String8 born =
+        c->born_ns == BORN_BEFORE ? Str8Lit("born before") : Str8F(tmp.arena, "born %.3fs", (f64)c->born_ns / 1e9);
+    String8 head = Str8F(tmp.arena, "%.*s  %.*s  %.*s  0x%llx", Str8Expand(site_shown),
+                         Str8Expand(size_text(tmp.arena, c->size)), Str8Expand(born), (unsigned long long)c->addr);
     t->line++;
     OutStr(&t->text, head);
     OutStr(&t->text, Str8Lit("\n"));
@@ -512,46 +527,125 @@ internal void chunk_text(Arena *arena, TextOut *t, Chunk *chunks, u32 n, ChunkIn
 
 /* ---- boxes ---- */
 
-/* the children of node i in columns; its size from theirs (sizes first, for every node below).
+/* Boxes that stay put. A node is given a slot in its parent, as big as it
+ * is or as it was: a box that shrinks keeps its room (unless it shrank to
+ * less than SHRINK of it), one that grows takes GROW more than it needs.
+ * A container keeps how tall its columns are and its gap while they still
+ * fit. So a chunk coming or going moves nothing but its bucket, and lopan
+ * gets only what changed (index-delta): positions are absolute, and one box
+ * moving would move everything inside it. */
+#define GROW   1.15
+#define SHRINK 0.6
+
+internal Place *place_find(Build *b, String8 id) {
+    u64 key = Str8Hash(id);
+    u32 lo = 0, hi = b->place_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (b->places[mid].key < key)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < b->place_count && b->places[lo].key == key ? &b->places[lo] : 0;
+}
+
+internal f64 sticky(f64 was, f64 now) {
+    if (was <= 0 || now < was * SHRINK)
+        return now;
+    if (now > was)
+        return ceil(now * GROW);
+    return was;
+}
+
+/* the children of node i in columns; its size from their slots (sizes first, for every node below).
  * The gap between children grows with the container, as lopan's own
  * layout makes it (lopan_layout.c, pack_gap), and the title strip with it:
  * a big region gets a title that can be read from far away. */
-internal void flow_size(TNode *nodes, u32 i) {
+internal void flow_size(TNode *nodes, u32 i, Build *prev) {
     TNode *p = &nodes[i];
+    Place *was = place_find(prev, p->id);
     if (p->kind == N_Chunk) {
         p->w = CHUNK_COLS + 4;
         p->h = 2.0 * p->lines + 2;
-        return;
-    }
-    f64 area = 0, tallest = 0, lowest = 1e30;
-    for (u32 c = p->first; c < p->first + p->count; c++) {
-        area += nodes[c].w * nodes[c].h;
-        tallest = Max(tallest, nodes[c].h);
-        lowest = Min(lowest, nodes[c].h);
-    }
-    f64 gap = Max((f64)GAP, floor(0.03 * sqrt(area) * 4 + 0.5) / 4);
-    if (p->count)
-        gap = Max((f64)GAP, Min(gap, floor(2 * lowest * 4 + 0.5) / 4));
-    f64 head = 2 * gap;
-    p->head = head;
-    /* columns about LAY_ASPECT times as wide as they are tall, all together */
-    f64 column = Max(tallest, sqrt((area + p->count * gap * gap * 4) / 1.5));
-    f64 x = gap, y = head + gap, colw = 0, bottom = y;
-    for (u32 c = p->first; c < p->first + p->count; c++) {
-        TNode *k = &nodes[c];
-        if (y > head + gap && y + k->h > head + gap + column) {
-            x += colw + gap;
-            y = head + gap;
-            colw = 0;
+    } else {
+        f64 area = 0, tallest = 0, lowest = 1e30;
+        for (u32 c = p->first; c < p->first + p->count; c++) {
+            area += nodes[c].slot_w * nodes[c].slot_h;
+            tallest = Max(tallest, nodes[c].slot_h);
+            lowest = Min(lowest, nodes[c].slot_h);
         }
-        k->x = x; /* relative to the parent, until flow_place */
-        k->y = y;
-        y += k->h + gap;
-        colw = Max(colw, k->w);
-        bottom = Max(bottom, y);
+        f64 gap = Max((f64)GAP, floor(0.03 * sqrt(area) * 4 + 0.5) / 4);
+        if (p->count)
+            gap = Max((f64)GAP, Min(gap, floor(2 * lowest * 4 + 0.5) / 4));
+        if (was && gap < was->gap * 1.5 && gap > was->gap / 1.5)
+            gap = was->gap;
+        /* columns about 1.5 times as wide as they are tall, all together */
+        f64 column = Max(tallest, sqrt((area + p->count * gap * gap * 4) / 1.5));
+        if (was && was->column >= tallest && column < was->column * 1.25 && column > was->column * 0.8)
+            column = was->column;
+        p->gap = gap;
+        p->column = column;
+        p->head = 2 * gap;
+        f64 top = p->head + gap;
+
+        /* each child in the column it was in (a new one in its neighbour's before it), the
+         * columns as tall as they come; laid out afresh only when they grow too uneven */
+        b32 keep = was != 0 && p->count > 0;
+        if (keep) {
+            u32 col = 0;
+            for (u32 c = p->first; c < p->first + p->count; c++) {
+                Place *kw = place_find(prev, nodes[c].id);
+                if (kw)
+                    col = Max(col, kw->col);
+                nodes[c].col = col;
+            }
+            f64 y = top, tallest_col = 0;
+            for (u32 c = p->first; c < p->first + p->count; c++) {
+                if (c > p->first && nodes[c].col != nodes[c - 1].col)
+                    y = top;
+                y += nodes[c].slot_h + gap;
+                tallest_col = Max(tallest_col, y - top);
+            }
+            keep = tallest_col <= column * 1.5 + tallest;
+        }
+        if (!keep) {
+            f64 y = top;
+            u32 col = 0;
+            for (u32 c = p->first; c < p->first + p->count; c++) {
+                if (y > top && y + nodes[c].slot_h > top + column) {
+                    col++;
+                    y = top;
+                }
+                nodes[c].col = col;
+                y += nodes[c].slot_h + gap;
+            }
+        }
+        f64 x = gap, y = top, colw = 0, bottom = y;
+        for (u32 c = p->first; c < p->first + p->count; c++) {
+            TNode *k = &nodes[c];
+            if (c > p->first && k->col != nodes[c - 1].col) {
+                x += colw + gap;
+                y = top;
+                colw = 0;
+            }
+            k->x = x; /* relative to the parent, until flow_place */
+            k->y = y;
+            y += k->slot_h + gap;
+            colw = Max(colw, k->slot_w);
+            bottom = Max(bottom, y);
+        }
+        p->w = p->count ? x + colw + gap : 30;
+        p->h = p->count ? bottom : 12;
     }
-    p->w = p->count ? x + colw + gap : 30;
-    p->h = p->count ? bottom : 12;
+    p->slot_w = sticky(was ? was->slot_w : 0, p->w);
+    p->slot_h = sticky(was ? was->slot_h : 0, p->h);
+}
+
+internal int place_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = ((Place const *)a)->key, y = ((Place const *)b)->key;
+    return x < y ? -1 : x > y;
 }
 
 internal void flow_place(TNode *nodes, u32 i) {
@@ -842,7 +936,15 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view) {
         bk->text = Str8Copy(arena, OutString(&t.text));
         bk->paint = Str8Copy(arena, OutString(&t.paint));
         bk->hunks = Str8Copy(arena, OutString(&hunks));
-        bn->hash = hash_hex(arena, bk->text);
+        /* of its text and of what is shown as changed in it: lopan keeps both until the hash
+         * changes, so marks that have had their time go when they do */
+        {
+            HashCtx ctx;
+            HashBegin(&ctx);
+            HashUpdate(&ctx, bk->text);
+            HashUpdate(&ctx, bk->hunks);
+            bn->hash = HashToHex(arena, HashEnd(&ctx));
+        }
         OutRelease(&t.text);
         OutRelease(&t.paint);
         OutRelease(&hunks);
@@ -863,10 +965,15 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view) {
 
     /* boxes: sizes from the chunks up, then places from the root down */
     for (i64 i = node_count - 1; i >= 0; i--)
-        flow_size(nodes, (u32)i);
+        flow_size(nodes, (u32)i, prev);
     nodes[0].x = 0;
     nodes[0].y = 0;
     flow_place(nodes, 0);
+    b->places = PushArrayNoZero(arena, Place, node_count);
+    for (u32 i = 0; i < node_count; i++)
+        b->places[b->place_count++] = (Place){ Str8Hash(nodes[i].id), nodes[i].slot_w, nodes[i].slot_h,
+                                               nodes[i].column,       nodes[i].gap,    nodes[i].col };
+    Sort(b->places, b->place_count, sizeof(Place), place_cmp, 0);
 
     /* the index */
     Out o = OutMake();

@@ -1,0 +1,428 @@
+/*
+ * The chunks a program already had when heappopotamus came to it: events
+ * tell only what happens from then on, so the heap is read as glibc's
+ * malloc left it (glibc 2.32 and later, 64 bits).
+ *
+ * malloc writes a header of two words before each chunk: the size of the
+ * one before (when that one is free) and its own size, whose low bits are
+ * flags. Chunks follow each other without gaps, from the start of a heap
+ * to its top chunk (the free rest), so a heap can be walked header to
+ * header. A chunk is in use when the next one's PREV_INUSE bit says so,
+ * except those malloc keeps aside to give out again soon, which still look
+ * in use: the tcache (a list per size and thread, its heads in a chunk of
+ * 0x290 at the start of each heap) and the fastbins (lists in the arena,
+ * malloc_state). Both lists are "safe-linked": each link is stored xored
+ * with its own address shifted right by 12.
+ *
+ *   the main heap         [heap], from its first chunk to its top
+ *   a thread's heap       an anonymous mapping aligned on 64 MB: heap_info
+ *                         (ar_ptr, prev, size, ...), the arena itself in
+ *                         the first one, then chunks up to heap_info.size
+ *   a big chunk           a mapping of its own, its header saying IS_MMAPPED
+ *
+ * Where the first chunk of a thread's heap is depends on the size of
+ * glibc's structures, so it is found: the start from which the walk ends
+ * exactly at the heap's end. The main arena is not exported by libc (and
+ * its symbol table is stripped), so it is found by its top: the word in
+ * libc's data that holds the address of the main heap's top chunk.
+ */
+
+#include "heap.h"
+
+#define PREV_INUSE   1ull
+#define IS_MMAPPED   2ull
+#define SIZE_BITS    7ull
+#define TCACHE_CHUNK 0x290 /* tcache_perthread_struct: 64 counts of 2 bytes, 64 heads, and the header */
+#define TCACHE_BINS  64
+#define HEAP_MAX     MB(64) /* glibc's HEAP_MAX_SIZE on 64 bits */
+#define ARENA_FAST   16     /* offsetof(struct malloc_state, fastbinsY) */
+#define ARENA_TOP    96     /* offsetof(struct malloc_state, top) */
+#define NFASTBINS    10
+#define WALK_MAX     GB(1) /* a heap bigger than this is not read */
+
+/* a copy of some of its memory */
+typedef struct {
+    u64 lo, len;
+    u8 *bytes;
+} Region;
+
+typedef struct {
+    u64 addr, csize; /* the chunk (its header), its size */
+    b32 inuse;
+    b32 mmapped;
+} Raw;
+
+typedef struct {
+    Region *regions;
+    u32 region_count;
+    Raw *raw;
+    u32 raw_count, raw_cap;
+    Arena *arena;
+} Walk;
+
+internal Region read_region(Proc *p, u64 lo, u64 len, Arena *arena) {
+    Region r = { lo, len, PushArray(arena, u8, len) };
+    u32 pieces = (u32)((len + MB(1) - 1) / MB(1));
+    ArenaTemp t = ScratchGet(&arena, 1);
+    u64 *src = PushArrayNoZero(t.arena, u64, pieces);
+    u8 **dst = PushArrayNoZero(t.arena, u8 *, pieces);
+    u32 *lens = PushArrayNoZero(t.arena, u32, pieces);
+    u32 *got = PushArray(t.arena, u32, pieces);
+    for (u32 i = 0; i < pieces; i++) {
+        src[i] = lo + (u64)i * MB(1);
+        dst[i] = r.bytes + (u64)i * MB(1);
+        lens[i] = (u32)Min(MB(1), len - (u64)i * MB(1));
+    }
+    Proc_ReadMany(p, src, dst, lens, got, pieces);
+    ScratchRelease(t);
+    return r;
+}
+
+/* the word at addr, from what has been read; 0 if it has not been */
+internal u64 word_at(Walk *w, u64 addr) {
+    for (u32 i = 0; i < w->region_count; i++) {
+        Region *r = &w->regions[i];
+        if (addr >= r->lo && addr + 8 <= r->lo + r->len)
+            return GetLE(r->bytes + (addr - r->lo), 8);
+    }
+    return 0;
+}
+
+internal b32 read_here(Walk *w, u64 addr) {
+    for (u32 i = 0; i < w->region_count; i++)
+        if (addr >= w->regions[i].lo && addr + 8 <= w->regions[i].lo + w->regions[i].len)
+            return b_true;
+    return b_false;
+}
+
+internal void raw_push(Walk *w, Raw r) {
+    if (w->raw_count == w->raw_cap) {
+        u32 cap = w->raw_cap ? w->raw_cap * 2 : 4096;
+        Raw *grown = PushArrayNoZero(w->arena, Raw, cap);
+        if (w->raw_count)
+            MemCopy(grown, w->raw, w->raw_count * sizeof(Raw));
+        w->raw = grown;
+        w->raw_cap = cap;
+    }
+    w->raw[w->raw_count++] = r;
+}
+
+/* Header to header from `start`. `exact`: the top chunk must end at `end`
+ * exactly (a thread's heap); else the walk may also end on a header of
+ * zeros (the main heap, whose mapping runs past its top). The chunks are
+ * pushed when `push`; returns how many, 0 if the walk went wrong, and in
+ * *top the top chunk. */
+internal u32 walk_heap(Walk *w, u64 start, u64 end, b32 exact, b32 push, u64 *top) {
+    u64 c = start;
+    u32 n = 0;
+    u32 first = w->raw_count;
+    while (c + 16 <= end) {
+        u64 size = word_at(w, c + 8) & ~SIZE_BITS;
+        if (size == 0 && !exact && n > 0)
+            break;
+        if (size < 32 || (size & 15) || c + size > end) {
+            w->raw_count = first;
+            return 0;
+        }
+        if (c + size + 16 > end) {
+            /* the top: free, the rest of the heap */
+            if (exact && c + size != end) {
+                w->raw_count = first;
+                return 0;
+            }
+            *top = c;
+            return n + 1;
+        }
+        u64 next = word_at(w, c + size + 8);
+        if (push)
+            raw_push(w, (Raw){ c, size, (next & PREV_INUSE) != 0, b_false });
+        n++;
+        c += size;
+    }
+    if (exact) {
+        w->raw_count = first;
+        return 0;
+    }
+    /* ended on zeros: the last one pushed was the top */
+    if (push && w->raw_count > first) {
+        w->raw_count--;
+        *top = w->raw[w->raw_count].addr;
+    }
+    return n;
+}
+
+/* the chunk whose header is at addr, among those walked; 0 if none */
+internal Raw *raw_find(Walk *w, u64 addr) {
+    u32 lo = 0, hi = w->raw_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (w->raw[mid].addr < addr)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < w->raw_count && w->raw[lo].addr == addr ? &w->raw[lo] : 0;
+}
+
+/* a safe-linked pointer, stored at `at`, as it was meant */
+internal u64 reveal(u64 stored, u64 at) {
+    return stored ^ (at >> 12);
+}
+
+/* a fastbin's chunks taken out of the live ones: `chunk` the first
+ * header, each next one's header in its fd (the word after its header) */
+internal u32 take_out_list(Walk *w, u64 chunk, u32 max) {
+    u32 n = 0;
+    for (u32 steps = 0; chunk && steps < max; steps++) {
+        if ((chunk & 15) || !read_here(w, chunk + 16))
+            break;
+        Raw *r = raw_find(w, chunk);
+        if (r && r->inuse) {
+            r->inuse = b_false;
+            n++;
+        }
+        chunk = reveal(word_at(w, chunk + 16), chunk + 16); /* a fastbin's fd: the next header */
+    }
+    return n;
+}
+
+/* the tcache whose heads are in the chunk at `c`: its counts and lists */
+internal u32 take_out_tcache(Walk *w, u64 c) {
+    u64 mem = c + 16;
+    u32 n = 0;
+    for (u32 b = 0; b < TCACHE_BINS; b++) {
+        u64 counts = word_at(w, mem + (b / 4) * 8);
+        u32 count = (u32)((counts >> ((b % 4) * 16)) & 0xffff);
+        u64 entry = word_at(w, mem + 128 + (u64)b * 8); /* a user pointer: the chunk is 16 before */
+        for (u32 k = 0; k < count && k < 1024 && entry; k++) {
+            if ((entry & 15) || !read_here(w, entry))
+                break;
+            Raw *r = raw_find(w, entry - 16);
+            if (r && r->inuse) {
+                r->inuse = b_false;
+                n++;
+            }
+            entry = reveal(word_at(w, entry), entry);
+        }
+    }
+    return n;
+}
+
+/* the fastbins of the arena at `arena`, its words read */
+internal u32 take_out_fastbins(Walk *w, u64 arena) {
+    u32 n = 0;
+    for (u32 i = 0; i < NFASTBINS; i++)
+        n += take_out_list(w, word_at(w, arena + ARENA_FAST + i * 8), 1u << 20);
+    return n;
+}
+
+/* Chunks in a tcache, by their key: glibc (2.34 and later) writes a
+ * random number of its own, the same for the whole process, in the second
+ * word of every chunk it puts in a tcache (to catch a double free). Wherever
+ * the tcache's heads are (glibc 2.44 has them outside the heap), its chunks
+ * say where they are. The key: the value most often found there that is no
+ * address and looks random. */
+internal int u64_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = *(u64 const *)a, y = *(u64 const *)b;
+    return x < y ? -1 : x > y;
+}
+
+internal u32 take_out_keyed(Walk *w, Mappings maps, u64 *key_out) {
+    ArenaTemp t = ScratchGet(&w->arena, 1);
+    u64 *seen = PushArrayNoZero(t.arena, u64, w->raw_count + 1);
+    u32 n = 0;
+    for (u32 i = 0; i < w->raw_count; i++) {
+        Raw *r = &w->raw[i];
+        if (!r->inuse || r->mmapped || r->csize < 32)
+            continue;
+        u64 v = word_at(w, r->addr + 24);
+        u32 bits = (u32)__builtin_popcountll(v);
+        if (bits < 16 || bits > 48 || Maps_Find(maps, v))
+            continue;
+        seen[n++] = v;
+    }
+    Sort(seen, n, sizeof(u64), u64_cmp, 0);
+    u64 key = 0;
+    u32 best = 0;
+    for (u32 i = 0; i < n;) {
+        u32 j = i;
+        while (j < n && seen[j] == seen[i])
+            j++;
+        if (j - i > best) {
+            best = j - i;
+            key = seen[i];
+        }
+        i = j;
+    }
+    ScratchRelease(t);
+    *key_out = key;
+    if (best < 2)
+        return 0; /* one alike is no pattern: a random word is as likely */
+    u32 taken = 0;
+    for (u32 i = 0; i < w->raw_count; i++) {
+        Raw *r = &w->raw[i];
+        if (r->inuse && !r->mmapped && word_at(w, r->addr + 24) == key) {
+            r->inuse = b_false;
+            taken++;
+        }
+    }
+    return taken;
+}
+
+internal int raw_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = ((Raw const *)a)->addr, y = ((Raw const *)b)->addr;
+    return x < y ? -1 : x > y;
+}
+
+internal b32 is_libc(String8 path) {
+    return Str8HasPrefix(Str8PathBase(path), Str8Lit("libc.so")) || Str8HasPrefix(Str8PathBase(path), Str8Lit("libc-"));
+}
+
+Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *stats) {
+    MemZero(stats, sizeof(*stats));
+    Walk w = { 0 };
+    w.arena = arena;
+    w.regions = PushArray(arena, Region, maps.count + 8);
+    u64 *tcaches = PushArray(arena, u64, maps.count + 1);
+    u64 *arenas = PushArray(arena, u64, maps.count + 1);
+    u32 tcache_count = 0, arena_count = 0;
+    u64 main_top = 0, main_lo = 0, main_hi = 0;
+
+    for (u32 i = 0; i < maps.count; i++) {
+        Mapping *m = &maps.maps[i];
+        u64 len = m->hi - m->lo;
+        if (!m->readable || !m->writable || len > WALK_MAX)
+            continue;
+
+        if (Str8Match(m->path, Str8Lit("[heap]"))) {
+            Region r = read_region(p, m->lo, len, arena);
+            w.regions[w.region_count++] = r;
+            /* its first chunk: at the start, unless something took a little of it before malloc */
+            for (u64 s = m->lo; s < m->lo + 4096 && s < m->hi; s += 16) {
+                u64 top = 0;
+                u32 first = w.raw_count;
+                if (walk_heap(&w, s, m->hi, b_false, b_true, &top) >= 2) {
+                    stats->heaps++;
+                    main_top = top;
+                    main_lo = m->lo;
+                    main_hi = m->hi;
+                    if (w.raw_count > first && w.raw[first].csize == TCACHE_CHUNK)
+                        tcaches[tcache_count++] = w.raw[first].addr;
+                    break;
+                }
+            }
+            continue;
+        }
+        if (m->path.size)
+            continue;
+
+        /* a thread's heap: heap_info at the start of a mapping aligned on HEAP_MAX */
+        if ((m->lo & (HEAP_MAX - 1)) == 0) {
+            u8 head[32];
+            u8 *dst = head;
+            u32 want = sizeof(head), got = 0;
+            Proc_ReadMany(p, &m->lo, &dst, &want, &got, 1);
+            u64 ar = GetLE(head, 8), size = GetLE(head + 16, 8);
+            if (got == sizeof(head) && ar && size >= 4096 && size <= HEAP_MAX && m->lo + size <= m->hi) {
+                Region r = read_region(p, m->lo, size, arena);
+                w.regions[w.region_count++] = r;
+                for (u64 s = m->lo + 32; s < m->lo + 8192; s += 16) {
+                    u64 top = 0;
+                    if (walk_heap(&w, s, m->lo + size, b_true, b_false, &top)) {
+                        u32 first = w.raw_count;
+                        walk_heap(&w, s, m->lo + size, b_true, b_true, &top);
+                        stats->heaps++;
+                        if (w.raw_count > first && w.raw[first].csize == TCACHE_CHUNK)
+                            tcaches[tcache_count++] = w.raw[first].addr;
+                        break;
+                    }
+                }
+                /* the arena lives in the first heap of a thread's arena: right after heap_info */
+                if (ar > m->lo && ar < m->lo + 256)
+                    arenas[arena_count++] = ar;
+                continue;
+            }
+        }
+
+        /* big chunks, each a mapping of its own (neighbours may have been merged into one) */
+        for (u64 c = m->lo; c + 16 <= m->hi;) {
+            u8 head[16];
+            u8 *dst = head;
+            u32 want = 16, got = 0;
+            Proc_ReadMany(p, &c, &dst, &want, &got, 1);
+            u64 prev = GetLE(head, 8), size = GetLE(head + 8, 8);
+            u64 csize = size & ~SIZE_BITS;
+            /* its size: what was mapped, less a little in newer glibc; the next on the next page */
+            u64 end = c + prev + csize;
+            if (got != 16 || !(size & IS_MMAPPED) || (csize & 15) || csize < 4096 || prev > 4096 || end > m->hi)
+                break;
+            raw_push(&w, (Raw){ c + prev, csize, b_true, b_true });
+            stats->mmapped++;
+            c = AlignUpPow2(end, 4096);
+        }
+    }
+    Sort(w.raw, w.raw_count, sizeof(Raw), raw_cmp, 0);
+
+    /* the main arena: in libc's data (or the bss after it), the word holding the main heap's top */
+    u64 main_arena = 0;
+    if (main_top) {
+        for (u32 i = 0; i < maps.count && !main_arena; i++) {
+            Mapping *m = &maps.maps[i];
+            b32 libc_data = m->writable && is_libc(m->path);
+            b32 libc_bss =
+                m->writable && !m->path.size && i > 0 && is_libc(maps.maps[i - 1].path) && maps.maps[i - 1].hi == m->lo;
+            if (!(libc_data || libc_bss) || m->hi - m->lo > MB(16))
+                continue;
+            Region r = read_region(p, m->lo, m->hi - m->lo, arena);
+            for (u64 off = ARENA_TOP; off + 8 <= r.len && !main_arena; off += 8) {
+                if (GetLE(r.bytes + off, 8) != main_top)
+                    continue;
+
+                /* its fastbins: each empty or in the main heap */
+                b32 sane = off >= ARENA_TOP;
+                for (u32 k = 0; k < NFASTBINS && sane; k++) {
+                    u64 head = GetLE(r.bytes + off - ARENA_TOP + ARENA_FAST + k * 8, 8);
+                    sane = head == 0 || (head >= main_lo && head < main_hi);
+                }
+                if (sane) {
+                    main_arena = m->lo + off - ARENA_TOP;
+                    w.regions[w.region_count++] = r;
+                }
+            }
+        }
+    }
+    stats->found_main_arena = main_arena != 0;
+
+    /* what malloc keeps aside, out: tcaches by their key (and by their heads, where those are in the heap) */
+    u64 key = 0;
+    stats->cached += take_out_keyed(&w, maps, &key);
+    for (u32 i = 0; i < tcache_count; i++)
+        stats->cached += take_out_tcache(&w, tcaches[i]);
+    if (main_arena)
+        stats->cached += take_out_fastbins(&w, main_arena);
+    for (u32 i = 0; i < arena_count; i++)
+        stats->cached += take_out_fastbins(&w, arenas[i]);
+
+    /* the live ones, as the user sees them: after the header, as big as usable */
+    Chunk *out = PushArrayNoZero(arena, Chunk, w.raw_count + 1);
+    u32 n = 0;
+    for (u32 i = 0; i < w.raw_count; i++) {
+        Raw *r = &w.raw[i];
+        if (!r->inuse)
+            continue;
+        b32 is_tcache = b_false;
+        for (u32 k = 0; k < tcache_count; k++)
+            is_tcache = is_tcache || tcaches[k] == r->addr;
+        if (is_tcache)
+            continue; /* malloc's own */
+        Chunk c = { 0 };
+        c.addr = r->addr + 16;
+        c.size = r->mmapped ? r->csize - 16 : r->csize - 8;
+        out[n++] = c;
+    }
+    stats->chunks = n;
+    *count = n;
+    return out;
+}

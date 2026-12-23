@@ -17,7 +17,11 @@
           pname = "heappopotamus";
           inherit version;
           src = pkgs.lib.cleanSource ./.;
-          nativeBuildInputs = [ pkgs.just ];
+          nativeBuildInputs = [ pkgs.just pkgs.pkg-config ];
+          buildInputs = [ pkgs.libbpf pkgs.elfutils pkgs.zlib ];
+          # the probes (src/heap_bpf.bpf.c): clang without nix's wrapper, which adds flags BPF cannot take
+          BPF_CC = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
+          BPF_CFLAGS = "-I${pkgs.libbpf}/include -I${pkgs.linuxHeaders}/include";
           buildPhase = ''
             runHook preBuild
             just cc=$CC build
@@ -38,7 +42,10 @@
 
       devShells = forAll (pkgs: {
         default = pkgs.mkShell.override { stdenv = pkgs.clangStdenv; } {
-          packages = [ pkgs.just pkgs.clang-tools pkgs.gdb pkgs.python3 ];
+          packages = [ pkgs.just pkgs.clang-tools pkgs.gdb pkgs.python3 pkgs.pkg-config pkgs.bpftools ];
+          buildInputs = [ pkgs.libbpf pkgs.elfutils pkgs.zlib ];
+          BPF_CC = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
+          BPF_CFLAGS = "-I${pkgs.libbpf}/include -I${pkgs.linuxHeaders}/include";
         };
       });
     };

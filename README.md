@@ -39,6 +39,37 @@ The program's output goes to `~/.local/state/heappopotamus/NAME.log`.
 When it ends it waits there (with its memory) until you close the map,
 so what it leaked is still on it. Closing the map ends the program.
 
+### A program already running
+
+```sh
+just caps                           # once after each build: lets heappopotamus attach (asks for your password)
+lopan heap:1234                     # attach to process 1234
+```
+
+heappopotamus can't load its tap into a program that is already running,
+so it attaches with eBPF instead: probes on the `malloc` family of the C
+library the program has mapped, for that process only. Then, with the
+program paused for a moment, it walks the heap for the chunks it had
+before (see below); those show as `(before attach)`, with no call site.
+Closing the map takes the probes out and leaves the program running.
+
+The probes cost the program a trap into the kernel per call while they
+are in. Measured on a loop that does nothing but `malloc` and `free`:
+190 million pairs a second before, about 330 thousand while attached
+(some 3 µs a pair, each call trapping on entry and on return), and back
+to full speed the moment the map is closed. A program that allocates
+now and then hardly notices; one that allocates in a tight loop runs
+hundreds of times slower until the map is closed. Starting a program
+yourself (`heap:./prog`) uses the tap and costs far less.
+
+The probes are uprobe multi links, which kernels since 6.6 put in with
+`CAP_BPF` and `CAP_PERFMON`. Kernels without them get perf-event
+uprobes instead, which since Linux 6.16 need `CAP_SYS_ADMIN` too.
+
+`just caps` gives heappopotamus `CAP_BPF` and `CAP_PERFMON` (for the
+probes) and `CAP_SYS_PTRACE` (to read a process that isn't its child).
+A build writes a new binary, so run it again after `just build`.
+
 Without lopan, `heappopotamus index PROG` prints the map in lopan's
 format:
 
@@ -46,6 +77,7 @@ format:
 dist/heappopotamus index --after 500 dist/toy          # by region
 dist/heappopotamus index --site dist/toy               # by call site
 dist/heappopotamus index --texts dist/toy | less       # and each bucket's text
+dist/heappopotamus index --pid 1234                    # a running program (just caps)
 ```
 
 ## What the map shows
@@ -76,6 +108,23 @@ the program (pid 1234)  11503 chunks  560 KB
 - **Addresses** are the same on every run: the program is started without
   address randomization, as gdb does (`HEAPPOPOTAMUS_ASLR=1` keeps it).
   So a chunk's id, its place on the map and your pins hold across runs.
+
+### What a running program had before
+
+Events say only what happens from the moment the probes are in, so for
+the chunks before that heappopotamus reads the heap as glibc's malloc
+left it: each chunk starts with a header giving its size, so a heap can
+be walked header to header, and a chunk is in use when the next one's
+header says so. Chunks malloc keeps aside to give out again (its tcache)
+still look in use; glibc marks each with the same random key, which
+gives them away. glibc 2.43 and later has no fastbins; for older ones
+the main arena is found by its pointer to the heap's top, and its
+fastbins are taken out too. Big chunks are found by their own mappings.
+
+`heappopotamus walkcheck PROG` tests this: it starts PROG with the tap,
+walks its heap, and compares. On the toy, every one of the tap's 11,477
+chunks is found, and the walk finds 7 more: what was allocated before
+the tap was loaded.
 
 ## How it works
 
@@ -110,8 +159,11 @@ lopan's window
   says `layout-given` when lopan opens it, so lopan lays nothing out.
 - **The protocol** (`src/heap_serve.c`): `open` starts the program,
   `changed` says whether events came (or a second passed, for memory
-  written in place), `refresh` builds the map again, `index`, `text`,
-  `paint` and `hunks` hand it over.
+  written in place), `refresh` builds the map again, `index-delta` hands
+  over what changed since the version the window has (or all of it),
+  and `text`, `paint` and `hunks` a bucket's contents. A bucket's hash
+  covers its text and its change marks, so lopan asks again exactly when
+  either changed.
 
 ## Code
 
@@ -123,22 +175,33 @@ src/
   heap_proc.c          the program: starting it, its mappings, its memory, its symbols
   heap_model.c         the live chunks
   heap_map.c           the map, in lopan's format
+  heap_walk.c          the chunks a running program already had, read from its heap
+  heap_bpf.bpf.c       the probes (eBPF) for attaching to a running program
+  heap_bpf.c           putting them in, and taking their events
   heap_serve.c         lopan's remote protocol
   main.c               the `heappopotamus` command
 toys/toy.c             a program with a heap worth looking at
-tests/run.sh           end to end; LOPAN_APP=path/to/lopan-app also opens the map in lopan
+tests/run.sh           end to end; LOPAN_APP=path/to/lopan-app also opens the map in lopan;
+                       after `just caps`, attaching too
+tools/embed.c          a file as a C array (the probes, into the binary)
 ```
 
 ## Known limitations
 
 - glibc's malloc on Linux only. A program with its own allocator (Go, the
   JVM, arenas of its own) shows only what goes through malloc.
-- heappopotamus starts the program; it cannot yet look at one already
-  running (`lopan heap:PID` says so).
-- lopan asks whether anything changed at most every half second, and
-  takes the whole index each time: some 3 MB for 10^4 chunks, built in
-  about 80 ms. Fine up to a few 10^4 chunks; beyond that the map needs
-  lopan's protocol to grow deltas and a viewport (planned with lopan).
+- Attaching needs privileges (`just caps`), and glibc's malloc in the
+  program. Switching grain in lopan opens the program again, so it is
+  attached to afresh and what was learned of call sites is lost. A chunk allocated before attaching has no call site, and on a
+  glibc older than 2.43 without its main arena found, its fastbins'
+  chunks would count as live.
+- lopan asks whether anything changed at most every half second. A
+  refresh takes about 85 ms to build at 10^4 chunks; lopan gets only the
+  nodes that changed (`index-delta`), some 100 to 400 KB where the whole
+  index is 3.3 MB. Boxes keep their places between refreshes so that a
+  chunk coming or going moves little else. Beyond a few 10^4 chunks the
+  map would need lopan to say what it shows (a viewport), so that only
+  that part is built.
 - Pointers are found by looking, not by types: a number that looks like
   an address is taken for one, and a pointer past a chunk's first
   kilobyte is not seen.

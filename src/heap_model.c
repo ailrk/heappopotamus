@@ -1,6 +1,7 @@
 /*
- * The live chunks. A thread takes the tap's events off the ring as they
- * come and keeps two tables: the chunks live now, by address, and the
+ * The live chunks. Events come from the tap's ring, which a thread of the
+ * model drains as they come, or from eBPF, whose thread hands them over
+ * (Model_Feed). Either way the model keeps two tables: the chunks live now, by address, and the
  * stacks they were allocated from, each kept once. Whoever wants the
  * chunks takes a snapshot, a copy made under the lock; the work on it
  * (reading memory, building the map) is done outside it, so the ring is
@@ -33,9 +34,11 @@ struct Model {
     Arena *arena; /* the one it lives in */
     Proc *proc;
     TapRing *ring;
-    pthread_t thread;
+    pthread_t thread; /* draining the ring (when there is one) */
+    b32 threaded;
     pthread_mutex_t lock;
     b32 stop;
+    u64 start_ns; /* when events started (no ring: given) */
     ChunkTable chunks;
     StackTable stacks;
     ModelStats stats;
@@ -169,7 +172,7 @@ internal void model_take(Model *m, TapEvent *e) {
         Chunk c = { 0 };
         c.addr = e->addr;
         c.size = e->size;
-        u64 start = m->ring->start_ns;
+        u64 start = m->ring ? m->ring->start_ns : m->start_ns;
         c.born_ns = e->time_ns > start ? e->time_ns - start : 0;
         c.stack = stacks_id(&m->stacks, &s);
         Chunk was = chunks_take(&m->chunks, c.addr);
@@ -222,25 +225,70 @@ internal void *model_main(void *arg) {
     return 0;
 }
 
-Model *Model_Start(Proc *p) {
+internal Model *model_make(void) {
     Arena *a = ArenaAlloc(MB(1));
     Model *m = PushStruct(a, Model);
     m->arena = a;
-    m->proc = p;
-    m->ring = Proc_Ring(p);
     pthread_mutex_init(&m->lock, 0);
     chunks_init(&m->chunks, 1 << 16);
     m->stacks.arena = ArenaAlloc(GB(16));
     m->stacks.stacks = (Stack *)ArenaPush(m->stacks.arena, 0);
+    return m;
+}
+
+Model *Model_Start(Proc *p) {
+    Model *m = model_make();
+    m->proc = p;
+    m->ring = Proc_Ring(p);
+    m->threaded = b_true;
     pthread_create(&m->thread, 0, model_main, m);
     return m;
+}
+
+Model *Model_Make(u64 start_ns) {
+    Model *m = model_make();
+    m->start_ns = start_ns;
+    return m;
+}
+
+void Model_Feed(Model *m, TapEvent const *events, u32 count) {
+    if (!count)
+        return;
+    pthread_mutex_lock(&m->lock);
+    for (u32 i = 0; i < count; i++)
+        model_take(m, (TapEvent *)&events[i]);
+    m->stats.version++;
+    pthread_mutex_unlock(&m->lock);
+}
+
+u32 Model_Seed(Model *m, Chunk const *chunks, u32 count) {
+    pthread_mutex_lock(&m->lock);
+    Stack none = { 0 };
+    u32 stack = stacks_id(&m->stacks, &none);
+    u32 added = 0;
+    for (u32 i = 0; i < count; i++) {
+        if (chunks_slot(&m->chunks, chunks[i].addr)->addr)
+            continue; /* seen allocated since the events started: what the event says is better */
+        Chunk c = chunks[i];
+        c.born_ns = BORN_BEFORE;
+        c.stack = stack;
+        chunks_put(&m->chunks, c);
+        m->stats.live++;
+        m->stats.live_bytes += c.size;
+        added++;
+    }
+    if (added)
+        m->stats.version++;
+    pthread_mutex_unlock(&m->lock);
+    return added;
 }
 
 void Model_Stop(Model *m) {
     if (!m)
         return;
     __atomic_store_n(&m->stop, b_true, __ATOMIC_RELEASE);
-    pthread_join(m->thread, 0);
+    if (m->threaded)
+        pthread_join(m->thread, 0);
     ArenaRelease(m->chunks.arena);
     ArenaRelease(m->stacks.arena);
     if (m->stacks.slot_arena)

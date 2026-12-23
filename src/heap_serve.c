@@ -5,7 +5,8 @@
  *   remote.heap        env
  *   remote.heap.lopan  heappopotamus
  *
- *   lopan heap:./prog          runs `env heappopotamus serve`, which starts ./prog
+ *   lopan heap:./prog          runs `env heappopotamus serve`, which starts ./prog (the tap)
+ *   lopan heap:1234            attaches to process 1234 (eBPF; just caps)
  *
  * Each message both ways is `WORD \t SIZE \n` and SIZE bytes; the window
  * asks, this answers `ok` or `no`. The program given to `open` is split at
@@ -90,21 +91,101 @@ internal void fields(Arena *arena, String8 body, String8 *f, u32 count) {
         f[i] = Str8Unescape(arena, Str8Eat(&body, '\t'));
 }
 
+/* ---- index-delta: each node's records, as one number ---- */
+
+/* the node a record belongs to (as written): n a b l the one they name, e r their source */
+internal String8 record_owner(String8 line) {
+    String8 tag = Str8Eat(&line, '\t');
+    if (tag.size != 1)
+        return Str8(0, 0);
+    if (tag.str[0] == 'e' || tag.str[0] == 'r')
+        Str8Eat(&line, '\t');
+    return Str8Eat(&line, '\t');
+}
+
+/* nodes by id, each with a hash of its records: open addressing */
+typedef struct {
+    String8 *keys;
+    u64 *vals;
+    u32 cap;
+} Owners;
+
+#define FNV_START 1469598103934665603ull
+
+internal u64 *owners_at(Owners *t, String8 key, b32 make) {
+    if (!t->cap)
+        return 0;
+    u32 mask = t->cap - 1;
+    for (u32 at = (u32)Str8Hash(key) & mask;; at = (at + 1) & mask) {
+        if (!t->keys[at].str) {
+            if (!make)
+                return 0;
+            t->keys[at] = key; /* points into the index it was made from, kept as long as the table */
+            t->vals[at] = FNV_START;
+            return &t->vals[at];
+        }
+        if (Str8Match(t->keys[at], key))
+            return &t->vals[at];
+    }
+}
+
+/* the owners of an index (its text copied into `arena`, which the table's keys point into) */
+internal Owners owners_of(Arena *arena, String8 index) {
+    Owners t = { 0 };
+    u32 lines = 0;
+    for (usize i = 0; i < index.size; i++)
+        lines += index.str[i] == '\n';
+    t.cap = 64;
+    while (t.cap < lines * 2 + 16)
+        t.cap *= 2;
+    t.keys = PushArray(arena, String8, t.cap);
+    t.vals = PushArrayNoZero(arena, u64, t.cap);
+    String8 text = Str8Copy(arena, index);
+    for (String8 rest = text; rest.size;) {
+        String8 line = Str8Eat(&rest, '\n');
+        String8 owner = record_owner(line);
+        if (!owner.size)
+            continue;
+        u64 *h = owners_at(&t, owner, b_true);
+        for (usize i = 0; i < line.size; i++)
+            *h = (*h ^ line.str[i]) * 1099511628211ull;
+        *h = (*h ^ '\n') * 1099511628211ull;
+    }
+    return t;
+}
+
+internal int mark_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    return Str8Cmp(*(String8 const *)a, *(String8 const *)b);
+}
+
 typedef struct {
     Arena *arena;
     Proc *proc;
     Model *model;
+    Bpf *bpf; /* attached (heap:PID): the probes */
     Map *map;
     ViewKind view;
     u64 built_version, built_ms;
     b32 built;
+    /* index-delta: what the window was sent last */
+    Arena *owners_arena;
+    Owners owners;
+    u64 version; /* 0: nothing sent */
 } Session;
 
 internal void session_close(Session *s) {
+    Bpf_Detach(s->bpf); /* first: its thread feeds the model */
+    s->bpf = 0;
     Model_Stop(s->model);
     Proc_Stop(s->proc);
     if (s->map)
         Map_Release(s->map);
+    if (s->owners_arena)
+        ArenaRelease(s->owners_arena);
+    s->owners_arena = 0;
+    MemZero(&s->owners, sizeof(s->owners));
+    s->version = 0; /* another program: the next index is whole */
     s->model = 0;
     s->proc = 0;
     s->map = 0;
@@ -123,14 +204,28 @@ internal String8 log_path(Arena *arena, String8 program) {
 
 internal b32 session_open(Session *s, String8 what, String8 grain, Arena *arena, String8 *error) {
     session_close(s);
-    /* a number would be a running program: not yet */
+    /* a number: a program already running, attached to with eBPF; else a program to start with the tap */
     b32 digits = what.size > 0;
     for (usize i = 0; i < what.size; i++)
         digits = digits && what.str[i] >= '0' && what.str[i] <= '9';
     if (digits) {
-        *error = Str8Lit("looking at a program already running is not done yet: give heappopotamus a program to "
-                         "start (heap:./prog)");
-        return b_false;
+        s->proc = Proc_Attach((i32)Str8ToU64(what, 10), s->arena, error);
+        if (!s->proc)
+            return b_false;
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        s->model = Model_Make((u64)now.tv_sec * 1000000000ull + (u64)now.tv_nsec);
+        WalkStats walked;
+        s->bpf = Bpf_Begin(s->proc, s->model, s->arena, &walked, error);
+        if (!s->bpf) {
+            String8 why = *error;
+            session_close(s);
+            *error = why;
+            return b_false;
+        }
+        s->map = Map_Make();
+        s->view = Str8Match(grain, Str8Lit("file")) ? View_Site : View_Address;
+        return b_true;
     }
     String8 argv[64];
     u32 argc = 0;
@@ -179,6 +274,62 @@ internal b32 session_changed(Session *s) {
     return Proc_Alive(s->proc) && !Proc_Held(s->proc) && OS_NowMs() - s->built_ms >= 1000;
 }
 
+/* index-delta HAVE: the index whole (`full V`), or what changed since HAVE (`delta HAVE V`):
+ * the nodes whose records changed or are new (`node ID`), those gone (`drop ID`), then the
+ * records of the changed ones (lopan docs/remote.md, "Only what changed") */
+internal void serve_index_delta(Session *s, String8 have, Out *o) {
+    if (!s->built)
+        session_refresh(s);
+    String8 index = Map_Index(s->map);
+    Arena *next = ArenaAlloc(GB(4));
+    Owners now = owners_of(next, index);
+
+    if (!s->version || !have.size || Str8ToU64(have, 10) != s->version) {
+        s->version++;
+        OutF(o, "full %llu\n", (unsigned long long)s->version);
+        OutStr(o, index);
+    } else {
+        ArenaTemp t = ScratchGet(&next, 1);
+        String8 *mark = PushArrayNoZero(t.arena, String8, now.cap + s->owners.cap + 1);
+        u32 marks = 0;
+        for (u32 i = 0; i < now.cap; i++) {
+            if (!now.keys[i].str)
+                continue;
+            u64 *was = owners_at(&s->owners, now.keys[i], b_false);
+            if (!was || *was != now.vals[i])
+                mark[marks++] = Str8F(t.arena, "node\t%.*s", Str8Expand(now.keys[i]));
+        }
+        for (u32 i = 0; i < s->owners.cap; i++)
+            if (s->owners.keys[i].str && !owners_at(&now, s->owners.keys[i], b_false))
+                mark[marks++] = Str8F(t.arena, "drop\t%.*s", Str8Expand(s->owners.keys[i]));
+        Sort(mark, marks, sizeof(String8), mark_cmp, 0);
+        u64 from = s->version;
+        if (marks)
+            s->version++;
+        OutF(o, "delta %llu %llu\n", (unsigned long long)from, (unsigned long long)s->version);
+        for (u32 i = 0; i < marks; i++) {
+            OutStr(o, mark[i]);
+            OutStr(o, Str8Lit("\n"));
+        }
+        for (String8 rest = index; rest.size && marks;) {
+            String8 line = Str8Eat(&rest, '\n');
+            String8 owner = record_owner(line);
+            if (!owner.size)
+                continue;
+            u64 *was = owners_at(&s->owners, owner, b_false);
+            if (!was || *was != *owners_at(&now, owner, b_false)) {
+                OutStr(o, line);
+                OutStr(o, Str8Lit("\n"));
+            }
+        }
+        ScratchRelease(t);
+    }
+    if (s->owners_arena)
+        ArenaRelease(s->owners_arena);
+    s->owners_arena = next;
+    s->owners = now;
+}
+
 internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body, Out *o) {
     String8 f[2];
     if (Str8Match(word, Str8Lit("open"))) {
@@ -213,6 +364,8 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         if (!s->built)
             session_refresh(s);
         OutStr(o, Map_Index(s->map));
+    } else if (Str8Match(word, Str8Lit("index-delta"))) {
+        serve_index_delta(s, Str8Trim(body), o);
     } else if (Str8Match(word, Str8Lit("text"))) {
         fields(arena, body, f, 1);
         OutStr(o, Map_Text(s->map, f[0]));

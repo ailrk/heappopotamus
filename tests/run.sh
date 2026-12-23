@@ -106,12 +106,65 @@ check "serve: after a while, something changed, and a refresh says so" 'grep -aq
 check "serve: a word it does not know is refused" 'grep -aq "does not know .nonsense." "$t/wire"'
 check "serve: the program is gone after quit" '! pgrep -f "^$toy" > /dev/null'
 
+# index-delta: whole the first time, then what changed; applied to the first, it is the second whole
+{
+    msg open "$toy$tab"
+    msg index-delta ""
+    sleep 1.2
+    msg changed ""
+    msg refresh ""
+    msg index-delta "1"
+    msg index-delta "77"
+    msg quit ""
+} | "$hp" serve > "$t/dwire" 2>/dev/null
+awk -v dir="$t" '/ok\t[0-9]+$/ { n++; next } { print > (dir "/d" n) }' "$t/dwire"
+check "delta: the first is whole" '[ "$(head -1 "$t/d2")" = "full 1" ]'
+check "delta: then what changed" '[ "$(head -1 "$t/d5")" = "delta 1 2" ]'
+check "delta: a version never sent gets it whole" '[ "$(head -1 "$t/d6")" = "full 3" ]'
+check "delta: smaller than the whole" '[ "$(wc -c < "$t/d5")" -lt "$(( $(wc -c < "$t/d6") / 4 ))" ]'
+owner='function owner(l,  f) { split(l, f, "\t"); return (f[1] == "e" || f[1] == "r") ? f[3] : f[2] }'
+awk "$owner"' FNR == 1 { next }
+    FILENAME ~ /d5$/ { if ($0 ~ /^(node|drop)\t/) { split($0, f, "\t"); named[f[2]] = 1 } else rec[++nr] = $0; next }
+    /^lopan\t/ { next }
+    { base[++nb] = $0 }
+    END { for (i = 1; i <= nb; i++) if (!(owner(base[i]) in named)) print base[i]; for (i = 1; i <= nr; i++) print rec[i] }' \
+    "$t/d5" "$t/d2" | sort > "$t/applied"
+tail -n +2 "$t/d6" | grep -v "^lopan$tab" | sort > "$t/whole"
+check "delta: the first with the delta applied is the whole index, line for line" 'cmp -s "$t/applied" "$t/whole"'
+
 {
     msg open "/no/such/program$tab"
-    msg open "12345$tab"
+    msg open "999999$tab"
 } | "$hp" serve > "$t/wire2" 2>/dev/null
 check "serve: a program that cannot be run is said so" 'grep -aq "could not run /no/such/program" "$t/wire2"'
-check "serve: a pid is refused for now, with what to do instead" 'grep -aq "heap:./prog" "$t/wire2"'
+check "serve: a pid that is no process is said so" 'grep -aq "there is no process 999999" "$t/wire2"'
+
+# ---- the heap walk: what a running program already had, against what the tap saw ----
+"$hp" walkcheck --after 800 "$toy" > "$t/walk" 2>/dev/null
+check "walk: every chunk the tap saw, found in the heap ($(cat "$t/walk"))" 'grep -q " only-tap 0 " "$t/walk"'
+check "walk: and few it did not (allocated before the tap was in)" '[ "$(sed "s/.*only-walk \([0-9]*\).*/\1/" "$t/walk")" -lt 20 ]'
+check "walk: chunks malloc keeps aside (tcache) are not taken for live ones" '! grep -q " cached 0 " "$t/walk"'
+check "walk: a big chunk with a mapping of its own" 'grep -q " mmapped 1 " "$t/walk"'
+
+# ---- attaching to a running program (eBPF): needs `just caps` ----
+"$toy" > /dev/null 2>&1 &
+running=$!
+sleep 0.5
+if getcap "$hp" 2>/dev/null | grep -q cap_bpf; then
+    "$hp" index --after 1500 --texts --pid "$running" > "$t/att" 2> "$t/atterr"
+    sed '/^# text /,$d' "$t/att" > "$t/attidx"
+    achunks=$(grep "^n$tab" "$t/attidx" | awk -F"$tab" '$4 == "chunk"' | wc -l)
+    check "attach: a running program's chunks, found by walking its heap (got $achunks)" '[ "$achunks" -gt 10000 ]'
+    check "attach: those from before are marked so" 'grep -q "^(before attach)  .*born before" "$t/att"'
+    check "attach: those allocated since come with their call site, from the probes" 'grep -q "^table_put  .*born [0-9]" "$t/att"'
+    check "attach: no event lost" 'grep -q " 0 events lost" "$t/atterr"'
+    check "attach: the program goes on after (it is not ours to end)" 'kill -0 "$running"'
+else
+    "$hp" index --pid "$running" > /dev/null 2> "$t/atterr"
+    check "attach: without the privileges, it says what to do" 'grep -q "just caps" "$t/atterr"'
+    echo "skip  attaching for real: run \`just caps\` first"
+fi
+kill "$running" 2>/dev/null
 
 # ---- in a lopan window ----
 if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
@@ -124,6 +177,10 @@ if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
         'echo "$out" | grep -qx "selected $chunk"'
     want=$(field b | awk -F"$tab" -v id="$chunk" '$2 == id { printf "%.2f %.2f %.2f %.2f", $3, $4, $5, $6 }')
     check "lopan: at the box heappopotamus gave it ($want)" 'echo "$out" | grep -qx "sel_box $want"'
+    out=$(XDG_CONFIG_HOME="$t/config" XDG_STATE_HOME="$t/state" "$LOPAN_APP" "heap:$toy" --size 1200x800 \
+        --script "goto $chunk; sh sleep 1.2; refresh; goto $chunk; state" 2>/dev/null) || true
+    check "lopan: after a refresh by delta, the chunk is still there, where it was" \
+        'echo "$out" | grep -qx "selected $chunk" && echo "$out" | grep -qx "sel_box $want"'
 fi
 
 echo "$((checks - fails)) of $checks passed"

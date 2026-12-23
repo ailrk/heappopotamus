@@ -45,6 +45,8 @@ struct Proc {
     Arena *arena; /* the modules, the name */
     i32 pid;
     b32 dead;
+    b32 attached; /* running before us: not ours to end */
+    b32 paused;
     TapRing *ring;
     u64 ring_bytes;
     String8 name;
@@ -180,15 +182,85 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
     return p;
 }
 
+/* the first line of a file of /proc (they say they are empty: read until the end) */
+internal String8 proc_file(Arena *arena, String8 path) {
+    int fd = open(Str8CStr(arena, path), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return Str8(0, 0);
+    String8 text = OS_ReadAll(arena, fd);
+    close(fd);
+    return text;
+}
+
+Proc *Proc_Attach(i32 pid, Arena *arena, String8 *error) {
+    *error = Str8(0, 0);
+    String8 comm = proc_file(arena, Str8F(arena, "/proc/%d/comm", pid));
+    if (!comm.size) {
+        *error = Str8F(arena, "there is no process %d", pid);
+        return 0;
+    }
+    Arena *pa = ArenaAlloc(GB(4));
+    Proc *p = PushStruct(pa, Proc);
+    p->arena = pa;
+    p->pid = pid;
+    p->attached = b_true;
+    p->name = Str8Copy(pa, Str8Trim(comm));
+    return p;
+}
+
 void Proc_Stop(Proc *p) {
     if (!p)
         return;
-    if (!p->dead) {
+    if (p->paused)
+        Proc_Resume(p);
+    if (!p->dead && !p->attached) {
         kill(p->pid, SIGKILL);
         waitpid(p->pid, 0, 0);
     }
-    munmap(p->ring, p->ring_bytes);
+    if (p->ring)
+        munmap(p->ring, p->ring_bytes);
     ArenaRelease(p->arena);
+}
+
+b32 Proc_Attached(Proc *p) {
+    return p->attached;
+}
+
+/* the state letter of each of its threads: true when every one is stopped (T or t) */
+internal b32 all_stopped(Proc *p) {
+    ArenaTemp t = ScratchGet(0, 0);
+    OS_DirEntries tasks = OS_DirListKinds(t.arena, Str8F(t.arena, "/proc/%d/task", p->pid));
+    b32 all = tasks.count > 0;
+    for (u32 i = 0; i < tasks.count && all; i++) {
+        String8 stat =
+            proc_file(t.arena, Str8F(t.arena, "/proc/%d/task/%.*s/stat", p->pid, Str8Expand(tasks.names[i])));
+        /* pid (comm) S ...: the letter after the last ')' */
+        usize close = Str8FindByteRev(stat, ')');
+        char state = close != STR8_NOT_FOUND && close + 2 < stat.size ? (char)stat.str[close + 2] : '?';
+        all = state == 'T' || state == 't' || state == 'Z' || state == 'X';
+    }
+    ScratchRelease(t);
+    return all;
+}
+
+b32 Proc_Pause(Proc *p) {
+    if (p->dead || p->paused)
+        return p->paused;
+    if (kill(p->pid, SIGSTOP) != 0)
+        return b_false;
+    p->paused = b_true;
+    for (u32 i = 0; i < 200 && !all_stopped(p); i++) {
+        struct timespec ts = { 0, 5 * 1000000 };
+        nanosleep(&ts, 0);
+    }
+    return b_true;
+}
+
+void Proc_Resume(Proc *p) {
+    if (!p->paused)
+        return;
+    kill(p->pid, SIGCONT);
+    p->paused = b_false;
 }
 
 i32 Proc_Pid(Proc *p) {
@@ -204,6 +276,16 @@ String8 Proc_Name(Proc *p) {
 b32 Proc_Alive(Proc *p) {
     if (p->dead)
         return b_false;
+    if (p->attached) {
+        /* not our child: there while /proc has it, and it is not a zombie */
+        ArenaTemp t = ScratchGet(0, 0);
+        String8 stat = proc_file(t.arena, Str8F(t.arena, "/proc/%d/stat", p->pid));
+        usize close = Str8FindByteRev(stat, ')');
+        char state = close != STR8_NOT_FOUND && close + 2 < stat.size ? (char)stat.str[close + 2] : 'X';
+        p->dead = state == 'Z' || state == 'X';
+        ScratchRelease(t);
+        return !p->dead;
+    }
     int status;
     pid_t r = waitpid(p->pid, &status, WNOHANG);
     if (r == p->pid && (WIFEXITED(status) || WIFSIGNALED(status)))
@@ -212,6 +294,8 @@ b32 Proc_Alive(Proc *p) {
 }
 
 b32 Proc_Held(Proc *p) {
+    if (!p->ring)
+        return b_false;
     return __atomic_load_n(&p->ring->held, __ATOMIC_ACQUIRE) != 0;
 }
 
@@ -242,7 +326,7 @@ Mappings Proc_Maps(Proc *p, Arena *arena) {
         /* lo-hi perms offset dev inode   path */
         String8 line = Str8Eat(&text, '\n');
         String8 range = Str8Eat(&line, ' ');
-        Str8Eat(&line, ' '); /* perms */
+        String8 perms = Str8Eat(&line, ' ');
         String8 offset = Str8Eat(&line, ' ');
         Str8Eat(&line, ' '); /* dev */
         Str8Eat(&line, ' '); /* inode */
@@ -251,6 +335,8 @@ Mappings Proc_Maps(Proc *p, Arena *arena) {
         one->hi = Str8ToU64(range, 16);
         one->offset = Str8ToU64(offset, 16);
         one->path = Str8Trim(line);
+        one->readable = perms.size > 0 && perms.str[0] == 'r';
+        one->writable = perms.size > 1 && perms.str[1] == 'w';
     }
     Sort(m.maps, m.count, sizeof(Mapping), map_cmp, 0);
     return m;
