@@ -330,6 +330,13 @@ if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
     check "lopan: paused, going to a bucket still finds its chunks; told pause and resume" \
         '[ "$(echo "$out" | tail -1)" = "$chunk" ] && cut -f3 "$t/ptrace" | grep -qx pause && cut -f3 "$t/ptrace" | grep -qx resume'
     printf 'remote.heap env\nremote.heap.lopan %s\n' "$(realpath "$hp")" > "$t/config/lopan/settings"
+    # kinds of change: the program, after a look at it running, is lit with one (its most telling child's)
+    out=$(win "fit; refresh; sh sleep 1.5; refresh; goto .; state")
+    lit=$(echo "$out" | sed -n "s/^sel_change //p")
+    if echo "$out" | grep -q "^sel_change\|^sel_box"; then
+        check "lopan: after a look, the program is lit with a kind of change (got: $lit)" \
+            'echo "$lit" | grep -qxE "new|removed|written|busy|grew|shrank"'
+    fi
     # the stats panel: rows, a chart filling, and a row that is a way to its region
     out=$(win "fit; refresh; sh sleep 2; refresh; state")
     if echo "$out" | grep -q "^stats "; then
