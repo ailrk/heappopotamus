@@ -7,9 +7,10 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## 0.3.2
 
-- The test program's big buffer always gets a mapping of its own
-  (glibc's threshold for one is set, not left to move), so the tests are
-  the same on every machine.
+- The test program's big buffer is 2 MB, always a mapping of its own
+  (malloc takes a smaller one from the top of the heap when it fits), and
+  the tests take a library's parts in any order (code first on arm64), so
+  they pass the same on every machine.
 
 - Attaching finds a big chunk (one malloc gave a mapping of its own)
   anywhere in an anonymous mapping, not only at its start: the kernel

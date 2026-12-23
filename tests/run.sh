@@ -51,8 +51,12 @@ check "mappings: what it mapped itself, with where from, less what it gave back"
     'mapname | grep -qx "mapped by make_pool  768 KB  rw-"'
 check "mappings: the main thread's stack, a thread's stack (its stack pointer is in it)" \
     'mapname | grep -q "^\[stack\]  the main thread" && mapname | grep -q "^a thread.s stack "'
-check "mappings: a library, its parts as one; a library's zeroed data" \
-    'mapname | grep -q "^libc.so.6  [0-9]* [KM]B  r-- r-x" && mapname | grep -q "^lib.*s zeroed data (.bss)"'
+# a library's parts as one box, in whatever order its file has them (code first on arm64); its zeroed
+# data a box of its own where it is a mapping of its own (x86_64; on arm64 it may sit in the last page)
+check "mappings: a library, its parts as one" 'mapname | grep -q "^libc.so.6  [0-9]* [KM]B  r.. r.. r.."'
+if [ "$(uname -m)" = x86_64 ]; then
+    check "mappings: a library's zeroed data" 'mapname | grep -q "^lib.*s zeroed data (.bss)"'
+fi
 check "mappings: the end of the heap moved by the program itself" \
     'field n | grep "^n${tab}heap$tab" | grep -q "its end moved by make_pool too, 2 times"'
 # ---- allocators: the specs, and runtimes known from the inside ----

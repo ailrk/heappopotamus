@@ -101,8 +101,10 @@ __attribute__((noinline)) static void leak_some(int n) {
 static char *big;
 
 __attribute__((noinline)) static void big_buffer(void) {
-    big = malloc(256 * 1024);
-    memset(big, 'B', 256 * 1024);
+    /* 2 MB: more than the room left at the top of the main heap anywhere (malloc takes a big one from
+     * there when it fits, the threshold notwithstanding), so it is always a mapping of its own */
+    big = malloc(2 << 20);
+    memset(big, 'B', 2 << 20);
     strcpy(big, "a big buffer: malloc gives it a mapping of its own");
 }
 
