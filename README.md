@@ -1,6 +1,6 @@
 # heappopotamus
 
-heappopotamus shows a program's heap as a [lopan](../lopan) map you can
+<img src="docs/icon-initial.png" alt="" width="121" align="left">heappopotamus shows a program's heap as a [lopan](https://github.com/ailrk/lopan/) map you can
 pan and zoom. Zoomed out you see the program; as you zoom in, its regions
 of memory open into buckets of addresses, buckets into chunks, and chunks
 into their bytes. A pointer in a chunk is a link: click it and the map
