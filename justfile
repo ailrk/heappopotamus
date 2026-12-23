@@ -59,6 +59,30 @@ debug: (tap "-O0 -g") toy bpf
 test: debug
     sh tests/run.sh dist
 
+# a release's tarball for this machine, built without nix as CI's ubuntu job and releases do
+# (Ubuntu 24.04: tools/ubuntu-deps.sh), libbpf linked in -> dist/heappopotamus-VERSION-ARCH-linux.tar.gz
+package:
+    just libs="-lm -lpthread -l:libbpf.a -lelf -lz" bpfflags="{{bpfflags}} -I/usr/include/$(uname -m)-linux-gnu" build
+    rm -rf dist/pkg && mkdir -p dist/pkg/heappopotamus-{{version}}/bin dist/pkg/heappopotamus-{{version}}/lib
+    cp dist/heappopotamus dist/pkg/heappopotamus-{{version}}/bin/
+    cp dist/libheappopotamus.so dist/pkg/heappopotamus-{{version}}/lib/
+    cp README.md CHANGELOG.md dist/pkg/heappopotamus-{{version}}/
+    cp -r allocators dist/pkg/heappopotamus-{{version}}/
+    tar -C dist/pkg -czf dist/heappopotamus-{{version}}-$(uname -m)-linux.tar.gz heappopotamus-{{version}}
+    @echo dist/heappopotamus-{{version}}-$(uname -m)-linux.tar.gz
+
+# a release: CHANGELOG.md's "Unreleased" becomes V (a new empty one above it), VERSION is V,
+# committed as "V" and tagged vV. Pushing the tag (git push origin vV) makes the GitHub release
+release v:
+    @git diff --quiet && git diff --cached --quiet || { echo "commit or stash first"; exit 1; }
+    @grep -qx '## Unreleased' CHANGELOG.md || { echo "CHANGELOG.md has no '## Unreleased'"; exit 1; }
+    @! git rev-parse -q --verify "refs/tags/v{{v}}" > /dev/null || { echo "v{{v}} is tagged already"; exit 1; }
+    sed -i 's/^## Unreleased$/## Unreleased\n\n## {{v}}/' CHANGELOG.md
+    echo {{v}} > VERSION
+    git commit -q -am "{{v}}"
+    git tag -a v{{v}} -m "heappopotamus {{v}}"
+    @echo "tagged v{{v}}; to publish: git push && git push origin v{{v}}"
+
 # the C code formatted as .clang-format says
 fmt:
     git ls-files '*.c' '*.h' | xargs clang-format -i

@@ -1,0 +1,56 @@
+# A release, from a tag vX.Y.Z (made by `just release X.Y.Z`): the tag must
+# be VERSION; Linux binaries for x86_64 and arm64 are built as CI's ubuntu job
+# builds them, tested, and put on a GitHub release whose notes are that
+# version's part of CHANGELOG.md.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: the tag is the version
+        run: |
+          test "${GITHUB_REF_NAME}" = "v$(cat VERSION)" ||
+            { echo "tag ${GITHUB_REF_NAME} is not v$(cat VERSION) (VERSION)"; exit 1; }
+      - name: what it is built with
+        run: sh tools/ubuntu-deps.sh
+      - name: build
+        run: just package
+      - name: tests
+        run: sh tests/run.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heappopotamus-${{ matrix.arch }}
+          path: dist/heappopotamus-*.tar.gz
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: the notes, from CHANGELOG.md
+        run: sh tools/notes.sh "$(cat VERSION)" > notes.md && cat notes.md
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" out/*.tar.gz --title "heappopotamus $(cat VERSION)" --notes-file notes.md

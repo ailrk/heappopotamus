@@ -1,0 +1,63 @@
+# heappopotamus built and tested on every push and pull request.
+#   format      the C code is as `just fmt` leaves it
+#   nix         nix build: the programs, then tests/run.sh as the package's check,
+#               on x86_64 and aarch64
+#   sanitizers  just test: the end-to-end tests with AddressSanitizer and UBSan on
+#   ubuntu      without nix, as the release binaries are built (`just package`),
+#               then the tests against it (Python and Go there are used too)
+# Attaching for real needs `just caps` (root), so those tests are skipped here.
+name: ci
+
+on:
+  push:
+    branches: ["**"] # not tags: a release tag is built by release.yml, on a commit CI has seen
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: the code as just fmt leaves it
+        run: nix develop -c just fmt-check
+
+  nix:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: build and test
+        run: nix build .#heappopotamus -L
+
+  sanitizers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: just test (AddressSanitizer and UBSan)
+        run: nix develop -c just test
+
+  ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: what it is built with
+        run: sh tools/ubuntu-deps.sh
+      - name: build, as a release is
+        run: just package
+      - name: tests
+        run: sh tests/run.sh dist

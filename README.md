@@ -289,6 +289,21 @@ lopan's window
   covers its text and its change marks, so lopan asks again exactly when
   either changed.
 
+## Releases
+
+The version is in `VERSION`, and what changed in `CHANGELOG.md`, under
+"Unreleased" until it goes out. `just release 0.3.0` makes that part of
+the changelog 0.3.0's, writes `VERSION`, commits and tags `v0.3.0`;
+pushing the tag (`git push origin v0.3.0`) builds Linux binaries for
+x86_64 and arm64 (Ubuntu 24.04, libbpf linked in: glibc 2.39 or newer),
+tests them, and puts them on a GitHub release with that part of the
+changelog. With nix, `nix run github:ailrk/heappopotamus` needs none of
+it.
+
+CI (`.github/workflows/ci.yml`) checks every push: the format, `nix build`
+with the tests on x86_64 and aarch64, the tests with the sanitizers, and
+a plain Ubuntu build, the one releases use.
+
 ## Code
 
 ```

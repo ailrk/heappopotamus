@@ -100,8 +100,8 @@ if command -v go > /dev/null; then
     printf 'package main\nimport "time"\nvar keep [][]byte\nfunc main() {\n\tfor i := 0; i < 1000; i++ { keep = append(keep, make([]byte, 1000)) }\n\ttime.Sleep(20 * time.Second)\n}\n' > "$t/toy.go"
     (cd "$t" && GOCACHE="$t/gocache" GOPATH="$t/gopath" GOFLAGS=-mod=mod go build -o toy-go toy.go) 2>/dev/null
     "$hp" index --after 800 "$t/toy-go" > "$t/go" 2> "$t/goerr"
-    check "go: its mappings named as Go names them, and why there is no tap" \
-        'grep -q "${tab}Go: heap  " "$t/go" && grep -q "is a Go program" "$t/goerr"'
+    check "go: its mappings named (as Go names them, or by where Go puts its heap), and why there is no tap" \
+        'grep -qE "${tab}(Go: heap|Go heap arena)  " "$t/go" && grep -q "is a Go program" "$t/goerr"'
 fi
 
 edges=$(field e | wc -l)

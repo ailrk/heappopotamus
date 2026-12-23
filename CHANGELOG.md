@@ -1,0 +1,51 @@
+# Changes
+
+The version is in `VERSION`; `heappopotamus version` prints it. What is
+under "Unreleased" goes out with the next version (`just release X.Y.Z`).
+
+## Unreleased
+
+- Pause holds: the bytes of a chunk first read during a pause are kept
+  until it ends, GHC's block texts come from the walk made at the pause,
+  and a thread's stack, once known, keeps its name.
+- Buckets of chunks found by walking (GHC's blocks) are named by their
+  region (`gen 0 x32`), not `(found)`.
+- A site for GitHub Pages, in `docs/`.
+- CI on every push (format, nix build and tests on x86_64 and aarch64,
+  the sanitizers, a plain Ubuntu build), and releases from a tag.
+
+## 0.2.0
+
+- lopan's remote protocol 2: `refresh` brings the view and the messages,
+  `index-delta` what changed, `files` the texts the window still lacks.
+- Allocators as spec files (`allocators/`; yours in
+  `~/.config/heappopotamus/allocators/`): jemalloc, mimalloc, Python,
+  GHC and Go built in. A program that uses one is started with probes in
+  place of the tap. `heappopotamus allocators [PROGRAM]` lists them.
+- Runtimes read from the inside: GHC's heap walked each look, by
+  generation (the nursery, the old, large, pinned), each block's closures
+  by constructor; Python's objects named by their type; Go's mappings as
+  Go names them. A spec's `helper` runs a program of yours that names
+  regions and chunks.
+- Every mapping on the map, not only the heap: stacks (a thread's, by its
+  stack pointer), libraries and their zeroed data, what the program
+  mapped itself (`mmap`, with its call site), and where it moved the end
+  of the heap (`brk`, `sbrk`).
+- eBPF probes on `valloc` and `pvalloc`, and on the program's own `mmap`,
+  `munmap`, `mremap`, `brk` and `sbrk`.
+- Kinds of change in the window, each its own colour: new, removed,
+  written, busy (filled and emptied, GHC's nursery), grew, shrank.
+- Pause (Space): the map as it was, the view still followed.
+- lopan's stats panel: live bytes, chunks, events a second; the biggest
+  regions with their share of the heap, charted.
+- Zooming without lag: buckets far away are boxes with names, chunks get
+  their text only when it can be read, and texts come with the update.
+
+## 0.1.0
+
+- A program's heap as a lopan map: regions, buckets of addresses,
+  chunks with their first bytes and the pointers in them, a link each.
+- The tap (`LD_PRELOAD`) for a program heappopotamus starts; eBPF probes
+  and a walk of glibc's heap for one already running (`heap:PID`).
+- Built from what is in sight only, with boxes that stay put, and only
+  what changed sent each look.
