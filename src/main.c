@@ -212,6 +212,26 @@ internal int cmd_walkcheck(int argc, char **argv) {
             b++;
         }
     }
+    /* each big chunk the tap saw: where, in what mapping, and how the walk took it (a test failing
+     * on another machine says why from this) */
+    {
+        Mappings maps = Proc_Maps(p, arena);
+        for (u32 a = 0; a < n_tap; a++) {
+            if (tap[a].size < 128 * 1024)
+                continue;
+            Mapping *mp = Maps_Find(maps, tap[a].addr);
+            i64 w = -1;
+            for (u32 b = 0; b < n_walk && w < 0; b++)
+                if (walk[b].addr == tap[a].addr)
+                    w = b;
+            OS_WriteAll(OS_STDOUT, Str8F(arena, "  big 0x%llx %llu B in %llx-%llx %c%c %.*s; walk: %s\n",
+                                         (unsigned long long)tap[a].addr, (unsigned long long)tap[a].size,
+                                         (unsigned long long)(mp ? mp->lo : 0), (unsigned long long)(mp ? mp->hi : 0),
+                                         mp && mp->readable ? 'r' : '-', mp && mp->writable ? 'w' : '-',
+                                         Str8Expand(mp && mp->path.size ? mp->path : Str8Lit("anonymous")),
+                                         w < 0 ? "not found" : "found"));
+        }
+    }
     OS_WriteAll(OS_STDOUT, Str8F(arena,
                                  "tap %u walk %u both %u only-tap %u only-walk %u sizes-agree %u heaps %u cached %u "
                                  "mmapped %u main-arena %u\n",

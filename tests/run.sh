@@ -22,6 +22,8 @@ check() {
     else
         echo "FAIL  $1"
         fails=$((fails + 1))
+        failed="$failed
+  $1"
     fi
 }
 
@@ -265,11 +267,12 @@ check "serve: a program that cannot be run is said so" 'grep -aq "could not run 
 check "serve: a pid that is no process is said so" 'grep -aq "there is no process 999999" "$t/wire2"'
 
 # ---- the heap walk: what a running program already had, against what the tap saw ----
-"$hp" walkcheck --after 800 "$toy" > "$t/walk" 2>/dev/null
+"$hp" walkcheck --after 800 "$toy" > "$t/walkall" 2>/dev/null
+tail -1 "$t/walkall" > "$t/walk"
 check "walk: every chunk the tap saw, found in the heap ($(cat "$t/walk"))" 'grep -q " only-tap 0 " "$t/walk"'
 check "walk: and few it did not (allocated before the tap was in)" '[ "$(sed "s/.*only-walk \([0-9]*\).*/\1/" "$t/walk")" -lt 20 ]'
 check "walk: chunks malloc keeps aside (tcache) are not taken for live ones" '! grep -q " cached 0 " "$t/walk"'
-check "walk: a big chunk with a mapping of its own" 'grep -q " mmapped 1 " "$t/walk"'
+check "walk: a big chunk with a mapping of its own ($(grep "^  big " "$t/walkall" | tr "\n" ";"))" 'grep -q " mmapped 1 " "$t/walk"'
 
 # ---- attaching to a running program (eBPF): needs `just caps` ----
 "$toy" > /dev/null 2>&1 &
@@ -369,4 +372,5 @@ if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
 fi
 
 echo "$((checks - fails)) of $checks passed"
+[ "$fails" = 0 ] || echo "failed:$failed"
 [ "$fails" = 0 ]
