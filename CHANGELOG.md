@@ -10,7 +10,10 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   and a thread's stack, once known, keeps its name.
 - Buckets of chunks found by walking (GHC's blocks) are named by their
   region (`gen 0 x32`), not `(found)`.
-- A site for GitHub Pages, in `docs/`.
+- What each kind of change means, sent to lopan for its legend of the
+  colours (shown on hover).
+- A site for GitHub Pages, in `docs/`, its screenshots showing the
+  legend and the stats panel.
 - CI on every push (format, nix build and tests on x86_64 and aarch64,
   the sanitizers, a plain Ubuntu build), and releases from a tag.
 
