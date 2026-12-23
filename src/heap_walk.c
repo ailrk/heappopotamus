@@ -346,21 +346,47 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
             }
         }
 
-        /* big chunks, each a mapping of its own (neighbours may have been merged into one) */
-        for (u64 c = m->lo; c + 16 <= m->hi;) {
-            u8 head[16];
-            u8 *dst = head;
-            u32 want = 16, got = 0;
-            Proc_ReadMany(p, &c, &dst, &want, &got, 1);
-            u64 prev = GetLE(head, 8), size = GetLE(head + 8, 8);
-            u64 csize = size & ~SIZE_BITS;
-            /* its size: what was mapped, less a little in newer glibc; the next on the next page */
-            u64 end = c + prev + csize;
-            if (got != 16 || !(size & IS_MMAPPED) || (csize & 15) || csize < 4096 || prev > 4096 || end > m->hi)
-                break;
-            raw_push(&w, (Raw){ c + prev, csize, b_true, b_true });
-            stats->mmapped++;
-            c = AlignUpPow2(end, 4096);
+        /* big chunks, each a mapping of its own. The kernel merges neighbouring anonymous mappings,
+         * so one can be anywhere in a mapping (where it lands differs by machine): every page's start
+         * is looked at, a batch of headers a read, and a chunk found is skipped whole */
+        if (!m->readable || !m->writable || m->hi - m->lo > (1ull << 32))
+            continue;
+        {
+            enum { BATCH = 1024 };
+            u64 src[BATCH];
+            u8 heads[BATCH][16];
+            u8 *dst[BATCH];
+            u32 want[BATCH], got[BATCH];
+            for (u64 page = m->lo; page < m->hi;) {
+                u32 n = 0;
+                for (u64 at = page; at + 16 <= m->hi && n < BATCH; at += 4096, n++) {
+                    src[n] = at;
+                    dst[n] = heads[n];
+                    want[n] = 16;
+                    got[n] = 0;
+                }
+                if (!n)
+                    break;
+                Proc_ReadMany(p, src, dst, want, got, n);
+                u64 next = page + (u64)n * 4096;
+                for (u32 k = 0; k < n; k++) {
+                    if (src[k] < page)
+                        continue; /* inside a chunk found earlier in this batch */
+                    u64 prev = GetLE(heads[k], 8), size = GetLE(heads[k] + 8, 8);
+                    u64 csize = size & ~SIZE_BITS;
+                    /* its size: what was mapped, less a little in newer glibc; the next on the next page */
+                    u64 end = src[k] + prev + csize;
+                    if (got[k] != 16 || !(size & IS_MMAPPED) || (size & 1) || (csize & 15) || csize < 4096 ||
+                        prev > 4096 || (prev & 15) || end > m->hi)
+                        continue;
+                    raw_push(&w, (Raw){ src[k] + prev, csize, b_true, b_true });
+                    stats->mmapped++;
+                    page = AlignUpPow2(end, 4096);
+                    if (page > next)
+                        next = page;
+                }
+                page = next;
+            }
         }
     }
     Sort(w.raw, w.raw_count, sizeof(Raw), raw_cmp, 0);
