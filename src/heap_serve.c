@@ -20,7 +20,9 @@
  * shows (`view`), so only the chunks there are built, and memory is read
  * for them alone. Before the first view, the map is its outline. It also
  * says `says` (the window asks for `news`: what heappopotamus has to tell,
- * as lines in the window's log) and lists its own grains, `address` and
+ * as lines in the window's log) and `one-look`: a look for changes is one
+ * `refresh`, the view as its body when it changed, the news after its
+ * answer. It lists its own grains, `address` and
  * `site`, which the window switches in place (`grain NAME`): an attached
  * program stays attached.
  */
@@ -194,6 +196,7 @@ typedef struct {
     b32 view_new; /* a view came that shows other chunks: say so at the next `changed` */
     /* news (says): what is to be told in the window's log, until it asks */
     Out news;
+    b32 asks_news;  /* the window asks `news` itself: refresh leaves it out (one-look puts it in refresh's answer) */
     u64 lost_told;  /* events lost, as last told */
     b32 ended_told; /* the program's end, told */
     /* index-delta: what the window was sent last */
@@ -361,6 +364,25 @@ internal b32 session_changed(Session *s) {
     return Proc_Alive(s->proc) && !Proc_Held(s->proc) && OS_NowMs() - s->built_ms >= 1000;
 }
 
+/* view X0 Y0 X1 Y1 SCALE SEL OPEN, as `view` or a one-look `refresh` brings it: true if it shows
+ * other chunks than the map has now */
+internal b32 take_view(Session *s, Arena *arena, String8 body) {
+    String8 v[7];
+    fields(arena, body, v, 7);
+    s->vis.open = to_f64(v[6]); /* OPEN: the window's own threshold (0 from a window that does not send it) */
+    s->vis.x0 = to_f64(v[0]);
+    s->vis.y0 = to_f64(v[1]);
+    s->vis.x1 = to_f64(v[2]);
+    s->vis.y1 = to_f64(v[3]);
+    s->vis.scale = to_f64(v[4]);
+    usize n = Min(v[5].size, sizeof(s->sel));
+    MemCopy(s->sel, v[5].str, n);
+    s->vis.sel = Str8(s->sel, n);
+    b32 other = !s->built || Map_ViewChanges(s->map, &s->vis);
+    s->view_new = s->view_new || other;
+    return other;
+}
+
 /* index-delta HAVE: the index whole (`full V`), or what changed since HAVE (`delta HAVE V`):
  * the nodes whose records changed or are new (`node ID`), those gone (`drop ID`), then the
  * records of the changed ones (lopan docs/remote.md, "Only what changed") */
@@ -437,7 +459,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         OutField(o, f[0]);
         OutStr(o, Str8Lit("\t"));
         OutField(o, Str8F(arena, "%.*s (pid %d)", Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc)));
-        OutF(o, "\t%u\t0\t\tlayout-given no-frontends boxes-relative wants-view says\t" GRAINS, PROTOCOL);
+        OutF(o, "\t%u\t0\t\tlayout-given no-frontends boxes-relative wants-view says one-look\t" GRAINS, PROTOCOL);
         return Str8Lit("ok");
     }
     if (!s->proc) {
@@ -449,28 +471,26 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
     } else if (Str8Match(word, Str8Lit("touch"))) {
         s->built_ms = 0;
     } else if (Str8Match(word, Str8Lit("refresh"))) {
-        /* refresh: CHANGED MS PARSED (the chunks whose memory was read: those shown) */
-        b32 changed = session_refresh(s);
+        /* refresh [VIEW]: CHANGED MS PARSED (the chunks whose memory was read: those shown). One-look
+         * asks it every look, the view with it when that changed: built only when something may have
+         * changed, and the news after the answer, a line each */
+        if (Str8Trim(body).size)
+            take_view(s, arena, body);
+        b32 changed = session_changed(s) && session_refresh(s);
         OutF(o, "%u\t%llu\t%u", changed ? 1 : 0, (unsigned long long)Map_LastMs(s->map), Map_Promoted(s->map));
+        String8 news = OutString(&s->news);
+        if (!s->asks_news && news.size) {
+            OutStr(o, Str8Lit("\n"));
+            OutStr(o, news);
+            OutRelease(&s->news);
+            s->news = OutMake();
+        }
     } else if (Str8Match(word, Str8Lit("index"))) {
         if (!s->built)
             session_refresh(s);
         OutStr(o, Map_Index(s->map));
     } else if (Str8Match(word, Str8Lit("view"))) {
-        /* view X0 Y0 X1 Y1 SCALE SEL OPEN: 1 if it shows other chunks than the map has now */
-        String8 v[7];
-        fields(arena, body, v, 7);
-        s->vis.open = to_f64(v[6]); /* OPEN: the window's own threshold (0 from a window that does not send it) */
-        s->vis.x0 = to_f64(v[0]);
-        s->vis.y0 = to_f64(v[1]);
-        s->vis.x1 = to_f64(v[2]);
-        s->vis.y1 = to_f64(v[3]);
-        s->vis.scale = to_f64(v[4]);
-        usize n = Min(v[5].size, sizeof(s->sel));
-        MemCopy(s->sel, v[5].str, n);
-        s->vis.sel = Str8(s->sel, n);
-        b32 other = !s->built || Map_ViewChanges(s->map, &s->vis);
-        s->view_new = s->view_new || other;
+        b32 other = take_view(s, arena, body);
         OutStr(o, other ? Str8Lit("1") : Str8Lit("0"));
     } else if (Str8Match(word, Str8Lit("grain"))) {
         /* grain NAME: in place, the program and all that was learned of it kept; the next index whole */
@@ -479,6 +499,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         s->built = b_false;
         s->version = 0;
     } else if (Str8Match(word, Str8Lit("news"))) {
+        s->asks_news = b_true;
         OutStr(o, OutString(&s->news));
         OutRelease(&s->news);
         s->news = OutMake();

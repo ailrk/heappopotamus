@@ -102,7 +102,7 @@ check "serve: nothing before open" 'head -2 "$t/wire" | grep -q "no program open
 check "serve: open says layout-given no-frontends" 'grep -aq "${tab}1${tab}0${tab}${tab}layout-given no-frontends" "$t/wire"'
 check "serve: the root is the program asked for (lopan opens it again with it, at another grain)" 'grep -aqF "$toy${tab}toy (pid" "$t/wire"'
 check "serve: the index comes" 'grep -aq "^lopan${tab}1$" "$t/wire"'
-check "serve: after a while, something changed, and a refresh says so" 'grep -aq "^1ok${tab}" "$t/wire" && grep -aq "^1${tab}[0-9]*${tab}[0-9]*ok" "$t/wire"'
+check "serve: after a while, something changed, and a refresh says so" 'grep -aq "^1ok${tab}" "$t/wire" && grep -aq "^1${tab}[0-9]*${tab}[0-9]*\(ok\)\?$" "$t/wire"'
 check "serve: a word it does not know is refused" 'grep -aq "does not know .nonsense." "$t/wire"'
 served=$(grep -ao "toy (pid [0-9]*" "$t/wire" | head -1 | sed "s/.*pid //")
 sleep 0.2
@@ -144,12 +144,21 @@ check "delta: the first with the delta applied is the whole index, line for line
     msg news ""
     msg quit ""
 } | "$hp" serve > "$t/gwire" 2>/dev/null
-check "grains: open lists heappopotamus's own, and says it has news" 'grep -aq "says${tab}address site" "$t/gwire"'
+check "grains: open lists heappopotamus's own, and says it has news" 'grep -aq "says one-look${tab}address site" "$t/gwire"'
 check "news: the window is told the program was started" 'grep -aq "^say${tab}${tab}started toy (pid" "$t/gwire"'
 check "grain: switched in place, the next index is whole and by call site" \
     'grep -aq "^full 1$" "$t/gwire" && grep -aq "^n${tab}site-list_push${tab}" "$t/gwire"'
 pids=$(grep -a "^n$tab.$tab$tab" "$t/gwire" | sed "s/.*(pid \([0-9]*\).*/\1/" | sort -u | wc -l)
 check "grain: the same program before and after (one pid, got $pids)" '[ "$pids" = 1 ]'
+
+# one-look: refresh brings the view and answers with the news after its first line
+{
+    msg open "$toy$tab"
+    msg refresh "0${tab}0${tab}4000${tab}4000${tab}1${tab}${tab}150"
+    msg quit ""
+} | "$hp" serve > "$t/owire" 2>/dev/null
+check "one-look: refresh with a view builds it, and its answer carries the news" \
+    'grep -aq "^ok${tab}[0-9]*$" "$t/owire" && grep -aA1 "^1${tab}[0-9]*${tab}[0-9]*$" "$t/owire" | grep -aq "^say${tab}${tab}started toy (pid"'
 
 {
     msg open "/no/such/program$tab"
