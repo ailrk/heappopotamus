@@ -62,7 +62,15 @@ typedef struct {
     i64 value;           /* a member's offset (-1 none, a bit field too); a subrange's count; an enumerator's value */
     u64 low, high, addr; /* a function's range; a global's address */
     u32 encoding;
+    u8 loc; /* where it is: a function's frame base (L_cfa, L_fp); a variable's place from it (L_frame: value) */
 } Die;
+
+enum {
+    L_none,
+    L_cfa,   /* the frame base is the canonical frame address (GCC's) */
+    L_fp,    /* ... the frame pointer (clang's) */
+    L_frame, /* a variable at the frame base and an offset (DW_OP_fbreg), the offset in value */
+};
 
 typedef struct {
     String8 path;
@@ -473,7 +481,9 @@ internal b32 dw_read(Arena *a, String8 path, DwFile *df) {
                         ab = &abbrevs[k];
                 if (!ab)
                     break;
-                Die d = { (u32)die_at, (u16)ab->tag, (u8)Min(depth, 255u), 0, 0, { 0 }, 0, 0, ~0ull, -1, 0, 0, 0, 0 };
+                Die d = {
+                    (u32)die_at, (u16)ab->tag, (u8)Min(depth, 255u), 0, 0, { 0 }, 0, 0, ~0ull, -1, 0, 0, 0, 0, 0
+                };
                 b32 high_offset = b_false, bad = b_false;
                 for (u32 k = 0; k < ab->count && !bad; k++) {
                     AbbrevAttr *aa = &attrs[ab->first + k];
@@ -523,7 +533,23 @@ internal b32 dw_read(Arena *a, String8 path, DwFile *df) {
                             d.value = (i64)uleb(v.block, v.block_len, &z);
                         }
                         break;
-                    case 0x02: /* location: a global's, DW_OP_addr or DW_OP_addrx alone */
+                    case 0x40: /* frame_base: the canonical frame address, or the frame pointer's register */
+                        if (v.kind == 3 && v.block_len == 1)
+                            d.loc = v.block[0] == 0x9c                         ? L_cfa
+                                    : v.block[0] == 0x56 || v.block[0] == 0x6d ? L_fp
+                                                                               : L_none;
+                        break;
+                    case 0x02: /* location: a global's, DW_OP_addr or DW_OP_addrx alone; a local's, from its
+                                * frame's base (DW_OP_fbreg and nothing after) */
+                        if (v.kind == 3 && v.block_len >= 2 && v.block[0] == 0x91) {
+                            u64 z = 1;
+                            i64 off = sleb(v.block, v.block_len, &z);
+                            if (z == v.block_len) {
+                                d.value = off;
+                                d.loc = L_frame;
+                            }
+                            break;
+                        }
                         if (v.kind == 3 && v.block_len == 1u + addr_size && v.block[0] == 0x03)
                             d.addr = GetLE(v.block + 1, addr_size);
                         else if (v.kind == 3 && v.block_len >= 2 && v.block[0] == 0xa1) {
@@ -855,6 +881,44 @@ internal b32 dw_has_pointers(DwFile *df, i64 t, u32 depth) {
     return b_false;
 }
 
+/* a function's frame base, from its frame pointer: the pointer itself, or (the canonical frame address,
+ * with x86-64's frame: the saved pointer, then the return address) 16 past it; false if not said so */
+internal b32 dw_frame_base(DwFile *df, i64 fn, u64 fp, u64 *base) {
+    u8 loc = df->dies[fn].loc;
+    if (!loc && df->dies[fn].origin) {
+        i64 o = dw_at(df, df->dies[fn].origin);
+        loc = o >= 0 ? df->dies[o].loc : 0;
+    }
+    if (loc == L_fp) {
+        *base = fp;
+        return b_true;
+    }
+#if defined(__x86_64__)
+    if (loc == L_cfa) {
+        *base = fp + 16;
+        return b_true;
+    }
+#endif
+    return b_false;
+}
+
+/* a variable's type and name: its own, or those of what it is an instance of (inlined) */
+internal i64 dw_var_type(DwFile *df, Die *v) {
+    u32 type = v->type;
+    if (!type && v->origin) {
+        i64 o = dw_at(df, v->origin);
+        type = o >= 0 ? df->dies[o].type : 0;
+    }
+    return type ? dw_at(df, type) : -1;
+}
+
+internal String8 dw_var_name(DwFile *df, Die *v) {
+    if (v->name.size || !v->origin)
+        return v->name;
+    i64 o = dw_at(df, v->origin);
+    return o >= 0 ? df->dies[o].name : Str8(0, 0);
+}
+
 /* the chunks typed by a pointer to them, from the globals through the chunks typed so: breadth first,
  * all that can be reached in a while, kept (later pages find them) */
 internal void dw_by_pointers(Proc *p, Mappings maps, DwState *s, u32 fi, DwFile *df, Chunk const *chunks, u32 nchunks,
@@ -876,7 +940,34 @@ internal void dw_by_pointers(Proc *p, Mappings maps, DwState *s, u32 fi, DwFile 
     DwRef *refs = PushArrayNoZero(arena, DwRef, 4096);
     u64 start = OS_NowMs();
     u32 visits = 0;
-    for (; head < tail && visits < 1000000; visits++) {
+    b32 frames_in = b_false;
+    for (;; visits++) {
+        if (head == tail && !frames_in) {
+            /* all that the globals reach is typed: now from the variables of the functions on the threads'
+             * stacks (RtFrames), for what only they point to. After the globals, since a frame's variable
+             * may be one not set yet, or one of a scope left: what it says is trusted less */
+            frames_in = b_true;
+            b32 fresh;
+            RtFrames *frames = Rt_Kept(p, "frames", sizeof(RtFrames), &fresh);
+            for (u32 f = 0; f < frames->count && tail < cap; f++) {
+                String8 path;
+                u64 vaddr, base;
+                if (!Proc_FileAddress(p, maps, frames->pc[f], &path, &vaddr) || !Str8Match(path, df->path))
+                    continue;
+                i64 fn = dw_function(df, vaddr);
+                if (fn < 0 || !dw_frame_base(df, fn, frames->fp[f], &base))
+                    continue;
+                for (u32 k = (u32)fn + 1; k < df->count && df->dies[k].depth > df->dies[fn].depth && tail < cap; k++) {
+                    Die *v = &df->dies[k];
+                    i64 t = v->loc == L_frame ? dw_var_type(df, v) : -1;
+                    u64 size = t >= 0 ? dw_size(df, t) : 0;
+                    if (size && size <= 65536 && dw_has_pointers(df, t, 0))
+                        q[tail++] = (Item){ base + (u64)v->value, size, t };
+                }
+            }
+        }
+        if (head == tail || visits >= 1000000)
+            break;
         if (!(visits & 1023) && OS_NowMs() - start > 400)
             break; /* enough for one page: the rest at a later one */
         Item it = q[head++];
@@ -1233,4 +1324,29 @@ u64 Dwarf_Layout(Proc *p, String8 path, String8 type, char const *const *members
         }
     }
     return dw_size(df, t);
+}
+
+/* ---- a frame's variables ---- */
+
+u32 Dwarf_FrameFields(Proc *p, Mappings maps, u64 pc, u64 fp, u64 frame, PageView const *page, Arena *arena,
+                      ChunkField **out) {
+    DwState *s = dw_state(p);
+    String8 path;
+    u64 vaddr, base;
+    DwFile *df = Proc_FileAddress(p, maps, pc, &path, &vaddr) ? dw_file(p, s, path) : 0;
+    i64 fn = df ? dw_function(df, vaddr) : -1;
+    if (fn < 0 || !dw_frame_base(df, fn, fp, &base))
+        return 0;
+    Emit e = { p, df, arena, page, { 0 } };
+    for (u32 k = (u32)fn + 1; k < df->count && df->dies[k].depth > df->dies[fn].depth; k++) {
+        Die *v = &df->dies[k];
+        i64 t = v->loc == L_frame ? dw_var_type(df, v) : -1;
+        u64 at = base + (u64)v->value;
+        String8 name = dw_var_name(df, v);
+        if (t < 0 || at < frame || !name.size)
+            continue;
+        emit_type(&e, t, at - frame, name, 0);
+    }
+    *out = e.f.items;
+    return e.f.count;
 }

@@ -309,9 +309,12 @@ Allocator const *Alloc_Named(String8 name) {
 String8 Alloc_Names(u64 bits, Arena *arena) {
     Alloc_Load();
     String8 out = Str8(0, 0);
-    for (u32 id = 1; id < g_alloc_count; id++)
-        if (bits >> id & 1)
+    for (u32 id = 1; id < g_alloc_count; id++) {
+        /* what every program has (`detect *`: the stacks) is not an allocator of this one's to name */
+        b32 any = g_allocs[id].detect_count == 1 && Str8Match(g_allocs[id].detect[0], Str8Lit("*"));
+        if ((bits >> id & 1) && !any)
             out = Str8F(arena, "%.*s%s%.*s", Str8Expand(out), out.size ? ", " : "", Str8Expand(g_allocs[id].name));
+    }
     return out;
 }
 

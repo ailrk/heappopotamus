@@ -5,6 +5,22 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- The threads' stacks, frame by frame (a plugin, `runtimes/stack.c`, in
+  every program: `detect *`): each thread's stack is a region of its own,
+  before the others on the map (`Stack: main thread`, `Stack: thread NAME
+  (TID)`), each frame a chunk named by its function, followed by their
+  frame pointers from where the thread waits (a thread that runs is taken
+  where it last waited; what is under the first frame pointer, a library
+  built without them, is one chunk, the top of the stack). A frame's page
+  says its variables by name and value from the debug info (those kept in
+  the frame: `name = "frame-local"`, `list (Item *) -> ...`), its
+  caller's frame pointer and where it returns to.
+- Debug info types the heap from the variables in the frames too, after
+  the globals: a list only a local points to is typed.
+- A pointer to a chunk found by walking is said with its region's name
+  (`Stack: main thread`, `Go heap: small objects`), not "walked".
+- A runtime may put its regions first on the map (`regions_first`), and a
+  program's threads are listed for it (`Proc_Threads`).
 - lopan's remote protocol 3 (its first step; lopan 93f3ffd on refuses 2):
   `open` answers five fields (root, name, 3, flags, grains: no frontends
   to say there are none of); `refresh` carries a line of flags before its
@@ -21,6 +37,17 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   over its 8 bytes (and over its chunk's name after the row), with the
   page of a big chunk it points into. Spans come in order (line, column,
   the wider first).
+- Protocol 3, its third step: memory written from the pager. A byte's
+  cell in a mapping that may be written carries an id (its EDIT field:
+  where, and what is there now); lopan's `edit`, `write EDIT TEXT`, writes
+  it (`process_vm_writev`, with the access it is read by): a byte as two
+  hex digits; a field of 1, 2, 4 or 8 bytes whole, as a number (`12`,
+  `-3`, `0x1f`, `1.5`), or `x:` and its bytes. Refused, with why, if the
+  bytes are not what the page showed any more (written since, or moved by
+  a collector), if the value is none, or if the mapping is read-only (its
+  cells have no id). The answer's undo is the write that puts the old
+  bytes back. The program is not stopped for it: a pause holds the map,
+  not the program.
 - `just compdb`: `compile_commands.json` for a language server, every C
   file with the flags it is built with.
 - Fixed: the released binaries (`just package`) loaded no runtime: the

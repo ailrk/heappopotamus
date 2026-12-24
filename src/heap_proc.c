@@ -472,6 +472,33 @@ u64 *Proc_StackPointers(Proc *p, Arena *arena, u32 *count) {
     return sp;
 }
 
+ProcThread *Proc_Threads(Proc *p, Arena *arena, u32 *count) {
+    OS_DirEntries tasks = OS_DirListKinds(arena, Str8F(arena, "/proc/%d/task", p->pid));
+    ProcThread *out = PushArray(arena, ProcThread, tasks.count + 1);
+    u32 n = 0;
+    for (u32 i = 0; i < tasks.count; i++) {
+        ProcThread *t = &out[n];
+        t->tid = (i32)Str8ToU64(tasks.names[i], 10);
+        if (!t->tid)
+            continue;
+        t->name = Str8Trim(proc_file(arena, Str8F(arena, "/proc/%d/task/%d/comm", p->pid, t->tid)));
+        /* NR ARG1..ARG6 SP PC, while it waits in a system call; "running" or "-1 SP PC" otherwise */
+        String8 line = Str8Trim(proc_file(arena, Str8F(arena, "/proc/%d/task/%d/syscall", p->pid, t->tid)));
+        String8 f[9];
+        u32 k = 0;
+        while (line.size && k < 9)
+            f[k++] = Str8Eat(&line, ' ');
+        String8 sp = k == 9 ? f[7] : k == 3 ? f[1] : Str8(0, 0), pc = k == 9 ? f[8] : k == 3 ? f[2] : Str8(0, 0);
+        if (Str8HasPrefix(sp, Str8Lit("0x")))
+            t->sp = Str8ToU64(Str8Skip(sp, 2), 16);
+        if (Str8HasPrefix(pc, Str8Lit("0x")))
+            t->pc = Str8ToU64(Str8Skip(pc, 2), 16);
+        n++;
+    }
+    *count = n;
+    return out;
+}
+
 /* the state letter of each of its threads: true when every one is stopped (T or t) */
 internal b32 all_stopped(Proc *p) {
     ArenaTemp t = ScratchGet(0, 0);
@@ -628,6 +655,13 @@ Mapping *Maps_Find(Mappings m, u64 addr) {
 }
 
 /* ---- its memory ---- */
+
+b32 Proc_Write(Proc *p, u64 addr, u8 const *bytes, u32 len) {
+    if (p->dead || !len)
+        return b_false;
+    struct iovec local = { (void *)bytes, len }, remote = { (void *)addr, len };
+    return process_vm_writev(p->pid, &local, 1, &remote, 1, 0) == (ssize_t)len;
+}
 
 void Proc_ReadMany(Proc *p, u64 const *src, u8 **dst, u32 const *len, u32 *got, u32 n) {
     struct iovec local[1024], remote[1024];

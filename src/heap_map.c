@@ -221,6 +221,7 @@ typedef struct {
     u32 *chunks; /* in address order */
     u32 n;
     b32 mapping; /* no chunks: a mapping of the program's other memory (N_Mapping) */
+    b32 front;   /* before the others, whatever its address (its runtime says so: the stacks) */
 } Group;
 
 String8 Map_SizeText(Arena *arena, u64 n) {
@@ -1011,6 +1012,8 @@ internal void chunk_hunks(Out *o, Memo *memo, u32 line0, u64 now) {
 internal int group_cmp(void const *a, void const *b, void *ctx) {
     Unused(ctx);
     Group const *x = (Group const *)a, *y = (Group const *)b;
+    if (x->front != y->front)
+        return x->front ? -1 : 1;
     if (x->first_addr != y->first_addr)
         return x->first_addr < y->first_addr ? -1 : 1;
     return Str8Cmp(x->key, y->key);
@@ -1403,6 +1406,8 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
                 groups[g].key = key;
                 groups[g].name = name;
                 groups[g].first_addr = chunks[i].addr;
+                Runtime const *its = chunks[i].allocator ? Map_RuntimeOf(map, chunks[i].allocator) : 0;
+                groups[g].front = its && its->regions_first;
                 group_count++;
             }
             info[i].group = g;

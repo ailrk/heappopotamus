@@ -716,8 +716,22 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             OutStr(o, Str8Lit("\n"));
         }
     } else if (Str8Match(word, Str8Lit("edit"))) {
-        /* DONE UNDO MESSAGE NOW */
-        OutStr(o, Str8Lit("0\t\theappopotamus does not change the program's memory\t"));
+        /* edit, `write EDIT <empty> TEXT`: a write to the program's memory, where a page's span said it may
+         * be (its EDIT id). Answered DONE UNDO MESSAGE NOW: the undo is the write that puts it back */
+        String8 op[4], undo = Str8(0, 0), message;
+        fields(arena, body, op, 4);
+        b32 done = b_false;
+        if (!Str8Match(op[0], Str8Lit("write")))
+            message = Str8Lit("heappopotamus writes a page's bytes and fields (`write`), nothing else");
+        else
+            done = Map_PageWrite(s->proc, arena, op[1], op[3], &undo, &message);
+        if (done)
+            s->built_ms = 0; /* the map again, with what was written */
+        OutStr(o, done ? Str8Lit("1\t") : Str8Lit("0\t"));
+        OutField(o, undo);
+        OutStr(o, Str8Lit("\t"));
+        OutField(o, message);
+        OutStr(o, Str8Lit("\t"));
     } else {
         OutF(o, "heappopotamus does not know `%.*s` (protocol %u)", Str8Expand(word), PROTOCOL);
         return Str8Lit("no");

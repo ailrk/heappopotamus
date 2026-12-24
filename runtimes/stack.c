@@ -1,0 +1,278 @@
+#define _GNU_SOURCE
+#include "heap_rt.h"
+
+#include <stdio.h>
+
+/* ================================================================== */
+/* The threads' stacks                                                 */
+/* ================================================================== */
+
+/*
+ * A thread's stack is not an allocator's, but it reads as one: its frames one after another from the
+ * stack pointer up, each a function's. Here each is a chunk, each thread's stack a region of its own
+ * ("Stack: main thread"), before the others on the map, so a stack is found where the heap is looked at
+ * and a frame is read as a chunk is: its bytes, and what each is.
+ *
+ * Where a thread is, it says only while it waits in a system call (its stack pointer, in
+ * /proc/PID/task/TID/syscall: no stopping it); a thread that runs is taken where it last waited. Its
+ * frames are followed by their frame pointers: a frame's is the address of its caller's, saved, with the
+ * address it returns to after it. The first such pair above the stack pointer whose chain goes on is
+ * where the following starts; what is under it (the system call's wrapper, a library built without frame
+ * pointers) is one chunk, the top of the stack. Past the outermost frame, and for a program built without
+ * frame pointers, only the main thread's stack is known to be all stack (its mapping is its own); another
+ * thread's has its frames and no more.
+ *
+ * A frame is its function's by the address its callee returns to; its variables are said by the
+ * program's debug info (Dwarf_FrameFields: those kept in the frame, not in registers), and left where
+ * debug info can take them as places to type the heap's chunks from (RtFrames).
+ */
+
+enum {
+    ST_READ_MAX = 1 << 20, /* bytes of a stack read, from its stack pointer up */
+    ST_FRAMES_MAX = 256,
+    ST_THREADS_MAX = 256,
+};
+
+enum {
+    ST_FRAME,     /* a function's frame */
+    ST_INNERMOST, /* the top of the stack: from the stack pointer to the first frame pointer found */
+    ST_ABOVE,     /* past the outermost frame: where the thread started */
+    ST_WHOLE,     /* all that is in use: no frame pointers to follow */
+};
+
+typedef struct {
+    u64 pc, fp;
+    u8 kind;
+} StFrame;
+
+typedef struct {
+    i32 tids[ST_THREADS_MAX]; /* each thread seen, and where it last waited */
+    u64 sps[ST_THREADS_MAX];
+    u32 thread_count;
+    /* the frames of the last walk, by where each starts */
+    Arena *walk_arena;
+    u64 *frame_at;
+    StFrame *frames;
+    u32 frame_count;
+} St;
+
+/* the threads' names, by their place in St.tids: for the regions' names (asked without the program) */
+global char g_stack_names[ST_THREADS_MAX][64];
+
+internal St *st_ctx(Proc *p) {
+    b32 fresh;
+    St *s = Rt_Kept(p, "stack", sizeof(St), &fresh);
+    if (fresh)
+        s->walk_arena = ArenaAlloc(MB(64));
+    return s;
+}
+
+internal b32 st_code(Mappings maps, u64 addr) {
+    Mapping *m = addr > 4096 ? Maps_Find(maps, addr) : 0;
+    return m && m->executable;
+}
+
+/* a frame's record at off of what was read of a stack (from lo; its top at hi): the caller's frame
+ * pointer saved (further up the same stack, or 0 at a thread's start), then an address in code */
+internal b32 st_record(Mappings maps, u8 const *b, u64 len, u64 lo, u64 hi, u64 off, u64 *up) {
+    if (off + 16 > len)
+        return b_false;
+    u64 saved = GetLE(b + off, 8), ret = GetLE(b + off + 8, 8);
+    if (saved && (saved <= lo + off || saved + 16 > hi || (saved & 7)))
+        return b_false;
+    *up = saved;
+    return st_code(maps, ret);
+}
+
+internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
+    *count = 0;
+    St *s = st_ctx(p);
+    ArenaClear(s->walk_arena);
+    RtChunks out = { 0 };
+    u32 cap = ST_THREADS_MAX * 8, nf = 0;
+    u64 *frame_at = PushArrayNoZero(arena, u64, cap);
+    StFrame *frames = PushArrayNoZero(arena, StFrame, cap);
+    b32 fresh;
+    RtFrames *roots = Rt_Kept(p, "frames", sizeof(RtFrames), &fresh);
+    roots->count = 0;
+    u32 nthreads = 0;
+    ProcThread *threads = Proc_Threads(p, arena, &nthreads);
+    for (u32 i = 0; i < nthreads; i++) {
+        ProcThread *th = &threads[i];
+        /* its place among those seen; where it is now, or where it last waited */
+        u32 slot = 0;
+        while (slot < s->thread_count && s->tids[slot] != th->tid)
+            slot++;
+        if (slot == s->thread_count) {
+            if (slot == ST_THREADS_MAX)
+                continue;
+            s->tids[s->thread_count++] = th->tid;
+            s->sps[slot] = 0;
+        }
+        if (th->tid == Proc_Pid(p))
+            snprintf(g_stack_names[slot], sizeof(g_stack_names[slot]), "main thread");
+        else
+            snprintf(g_stack_names[slot], sizeof(g_stack_names[slot]), "thread %.*s (%d)",
+                     (int)Min(th->name.size, (u64)32), th->name.str, th->tid);
+        if (th->sp)
+            s->sps[slot] = th->sp;
+        u64 sp = s->sps[slot] & ~7ull;
+        Mapping *m = sp ? Maps_Find(maps, sp) : 0;
+        /* a stack: memory of the program's own, not a file's ([stack] is the main thread's) */
+        if (!m || !m->readable || !m->writable || (m->path.size && m->path.str[0] != '['))
+            continue;
+        /* (a program may have dozens of threads, each read every look: a quarter of the most is enough
+         * for any but the deepest) */
+        b32 main_stack = Str8Match(m->path, Str8Lit("[stack]"));
+        u64 hi = m->hi, len = Min(hi - sp, (u64)(main_stack ? ST_READ_MAX : ST_READ_MAX / 4));
+        u8 *b = Rt_ReadBytes(p, arena, sp, (u32)len);
+        if (!b)
+            continue;
+        u16 cls = (u16)(slot + 1);
+#define ST_ADD(lo_, hi_, kind_, pc_, fp_)                                                                              \
+    do {                                                                                                               \
+        if ((hi_) > (lo_) && nf < cap) {                                                                               \
+            Rt_ChunkAdd(&out, arena, (Chunk){ (lo_), (hi_) - (lo_), BORN_BEFORE, 0, (u16)allocator, cls, 0 });         \
+            frame_at[nf] = (lo_);                                                                                      \
+            frames[nf++] = (StFrame){ (pc_), (fp_), (kind_) };                                                         \
+        }                                                                                                              \
+    } while (0)
+        /* the first frame pointer saved whose chain goes on: a record whose caller's is one too */
+        u64 first = ~0ull, up, up2;
+        for (u64 off = 0; off + 16 <= len && first == ~0ull; off += 8)
+            if (st_record(maps, b, len, sp, hi, off, &up) && (!up || st_record(maps, b, len, sp, hi, up - sp, &up2)))
+                first = off;
+        /* how far the stack goes is known of the main thread's alone ([stack] is all its own); another's
+         * is in a mapping that may hold more (a neighbour merged with it, a heap: a goroutine's is in Go's),
+         * so past its frames nothing is taken for stack */
+        b32 own = main_stack;
+        if (first == ~0ull) {
+            if (own)
+                ST_ADD(sp, sp + len, ST_WHOLE, th->pc, 0);
+            continue;
+        }
+        ST_ADD(sp, sp + first + 16, ST_INNERMOST, th->pc, sp + first);
+        u64 at = first; /* the record under the frame being added */
+        for (u32 depth = 0; depth < ST_FRAMES_MAX; depth++) {
+            u64 caller = GetLE(b + at, 8), ret = GetLE(b + at + 8, 8);
+            if (!caller || caller - sp + 16 > len || !st_record(maps, b, len, sp, hi, caller - sp, &up))
+                break;
+            /* the caller's frame: from past this record to past its own; in it, at the call it is back from */
+            ST_ADD(sp + at + 16, caller + 16, ST_FRAME, ret - 1, caller);
+            if (roots->count < ArrayCount(roots->pc)) {
+                roots->pc[roots->count] = ret - 1;
+                roots->fp[roots->count++] = caller;
+            }
+            at = caller - sp;
+        }
+        if (own)
+            ST_ADD(sp + at + 16, sp + len, ST_ABOVE, 0, 0);
+#undef ST_ADD
+    }
+    /* by where each starts, for what is asked of the chunks after */
+    s->frame_at = PushArrayNoZero(s->walk_arena, u64, nf + 1);
+    s->frames = PushArrayNoZero(s->walk_arena, StFrame, nf + 1);
+    u32 *order = PushArrayNoZero(arena, u32, nf + 1);
+    for (u32 i = 0; i < nf; i++)
+        order[i] = i;
+    for (u32 i = 1; i < nf; i++)
+        for (u32 j = i; j > 0 && frame_at[order[j - 1]] > frame_at[order[j]]; j--) {
+            u32 x = order[j];
+            order[j] = order[j - 1];
+            order[j - 1] = x;
+        }
+    for (u32 i = 0; i < nf; i++) {
+        s->frame_at[i] = frame_at[order[i]];
+        s->frames[i] = frames[order[i]];
+    }
+    s->frame_count = nf;
+    *count = out.count;
+    return out.items;
+}
+
+internal StFrame *st_frame(St *s, u64 addr) {
+    u32 i = Rt_LowerBound(s->frame_at, s->frame_count, addr);
+    return i < s->frame_count && s->frame_at[i] == addr ? &s->frames[i] : 0;
+}
+
+internal String8 st_region(u32 cls, Arena *arena, String8 *name) {
+    u32 slot = cls ? cls - 1 : 0;
+    *name =
+        Str8F(arena, "Stack: %s", slot < ST_THREADS_MAX && g_stack_names[slot][0] ? g_stack_names[slot] : "a thread");
+    return Str8F(arena, "thread%u", slot);
+}
+
+/* the function an address is in, as people read it; empty if none is known */
+internal String8 st_function(Proc *p, Mappings maps, Arena *arena, u64 pc) {
+    Symbol sym = pc ? Proc_Symbol(p, maps, pc, arena) : (Symbol){ 0 };
+    return sym.name.size ? Sym_Readable(arena, sym.name) : Str8(0, 0);
+}
+
+internal void st_describe(Proc *p, Chunk const *chunks, u8 *const *bytes, u32 const *got, u32 n, Arena *arena,
+                          Described *out) {
+    Unused(bytes);
+    Unused(got);
+    St *s = st_ctx(p);
+    Mappings maps = Proc_Maps(p, arena);
+    for (u32 i = 0; i < n; i++) {
+        StFrame *f = st_frame(s, chunks[i].addr);
+        if (!f)
+            continue;
+        String8 fn = st_function(p, maps, arena, f->pc);
+        switch (f->kind) {
+        case ST_FRAME:
+            out[i].kind = fn.size ? fn : Str8Lit("a frame");
+            break;
+        case ST_INNERMOST:
+            out[i].kind =
+                fn.size ? Str8F(arena, "top of the stack: in %.*s", Str8Expand(fn)) : Str8Lit("top of the stack");
+            break;
+        case ST_ABOVE:
+            out[i].kind = Str8Lit("where the thread started");
+            break;
+        default:
+            out[i].kind = fn.size ? Str8F(arena, "in use, in %.*s (no frame pointers to follow)", Str8Expand(fn))
+                                  : Str8Lit("in use (no frame pointers to follow)");
+        }
+    }
+}
+
+internal u32 st_fields(Proc *p, Chunk const *c, PageView const *page, Arena *arena, ChunkField **out) {
+    St *s = st_ctx(p);
+    StFrame *f = st_frame(s, c->addr);
+    if (!f || (f->kind != ST_FRAME && f->kind != ST_INNERMOST))
+        return 0;
+    RtFields fields = { 0 };
+    /* its variables, where its debug info says they are in the frame */
+    if (f->kind == ST_FRAME) {
+        ChunkField *vars = 0;
+        u32 nv = Dwarf_FrameFields(p, Proc_Maps(p, arena), f->pc, f->fp, c->addr, page, arena, &vars);
+        for (u32 i = 0; i < nv; i++)
+            Rt_FieldAdd(&fields, arena, vars[i].off, vars[i].len, vars[i].note, 0);
+    }
+    /* its last two words: its caller's frame pointer, saved, and where it returns to */
+    if (c->size >= 16) {
+        if (Rt_PageHas(page, c->size - 16, 8))
+            Rt_FieldAdd(&fields, arena, c->size - 16, 8,
+                        f->kind == ST_FRAME ? Str8Lit("its caller's frame pointer, saved ->")
+                                            : Str8Lit("the frame pointer of the function above, saved ->"),
+                        0);
+        if (Rt_PageHas(page, c->size - 8, 8))
+            Rt_FieldAdd(&fields, arena, c->size - 8, 8, Str8Lit("returns to ->"), 0);
+    }
+    *out = fields.items;
+    return fields.count;
+}
+
+internal Runtime const Runtime_Stack = {
+    .name = "stack",
+    .language = "stacks",
+    .read_max = 1024,
+    .walk = st_walk,
+    .describe = st_describe,
+    .region = st_region,
+    .regions_first = b_true,
+    .fields = st_fields,
+};
+
+HEAP_RUNTIME_EXPORT(Runtime_Stack);

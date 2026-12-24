@@ -98,11 +98,23 @@ String8 Proc_Name(Proc *p);
 /* where its threads' stacks are now: the stack pointer of each thread waiting in a system call
  * (/proc/PID/task/TID/syscall; needs the right to ptrace it); those running are not known */
 u64 *Proc_StackPointers(Proc *p, Arena *arena, u32 *count);
+/* its threads: each one's id (the program's own for its first), its name, and where it is while it waits
+ * in a system call (its stack pointer, its program counter: 0 while it runs, which cannot be asked
+ * without stopping it) */
+typedef struct {
+    i32 tid;
+    String8 name;
+    u64 sp, pc;
+} ProcThread;
+ProcThread *Proc_Threads(Proc *p, Arena *arena, u32 *count);
 Mappings Proc_Maps(Proc *p, Arena *arena); /* sorted by address */
 Mapping *Maps_Find(Mappings m, u64 addr);  /* 0 if none holds it */
 /* read n regions of its memory: dst[i] gets len[i] bytes from src[i];
  * got[i] says how many arrived (0: not there any more) */
 void Proc_ReadMany(Proc *p, u64 const *src, u8 **dst, u32 const *len, u32 *got, u32 n);
+/* len bytes written to its memory at addr, all at once, with the access it is read by (its parent's, or
+ * the capabilities' when attached); false if not all were (not mapped, not writable, gone) */
+b32 Proc_Write(Proc *p, u64 addr, u8 const *bytes, u32 len);
 /* the function a return address is in, as "name" (0 if not known), and
  * whether it is in a library the map leaves out of call sites: the C
  * library, the C++ one, the tap */
@@ -267,7 +279,8 @@ typedef struct {
     /* the region of its chunks of a kind (Chunk.cls, as its walk set it): a key and a name, so its
      * heap is shown in parts (GHC's generations); 0: its chunks are one region */
     String8 (*region)(u32 cls, Arena *arena, String8 *name);
-    b32 also_malloc; /* describe glibc's chunks too (Python's big objects come from malloc) */
+    b32 also_malloc;   /* describe glibc's chunks too (Python's big objects come from malloc) */
+    b32 regions_first; /* its regions before the others on the map, whatever their addresses (the stacks) */
     /* the most lines a chunk's text can have: its box is that tall from the first, open or not, full or
      * not, so nothing moves when it opens or fills (0 or none: guessed, as any chunk's) */
     u32 (*lines_hint)(Chunk const *c);
@@ -298,6 +311,13 @@ Runtime const *Runtime_NoMalloc(u64 bits);
  * its debug info says nothing. A pointer's note ends in "->", for what it points to to be said after */
 u32 Dwarf_ChunkFields(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks,
                       PageView const *page, Arena *arena, ChunkField **out, String8 *what);
+
+/* the variables of a function's frame on a thread's stack, by its debug info: pc an address in the
+ * function (where it is, in that frame), fp its frame pointer (the address of its saved one), frame the
+ * address the page's offsets are from. Those whose place is said from the frame's base are given (a
+ * variable kept in a register, or moved about by the optimizer, is not). 0 if its debug info says nothing */
+u32 Dwarf_FrameFields(Proc *p, Mappings maps, u64 pc, u64 fp, u64 frame, PageView const *page, Arena *arena,
+                      ChunkField **out);
 
 /* a struct's layout from a file's debug info (a runtime's own structs, by their name: "runtime.mspan"):
  * its size, 0 if not there; each member's offset (-1 if none) and size. A member may be a path into
@@ -410,6 +430,11 @@ String8 Map_Hunks(Map *map, String8 id); /* LINE0 LINE1 ONLY_REMOVED OLD, a line
  * of each piece of it, a line each: LINE COL LEN CLASS [KEY [NOTE [DST [EDIT [PAGE]]]]], its bytes' cells
  * and its pointers' links among them: lines from 1 at the page's top); false if no such */
 b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
+/* a write asked from a page (lopan's `edit`, `write EDIT TEXT`): edit is an id a page's span gave (which
+ * bytes, and what they were then), text what to make of them (a byte: its hex digits; a field: a number,
+ * or `x:` and its bytes in hex). Done only if the bytes are still what the page showed and their mapping
+ * may be written. *undo: the `write` that puts them back; *message: why not, when not */
+b32 Map_PageWrite(Proc *p, Arena *arena, String8 edit, String8 text, String8 *undo, String8 *message);
 u64 Map_LastMs(Map *map);
 u32 Map_Chunks(Map *map); /* chunks on the map */
 u32 Map_Nodes(Map *map);

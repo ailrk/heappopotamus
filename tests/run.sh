@@ -65,8 +65,12 @@ check "index: the main heap, a thread's arena, and a chunk mmapped on its own" \
 mapname() { field n | awk -F"$tab" '$2 ~ /^map-/' | cut -f8; }
 check "mappings: what it mapped itself, with where from, less what it gave back" \
     'mapname | grep -qx "mapped by make_pool  768 KB  rw-"'
-check "mappings: the main thread's stack, a thread's stack (its stack pointer is in it)" \
-    'mapname | grep -q "^\[stack\]  the main thread" && mapname | grep -q "^a thread.s stack "'
+# the stacks: each thread's a region of its own, before the others, its frames chunks named by their
+# functions (a thread seen waiting in a system call; one that runs keeps its mapping, named)
+check "stacks: a thread's stack is a region, first on the map, its frames by their functions" \
+    'field n | awk -F"$tab" "\$3 == \".\"" | sed -n 2p | grep -q "${tab}Stack: " &&
+     field n | grep -q "${tab}Stack: thread toy ([0-9]*)  [0-9]* chunks" && field n | grep -q "${tab}chunk${tab}.*${tab}worker$" &&
+     (field n | grep -q "${tab}Stack: main thread  " || mapname | grep -q "^\[stack\]  the main thread.s stack  ")'
 # a library's parts as one box, in whatever order its file has them (code first on arm64); its zeroed
 # data a box of its own where it is a mapping of its own (x86_64; on arm64 it may sit in the last page)
 check "mappings: a library, its parts as one" 'mapname | grep -q "^libc.so.6  [0-9]* [KM]B  r.. r.. r.."'
@@ -94,7 +98,7 @@ check "allocators: what is wrong in a spec is said, with where" 'grep -q "mine.s
 # a helper of the user's: a program run with the pid, which names a region and adds a chunk
 cat > "$t/help.sh" <<'HELP'
 #!/bin/sh
-sed -n -e 's/^\([0-9a-f]*\)-\([0-9a-f]*\) .*\[stack\]$/region \1 \2 the main stack, says the helper/p' \
+sed -n -e 's/^\([0-9a-f]*\)-\([0-9a-f]*\) .*\[vvar\]$/region \1 \2 the clock s page, says the helper/p' \
     -e 's/^\([0-9a-f]*\)-.*\[vdso\]$/chunk \1 64 the vdso s start/p' "/proc/$1/maps"
 HELP
 chmod +x "$t/help.sh"
@@ -102,11 +106,11 @@ mkdir -p "$t/xdg2/heappopotamus/allocators"
 printf 'allocator toyhelp\ndetect table_put\nhelper %s\n' "$t/help.sh" > "$t/xdg2/heappopotamus/allocators/help.spec"
 XDG_CONFIG_HOME="$t/xdg2" "$hp" index --after 500 "$toy" > "$t/helped" 2>/dev/null
 check "helper: what it says is on the map: a region's name, a chunk of its own with its name" \
-    'grep -q "${tab}the main stack, says the helper  " "$t/helped" && grep -q "${tab}chunk${tab}.*${tab}the vdso s start$" "$t/helped"'
+    'grep -q "${tab}the clock s page, says the helper  " "$t/helped" && grep -q "${tab}chunk${tab}.*${tab}the vdso s start$" "$t/helped"'
 # the runtimes, each a plugin, all found beside heappopotamus and loaded
 "$hp" runtimes > "$t/rts" 2>&1
 check "runtimes: each a plugin, found and loaded" \
-    '(for r in ghc:Haskell python:Python go:Go ocaml:OCaml jvm:Java dotnet:.NET php:PHP beam:Erlang node:JavaScript; do grep -q "^${r%%:*}  *${r#*:}  */.*/${r%%:*}.so$" "$t/rts" || exit 1; done)'
+    '(for r in ghc:Haskell python:Python go:Go ocaml:OCaml jvm:Java dotnet:.NET php:PHP beam:Erlang node:JavaScript stack:stacks; do grep -q "^${r%%:*}  *${r#*:}  */.*/${r%%:*}.so$" "$t/rts" || exit 1; done)'
 # a runtime of the user's: a plugin built apart (src/heap_rt.h alone), in their runtimes directory,
 # named by a spec of theirs, says what the toy's chunks are
 mkdir -p "$t/xdg3/heappopotamus/allocators" "$t/xdg3/heappopotamus/runtimes"
@@ -300,6 +304,24 @@ if command -v "$node" > /dev/null; then
 else
     echo "skip  node: no node (NODE=path/to/node)"
 fi
+if ${CC:-cc} -g -O0 -fno-omit-frame-pointer -pthread -o "$t/toy-stack" toys/stack.c 2> "$t/stack.log"; then
+    # a stack frame by frame: each function's a chunk, its variables by name from the debug info, its saved
+    # frame pointer and where it returns to; and the heap typed from a variable in a frame (the list has no
+    # global, and all it is made through is one function)
+    "$hp" index --after 1000 --fields innermost --fields middle --fields main --fields make "$t/toy-stack" > "$t/stack" 2>/dev/null
+    check "stack: the main thread's frames, innermost to main, each a chunk named by its function" \
+        'grep -q "${tab}Stack: main thread  [0-9]* chunks" "$t/stack" &&
+         (for f in innermost middle main; do grep -q "^n${tab}0x7[0-9a-f]*${tab}.*${tab}chunk${tab}.*${tab}$f$" "$t/stack" || exit 1; done) &&
+         grep -q "${tab}top of the stack: in " "$t/stack" && grep -q "${tab}helper$" "$t/stack"'
+    out=$(has_all "$t/stack" 'name = "frame-local" \(char\[16\]\)' 'counted = 40' 'ratio = 7$' 'total = 12345' 'answer = 42' \
+        'list \(Item \*\) -> pointer to 0x[0-9a-f]+ \(24 B' 'its caller.s frame pointer, saved -> pointer to 0x[0-9a-f]+ .*Stack: main thread' \
+        'returns to -> code: middle \(toy-stack\)')
+    check "stack: a frame's page says its variables by name, its caller's frame pointer, where it returns to ($out)" '[ -z "$out" ]'
+    check "stack: the heap typed from a variable in a frame (items: $(grep -c 'Item\.label = "item"' "$t/stack") of 40)" \
+        '[ "$(grep -c "Item\.label = \"item\"" "$t/stack")" -eq 40 ] && grep -q "Item\.number = 117$" "$t/stack"'
+else
+    echo "skip  stack: the toy did not build"
+fi
 if command -v dotnet > /dev/null && cp -r toys/dotnet "$t/dotnet" &&
     DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 dotnet build -c Release -o "$t/dotnet/out" "$t/dotnet" > "$t/dotnet.log" 2>&1; then
     # what each field is: CoreCLR's own structures (MethodTables, their fields' descriptions), the names
@@ -420,15 +442,19 @@ if command -v python3 > /dev/null; then
     # buckets opening as the view comes close move nothing around them
     out=$(python3 tests/steady.py "$hp" "$toy" heap 2>&1)
     check "steady: zooming into the heap and out moves no region ($out)" '[ -z "$out" ]'
-    # a big chunk's bytes a page at a time (lopan's pager: `a ID pages N`, `page ID K`)
+    # a big chunk's bytes a page at a time (lopan's pager: `a ID pages N`, each asked through `files`, `ID K`)
     out=$(python3 tests/pages.py "$hp" "$toy" 2>&1)
     check "pages: the big buffer has 512, each its bytes, none past them; a mapping has them too ($out)" '[ -z "$out" ]'
+    out=$(python3 tests/edit.py "$hp" "$toy" 2>&1)
+    check "edit: a page's byte written and put back by its undo; a stale write, no value, a read-only mapping refused; a field as a number ($out)" '[ -z "$out" ]'
     # what the bytes are: pointers to chunks, with their size and site; code, by its function
     out=$(python3 tests/fields.py "$hp" "$toy" 'pointer to 0x[0-9a-f]+ \([0-9]+ B, ' 'code: main \(toy\)' 'pointer into ' 2>&1)
     check "fields: a page says what its words are, pointers and code ($out)" '[ -z "$out" ]'
     # by its debug info (DWARF): its type by where it was made, else by a typed pointer to it from a global
-    out=$(python3 tests/fields.py "$hp" "$toy" 'Node\.next \(struct Node \*\) -> ' 'Node\.value = [0-9]+' \
-        '"node-[0-9]+" \(char\[[0-9]+\]\)' '\[[0-9]+\] \(Entry \*\) ->' 2>&1)
+    # (asked by name, `index --fields`: the one chunk typed by a pointer is the table, among ten thousand)
+    "$hp" index --after 800 --fields list_push --fields tree_insert --fields main "$toy" > "$t/typed" 2>/dev/null
+    out=$(has_all "$t/typed" 'Node\.next \(struct Node \*\) -> ' 'Node\.value = [0-9]+' '"node-[0-9]+" \(char\[[0-9]+\]\)' \
+        '\[[0-9]+\] \(Entry \*\) ->')
     check "fields: by its debug info, a chunk's type and its members: by where it was made, or a typed pointer ($out)" '[ -z "$out" ]'
 fi
 

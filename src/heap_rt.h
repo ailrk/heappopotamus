@@ -91,3 +91,11 @@ void Rt_ChunkAdd(RtChunks *chunks, Arena *arena, Chunk chunk);
 
 /* of n keys in order, the first not less than key (n if none) */
 u32 Rt_LowerBound(u64 const *keys, u32 n, u64 key);
+
+/* the frames found on the threads' stacks at the last look (the stacks' runtime leaves them, with
+ * Rt_Kept by the key "frames"): for each, an address in its function and its frame pointer. Debug info
+ * takes their variables as places to type chunks from, with the globals */
+typedef struct {
+    u32 count;
+    u64 pc[512], fp[512];
+} RtFrames;

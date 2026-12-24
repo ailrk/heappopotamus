@@ -306,7 +306,7 @@ internal int cmd_allocators(int argc, char **argv) {
         String8 *files = Proc_FilesOf(Str8C(argv[0]), arena, &n);
         u64 has = Alloc_Detect(files, n), probes = Bpf_WantsProbes(Str8C(argv[0]), arena);
         OutF(&o, "%s: %.*s; started with %s\n", argv[0],
-             Str8Expand(has ? Alloc_Names(has, arena) : Str8Lit("glibc's malloc alone")),
+             Str8Expand(Alloc_Names(has, arena).size ? Alloc_Names(has, arena) : Str8Lit("glibc's malloc alone")),
              !probes            ? "the tap"
              : Bpf_Privileged() ? "probes"
                                 : "the tap (probes need `just caps`)");

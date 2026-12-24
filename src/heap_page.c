@@ -10,6 +10,7 @@
 #include "heap_map.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
 /* what a word that may be a pointer points to, said short: a chunk on the map, code (its function), or
  * a mapping; empty if none of these */
@@ -21,8 +22,13 @@ internal String8 word_says(Map *map, Proc *p, Arena *arena, u64 v) {
     if (to >= 0) {
         Chunk *c = &b->snapshot[to];
         String8 site = map->sites[b->site[to]].name;
-        if (Str8Match(site, Str8Lit("(found)")))
-            site = Str8Lit("walked"); /* no call site: found walking a runtime's heap */
+        if (Str8Match(site, Str8Lit("(found)"))) {
+            /* no call site (found walking a runtime's heap): where it is, as its runtime names its regions */
+            Runtime const *rt = c->allocator ? Map_RuntimeOf(map, c->allocator) : 0;
+            site = Str8Lit("walked");
+            if (rt && rt->region && c->cls)
+                rt->region(c->cls, arena, &site);
+        }
         String8 at = v == c->addr ? Str8Lit("") : Str8F(arena, " +%llu", (unsigned long long)(v - c->addr));
         return Str8F(arena, "pointer to 0x%llx%.*s (%.*s, %.*s)", (unsigned long long)c->addr, Str8Expand(at),
                      Str8Expand(Map_SizeText(arena, c->size)), Str8Expand(site));
@@ -130,6 +136,122 @@ internal ChunkField *page_fields(Map *map, Proc *p, Arena *arena, Chunk const *c
     return out;
 }
 
+/* ---- writing what a page shows ---- */
+
+/* an id for a write: `b` (a byte) or `f` (a field, a number), where, and its bytes as they are now */
+internal String8 edit_id(Arena *arena, char kind, u64 addr, u8 const *bytes, u32 len) {
+    char hex[17];
+    for (u32 i = 0; i < len && i < 8; i++)
+        snprintf(hex + i * 2, 3, "%02x", bytes[i]);
+    return Str8F(arena, "%c%llx.%.*s", kind, (unsigned long long)addr, (int)(len * 2), hex);
+}
+
+internal b32 hex_bytes(String8 s, u8 *out, u32 *len, u32 max) {
+    u32 n = 0, digits = 0, v = 0;
+    for (usize i = 0; i < s.size; i++) {
+        u8 c = s.str[i];
+        if (c == ' ')
+            continue;
+        u32 d = c >= '0' && c <= '9'   ? c - '0'
+                : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                                       : 16;
+        if (d == 16 || n == max)
+            return b_false;
+        v = v * 16 + d;
+        if (++digits == 2) {
+            out[n++] = (u8)v;
+            digits = v = 0;
+        }
+    }
+    *len = n;
+    return digits == 0 && n > 0;
+}
+
+b32 Map_PageWrite(Proc *p, Arena *arena, String8 edit, String8 text, String8 *undo, String8 *message) {
+    *undo = *message = Str8(0, 0);
+    /* the id: KIND ADDR . BYTES-AS-THEY-WERE */
+    usize dot = Str8FindByte(edit, '.');
+    u8 was[8], now[8], want[8];
+    u32 len = 0;
+    char kind = edit.size ? (char)edit.str[0] : 0;
+    if ((kind != 'b' && kind != 'f') || dot == STR8_NOT_FOUND || !hex_bytes(Str8Skip(edit, dot + 1), was, &len, 8)) {
+        *message = Str8Lit("not something a page gave to write");
+        return b_false;
+    }
+    u64 addr = Str8ToU64(Str8Prefix(Str8Skip(edit, 1), dot - 1), 16);
+    /* what to write: a byte's hex digits; a field's number (as wide as the field), or x: and its bytes */
+    text = Str8Trim(text);
+    u32 wlen = 0;
+    b32 read = b_false;
+    if (kind == 'b') {
+        read = text.size <= 2 &&
+               hex_bytes(text.size == 1 ? Str8F(arena, "0%.*s", Str8Expand(text)) : text, want, &wlen, 1);
+        if (!read)
+            *message = Str8Lit("a byte is two hex digits (3e)");
+    } else if (Str8HasPrefix(text, Str8Lit("x:"))) {
+        read = hex_bytes(Str8Skip(text, 2), want, &wlen, 8) && wlen == len;
+        if (!read)
+            *message = Str8F(arena, "after x:, %u bytes in hex", len);
+    } else if (text.size) {
+        char buf[64], *end = 0;
+        snprintf(buf, sizeof(buf), "%.*s", (int)Min(text.size, (usize)63), text.str);
+        b32 real = Str8FindByte(text, '.') != STR8_NOT_FOUND ||
+                   (!Str8HasPrefix(text, Str8Lit("0x")) && Str8FindByte(text, 'e') != STR8_NOT_FOUND);
+        u64 bits = 0;
+        if (real && (len == 4 || len == 8)) {
+            f64 d = strtod(buf, &end);
+            f32 f = (f32)d;
+            if (len == 8)
+                MemCopy(&bits, &d, 8);
+            else
+                MemCopy(&bits, &f, 4);
+        } else if (!real) {
+            bits = buf[0] == '-' ? (u64)strtoll(buf, &end, 0) : strtoull(buf, &end, 0);
+            /* it must fit the field: as an unsigned number, or as a negative one */
+            u64 high = len < 8 ? bits >> (len * 8) : 0;
+            if (len < 8 && high && high != (~0ull >> (len * 8)))
+                end = 0;
+        }
+        read = end && !*end;
+        for (u32 i = 0; i < len; i++)
+            want[i] = (u8)(bits >> (i * 8));
+        wlen = len;
+        if (!read)
+            *message = Str8F(arena, "a number that fits %u byte%s (12, -3, 0x1f%s), or x: and its bytes in hex", len,
+                             len == 1 ? "" : "s", len == 4 || len == 8 ? ", 1.5" : "");
+    } else {
+        *message = Str8Lit("nothing to write");
+    }
+    if (!read)
+        return b_false;
+    /* still what the page showed, in a mapping that may be written */
+    Mappings maps = Proc_Maps(p, arena);
+    Mapping *m = Maps_Find(maps, addr);
+    u8 *dst = now;
+    u32 got = 0;
+    Proc_ReadMany(p, &addr, &dst, &len, &got, 1);
+    if (!m || !m->writable || got != len) {
+        *message = Str8Lit("its memory is not there to write (read-only, unmapped, or the program is gone)");
+        return b_false;
+    }
+    if (!MemMatch(now, was, len)) {
+        *message = Str8F(arena, "it has changed since the page was read (it is %.*s now): read the page again",
+                         Str8Expand(Str8Skip(edit_id(arena, kind, addr, now, len),
+                                             Str8FindByte(edit_id(arena, kind, addr, now, len), '.') + 1)));
+        return b_false;
+    }
+    if (!Proc_Write(p, addr, want, len)) {
+        *message = Str8Lit("the write was refused (the program's memory could not be written)");
+        return b_false;
+    }
+    /* what puts it back: the same place, as it is now, its old bytes */
+    String8 old_hex = Str8Skip(edit, dot + 1);
+    *undo = Str8F(arena, "write\t%.*s\t\t%s%.*s", Str8Expand(edit_id(arena, kind, addr, want, len)),
+                  kind == 'f' ? "x:" : "", Str8Expand(old_hex));
+    return b_true;
+}
+
 /* ---- a page's spans: what is said of each piece of its text (lopan's protocol 3) ---- */
 
 /* a piece of the text (a line, columns from 1) and what is said of it: its colour, the key the cursor
@@ -138,6 +260,7 @@ typedef struct {
     u32 line, col, len;
     u32 cls; /* a colour (Paint_*); 0 none */
     String8 key, note, dst;
+    String8 edit; /* an id for Map_PageWrite, if its bytes may be written */
     u64 page;
 } Span;
 
@@ -155,7 +278,7 @@ internal Span *span_add(Spans *sp, Arena *arena, u32 line, u32 col, u32 len, u32
         sp->cap = cap;
     }
     Span *x = &sp->items[sp->count++];
-    *x = (Span){ line, col, len, cls, { 0 }, { 0 }, { 0 }, 0 };
+    *x = (Span){ line, col, len, cls, { 0 }, { 0 }, { 0 }, { 0 }, 0 };
     return x;
 }
 
@@ -171,7 +294,7 @@ internal int span_cmp(void const *a, void const *b, void *ctx) {
 }
 
 /* LINE COL LEN CLASS [KEY [NOTE [DST [EDIT [PAGE]]]]], a line each: each field escaped as a field, the
- * fields after CLASS left out from the end when empty (EDIT always is: nothing is written yet) */
+ * fields after CLASS left out from the end when empty */
 internal String8 spans_text(Arena *arena, Spans *sp) {
     Sort(sp->items, sp->count, sizeof(Span), span_cmp, 0);
     Out o = OutMake();
@@ -180,13 +303,13 @@ internal String8 spans_text(Arena *arena, Spans *sp) {
         OutF(&o, "%u\t%u\t%u\t", x->line, x->col, x->len);
         if (x->cls)
             OutF(&o, "%u", x->cls);
-        u32 last = x->page ? 5 : x->dst.size ? 3 : x->note.size ? 2 : x->key.size ? 1 : 0;
-        String8 more[3] = { x->key, x->note, x->dst };
+        u32 last = x->page ? 5 : x->edit.size ? 4 : x->dst.size ? 3 : x->note.size ? 2 : x->key.size ? 1 : 0;
+        String8 more[4] = { x->key, x->note, x->dst, x->edit };
         for (u32 f = 1; f <= last; f++) {
             OutStr(&o, Str8Lit("\t"));
-            if (f <= 3)
+            if (f <= 4)
                 OutField(&o, more[f - 1]);
-            else if (f == 5)
+            else
                 OutF(&o, "%llu", (unsigned long long)x->page);
         }
         OutStr(&o, Str8Lit("\n"));
@@ -247,6 +370,8 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
     Out out = OutMake();
     Spans sp = { 0 };
     u32 line_no = 0;
+    Mapping *in = Maps_Find(b->maps, addr + off0);
+    b32 writable = in && in->writable && got == len;
     /* glibc's header, the word before the chunk: its size with the header, and its flags */
     String8 malloc_head = Str8(0, 0);
     if (ci >= 0 && !b->snapshot[ci].allocator && addr >= 8) {
@@ -368,6 +493,16 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
             Span *hex = span_add(&sp, arena, line_no, hex0 + j * 3 + (j >= 8) + 1, 2, v ? 0 : Paint_Comment);
             hex->key = key;
             hex->note = note;
+            /* what may be written (its mapping lets it): a field of 1, 2, 4 or 8 bytes whole, as a number;
+             * any other byte alone. The id says where, and what is there now: a write is refused if it is
+             * not any more */
+            if (writable) {
+                ChunkField *fd = fi ? &fields[fi - 1] : 0;
+                b32 scalar = fd && (fd->len == 1 || fd->len == 2 || fd->len == 4 || fd->len == 8) && fd->off >= off0 &&
+                             fd->off + fd->len <= off0 + got;
+                hex->edit = scalar ? edit_id(arena, 'f', addr + fd->off, bytes + (fd->off - off0), fd->len)
+                                   : edit_id(arena, 'b', addr + at, &bytes[off + j], 1);
+            }
             span_add(&sp, arena, line_no, asc0 + j + 1, 1, 0)->key = key;
         }
         span_add(&sp, arena, line_no, asc0 + 1, row, Paint_String);

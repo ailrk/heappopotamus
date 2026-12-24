@@ -324,7 +324,12 @@ says what the bytes under it are, field by field:
   (`{person,<<"ann">>,30,#{id => 1}}`), its stack;
 - PHP (the Zend engine): its heap walked by its chunks and pages (no
   probes), objects by their class and their properties' names, arrays
-  with their keys, strings, references.
+  with their keys, strings, references;
+- the threads' stacks: each a region of its own, first on the map, each
+  frame a chunk named by its function; its page says its variables by
+  name (from the debug info), its caller's frame pointer, where it
+  returns to. A thread is read where it waits in a system call; frames
+  are followed by their frame pointers (`-fno-omit-frame-pointer`).
 
 `heappopotamus index --fields NAME PROG` prints this for the chunks
 named `NAME`, without a window.
@@ -375,7 +380,9 @@ lopan's window
   for the log; `index-delta` hands over what changed since the version
   the window has (or all of it), with the texts of the buckets that can
   be read; `files` the texts it still lacks, all at once, and a chunk's
-  pages (its bytes, with what each is said to be: spans). A bucket's hash
+  pages (its bytes, with what each is said to be: spans). `edit` writes a
+  byte or a field of a page to the program's memory, if it is still what
+  the page showed, and answers with the write that undoes it. A bucket's hash
   covers its text and its change marks, so lopan asks again exactly when
   either changed.
 
@@ -416,9 +423,9 @@ src/
   heap_helper.c        helpers: programs of yours a spec runs
   heap_serve.c         lopan's remote protocol
   main.c               the `heappopotamus` command
-runtimes/              one runtime each, a plugin (ghc.c, ocaml.c, python.c, go.c, jvm.c, dotnet.c, node.c, beam.c, php.c -> NAME.so)
+runtimes/              one runtime each, a plugin (ghc.c, ocaml.c, python.c, go.c, jvm.c, dotnet.c, node.c, beam.c, php.c, stack.c -> NAME.so)
 allocators/            the allocators' specs
-toys/                  programs with a heap worth looking at: toy.c, toy.cpp, toy.py, hs/, ml/, java/, dotnet/, go/, node/, erlang/, php/
+toys/                  programs with a heap worth looking at: toy.c, toy.cpp, toy.py, stack.c, hs/, ml/, java/, dotnet/, go/, node/, erlang/, php/
 tests/run.sh           end to end; LOPAN_APP=path/to/lopan-app also opens the map in lopan;
                        after `just caps`, attaching too
 tools/embed.c          a file as a C array (the probes, into the binary)
