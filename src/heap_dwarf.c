@@ -16,6 +16,7 @@
  */
 
 #define _GNU_SOURCE
+#include "heap_arch.h"
 #include "heap_rt.h"
 
 #include <elf.h>
@@ -536,7 +537,7 @@ internal b32 dw_read(Arena *a, String8 path, DwFile *df) {
                     case 0x40: /* frame_base: the canonical frame address, or the frame pointer's register */
                         if (v.kind == 3 && v.block_len == 1)
                             d.loc = v.block[0] == 0x9c                         ? L_cfa
-                                    : v.block[0] == 0x56 || v.block[0] == 0x6d ? L_fp
+                                    : v.block[0] == ARCH_DW_OP_REG(ARCH_DW_FP) ? L_fp
                                                                                : L_none;
                         break;
                     case 0x02: /* location: a global's, DW_OP_addr or DW_OP_addrx alone; a local's, from its
@@ -881,8 +882,8 @@ internal b32 dw_has_pointers(DwFile *df, i64 t, u32 depth) {
     return b_false;
 }
 
-/* a function's frame base, from its frame pointer: the pointer itself, or (the canonical frame address,
- * with x86-64's frame: the saved pointer, then the return address) 16 past it; false if not said so */
+/* a function's frame base, from its frame pointer: the pointer itself, or the canonical frame address
+ * where the machine fixes that from the frame pointer (heap_arch.h); false if not said so */
 internal b32 dw_frame_base(DwFile *df, i64 fn, u64 fp, u64 *base) {
     u8 loc = df->dies[fn].loc;
     if (!loc && df->dies[fn].origin) {
@@ -893,12 +894,10 @@ internal b32 dw_frame_base(DwFile *df, i64 fn, u64 fp, u64 *base) {
         *base = fp;
         return b_true;
     }
-#if defined(__x86_64__)
-    if (loc == L_cfa) {
-        *base = fp + 16;
+    if (loc == L_cfa && ARCH_CFA_KNOWN) {
+        *base = fp + ARCH_CFA_FROM_FP;
         return b_true;
     }
-#endif
     return b_false;
 }
 
