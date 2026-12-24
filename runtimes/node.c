@@ -353,13 +353,12 @@ internal b32 v8_layout(V8 *v, u64 page, u8 const *md, u32 len) {
     }
     for (u32 o = 0; size >= 0 && o + 8 <= len && start < 0; o += 8) {
         u64 s = GetLE(md + o, 8);
-        if (s > page && s < page + 4096)
+        if (s > page && s < page + 16384)
             start = (i32)o;
     }
     if (pg < 0 || size < 0 || start < 0)
         return b_false;
     v->md_page = pg, v->md_size = size, v->md_start = start, v->md_end = end;
-    v->md_owner = start + 8 + 8 <= (i32)len ? start + 8 : -1;
     return b_true;
 }
 
@@ -400,7 +399,8 @@ internal Chunk *v8_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
     u32 nmd = 0;
     for (u32 i = 0; i < ncand; i++) {
         u64 md = got[i] == 16 ? GetLE(heads + i * 16 + 8, 8) : 0;
-        if (md && !(md & 7) && (md < cand[i] || md >= cand[i] + V8_PAGE)) {
+        /* its metadata: apart, or (V8 before 12.5: Node 22) the page's own start, which then says itself */
+        if (md && !(md & 7) && (md <= cand[i] || md >= cand[i] + V8_PAGE)) {
             cand[nmd] = cand[i];
             mds[nmd++] = md;
         }
@@ -413,6 +413,38 @@ internal Chunk *v8_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
     v->page_bytes = PushArrayNoZero(v->walk_arena, u8 *, nmd + 1);
     u64 *starts = PushArrayNoZero(arena, u64, nmd + 1);
     u16 *space = PushArrayNoZero(arena, u16, nmd + 1);
+    /* the space that owns a page: the word of the metadata that is a pointer in every page's and not the
+     * same in all (their heap's is), each to something that says a small number 16 bytes in (its id) */
+    if (v->md_owner < 0)
+        for (u32 o = 0; o + 8 <= MD && v->md_owner < 0; o += 8) {
+            u64 seen[8];
+            u32 distinct = 0, pages = 0;
+            b32 all = b_true;
+            for (u32 i = 0; i < nmd && all; i++) {
+                u8 const *md = dst[i];
+                if (got[i] != MD || GetLE(md + 8, 8) == 0 || (v->md_page >= 0 && GetLE(md + v->md_page, 8) != cand[i]))
+                    continue; /* not a page's */
+                if (v->md_page < 0 && !v8_layout(v, cand[i], md, MD))
+                    continue;
+                u64 w = GetLE(md + o, 8);
+                if (!w)
+                    continue; /* a page of no space (the read-only one's) */
+                all = w > 0x10000 && !(w & 7) && (w < cand[i] || w >= cand[i] + (1u << 30));
+                u32 k = 0;
+                while (k < distinct && seen[k] != w)
+                    k++;
+                if (k == distinct && distinct < ArrayCount(seen))
+                    seen[distinct++] = w;
+                pages++;
+            }
+            b32 ids = all && distinct >= 2 && pages >= 2;
+            for (u32 k = 0; k < distinct && ids; k++) {
+                b32 ok;
+                ids = (Rt_ReadWord(p, seen[k] + 16, &ok) & 0xffffffff) < 32 && ok;
+            }
+            if (ids)
+                v->md_owner = (i32)o;
+        }
     u64 read = 0, skip_to = 0;
     for (u32 i = 0; i < nmd && v->page_count < V8_PAGES_MAX; i++) {
         u8 const *md = dst[i];
@@ -422,7 +454,7 @@ internal Chunk *v8_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
             continue;
         u64 size = GetLE(md + v->md_size, 8), start = GetLE(md + v->md_start, 8), end = GetLE(md + v->md_end, 8);
         if (GetLE(md + v->md_page, 8) != cand[i] || size < (64 << 10) || size > (1ull << 32) || start <= cand[i] ||
-            start >= cand[i] + 4096 || end > cand[i] + size || end <= start || read + (end - cand[i]) > V8_READ_MAX)
+            start >= cand[i] + 16384 || end > cand[i] + size || end <= start || read + (end - cand[i]) > V8_READ_MAX)
             continue;
         u8 *bytes = Rt_ReadBytes(p, v->walk_arena, cand[i], (u32)(end - cand[i]));
         if (!bytes)
