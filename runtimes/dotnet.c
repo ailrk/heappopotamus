@@ -417,13 +417,14 @@ internal u8 dn_prim(String8 name) {
     return 0;
 }
 
-/* the object at address `at` (its MethodTable there; its header the word before), size bytes: its parts in
- * [from, to). bytes, got of them from address base, hold them */
-internal void dn_object(Proc *p, Dn *d, RtFields *f, Arena *arena, DnType *t, u64 mt, u8 const *bytes, u32 got,
-                        u64 base, u64 at, u64 size, u64 from, u64 to) {
-#define IN(off, len)                                                                                                   \
-    (at + (off) + (len) > from && at + (off) < to && at + (off) >= base && at + (off) + (len) <= base + got)
-#define AT(off) (bytes + (at + (off) - base))
+/* the object at address `at` (its MethodTable there; its header the word before), size bytes: its parts
+ * that the page asks about (pg: in addresses, not offsets) */
+internal void dn_object(Proc *p, Dn *d, RtFields *f, Arena *arena, DnType *t, u64 mt, PageView const *pg, u64 at,
+                        u64 size) {
+    u32 got = pg->got;
+    u64 base = pg->base, from = pg->from, to = pg->to;
+#define IN(off, len) Rt_PageHas(pg, at + (off), (len))
+#define AT(off)      Rt_PageAt(pg, at + (off))
     if (IN(0, 8))
         Rt_FieldAdd(f, arena, at, 8, Str8F(arena, "its type: %.*s", Str8Expand(t->name)), 0);
     if (IN(size - 8, 8) && size >= 24)
@@ -532,8 +533,10 @@ internal String8 dn_short(Proc *p, Dn *d, Arena *arena, u64 ref, u8 const *o, u3
     return t->name;
 }
 
-internal u32 dotnet_mapping_fields(Proc *p, u64 lo, u64 hi, u8 const *page, u32 got, u64 from, u64 to, Arena *arena,
-                                   ChunkField **out) {
+internal u32 dotnet_mapping_fields(Proc *p, u64 lo, u64 hi, PageView const *view, Arena *arena, ChunkField **out) {
+    u8 const *page = view->bytes;
+    u32 got = view->got;
+    u64 from = view->from, to = view->to;
     Dn *d = dn_of(p);
     if (!d || hi <= d->heap_lo || lo >= d->heap_hi)
         return 0;
@@ -569,7 +572,7 @@ internal u32 dotnet_mapping_fields(Proc *p, u64 lo, u64 hi, u8 const *page, u32 
             continue;
         }
         if (at + size > a0)
-            dn_object(p, d, &f, arena, t, mt, b, (u32)(a1 - start), start, at, size, a0, a1);
+            dn_object(p, d, &f, arena, t, mt, &(PageView){ b, (u32)(a1 - start), start, a0, a1 }, at, size);
         at += size;
     }
     for (u32 i = 0; i < f.count; i++)

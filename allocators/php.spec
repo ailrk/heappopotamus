@@ -2,6 +2,7 @@
 # out by emalloc in size bins, each bin a function of its own.
 allocator php
 title PHP (Zend) heap
+describe php
 detect _emalloc zend_mm_alloc_heap
 runtime function _emalloc* _efree* _ecalloc _erealloc* _safe_emalloc _safe_erealloc _estrdup _estrndup zend_mm_*
 

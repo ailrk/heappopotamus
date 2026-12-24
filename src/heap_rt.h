@@ -16,7 +16,7 @@
 
 /* what a plugin exports, by the name heappopotamus_runtime. The ABI is raised whenever what a runtime
  * sees changes (the Runtime, Chunk, Proc's functions, these): a plugin of another is not loaded */
-#define HEAP_RUNTIME_ABI 1
+#define HEAP_RUNTIME_ABI 2
 typedef struct {
     u32 abi;
     u32 size; /* sizeof(Runtime) as it was built */
@@ -64,3 +64,30 @@ typedef struct {
     u32 count, cap;
 } RtFields;
 void Rt_FieldAdd(RtFields *f, Arena *arena, u64 off, u32 len, String8 note, u64 ref);
+
+/* ---- a page asked about (PageView, heap.h) ---- */
+
+/* whether [off, off + len) of the chunk is asked about and was read */
+static inline b32 Rt_PageHas(PageView const *pg, u64 off, u64 len) {
+    return off + len > pg->from && off < pg->to && off >= pg->base && off + len <= pg->base + pg->got;
+}
+/* its bytes at off (which Rt_PageHas said are there) */
+static inline u8 const *Rt_PageAt(PageView const *pg, u64 off) {
+    return pg->bytes + (off - pg->base);
+}
+
+/* ---- what the runtimes do alike ---- */
+
+/* bytes as text for a note: those that print as they are, the others (and a double quote) a dot; at
+ * most max of them, "..." after if there are more */
+String8 Rt_Text(Arena *arena, u8 const *bytes, u64 len, u64 max);
+
+/* the chunks a walk finds, one added at a time */
+typedef struct {
+    Chunk *items;
+    u32 count, cap;
+} RtChunks;
+void Rt_ChunkAdd(RtChunks *chunks, Arena *arena, Chunk chunk);
+
+/* of n keys in order, the first not less than key (n if none) */
+u32 Rt_LowerBound(u64 const *keys, u32 n, u64 key);

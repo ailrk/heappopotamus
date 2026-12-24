@@ -320,6 +320,27 @@ u32 Proc_SymbolsEnding(Proc *p, String8 suffix, u64 *out, u32 max) {
     return n;
 }
 
+u32 Proc_SymbolsStarting(Proc *p, String8 prefix, String8 *names, u64 *addrs, u32 max) {
+    ArenaTemp t = ScratchGet(0, 0);
+    Mappings maps = Proc_Maps(p, t.arena);
+    u32 n = 0;
+    for (u32 i = 0; i < maps.count && n < max; i++) {
+        Mapping *m = &maps.maps[i];
+        if (m->offset || !m->path.size || m->path.str[0] != '/')
+            continue;
+        Module *mod = module_of(p, m);
+        for (u32 k = 0; k < mod->obj_count && n < max; k++) {
+            String8 name = mod->objs[k].name;
+            if (name.size >= prefix.size && Str8Match(Str8Prefix(name, prefix.size), prefix)) {
+                names[n] = name; /* the module's: kept as long as the program is */
+                addrs[n++] = mod->fixed ? mod->objs[k].addr : m->lo + mod->objs[k].addr;
+            }
+        }
+    }
+    ScratchRelease(t);
+    return n;
+}
+
 String8 *Proc_MappedFiles(Proc *p, Arena *arena, u32 *count) {
     Mappings maps = Proc_Maps(p, arena);
     String8 *files = PushArrayNoZero(arena, String8, maps.count + 1);
@@ -721,8 +742,8 @@ internal void module_read(Arena *a, Module *mod, String8 file) {
         u32 type = ELF64_ST_TYPE(syms[i].st_info);
         if ((type != STT_FUNC && type != STT_OBJECT) || !syms[i].st_value || syms[i].st_name >= strs->sh_size)
             continue;
-        if (type == STT_OBJECT && !syms[i].st_size)
-            continue; /* a variable without a size covers nothing */
+        /* a variable without a size covers nothing, but marks where something is (Go's runtime.types):
+         * found by name, passed over by address (sym_holding) */
         char const *name = (char const *)file.str + strs->sh_offset + syms[i].st_name;
         Sym *s = type == STT_FUNC ? &mod->syms[mod->sym_count++] : &mod->objs[mod->obj_count++];
         s->addr = syms[i].st_value;
@@ -1104,6 +1125,8 @@ internal Sym *sym_holding(Sym *syms, u32 n, u64 vaddr, b32 sized_only) {
     if (lo == 0)
         return 0;
     Sym *best = &syms[lo - 1];
+    while (sized_only && !best->size && best > syms)
+        best--; /* a mark (a variable of no size): what holds the address is before it */
     if (best->size ? vaddr >= best->addr + best->size : sized_only)
         return 0;
     return best;

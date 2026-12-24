@@ -19,7 +19,8 @@ runtime function GLOB...  so are frames in functions with these names, as
                           written or as read (`_ZN2os6malloc*`, `alloc::*`)
 describe NAME             a runtime's plugin (NAME.so, or a path): what each chunk is,
                           what each field (python, ghc, ocaml, go, jvm,
-                          dotnet), for some what was there before attaching
+                          dotnet, node, beam, php), for some what was there
+                          before attaching
 helper PROGRAM ARGS...    a program of yours that tells more (below)
 
 alloc SYMBOL... size=V addr=V        a chunk was given out

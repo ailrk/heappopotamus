@@ -7,6 +7,9 @@
  *       --after MS     how long to let it run first (500)
  *       --site         group the chunks by call site, not by region
  *       --texts        after the index, each bucket's text, under a line `# text ID`
+ *       --fields NAME  after the index, what each field is of the chunks whose name has NAME in it
+ *                      (the first 4096, their first 4 pages), a line each, under a line `# fields ID NAME`;
+ *                      may be given more than once
  *   heappopotamus walkcheck [--after MS] PROG [ARGS]
  *                  start PROG with the tap, pause it, walk its heap (heap_walk.c) and
  *                  compare what the walk finds with what the tap saw: the test of the walk
@@ -30,12 +33,45 @@
 
 internal void usage(void) {
     OS_EPrintF("usage: heappopotamus serve\n"
-               "       heappopotamus index [--after MS] [--site] [--texts] PROG [ARGS...]\n"
-               "       heappopotamus index [--after MS] [--site] [--texts] --pid PID\n"
+               "       heappopotamus index [--after MS] [--site] [--texts] [--fields NAME] PROG [ARGS...]\n"
+               "       heappopotamus index [--after MS] [--site] [--texts] [--fields NAME] --pid PID\n"
                "       heappopotamus walkcheck [--after MS] PROG [ARGS...]\n"
                "       heappopotamus allocators [PROG]\n"
                "       heappopotamus runtimes\n"
                "       heappopotamus version\n");
+}
+
+/* what each field is of the chunks named so (their pages' cells' notes), a line each */
+internal void index_fields(Map *map, Proc *p, Arena *arena, String8 index, String8 named) {
+    Out o = OutMake();
+    u32 shown = 0;
+    for (String8 rest = index; rest.size && shown < 4096;) {
+        String8 line = Str8Eat(&rest, '\n'), f[8];
+        for (u32 k = 0; k < 8; k++)
+            f[k] = k < 7 ? Str8Eat(&line, '\t') : line;
+        if (!Str8Match(f[0], Str8Lit("n")) || !Str8Match(f[3], Str8Lit("chunk")) ||
+            Str8FindSubstr(f[7], named) == STR8_NOT_FOUND)
+            continue;
+        shown++;
+        OutF(&o, "# fields %.*s %.*s\n", Str8Expand(f[1]), Str8Expand(f[7]));
+        for (u64 k = 1; k <= 4; k++) {
+            String8 text, paint, links;
+            if (!Map_Page(map, p, arena, Str8Unescape(arena, f[1]), k, &text, &paint, &links))
+                break;
+            /* its cells: c LINE COL LEN KEY NOTE, a key's note on its first */
+            while (links.size) {
+                String8 rec = Str8Eat(&links, '\n');
+                if (!Str8HasPrefix(rec, Str8Lit("c\t")))
+                    continue;
+                usize tab = Str8FindByteRev(rec, '\t');
+                String8 note = Str8Skip(rec, tab + 1);
+                if (note.size)
+                    OutF(&o, "%.*s\n", Str8Expand(Str8Unescape(arena, note)));
+            }
+        }
+    }
+    OS_WriteAll(OS_STDOUT, OutString(&o));
+    OutRelease(&o);
 }
 
 internal int cmd_index(int argc, char **argv) {
@@ -43,6 +79,8 @@ internal int cmd_index(int argc, char **argv) {
     u64 after = 500;
     ViewKind view = View_Address;
     b32 texts = b_false;
+    String8 fields[8];
+    u32 nfields = 0;
     i32 pid = 0;
     int i = 0;
     for (; i < argc && argv[i][0] == '-'; i++) {
@@ -53,6 +91,8 @@ internal int cmd_index(int argc, char **argv) {
             view = View_Site;
         else if (Str8Match(a, Str8Lit("--texts")))
             texts = b_true;
+        else if (Str8Match(a, Str8Lit("--fields")) && i + 1 < argc && nfields < ArrayCount(fields))
+            fields[nfields++] = Str8C(argv[++i]);
         else if (Str8Match(a, Str8Lit("--pid")) && i + 1 < argc)
             pid = (i32)Str8ToU64(Str8C(argv[++i]), 10);
         else {
@@ -137,6 +177,8 @@ internal int cmd_index(int argc, char **argv) {
             OS_WriteAll(OS_STDOUT, Map_Text(map, Str8Unescape(arena, id)));
         }
     }
+    for (u32 k = 0; k < nfields; k++)
+        index_fields(map, p, arena, index, fields[k]);
     OS_EPrintF("heappopotamus: %u chunks, %u nodes, %llu events (%llu allocs, %llu frees, %llu unknown frees, "
                "%llu waits), built in %llu ms\n",
                Map_Chunks(map), Map_Nodes(map), (unsigned long long)st.events, (unsigned long long)st.allocs,

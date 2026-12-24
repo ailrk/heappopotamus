@@ -16,6 +16,15 @@ fails=0
 failed=""
 checks=0
 
+# each pattern (an extended regular expression) is on some line of a file: what is missing, said
+has_all() {
+    file=$1
+    shift
+    for pattern in "$@"; do
+        grep -Eq -- "$pattern" "$file" || printf 'no line says %s; ' "$pattern"
+    done
+}
+
 check() {
     checks=$((checks + 1))
     if eval "$2"; then
@@ -95,7 +104,7 @@ check "helper: what it says is on the map: a region's name, a chunk of its own w
 # the runtimes, each a plugin, all found beside heappopotamus and loaded
 "$hp" runtimes > "$t/rts" 2>&1
 check "runtimes: each a plugin, found and loaded" \
-    'for r in ghc:Haskell python:Python go:Go ocaml:OCaml jvm:Java dotnet:.NET; do grep -q "^${r%%:*}  *${r#*:}  */.*/${r%%:*}.so$" "$t/rts" || exit 1; done'
+    'for r in ghc:Haskell python:Python go:Go ocaml:OCaml jvm:Java dotnet:.NET php:PHP beam:Erlang node:JavaScript; do grep -q "^${r%%:*}  *${r#*:}  */.*/${r%%:*}.so$" "$t/rts" || exit 1; done'
 # a runtime of the user's: a plugin built apart (src/heap_rt.h alone), in their runtimes directory,
 # named by a spec of theirs, says what the toy's chunks are
 mkdir -p "$t/xdg3/heappopotamus/allocators" "$t/xdg3/heappopotamus/runtimes"
@@ -119,6 +128,12 @@ check "runtimes: one of the user's is built apart, found in their directory, and
 printf 'int x;\n' > "$t/bad.c" && ${CC:-cc} -shared -fPIC "$t/bad.c" -o "$t/xdg3/heappopotamus/runtimes/mine.so" 2>/dev/null
 XDG_CONFIG_HOME="$t/xdg3" "$hp" runtimes > "$t/rts4" 2>&1
 check "runtimes: a plugin that is not one is said, and why" 'grep -q "^runtime mine: .*mine.so exports no heappopotamus_runtime" "$t/rts4"'
+# a plugin built for another interface (an older heappopotamus's) is not loaded, and said to need building again
+sed 's/^HEAP_RUNTIME_EXPORT/#undef HEAP_RUNTIME_ABI\n#define HEAP_RUNTIME_ABI 1\nHEAP_RUNTIME_EXPORT/' "$t/mine.c" > "$t/old.c"
+${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc "$t/old.c" -o "$t/xdg3/heappopotamus/runtimes/mine.so" 2>/dev/null
+XDG_CONFIG_HOME="$t/xdg3" "$hp" runtimes > "$t/rts5" 2>&1
+check "runtimes: a plugin built for another interface is not loaded, and why" \
+    'grep -q "^runtime mine: .*was built for another heappopotamus (ABI 1, this one.s [0-9]*): build it again" "$t/rts5"'
 # call sites as people read them
 names=$("$hp" name _ZN2os6mallocEm8MEMFLAGSRK15NativeCallStack)\|$("$hp" name _ZN6AnyObjnwEm)\|$("$hp" name new_keys_object.isra.0)\|$("$hp" name _RNvCsg899DppFvEh_7___rustc12___rust_alloc)\|$("$hp" name _ZN4node10cares_wrap9QueryWrapINS0_10AaaaTraitsEE10ParseErrorEi)\|$("$hp" name _ZN12v8_inspector12V8DebuggerIdC2Ev)
 check "names: C++ and Rust demangled, the compiler's clones' suffixes dropped ($names)" \
@@ -215,6 +230,74 @@ if command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-c
 else
     echo "skip  c++: no C++ compiler"
 fi
+if command -v go > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/toy-go" toy.go && go build -ldflags=-w -o "$t/toy-go-nodwarf" toy.go) 2> "$t/go.log"; then
+    # Go's heap walked by its spans; what an object is by the type Go keeps with it (past 512 bytes, or a
+    # span of its own), smaller ones by the program's debug info (compressed, as Go writes it)
+    "$hp" index --after 1000 "$t/toy-go" > "$t/go" 2> "$t/goerr"
+    check "go: the heap walked, every object a chunk, those Go keeps a type for named by it; why there is no tap" \
+        'grep -q "is a Go program: .* walked" "$t/goerr" && grep -q "${tab}Go heap: small objects (512 B or less)  " "$t/go" &&
+         [ "$(awk -F"$tab" "\$1 == \"n\" && \$4 == \"chunk\" && \$8 == \"main.Record\"" "$t/go" | wc -l)" -eq 50 ] &&
+         grep -q "${tab}\[\]\*main.Person (room for [0-9]*)$" "$t/go"'
+    "$hp" index --after 1000 --fields main.Record --fields 'pointers, no type said' "$t/toy-go" > "$t/go-fields" 2>/dev/null
+    out=$(has_all "$t/go-fields" 'type header: main\.Record' 'main\.Record\.Label = "record-[0-9]+" \(string' \
+        'main\.Record\.Next \(\*main\.Record\) -> pointer to' 'main\.Person\.Name = "person-[0-9]+"' \
+        'main\.Person\.Friends \(\[\]\*main\.Person, len 1, cap 1\) -> pointer to' 'main\.Tree\.Key = [0-9]+')
+    check "go: a page says what each field is, by Go's types and by its debug info ($out)" '[ -z "$out" ]'
+    # a slice's backing array starts after Go's header: the pointer into it is followed for every element
+    check "go: debug info types every object a slice points to, not its first (Persons: $(grep -c 'main\.Person\.Name = ' "$t/go-fields"))" \
+        '[ "$(grep -c "main\.Person\.Name = " "$t/go-fields")" -ge 300 ]'
+    "$hp" index --after 1000 --fields main.Record --fields '[]*main.Person' "$t/toy-go-nodwarf" > "$t/go-fields2" 2>/dev/null
+    out=$(has_all "$t/go-fields2" 'main\.Record\.Label = "record-[0-9]+"' 'main\.Record\.Next \(\*main\.Record\) -> pointer to' \
+        '\[[0-9]+\] \(\*main\.Person\) -> pointer to')
+    check "go: without debug info, by Go's own types ($out)" '[ -z "$out" ]'
+else
+    echo "skip  go: no Go toolchain (or the toy did not build)"
+fi
+php=${PHP:-php}
+if command -v "$php" > /dev/null; then
+    # Zend's heap walked by its chunks and pages (no probes); objects by their class's names, strings,
+    # arrays with their keys, from the engine's own values
+    "$hp" index --after 1500 "$(command -v "$php")" toys/php/toy.php > "$t/php" 2>/dev/null
+    check "php: Zend's heap walked, objects named by their class" \
+        '[ "$(awk -F"$tab" "\$1 == \"n\" && \$4 == \"chunk\" && \$8 == \"Person\"" "$t/php" | wc -l)" -eq 300 ] &&
+         grep -q "${tab}PHP (Zend) heap  [0-9]* chunks" "$t/php" && grep -q "${tab}packed array (300)$" "$t/php"'
+    "$hp" index --after 1500 --fields Person --fields 'array data' --fields '"person-' "$(command -v "$php")" toys/php/toy.php > "$t/php-fields" 2>/dev/null
+    out=$(has_all "$t/php-fields" 'Person\.name = string "person-[0-9]+"' 'Person\.age = int [0-9]+' \
+        'Person\.best = object Person #[0-9]+' '\["host"\] => string "localhost"' '\["port"\] => reference: int 8080' \
+        '\[[0-9]+\] => float [0-9.]+' 'text "person-[0-9]+"')
+    check "php: a page says what each field is: properties by name, array entries by key ($out)" '[ -z "$out" ]'
+else
+    echo "skip  php: no php (PHP=path/to/php)"
+fi
+erl=${ERL:-erl}
+if command -v "$erl" > /dev/null && "$(dirname "$(command -v "$erl")")/erlc" -o "$t" toys/erlang/toy.erl 2> "$t/erl.log"; then
+    # each process's heap from the process table, named by its pid and registered name; its terms read
+    # as the runtime's own printer reads them
+    "$hp" index --after 2500 --texts "$(command -v "$erl")" -noshell -pa "$t" -s toy main > "$t/erl" 2>/dev/null
+    check "erlang: every process's heap, named by its pid and its registered name, its terms counted" \
+        'grep -q "${tab}Erlang processes: heaps  [0-9]* chunks" "$t/erl" && grep -q "${tab}people_keeper <0\.[0-9]*\.0>$" "$t/erl" &&
+         grep -q "${tab}init <0\.0\.0>$" "$t/erl" && grep -q "[0-9]* tuples\\\\n" "$t/erl"'
+    "$hp" index --after 2500 --fields '<0.' "$(command -v "$erl")" -noshell -pa "$t" -s toy main > "$t/erl-fields" 2>/dev/null
+    out=$(has_all "$t/erl-fields" 'list cell: head \{person,<<"person-[0-9]+">>,[0-9]+,#\{id => [0-9]+,tags => \[alpha,beta\]\}\}' \
+        'element [0-9] of [0-9]+: \{value,[0-9.]+\}' 'list cell: head "word-[0-9]+"' 'header: \{' 'stack: ')
+    check "erlang: a page says what each term is: tuples, lists, strings, binaries, maps, by atom ($out)" '[ -z "$out" ]'
+else
+    echo "skip  erlang: no erl (ERL=path/to/erl)"
+fi
+node=${NODE:-node}
+if command -v "$node" > /dev/null; then
+    # V8's heap walked page by page; each object by its constructor's name, from V8's postmortem constants
+    "$hp" index --after 2000 "$(command -v "$node")" toys/node/toy.js > "$t/node" 2>/dev/null
+    check "node: V8's heap walked, objects named by their constructor" \
+        '[ "$(awk -F"$tab" "\$1 == \"n\" && \$4 == \"chunk\" && \$8 == \"Person\"" "$t/node" | wc -l)" -ge 300 ] &&
+         grep -q "${tab}V8 heap: old space  [0-9]* chunks" "$t/node" && grep -q "${tab}\"person-1\"$" "$t/node"'
+    "$hp" index --after 2000 --fields Person --fields Object --fields 'FixedArray (' --fields '"person-' "$(command -v "$node")" toys/node/toy.js > "$t/node-fields" 2>/dev/null
+    out=$(has_all "$t/node-fields" 'Person\.name = "person-[0-9]+"' 'Person\.age = [0-9]+' 'Person\.friends = Array\(1\)' \
+        'Object\.key = [0-9]+' 'Object\.left = (Object|null)' '\[[0-9]+\] = Person' 'text "person-[0-9]+"')
+    check "node: a page says what each field is: properties by name, from the map's descriptors ($out)" '[ -z "$out" ]'
+else
+    echo "skip  node: no node (NODE=path/to/node)"
+fi
 if command -v dotnet > /dev/null && cp -r toys/dotnet "$t/dotnet" &&
     DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 dotnet build -c Release -o "$t/dotnet/out" "$t/dotnet" > "$t/dotnet.log" 2>&1; then
     # what each field is: CoreCLR's own structures (MethodTables, their fields' descriptions), the names
@@ -230,13 +313,6 @@ if command -v rustc > /dev/null; then
     rustc -o "$t/toy-rs" "$t/toy.rs" 2>/dev/null
     check "rust: a Rust program found to have Rust's allocator (its mangled names)" \
         '"$hp" allocators "$t/toy-rs" | grep -q ": rust"'
-fi
-if command -v go > /dev/null; then
-    printf 'package main\nimport "time"\nvar keep [][]byte\nfunc main() {\n\tfor i := 0; i < 1000; i++ { keep = append(keep, make([]byte, 1000)) }\n\ttime.Sleep(20 * time.Second)\n}\n' > "$t/toy.go"
-    (cd "$t" && GOCACHE="$t/gocache" GOPATH="$t/gopath" GOFLAGS=-mod=mod go build -o toy-go toy.go) 2>/dev/null
-    "$hp" index --after 800 "$t/toy-go" > "$t/go" 2> "$t/goerr"
-    check "go: its mappings named (as Go names them, or by where Go puts its heap), and why there is no tap" \
-        'grep -qE "${tab}(Go: heap|Go heap arena)  " "$t/go" && grep -q "is a Go program" "$t/goerr"'
 fi
 
 edges=$(field e | wc -l)

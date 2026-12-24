@@ -244,7 +244,7 @@ always with probes.
 
 Runtimes that need reading from the inside (`describe NAME` in a spec) are
 plugins, one each: `runtimes/NAME.c`, built as `NAME.so` (GHC, OCaml,
-Python, Go, the JVM, .NET), loaded the first time a program's spec names
+Python, Go, the JVM, .NET, Node, the BEAM, PHP), loaded the first time a program's spec names
 one, so a program loads only its own. Each defines a `Runtime`
 (`src/heap.h`) with the hooks it has: walk its heap, describe a chunk, name
 a mapping, say what each field of a page is (of a chunk, or of a heap of
@@ -309,7 +309,24 @@ says what the bytes under it are, field by field:
   .NET (CoreCLR): each object's type and fields by name, from the runtime's
   own description of itself (CPython's `_Py_DebugOffsets`, HotSpot's
   `gHotSpotVMStructs`, CoreCLR's MethodTables and the assemblies'
-  metadata): no debug info needed.
+  metadata): no debug info needed;
+- Go: its heap walked by its spans, every object a chunk; an object past
+  512 bytes (or a span of its own) by the type Go keeps with it (its
+  fields by name: strings' text, slices' length and room), smaller ones
+  by the program's debug info (compressed, as Go writes it);
+- Node.js (V8): its heap walked page by page, each object by its
+  constructor's name (`Person`), its properties by name and value from its
+  map's descriptors, strings, arrays, from V8's postmortem constants
+  (`v8dbg_*`, in Node's symbols);
+- Erlang and Elixir (the BEAM): each process's heap (young and old) by its
+  pid and registered name, its terms as Erlang prints them
+  (`{person,<<"ann">>,30,#{id => 1}}`), its stack;
+- PHP (the Zend engine): its heap walked by its chunks and pages (no
+  probes), objects by their class and their properties' names, arrays
+  with their keys, strings, references.
+
+`heappopotamus index --fields NAME PROG` prints this for the chunks
+named `NAME`, without a window.
 
 ## How it works
 
@@ -383,7 +400,9 @@ src/
   heap.h               an overview of the rest
   heap_proc.c          the program: starting it, its mappings, its memory, its symbols
   heap_model.c         the live chunks
-  heap_map.c           the map, in lopan's format
+  heap_map.c           the map, in lopan's format (heap_map.h: what its files share)
+  heap_page.c          a chunk's pages: its bytes, and what each field is
+  heap_out.c           the output buffer all of it is written through
   heap_walk.c          the chunks a running program already had, read from its heap
   heap_bpf.bpf.c       the probes (eBPF) for attaching to a running program
   heap_bpf.c           putting them in, and taking their events
@@ -393,9 +412,9 @@ src/
   heap_helper.c        helpers: programs of yours a spec runs
   heap_serve.c         lopan's remote protocol
   main.c               the `heappopotamus` command
-runtimes/              one runtime each, a plugin (ghc.c, ocaml.c, python.c, go.c, jvm.c, dotnet.c -> NAME.so)
+runtimes/              one runtime each, a plugin (ghc.c, ocaml.c, python.c, go.c, jvm.c, dotnet.c, node.c, beam.c, php.c -> NAME.so)
 allocators/            the allocators' specs
-toys/                  programs with a heap worth looking at: toy.c, toy.cpp, toy.py, hs/, ml/, java/, dotnet/
+toys/                  programs with a heap worth looking at: toy.c, toy.cpp, toy.py, hs/, ml/, java/, dotnet/, go/, node/, erlang/, php/
 tests/run.sh           end to end; LOPAN_APP=path/to/lopan-app also opens the map in lopan;
                        after `just caps`, attaching too
 tools/embed.c          a file as a C array (the probes, into the binary)

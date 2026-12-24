@@ -86,8 +86,7 @@ internal String8 ghc_region(u32 cls, Arena *arena, String8 *name) {
 
 internal Chunk *ghc_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
     /* the megablocks: in the program's anonymous writable mappings, on 1 MB boundaries */
-    u32 cap = 1024, n = 0;
-    Chunk *out = PushArrayNoZero(arena, Chunk, cap);
+    RtChunks out = { 0 };
     ArenaTemp t = ScratchGet(&arena, 1);
     u8 *table = PushArrayNoZero(t.arena, u8, 256 * GHC_BDESCR);
     for (u32 i = 0; i < maps.count; i++) {
@@ -120,15 +119,11 @@ internal Chunk *ghc_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u3
                 }
                 if (free != ~0ull) {
                     u32 gen = (u32)GetLE(bd + 40, 2), flags = (u32)GetLE(bd + 46, 2);
-                    if (n == cap) {
-                        Chunk *grown = PushArrayNoZero(arena, Chunk, cap * 2);
-                        MemCopy(grown, out, n * sizeof(Chunk));
-                        out = grown;
-                        cap *= 2;
-                    }
                     /* how full: a nursery block is filled and emptied in place, its set of blocks the same */
                     u64 used = free > start && free <= start + size ? free - start : 0;
-                    out[n++] = (Chunk){ start, size, BORN_BEFORE, 0, (u16)allocator, (u16)ghc_class(gen, flags), used };
+                    Rt_ChunkAdd(
+                        &out, arena,
+                        (Chunk){ start, size, BORN_BEFORE, 0, (u16)allocator, (u16)ghc_class(gen, flags), used });
                 }
                 k += Min(blocks, 256 - k);
             }
@@ -136,8 +131,8 @@ internal Chunk *ghc_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u3
         }
     }
     ScratchRelease(t);
-    *count = n;
-    return out;
+    *count = out.count;
+    return out.items;
 }
 
 /* what an info pointer says of its closures: type, payload, name (constructors) */
@@ -671,8 +666,10 @@ internal void ghc_closure_fields(GhcCtx *g, RtFields *f, u8 const *bytes, u32 go
     }
 }
 
-internal u32 ghc_fields(Proc *p, Chunk const *ch, u8 const *bytes, u32 got, u64 base, u64 from, u64 to, Arena *arena,
-                        ChunkField **out) {
+internal u32 ghc_fields(Proc *p, Chunk const *ch, PageView const *page, Arena *arena, ChunkField **out) {
+    u8 const *bytes = page->bytes;
+    u32 got = page->got;
+    u64 base = page->base, from = page->from, to = page->to;
     if (!ch->allocator)
         return 0;
     GhcCtx g = ghc_ctx(p, arena);

@@ -294,3 +294,36 @@ void Rt_FieldAdd(RtFields *f, Arena *arena, u64 off, u32 len, String8 note, u64 
     f->items[f->count] = (ChunkField){ off, len, note };
     f->ref[f->count++] = ref;
 }
+
+String8 Rt_Text(Arena *arena, u8 const *bytes, u64 len, u64 max) {
+    u64 shown = Min(len, max);
+    u8 *out = PushArrayNoZero(arena, u8, shown + 4);
+    for (u64 i = 0; i < shown; i++)
+        out[i] = bytes[i] >= 32 && bytes[i] < 127 && bytes[i] != '"' ? bytes[i] : '.';
+    if (shown < len)
+        MemCopy(out + shown, "...", 3);
+    return Str8(out, shown + (shown < len ? 3 : 0));
+}
+
+void Rt_ChunkAdd(RtChunks *chunks, Arena *arena, Chunk chunk) {
+    if (chunks->count == chunks->cap) {
+        u32 cap = chunks->cap ? chunks->cap * 2 : 4096;
+        Chunk *more = PushArrayNoZero(arena, Chunk, cap);
+        MemCopy(more, chunks->items, (usize)chunks->count * sizeof(Chunk));
+        chunks->items = more;
+        chunks->cap = cap;
+    }
+    chunks->items[chunks->count++] = chunk;
+}
+
+u32 Rt_LowerBound(u64 const *keys, u32 n, u64 key) {
+    u32 lo = 0, hi = n;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (keys[mid] < key)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
+}

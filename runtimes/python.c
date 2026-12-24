@@ -531,8 +531,10 @@ internal b32 py_dict_keys(RtFields *f, Arena *arena, Chunk const *ch, u8 const *
     return b_true;
 }
 
-internal u32 py_fields(Proc *p, Chunk const *ch, u8 const *bytes, u32 got, u64 base, u64 from, u64 to, Arena *arena,
-                       ChunkField **out) {
+internal u32 py_fields(Proc *p, Chunk const *ch, PageView const *page, Arena *arena, ChunkField **out) {
+    u8 const *bytes = page->bytes;
+    u32 got = page->got;
+    u64 base = page->base, from = page->from, to = page->to;
     PyCtx c = { p, arena, Rt_CacheMake(arena, 1024) };
     PyLayout l = py_layout(p, arena);
     RtFields f = { 0 };

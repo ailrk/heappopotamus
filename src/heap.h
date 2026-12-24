@@ -75,6 +75,9 @@ String8 *Proc_MappedFiles(Proc *p, Arena *arena, u32 *count); /* the files it ha
 u64 Proc_SymbolAddress(Proc *p, String8 name);
 /* the addresses of the variables (sized data symbols) whose names end so, in every file mapped; at most max */
 u32 Proc_SymbolsEnding(Proc *p, String8 suffix, u64 *out, u32 max);
+/* the variables whose names start so (V8's v8dbg_type_*), their names and addresses; into the arrays, max
+ * at most. The names are kept as long as the program is read */
+u32 Proc_SymbolsStarting(Proc *p, String8 prefix, String8 *names, u64 *addrs, u32 max);
 /* A program already running, by pid: not started, so not ended either
  * (Proc_Stop lets it be). Reading its memory needs CAP_SYS_PTRACE unless
  * ptrace_scope is 0. 0, with *error, if there is no such process. */
@@ -233,6 +236,15 @@ typedef struct {
     String8 note;
 } ChunkField;
 
+/* a page of a chunk (or of a mapping) asked about: what was read of it (got bytes, the chunk's from
+ * offset base on; base is 0 when the page ends within its runtime's read_max, so a walk can start at
+ * the chunk's start), and the offsets wanted, [from, to) */
+typedef struct {
+    u8 const *bytes;
+    u32 got;
+    u64 base, from, to;
+} PageView;
+
 typedef struct {
     String8 kind;  /* what it is, short: its node's name ("dict", "gen 1: Main.Person x40") */
     String8 lines; /* what more is told, a line each ("\n"-ended): in its text, after the header */
@@ -259,16 +271,13 @@ typedef struct {
     /* the most lines a chunk's text can have: its box is that tall from the first, open or not, full or
      * not, so nothing moves when it opens or fills (0 or none: guessed, as any chunk's) */
     u32 (*lines_hint)(Chunk const *c);
-    /* what the bytes [from, to) of chunk c are, field by field, for a page of it: bytes are the chunk's
-     * from offset base on (got of them; base is 0 when the page ends within read_max, so a walk can
-     * start at the chunk's start). Fields may begin before from. Returns how many, in *out */
-    u32 (*fields)(Proc *p, Chunk const *c, u8 const *bytes, u32 got, u64 base, u64 from, u64 to, Arena *arena,
-                  ChunkField **out);
+    /* what a page of chunk c is, field by field (page: its bytes, and which of them are asked about).
+     * Fields may begin before the page. Returns how many, in *out */
+    u32 (*fields)(Proc *p, Chunk const *c, PageView const *page, Arena *arena, ChunkField **out);
     /* the same for a page of a mapping without chunks (a runtime's own heap: the Java heap), if it is
-     * one of its own: [lo, hi) the mapping, the page bytes [from, to) from lo (offsets from lo too).
-     * 0 fields: not its own, or nothing to say */
-    u32 (*mapping_fields)(Proc *p, u64 lo, u64 hi, u8 const *bytes, u32 got, u64 from, u64 to, Arena *arena,
-                          ChunkField **out);
+     * one of its own: [lo, hi) the mapping, the page's offsets from lo. 0 fields: not its own, or
+     * nothing to say */
+    u32 (*mapping_fields)(Proc *p, u64 lo, u64 hi, PageView const *page, Arena *arena, ChunkField **out);
 } Runtime;
 /* allocator id's runtime (its spec's `describe`), its plugin loaded the first time; 0 if none */
 Runtime const *Runtime_Of(u32 allocator);
@@ -283,14 +292,17 @@ Runtime const *Runtime_NoMalloc(u64 bits);
 
 /* ---- debug info (heap_dwarf.c) ---- */
 
-/* the fields of a page of chunk c (bytes [from, to), got of them from base), by the type its debug info
- * gives it: by its allocation site (site_pc, a return address in the function that allocated it), else
- * by a typed pointer to it from the program's globals (chunks: all of them, by address). *what: the
- * type ("Node", "struct entry *[64]"); 0 fields if its debug info says nothing. A pointer's note ends
- * in "->", for what it points to to be said after */
+/* the fields of a page of chunk c, by the type its debug info gives it: by its allocation site (site_pc, a
+ * return address in the function that allocated it), else by a typed pointer to it from the program's
+ * globals (chunks: all of them, by address). *what: the type ("Node", "struct entry *[64]"); 0 fields if
+ * its debug info says nothing. A pointer's note ends in "->", for what it points to to be said after */
 u32 Dwarf_ChunkFields(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks,
-                      u8 const *bytes, u32 got, u64 base, u64 from, u64 to, Arena *arena, ChunkField **out,
-                      String8 *what);
+                      PageView const *page, Arena *arena, ChunkField **out, String8 *what);
+
+/* a struct's layout from a file's debug info (a runtime's own structs, by their name: "runtime.mspan"):
+ * its size, 0 if not there; each member's offset (-1 if none) and size. A member may be a path into
+ * members' own ("state.s") */
+u64 Dwarf_Layout(Proc *p, String8 path, String8 type, char const *const *members, u32 n, i64 *offs, u32 *sizes);
 
 /* a spec's helper: a program of the user's, run every few seconds with the pid (its last argument) */
 typedef struct Helper Helper;

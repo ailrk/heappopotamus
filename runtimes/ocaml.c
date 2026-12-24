@@ -79,7 +79,7 @@ internal b32 oc_young(Proc *p, u64 *lo, u64 *hi) {
  * the windows on fixed addresses (32 KB aligned). Blocks don't move while they are young and new ones
  * come below (the heap fills downward), so a piece keeps its address from one look to the next but
  * the lowest, the one being filled */
-internal void oc_minor(Proc *p, u32 allocator, Arena *arena, Chunk **out, u32 *n, u32 *cap) {
+internal void oc_minor(Proc *p, u32 allocator, Arena *arena, RtChunks *out) {
     u64 lo, hi;
     if (!oc_young(p, &lo, &hi) || hi <= lo)
         return;
@@ -94,13 +94,7 @@ internal void oc_minor(Proc *p, u32 allocator, Arena *arena, Chunk **out, u32 *n
             break; /* not a block: the walk ends here (half written, or not OCaml's) */
         u64 w = (lo + at) & ~(OC_POOL - 1);
         if (piece != ~0ull && w != window) {
-            if (*n == *cap) {
-                Chunk *grown = PushArrayNoZero(arena, Chunk, *cap * 2);
-                MemCopy(grown, *out, *n * sizeof(Chunk));
-                *out = grown;
-                *cap *= 2;
-            }
-            (*out)[(*n)++] = (Chunk){ lo + piece, at - piece, BORN_BEFORE, 0, (u16)allocator, OC_MINOR, 0 };
+            Rt_ChunkAdd(out, arena, (Chunk){ lo + piece, at - piece, BORN_BEFORE, 0, (u16)allocator, OC_MINOR, 0 });
             piece = ~0ull;
         }
         if (piece == ~0ull) {
@@ -109,26 +103,19 @@ internal void oc_minor(Proc *p, u32 allocator, Arena *arena, Chunk **out, u32 *n
         }
         at += whole;
         if (at + 8 > len || at >= len) {
-            if (*n == *cap) {
-                Chunk *grown = PushArrayNoZero(arena, Chunk, *cap * 2);
-                MemCopy(grown, *out, *n * sizeof(Chunk));
-                *out = grown;
-                *cap *= 2;
-            }
-            (*out)[(*n)++] = (Chunk){ lo + piece, at - piece, BORN_BEFORE, 0, (u16)allocator, OC_MINOR, 0 };
+            Rt_ChunkAdd(out, arena, (Chunk){ lo + piece, at - piece, BORN_BEFORE, 0, (u16)allocator, OC_MINOR, 0 });
             piece = ~0ull;
         }
     }
-    if (piece != ~0ull && *n < *cap) /* the walk stopped short: what it had */
-        (*out)[(*n)++] = (Chunk){ lo + piece, at - piece, BORN_BEFORE, 0, (u16)allocator, OC_MINOR, 0 };
+    if (piece != ~0ull) /* the walk stopped short: what it had */
+        Rt_ChunkAdd(out, arena, (Chunk){ lo + piece, at - piece, BORN_BEFORE, 0, (u16)allocator, OC_MINOR, 0 });
 }
 
 internal Chunk *ocaml_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
     u64 young_lo = oc_read_global(p, "caml_minor_heaps_start", 0);
     u64 young_hi = oc_read_global(p, "caml_minor_heaps_end", 0);
-    u32 cap = 1024, n = 0;
-    Chunk *out = PushArrayNoZero(arena, Chunk, cap);
-    oc_minor(p, allocator, arena, &out, &n, &cap);
+    RtChunks out = { 0 };
+    oc_minor(p, allocator, arena, &out);
     enum {
         BATCH = 512
     };
@@ -175,13 +162,7 @@ internal Chunk *ocaml_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, 
                     continue;
                 if (!GetLE(hb[0], 8) && !GetLE(hb[1], 8) && !next_obj)
                     continue; /* nothing to tell it from zeroes */
-                if (n == cap) {
-                    Chunk *grown = PushArrayNoZero(arena, Chunk, cap * 2);
-                    MemCopy(grown, out, n * sizeof(Chunk));
-                    out = grown;
-                    cap *= 2;
-                }
-                out[n++] = (Chunk){ base, OC_POOL, BORN_BEFORE, 0, (u16)allocator, (u16)(sz + 1), 0 };
+                Rt_ChunkAdd(&out, arena, (Chunk){ base, OC_POOL, BORN_BEFORE, 0, (u16)allocator, (u16)(sz + 1), 0 });
                 page = base + OC_POOL;
                 if (page > next)
                     next = page;
@@ -189,8 +170,8 @@ internal Chunk *ocaml_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, 
             page = next;
         }
     }
-    *count = n;
-    return out;
+    *count = out.count;
+    return out.items;
 }
 
 typedef struct {
@@ -488,8 +469,10 @@ internal void oc_block_fields(OcCtx *c, RtFields *f, u8 const *bytes, u32 got, u
     }
 }
 
-internal u32 ocaml_fields(Proc *p, Chunk const *ch, u8 const *bytes, u32 got, u64 base, u64 from, u64 to, Arena *arena,
-                          ChunkField **out) {
+internal u32 ocaml_fields(Proc *p, Chunk const *ch, PageView const *page, Arena *arena, ChunkField **out) {
+    u8 const *bytes = page->bytes;
+    u32 got = page->got;
+    u64 base = page->base, from = page->from, to = page->to;
     OcCtx c = { p, arena, Proc_Maps(p, arena), Rt_CacheMake(arena, 1024),
                 oc_read_global(p, "caml_global_heap_state", 2) };
     RtFields f = { 0 };

@@ -495,14 +495,13 @@ internal String8 jvm_prim(Arena *arena, u8 c, u8 const *b) {
     return Str8(0, 0);
 }
 
-/* the object at address `at`, size bytes, class k: its header and fields in [from, to) (addresses). bytes
- * (got of them, from address base) hold what is said; hdr its first hdr_got bytes, for what its header
- * says (an array's length) */
-internal void jvm_object(Jvm *j, RtFields *f, Arena *arena, JvmKlass *k, u8 const *hdr, u32 hdr_got, u8 const *bytes,
-                         u32 got, u64 base, u64 at, u64 size, u64 from, u64 to) {
-#define IN(off, len)                                                                                                   \
-    (at + (off) + (len) > from && at + (off) < to && at + (off) >= base && at + (off) + (len) <= base + got)
-#define AT(off) (bytes + (at + (off) - base))
+/* the object at address `at`, size bytes, class k: its header and fields that the page asks about (pg: in
+ * addresses, not offsets); hdr its first hdr_got bytes, for what its header says (an array's length) */
+internal void jvm_object(Jvm *j, RtFields *f, Arena *arena, JvmKlass *k, u8 const *hdr, u32 hdr_got, PageView const *pg,
+                         u64 at, u64 size) {
+    u64 from = pg->from, to = pg->to;
+#define IN(off, len) Rt_PageHas(pg, at + (off), (len))
+#define AT(off)      Rt_PageAt(pg, at + (off))
     if (IN(0, 8)) {
         u64 mark = GetLE(AT(0), 8);
         u32 lock = mark & 3, age = (mark >> 3) & 15;
@@ -654,8 +653,10 @@ internal b32 jvm_region(Proc *p, Jvm *j, u64 addr, u64 *bottom, u64 *top, u32 *t
     return *bottom <= addr && addr < *bottom + (1ull << j->log_grain);
 }
 
-internal u32 jvm_mapping_fields(Proc *p, u64 lo, u64 hi, u8 const *page, u32 got, u64 from, u64 to, Arena *arena,
-                                ChunkField **out) {
+internal u32 jvm_mapping_fields(Proc *p, u64 lo, u64 hi, PageView const *view, Arena *arena, ChunkField **out) {
+    u8 const *page = view->bytes;
+    u32 got = view->got;
+    u64 from = view->from, to = view->to;
     Jvm *j = jvm_of(p);
     if (!j || hi <= j->heap_lo || lo >= j->heap_hi)
         return 0;
@@ -690,7 +691,7 @@ internal u32 jvm_mapping_fields(Proc *p, u64 lo, u64 hi, u8 const *page, u32 got
             JvmKlass *k = h ? jvm_klass(p, j, jvm_klass_of(j, h)) : 0;
             u64 size = k ? jvm_size(j, k, h, 64) : 0;
             if (size)
-                jvm_object(j, &f, arena, k, h, 64, page, got, lo + from, start, size, addr, region_end);
+                jvm_object(j, &f, arena, k, h, 64, &(PageView){ page, got, lo + from, addr, region_end }, start, size);
             addr = region_end;
             continue;
         }
@@ -723,7 +724,8 @@ internal u32 jvm_mapping_fields(Proc *p, u64 lo, u64 hi, u8 const *page, u32 got
                 continue;
             }
             if (at + size > addr)
-                jvm_object(j, &f, arena, k, o, have, b, (u32)(walk_to - bottom), bottom, at, size, addr, region_end);
+                jvm_object(j, &f, arena, k, o, have,
+                           &(PageView){ b, (u32)(walk_to - bottom), bottom, addr, region_end }, at, size);
             at += size;
         }
         if (top < region_end && top >= addr)

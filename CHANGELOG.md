@@ -5,6 +5,52 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- Four more runtimes, each a plugin, each walked without probes:
+  - Go: its heap by its spans (`runtime.mheap_.allspans`), every object a
+    chunk; what an object is by the type Go keeps with it (past 512 bytes,
+    or a span of its own: its fields by name, from `internal/abi.Type`),
+    smaller ones by the program's debug info. The runtime's own layouts
+    from the debug info too, else Go 1.27's, each read checked;
+  - Node.js (V8): its pages found by their headers, objects one after
+    another, each by its constructor's name, its properties by name from
+    its map's descriptors, strings (one-byte, two-byte, cons, sliced),
+    arrays; all from V8's postmortem constants (`v8dbg_*`). The sizes of
+    the kinds the constants leave out are learnt (the one that lands on
+    the next object's map);
+  - Erlang, Elixir (the BEAM, OTP 27 and 28): each process's heap, young
+    and old, from the process table, by its pid and registered name; its
+    terms read as the collector reads them and said as Erlang prints
+    them, atoms by name; its stack;
+  - PHP (Zend, 8.x): its heap by its chunks, pages and bins, the free
+    slots off each bin's list; objects by their class, their properties
+    by name, arrays' data with their keys, strings, references.
+  Layouts none of them says are found by their values, once.
+- Debug info compressed with zlib is read (Go's, a distribution's); a
+  runtime may ask for a struct's layout from it (`Dwarf_Layout`). Go's
+  strings and slices in debug info are said as text, and by length.
+- `heappopotamus index --fields NAME`: what each field is of the chunks
+  named so, a line each: the pager's notes without a window.
+- A pointer field's note ending in `->` is finished with what it points to
+  for every runtime, not only for debug info.
+- Symbols of no size (marks: Go's `runtime.types`) are found by name.
+- Faster looks on a big heap of a runtime's own (a million Go objects:
+  0.77 s to 0.55 s): a walked chunk's region found once for its kind, not
+  said again for each; the walk's chunks merged in by address, sorted only
+  if their runtime did not give them so; each chunk matched with the look
+  before in one pass, and only the nodes that can be asked for kept for
+  the next.
+- Debug info follows a pointer into a chunk past its start (after its
+  allocator's header, or an element of an array): the objects from there
+  on are typed (all of a Go slice's, not its first).
+- The runtimes' plugin interface is 2 (`HEAP_RUNTIME_ABI`): `fields` and
+  `mapping_fields` are given a page (`PageView`) in place of five
+  arguments, with `Rt_PageHas` and `Rt_PageAt` for it; `Rt_Text`,
+  `RtChunks`, `Rt_LowerBound` for what every runtime did its own way. A
+  plugin built for 1 is said to need building again.
+- The pager is a file of its own (`heap_page.c`), the output buffer too
+  (`heap_out.c`); `heap_map.c` is 500 lines shorter.
+- Fixed: OCaml's last piece of the minor heap was left out when the walk
+  stopped short with its list of chunks just full.
 ## 0.3.4
 
 - Runtimes are plugins: each `runtimes/NAME.c` is built as `NAME.so` and
