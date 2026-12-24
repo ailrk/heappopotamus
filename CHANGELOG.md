@@ -5,6 +5,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+## 0.3.4
+
 - Runtimes are plugins: each `runtimes/NAME.c` is built as `NAME.so` and
   loaded the first time a program's spec names it (`describe NAME`), so a
   program loads only its own. Looked for in `$HEAPPOPOTAMUS_RUNTIMES`,
