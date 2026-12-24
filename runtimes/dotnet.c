@@ -191,8 +191,8 @@ typedef struct {
 } DnType;
 
 /* the runtime's globals without its symbols (a libcoreclr as shipped has none): from the table it keeps
- * for its own debugger (g_dacTable, which it exports: each global's offset in the library), each told
- * by its value. Object's MethodTable has a base size of 24 and no parent; String's has Object for its
+ * for its own debugger (g_dacTable, which it exports: a word for each global, its address), each told by
+ * its value. Object's MethodTable has a base size of 24 and no parent; String's has Object for its
  * parent, a base size of 22 and components of 2 bytes; free space's has components of 1 byte and no
  * parent; the heap's bounds are two globals side by side, pages apart, the widest such */
 internal b32 dn_from_dac(Proc *p, Dn *d) {
@@ -200,20 +200,20 @@ internal b32 dn_from_dac(Proc *p, Dn *d) {
     if (!table)
         return b_false;
     ArenaTemp t = ScratchGet(0, 0);
-    Mappings maps = Proc_Maps(p, t.arena);
-    String8 path;
-    u64 vaddr;
     enum {
         N = 512
     };
-    u8 *rvas = Proc_FileAddress(p, maps, table, &path, &vaddr) ? Rt_ReadBytes(p, t.arena, table, N * 4) : 0;
+    /* a word for each global: where it is (the first unreadable word ends what is read of the table) */
     u64 addr[N], val[N];
     u8 *bufs[N], word[N][8], head[N][24];
     u32 want[N], got[N], n = 0;
-    for (u32 i = 0; rvas && i < N; i++) {
-        u64 rva = GetLE(rvas + i * 4, 4);
-        if (rva && rva < (64u << 20))
-            addr[n++] = table - vaddr + rva;
+    for (u32 i = 0; i < N; i++) {
+        b32 ok;
+        u64 at = Rt_ReadWord(p, table + i * 8, &ok);
+        if (!ok)
+            break;
+        if (at > 0x10000 && at < (1ull << 47) && !(at & 3))
+            addr[n++] = at;
     }
     for (u32 i = 0; i < n; i++)
         bufs[i] = word[i], want[i] = 8, got[i] = 0;
