@@ -5,6 +5,31 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- Protocol 3: `hello` is the first question (answered with the protocol
+  spoken here and by whom: `3`, `heappopotamus VERSION`; it starts
+  nothing), and `open` answers four fields, without the number. lopan
+  names heappopotamus on its command line (`lopan PROG --with
+  heappopotamus`): no settings.
+- Node 22 (V8 12.4): its pages are found too (their metadata is at the
+  page's own start there, not apart), and the space a page is in by the
+  word of the metadata that says it, found by its values.
+- Fixed: .NET as shipped (a libcoreclr without symbols) was not read
+  after all: the debugger's table (`g_dacTable`) holds each global's
+  address, a word each, and was read as offsets of four bytes. Checked
+  on a runtime with its symbols stripped, which the first fix was not.
+- What is the machine's is in one file (`src/heap_arch.h`: a frame's
+  record, the frame and stack pointers' numbers in debug info, whether
+  the canonical frame address is fixed from the frame pointer); the stack
+  plugin and the debug info reader ask it, and no other file asks which
+  machine it is. On arm64 a variable clang places from the stack pointer
+  is not read (those from the frame pointer are).
+- Tests: which versions of each runtime's tools are read is said in one
+  place (`reads`), and another version is skipped with why (JDK 17: 21 on
+  is read), not failed; what is asked of one chunk is asked by its name
+  (`index --fields`), not looked for among the first few thousand pages
+  (C++'s `Bank`, Python's items: they failed when the map's order moved).
+  The stacks' test takes any machine's addresses, and on arm64 asks only
+  for the variables read there.
 - The threads' stacks, frame by frame (a plugin, `runtimes/stack.c`, in
   every program: `detect *`): each thread's stack is a region of its own,
   before the others on the map (`Stack: main thread`, `Stack: thread NAME

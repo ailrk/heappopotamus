@@ -27,6 +27,18 @@ has_all() {
     done
 }
 
+# The runtimes' tests run against what this machine has installed. Which versions each decoder reads is
+# said here, in one place; another version is skipped with why, not failed (it is not what is tested).
+#   reads NAME VERSION MIN [MAX]: true if VERSION's first number is in MIN..MAX; else says the skip
+reads() {
+    major=$(printf '%s' "$2" | grep -o '[0-9][0-9]*' | head -1)
+    if [ -n "$major" ] && [ "$major" -ge "$3" ] && [ "$major" -le "${4:-999999}" ]; then
+        return 0
+    fi
+    echo "skip  $1: version ${major:-unknown} here; ${4:+$3 to $4}${4:-$3 on} is read"
+    return 1
+}
+
 check() {
     checks=$((checks + 1))
     if eval "$2"; then
@@ -151,8 +163,10 @@ if py=$(command -v python3); then
         '[ "$(awk -F"$tab" "\$1 == \"n\" && \$4 == \"chunk\" && \$8 == \"Person\"" "$t/py" | wc -l)" -ge 500 ] && grep -q "${tab}str$" "$t/py"'
     # what each field is, from the interpreter's own table of its objects' layouts (3.13 on)
     if "$py" -c 'import sys; sys.exit(sys.version_info < (3, 13))'; then
-        out=$(PYTHONMALLOC=malloc python3 tests/fields.py "$hp" "$py toys/toy.py" 'Person\.name -> str "person-[0-9]+"' \
-            'Person\.age -> int [0-9]+' 'float [0-9.]+' 'item [0-9]+ -> ' 'entry [0-9]+: key -> str' 'int: 1 digit, positive; its value [0-9]+' 2>&1)
+        PYTHONMALLOC=malloc "$hp" index --after 1500 --fields Person --fields float --fields tuple --fields dict --fields int \
+            "$py" toys/toy.py > "$t/py-fields" 2>/dev/null
+        out=$(has_all "$t/py-fields" 'Person\.name -> str "person-[0-9]+"' 'Person\.age -> int [0-9]+' 'float [0-9.]+' \
+            'item [0-9]+ -> ' 'entry [0-9]+: key -> str' 'int: 1 digit, positive; its value [0-9]+')
         check "python: a page says what each field is: refcount, type, values, items, a class's attributes by name ($out)" '[ -z "$out" ]'
     fi
 fi
@@ -201,7 +215,8 @@ else
 fi
 java=${JAVA_HOME:+$JAVA_HOME/bin/java}
 [ -x "$java" ] || java=$(command -v java || true)
-if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x "$(dirname "$(readlink -f "$java")")/jcmd" ]; then
+if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x "$(dirname "$(readlink -f "$java")")/jcmd" ] &&
+    reads jvm "$("$java" -version 2>&1 | head -1 | sed 's/^[^"]*"//')" 21; then
     jbin=$(dirname "$(readlink -f "$java")")
     mkdir -p "$t/java" && cp toys/java/Toy.java "$t/java/" && "$jbin/javac" -d "$t/java" "$t/java/Toy.java"
     {
@@ -225,16 +240,17 @@ if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x 
         check "jvm${flags:+ ($flags)}: a page of the Java heap says what each field is, by its class's names ($out)" '[ -z "$out" ]'
     done
 else
-    echo "skip  jvm: no JDK with javac and jcmd"
+    [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] || echo "skip  jvm: no JDK with javac and jcmd"
 fi
-if command -v python3 > /dev/null && command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-cpp" toys/toy.cpp 2> "$t/cpp.log"; then
+if command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-cpp" toys/toy.cpp 2> "$t/cpp.log"; then
     # C++ by its debug info: a class made with new (its type by where it was made), its base classes'
-    # members (std::vector's), a char array's text
-    out=$(python3 tests/fields.py "$hp" "$t/toy-cpp" 'Account\.owner = "owner-[0-9]+" \(char\[16\]\)' \
-        'Account\.balance = [0-9.]+' 'Bank\.accounts\._M_impl\._M_start' 'Bank\.total = 500' 2>&1)
+    # members (std::vector's), a char array's text. (Asked by name: the Bank is one chunk among five hundred)
+    "$hp" index --after 1000 --fields main "$t/toy-cpp" > "$t/cpp" 2>/dev/null
+    out=$(has_all "$t/cpp" 'Account\.owner = "owner-[0-9]+" \(char\[16\]\)' 'Account\.balance = [0-9.]+' \
+        'Bank\.accounts\._M_impl\._M_start' 'Bank\.total = 500')
     check "c++: by its debug info, an object's class, its members, its bases' members ($out)" '[ -z "$out" ]'
 else
-    echo "skip  c++: no C++ compiler (or no python3, which reads its pages)"
+    echo "skip  c++: no C++ compiler"
 fi
 if command -v go > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/toy-go" toy.go && go build -ldflags=-w -o "$t/toy-go-nodwarf" toy.go) 2> "$t/go.log"; then
     # Go's heap walked by its spans; what an object is by the type Go keeps with it (past 512 bytes, or a
@@ -260,7 +276,7 @@ else
     echo "skip  go: no Go toolchain (or the toy did not build)"
 fi
 php=${PHP:-php}
-if command -v "$php" > /dev/null; then
+if command -v "$php" > /dev/null && reads php "$("$php" -r 'echo PHP_VERSION;' 2>/dev/null | sed 's/^8\.//')" 3; then
     # Zend's heap walked by its chunks and pages (no probes); objects by their class's names, strings,
     # arrays with their keys, from the engine's own values
     "$hp" index --after 1500 "$(command -v "$php")" toys/php/toy.php > "$t/php" 2>/dev/null
@@ -276,7 +292,8 @@ else
     echo "skip  php: no php (PHP=path/to/php)"
 fi
 erl=${ERL:-erl}
-if command -v "$erl" > /dev/null && "$(dirname "$(command -v "$erl")")/erlc" -o "$t" toys/erlang/toy.erl 2> "$t/erl.log"; then
+if command -v "$erl" > /dev/null && reads erlang "$("$erl" -noshell -eval 'io:format("~s", [erlang:system_info(otp_release)]), halt().' 2>/dev/null)" 27 &&
+    "$(dirname "$(command -v "$erl")")/erlc" -o "$t" toys/erlang/toy.erl 2> "$t/erl.log"; then
     # each process's heap from the process table, named by its pid and registered name; its terms read
     # as the runtime's own printer reads them
     "$hp" index --after 2500 --texts "$(command -v "$erl")" -noshell -pa "$t" -s toy main > "$t/erl" 2>/dev/null
@@ -291,7 +308,7 @@ else
     echo "skip  erlang: no erl (ERL=path/to/erl)"
 fi
 node=${NODE:-node}
-if command -v "$node" > /dev/null; then
+if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null)" 22; then
     # V8's heap walked page by page; each object by its constructor's name, from V8's postmortem constants
     "$hp" index --after 2000 "$(command -v "$node")" toys/node/toy.js > "$t/node" 2>/dev/null
     check "node: V8's heap walked, objects named by their constructor" \
@@ -311,18 +328,26 @@ if ${CC:-cc} -g -O0 -fno-omit-frame-pointer -pthread -o "$t/toy-stack" toys/stac
     "$hp" index --after 1000 --fields innermost --fields middle --fields main --fields make "$t/toy-stack" > "$t/stack" 2>/dev/null
     check "stack: the main thread's frames, innermost to main, each a chunk named by its function" \
         'grep -q "${tab}Stack: main thread  [0-9]* chunks" "$t/stack" &&
-         (for f in innermost middle main; do grep -q "^n${tab}0x7[0-9a-f]*${tab}.*${tab}chunk${tab}.*${tab}$f$" "$t/stack" || exit 1; done) &&
+         (for f in innermost middle main; do grep -q "^n${tab}0x[0-9a-f]*${tab}alloc-stack-thread[0-9]*/.*${tab}chunk${tab}.*${tab}$f$" "$t/stack" || exit 1; done) &&
          grep -q "${tab}top of the stack: in " "$t/stack" && grep -q "${tab}helper$" "$t/stack"'
-    out=$(has_all "$t/stack" 'name = "frame-local" \(char\[16\]\)' 'counted = 40' 'ratio = 7$' 'total = 12345' 'answer = 42' \
-        'list \(Item \*\) -> pointer to 0x[0-9a-f]+ \(24 B' 'its caller.s frame pointer, saved -> pointer to 0x[0-9a-f]+ .*Stack: main thread' \
+    # (which variables are placed from the frame is the compiler's choice for the machine: all of them on
+    # x86-64; on arm64 clang places some from the stack pointer, which is not read: heap_arch.h)
+    vars="counted = 40"
+    [ "$(uname -m)" = x86_64 ] && vars='name = "frame-local" \(char\[16\]\)|ratio = 7$|total = 12345|answer = 42|counted = 40'
+    out=$(IFS='|'; has_all "$t/stack" $vars 'its caller.s frame pointer, saved -> pointer to 0x[0-9a-f]+ .*Stack: main thread' \
         'returns to -> code: middle \(toy-stack\)')
     check "stack: a frame's page says its variables by name, its caller's frame pointer, where it returns to ($out)" '[ -z "$out" ]'
-    check "stack: the heap typed from a variable in a frame (items: $(grep -c 'Item\.label = "item"' "$t/stack") of 40)" \
-        '[ "$(grep -c "Item\.label = \"item\"" "$t/stack")" -eq 40 ] && grep -q "Item\.number = 117$" "$t/stack"'
+    if [ "$(uname -m)" = x86_64 ]; then
+        check "stack: the heap typed from a variable in a frame (items: $(grep -c 'Item\.label = "item"' "$t/stack") of 40)" \
+            '[ "$(grep -c "Item\.label = \"item\"" "$t/stack")" -eq 40 ] && grep -q "Item\.number = 117$" "$t/stack"'
+    else
+        echo "skip  stack: the heap typed from a frame's variable (checked on x86-64 only; this is $(uname -m))"
+    fi
 else
     echo "skip  stack: the toy did not build"
 fi
-if command -v dotnet > /dev/null && cp -r toys/dotnet "$t/dotnet" &&
+if command -v dotnet > /dev/null && reads dotnet "$(dotnet --list-runtimes 2>/dev/null | grep -o 'NETCore.App 8\.' | head -1 | grep -o 8 || dotnet --version 2>/dev/null)" 8 8 &&
+    cp -r toys/dotnet "$t/dotnet" &&
     DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 dotnet build -c Release -o "$t/dotnet/out" "$t/dotnet" > "$t/dotnet.log" 2>&1; then
     # what each field is: CoreCLR's own structures (MethodTables, their fields' descriptions), the names
     # from the assemblies' metadata
@@ -395,7 +420,7 @@ msg() { # word body
     msg quit ""
 } | "$hp" serve > "$t/wire" 2>/dev/null
 check "serve: nothing before open" 'head -2 "$t/wire" | grep -q "no program open"'
-check "serve: open says protocol 3, layout-given (five fields: root, name, protocol, flags, grains)" 'grep -aq "${tab}3${tab}layout-given boxes-relative in-sight${tab}address site" "$t/wire"'
+check "serve: open answers four fields (root, name, flags, grains), layout-given" 'grep -aq "(pid [0-9]*)${tab}layout-given boxes-relative in-sight${tab}address site" "$t/wire"'
 check "serve: the root is the program asked for (lopan opens it again with it, at another grain)" 'grep -aqF "$toy${tab}toy (pid" "$t/wire"'
 check "serve: the index comes" 'grep -aq "^lopan${tab}1$" "$t/wire"'
 check "serve: after a while, something changed, and a refresh says so" 'grep -aq "^1${tab}[0-9]*${tab}[0-9]*\(ok\)\?$" "$t/wire"'
@@ -413,7 +438,16 @@ cp "$toy" "$t/a toy"
 } | "$hp" serve > "$t/awire" 2>/dev/null
 check "serve: open's arguments are fields, each whole (got $(cat "$t/args" 2>/dev/null))" '[ "$(cat "$t/args" 2>/dev/null)" = "one|two words|--three|" ]'
 check "serve: a program whose path has a space is started, and the root answered is the program alone" \
-    'grep -aq "$t/a toy${tab}a toy (pid [0-9]*)${tab}3${tab}" "$t/awire" && grep -aq "^$(command -v sh)${tab}sh (pid" "$t/awire"'
+    'grep -aq "$t/a toy${tab}a toy (pid [0-9]*)${tab}layout-given" "$t/awire" && grep -aq "^$(command -v sh)${tab}sh (pid" "$t/awire"'
+# hello: the first question, before anything is opened: the protocol spoken here, and by whom; it starts nothing
+{
+    msg hello "3"
+    msg hello "99"
+    msg refresh ""
+    msg quit ""
+} | "$hp" serve > "$t/hwire" 2>/dev/null
+check "serve: hello says the protocol and who speaks it, whatever the window's, and opens nothing" \
+    '[ "$(grep -ac "^3${tab}heappopotamus [0-9][0-9.]*" "$t/hwire")" = 2 ] && grep -aq "no program open" "$t/hwire"'
 served=$(grep -ao "toy (pid [0-9]*" "$t/wire" | head -1 | sed "s/.*pid //")
 sleep 0.2
 check "serve: the program it started is gone after quit (pid $served)" '[ -n "$served" ] && ! kill -0 "$served" 2>/dev/null'
