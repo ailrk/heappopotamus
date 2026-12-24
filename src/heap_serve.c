@@ -691,7 +691,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         }
     } else if (Str8Match(word, Str8Lit("page"))) {
         /* page ID K: `t ID TEXT PAINT HUNKS`, the Kth page of a chunk's bytes (its `pages` attribute),
-         * then an `r` for each pointer on it to a chunk on the map */
+         * then an `r` for each pointer on it to a chunk on the map and a `c` for each byte (its cells) */
         fields(arena, body, f, 2);
         String8 text, pt, links;
         if (!Map_Page(s->map, s->proc, arena, f[0], Str8ToU64(f[1], 10), &text, &pt, &links)) {

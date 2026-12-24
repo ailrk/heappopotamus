@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """pages.py HEAPPOPOTAMUS PROGRAM: the toy's big buffer, opened, has `pages` (lopan's pager), and its
 pages are its bytes: the first starts with its text, the last is its end, one past it is refused; a
-mapping's pages are its bytes too, and rows like the one above are folded.
+mapping's pages are its bytes too, and rows like the one above are folded; each byte is a cell (`c`),
+its hex digits and its character under one key.
 Prints what was wrong; exits 1 if anything was."""
 import subprocess, sys, time
 
@@ -39,6 +40,15 @@ else:
     text = unescape(t.split(T)[2]) if st == "ok" else t
     if not text.split(NL)[1:2] or "a big buffer" not in text.split(NL)[1]:
         wrong.append(f"page 1: {text[:200]!r}")
+    # cells: each byte's two hex digits and its character, one key, at their columns
+    lines = unescape(t.split(T)[2]).split(NL) if st == "ok" else []
+    cells = {}
+    for c in (l.split(T) for l in t.split(NL) if l.startswith("c" + T)):
+        ln, col, n = int(c[1]), int(c[2]), int(c[3])
+        cells.setdefault(c[4], []).append(lines[ln - 1][col - 1 : col - 1 + n] if ln <= len(lines) else "")
+    odd = [(k, v) for k, v in cells.items() if len(v) != 2 or not (v[1] == "." or chr(int(v[0], 16)) == v[1])]
+    if len(cells) < 16 or len(cells) % 16 or odd:  # the rows shown (folded ones are one line, no cells)
+        wrong.append(f"cells: {len(cells)} keys, {odd[:3]}")
     st, t = ask("page", big + T + "512")
     if st != "ok" or "+1ff000" not in t:
         wrong.append(f"page 512: {t[:200]!r}")

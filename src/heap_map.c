@@ -33,6 +33,7 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 
 #define BUCKET_MAX  32   /* chunks in a bucket at most (unless they sit closer than 16 bytes, which they cannot) */
@@ -414,6 +415,19 @@ internal String8 size_text(Arena *arena, u64 n) {
 }
 
 /* the chunk holding addr (an interior pointer too); -1 if none */
+/* the first chunk at or after addr (n if none): chunks sorted by address */
+internal u32 chunk_from(Chunk const *chunks, u32 n, u64 addr) {
+    u32 lo = 0, hi = n;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (chunks[mid].addr < addr)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
 internal i64 chunk_at(Chunk *chunks, u32 n, u64 addr) {
     u32 lo = 0, hi = n;
     while (lo < hi) {
@@ -988,10 +1002,13 @@ internal void flow_size(TNode *nodes, u32 i, Build *prev) {
             tallest = Max(tallest, nodes[c].slot_h);
             lowest = Min(lowest, nodes[c].slot_h);
         }
-        f64 gap = Max((f64)GAP, floor(0.03 * sqrt(area) * 4 + 0.5) / 4);
+        /* by the area, no more than twice the smallest child; kept while near the area's, or while only
+         * the smallest child holds it down: one small child coming or going (a bucket of one chunk)
+         * moved every box in a region by the change */
+        f64 by_area = Max((f64)GAP, floor(0.03 * sqrt(area) * 4 + 0.5) / 4), gap = by_area;
         if (p->count)
             gap = Max((f64)GAP, Min(gap, floor(2 * lowest * 4 + 0.5) / 4));
-        if (was && gap < was->gap * 1.5 && gap > was->gap / 1.5)
+        if (was && was->gap < by_area * 1.5 && (gap < by_area || (gap < was->gap * 1.5 && gap > was->gap / 1.5)))
             gap = was->gap;
         /* columns about 1.5 times as wide as they are tall, all together */
         f64 column = Max(tallest, sqrt((area + p->count * gap * gap * 4) / 1.5));
@@ -1378,14 +1395,30 @@ internal b32 view_reads(Visible const *vis) {
     return vis->scale * 2 >= READ_PX * ui;
 }
 
-internal void frozen_keep(Map *map, u64 addr, u8 const *bytes, u32 got);
+internal u32 frozen_at(Map *map, u64 addr);
+internal void frozen_keep(Map *map, u64 const *addr, u8 *const *bytes, u32 const *got, u32 count);
 
 void Map_SetRelative(Map *map, b32 relative) {
     map->relative = relative;
 }
 
+/* where a build's time goes, on stderr, if HEAPPOPOTAMUS_PROF is set: the ms since the mark before */
+internal void prof(char const *what) {
+    static int on = -1;
+    static u64 last;
+    if (on < 0)
+        on = getenv("HEAPPOPOTAMUS_PROF") != 0;
+    if (!on)
+        return;
+    u64 now = clock_ms();
+    if (what)
+        OS_EPrintF("  %-28s %5llu ms\n", what, (unsigned long long)(now - last));
+    last = now;
+}
+
 b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
     u64 t0 = clock_ms();
+    prof(0);
     Build *prev = &map->builds[map->cur];
     map->cur ^= 1;
     Build *b = &map->builds[map->cur];
@@ -1410,6 +1443,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
     } else {
         chunks = Model_Snapshot(m, arena, &n, &stats);
         maps = Proc_Maps(p, arena);
+        prof("snapshot");
         if (!map->detected) {
             /* which of the specs' allocators it has: looked for in its files, once */
             u32 nfiles = 0;
@@ -1482,8 +1516,10 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
         }
         chunks = walked_in(map, p, m, maps, chunks, &n, &stats.live_bytes, arena);
     }
+    prof("helpers, mappings");
     ChunkInfo *info = PushArray(arena, ChunkInfo, n + 1);
 
+    prof("info");
     /* groups: regions or sites */
     u32 *site = PushArrayNoZero(arena, u32, n + 1);
     for (u32 i = 0; i < n; i++)
@@ -1528,6 +1564,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
                 info[groups[g].chunks[k]].group = g;
     }
 
+    prof("groups");
     /* buckets in each group */
     Split *splits = PushArray(arena, Split, group_count + 1);
     u32 bucket_total = 0;
@@ -1551,6 +1588,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
         bucket_total += s->count;
     }
 
+    prof("buckets");
     /* the nodes: the root, the groups, the buckets of each group, the chunks of each bucket */
     u32 node_count = 1 + group_count + bucket_total + n;
     TNode *nodes = PushArray(arena, TNode, node_count + 1);
@@ -1638,6 +1676,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
         }
     }
 
+    prof("nodes");
     /* where the buckets would be, their chunks as they will look (pass 1): which the view shows */
     u32 bucket_first = 1 + group_count;
     for (i64 i = node_count - 1; i >= 0; i--)
@@ -1686,6 +1725,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
 
     b->texts = view_reads(vis);
 
+    prof("layout 1, promote");
     /* the first bytes of the chunks shown: the only memory read */
     {
         u32 want = b->promoted;
@@ -1708,25 +1748,33 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
         if (!map->frozen) {
             Proc_ReadMany(p, src, dst, len, got, k2);
         } else {
-            /* paused: the bytes as they were at the pause where they were read then; the rest now */
+            /* paused: the bytes as they were at the pause where they were read then; the rest now, all
+             * at once, and kept so they stay these until it ends */
+            u32 *miss = PushArrayNoZero(arena, u32, k2 + 1), misses = 0;
             for (u32 i = 0; i < k2; i++) {
-                u32 lo = 0, hi = map->fz_read;
-                while (lo < hi) {
-                    u32 mid = (lo + hi) / 2;
-                    if (map->fz_addr[mid] < src[i])
-                        lo = mid + 1;
-                    else
-                        hi = mid;
-                }
+                u32 lo = frozen_at(map, src[i]);
                 if (lo < map->fz_read && map->fz_addr[lo] == src[i]) {
                     got[i] = Min(len[i], map->fz_got[lo]);
                     MemCopy(dst[i], map->fz_bytes[lo], got[i]);
                     info[which[i]].late = map->fz_late[lo];
                 } else {
-                    Proc_ReadMany(p, &src[i], &dst[i], &len[i], &got[i], 1);
                     info[which[i]].late = b_true;
-                    frozen_keep(map, src[i], dst[i], got[i]);
+                    miss[misses++] = i;
                 }
+            }
+            if (misses) {
+                u64 *msrc = PushArrayNoZero(arena, u64, misses);
+                u8 **mdst = PushArrayNoZero(arena, u8 *, misses);
+                u32 *mlen = PushArrayNoZero(arena, u32, misses), *mgot = PushArrayNoZero(arena, u32, misses);
+                for (u32 j = 0; j < misses; j++) {
+                    msrc[j] = src[miss[j]];
+                    mdst[j] = dst[miss[j]];
+                    mlen[j] = len[miss[j]];
+                }
+                Proc_ReadMany(p, msrc, mdst, mlen, mgot, misses);
+                for (u32 j = 0; j < misses; j++)
+                    got[miss[j]] = mgot[j];
+                frozen_keep(map, msrc, mdst, mgot, misses);
             }
         }
         /* kept, for a pause */
@@ -1774,6 +1822,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
         }
     }
 
+    prof("read");
     /* the texts of the buckets, with what they mention and point to */
     u64 now = clock_ms();
     b->buckets = PushArray(arena, Bin, bucket_total + 1);
@@ -1880,6 +1929,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
     }
     Sort(b->memos, b->memo_count, sizeof(Memo), memo_cmp, 0);
 
+    prof("texts");
     /* hashes of the groups and the root: of their children's (a bucket's of its chunks, open or not:
      * zooming into one changes nothing above it) */
     for (i64 i = 1 + group_count - 1; i >= 0; i--) {
@@ -1941,11 +1991,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             u32 before = 0;
             u32 site0 = bn->count ? site[nodes[bn->first].chunk] : 0;
             u16 alloc0 = bn->count ? chunks[nodes[bn->first].chunk].allocator : 0;
-            i64 from = chunk_at(was, nwas, lo);
-            u32 k = from >= 0 ? (u32)from : 0;
-            while (k < nwas && was[k].addr < lo)
-                k++;
-            for (; k < nwas && was[k].addr < lo + span; k++)
+            for (u32 k = chunk_from(was, nwas, lo); k < nwas && was[k].addr < lo + span; k++)
                 if (was[k].allocator == alloc0 && (view != View_Site || prev->site[k] == site0))
                     before++;
             u32 added = bn->count - kept, gone = before > kept ? before - kept : 0;
@@ -1986,6 +2032,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
         Sort(b->marks, b->mark_count, sizeof(Mark), mark_key_cmp, 0);
     }
 
+    prof("hashes, kinds");
     /* boxes again, the chunks shown as they are (pass 2): sizes from the chunks up, then places from the root down */
     for (i64 i = node_count - 1; i >= 0; i--)
         flow_size(nodes, (u32)i, prev);
@@ -1999,6 +2046,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
                 (Place){ nodes[i].key, nodes[i].slot_w, nodes[i].slot_h, nodes[i].column, nodes[i].gap, nodes[i].col };
     Sort(b->places, b->place_count, sizeof(Place), place_cmp, 0);
 
+    prof("layout 2, places");
     /* the index */
     Out o = OutMake();
     OutStr(&o, Str8Lit("lopan\t1\n"));
@@ -2090,6 +2138,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
     b->live_bytes = stats.live_bytes;
     b->maps = maps;
     b->stats = stats;
+    prof("index");
     /* the regions (or sites) with chunks, biggest first */
     b->regions = PushArrayNoZero(arena, MapRegion, group_count + 1);
     for (u32 g = 0; g < group_count; g++) {
@@ -2188,9 +2237,11 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
         ScratchRelease(t);
     }
 
+    prof("regions, tables");
     Hash h = HashBytes(b->index);
     b32 changed = !MemMatch(h.b, map->last.b, sizeof(h.b));
     map->last = h;
+    prof("hash, rest");
     map->last_ms = clock_ms() - t0;
     return changed;
 }
@@ -2209,35 +2260,55 @@ internal Bin *bucket_find(Map *map, String8 id) {
     return bin_find(&map->builds[map->cur], id);
 }
 
-/* paused: bytes read now (the chunk not read before the pause) kept, so they are these until it ends */
-internal void frozen_keep(Map *map, u64 addr, u8 const *bytes, u32 got) {
+/* paused: where addr is (or would be) among the bytes kept */
+internal u32 frozen_at(Map *map, u64 addr) {
+    u32 lo = 0, hi = map->fz_read;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (map->fz_addr[mid] < addr)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
+/* paused: bytes read now (chunks not read before the pause, by address) kept, so they are these until it
+ * ends: merged in with the rest in one pass */
+internal void frozen_keep(Map *map, u64 const *addr, u8 *const *bytes, u32 const *got, u32 count) {
     Arena *a = map->fz_arena;
-    u32 n = map->fz_read;
-    u32 at = 0;
-    while (at < n && map->fz_addr[at] < addr)
-        at++;
-    u64 *addrs = PushArrayNoZero(a, u64, n + 2);
-    u8 **bs = PushArrayNoZero(a, u8 *, n + 2);
-    u32 *gots = PushArrayNoZero(a, u32, n + 2);
-    u8 *lates = PushArrayNoZero(a, u8, n + 2);
-    MemCopy(addrs, map->fz_addr, at * sizeof(u64));
-    MemCopy(bs, map->fz_bytes, at * sizeof(u8 *));
-    MemCopy(gots, map->fz_got, at * sizeof(u32));
-    MemCopy(lates, map->fz_late, at);
-    addrs[at] = addr;
-    bs[at] = PushArrayNoZero(a, u8, got + 8);
-    MemCopy(bs[at], bytes, got);
-    gots[at] = got;
-    lates[at] = 1; /* read after the pause began: said so, each look */
-    MemCopy(addrs + at + 1, map->fz_addr + at, (n - at) * sizeof(u64));
-    MemCopy(bs + at + 1, map->fz_bytes + at, (n - at) * sizeof(u8 *));
-    MemCopy(gots + at + 1, map->fz_got + at, (n - at) * sizeof(u32));
-    MemCopy(lates + at + 1, map->fz_late + at, n - at);
+    u32 n = map->fz_read, total = n + count;
+    u64 *addrs = PushArrayNoZero(a, u64, total + 1);
+    u8 **bs = PushArrayNoZero(a, u8 *, total + 1);
+    u32 *gots = PushArrayNoZero(a, u32, total + 1);
+    u8 *lates = PushArrayNoZero(a, u8, total + 1);
+    for (u32 i = 0, j = 0, k = 0; k < total; k++) {
+        if (j < count && (i >= n || addr[j] < map->fz_addr[i])) {
+            addrs[k] = addr[j];
+            bs[k] = PushArrayNoZero(a, u8, got[j] + 8);
+            MemCopy(bs[k], bytes[j], got[j]);
+            gots[k] = got[j];
+            lates[k] = 1; /* read after the pause began: said so, each look */
+            j++;
+        } else {
+            addrs[k] = map->fz_addr[i];
+            bs[k] = map->fz_bytes[i];
+            gots[k] = map->fz_got[i];
+            lates[k] = map->fz_late[i];
+            i++;
+        }
+    }
     map->fz_addr = addrs;
     map->fz_bytes = bs;
     map->fz_got = gots;
     map->fz_late = lates;
-    map->fz_read = n + 1;
+    map->fz_read = total;
+}
+
+internal int read_order_cmp(void const *a, void const *b, void *ctx) {
+    u64 const *addr = ctx;
+    u64 x = addr[*(u32 const *)a], y = addr[*(u32 const *)b];
+    return x < y ? -1 : x > y;
 }
 
 void Map_Freeze(Map *map, b32 on) {
@@ -2265,12 +2336,7 @@ void Map_Freeze(Map *map, b32 on) {
     u32 *order = PushArrayNoZero(a, u32, k + 1);
     for (u32 i = 0; i < k; i++)
         order[i] = i;
-    for (u32 i = 1; i < k; i++)
-        for (u32 j = i; j > 0 && b->read_addr[order[j]] < b->read_addr[order[j - 1]]; j--) {
-            u32 sw = order[j];
-            order[j] = order[j - 1];
-            order[j - 1] = sw;
-        }
+    Sort(order, k, sizeof(u32), read_order_cmp, b->read_addr);
     map->fz_addr = PushArrayNoZero(a, u64, k + 1);
     map->fz_bytes = PushArrayNoZero(a, u8 *, k + 1);
     map->fz_got = PushArrayNoZero(a, u32, k + 1);
@@ -2446,11 +2512,17 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
         t.line++;
         paint(&t, 1, (u32)w0, Paint_Comment);
         String8 tail = Str8(0, 0);
+        String8 in_ptr[2] = { 0 }; /* what each word points to, if a chunk: said with each of its bytes */
         for (u32 w = 0; w + 8 <= row; w += 8) {
             u64 v = GetLE(bytes + off + w, 8);
             i64 to = v >= b->snapshot[0].addr ? chunk_at(b->snapshot, b->chunks, v) : -1;
             if (to < 0)
                 continue;
+            in_ptr[w / 8] =
+                v == b->snapshot[to].addr
+                    ? Str8F(arena, "  in a pointer to 0x%llx", (unsigned long long)v)
+                    : Str8F(arena, "  in a pointer to 0x%llx (0x%llx +%llu)", (unsigned long long)v,
+                            (unsigned long long)b->snapshot[to].addr, (unsigned long long)(v - b->snapshot[to].addr));
             for (u32 j = w; j < w + 8; j++)
                 paint(&t, hex0 + j * 3 + (j >= 8) + 1, 2, Paint_Type);
             u64 base = b->snapshot[to].addr;
@@ -2469,6 +2541,24 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
         for (u32 j = 0; j < row; j++)
             if (bytes[off + j] == 0)
                 paint(&t, hex0 + j * 3 + (j >= 8) + 1, 2, Paint_Comment);
+        /* a cell for each byte (`c LINE COL LEN KEY NOTE`): its hex digits and its character, one key
+         * (its offset), so lopan's cursor lights both; the note says what it is */
+        for (u32 j = 0; j < row; j++) {
+            u64 at = off0 + off + j;
+            u8 v = bytes[off + j];
+            String8 key = Str8F(arena, "+%llx", (unsigned long long)at);
+            String8 ch = v >= 32 && v < 127 ? Str8F(arena, " '%c'", (char)v) : Str8Lit("");
+            String8 note = Str8F(arena, "+0x%llx = 0x%02x %u%.*s%.*s", (unsigned long long)at, v, v, Str8Expand(ch),
+                                 Str8Expand(in_ptr[j / 8]));
+            u32 cols[2] = { hex0 + j * 3 + (j >= 8) + 1, asc0 + j + 1 }, lens[2] = { 2, 1 };
+            for (u32 q = 0; q < 2; q++) {
+                OutF(&refs, "c\t%u\t%u\t%u\t", t.line, cols[q], lens[q]);
+                OutField(&refs, key);
+                OutStr(&refs, Str8Lit("\t"));
+                OutField(&refs, note);
+                OutStr(&refs, Str8Lit("\n"));
+            }
+        }
         paint(&t, asc0 + 1, row, Paint_String);
         OutStr(&t.text, Str8(line, n));
         if (tail.size) {

@@ -5,6 +5,19 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- Faster on a big heap: a look at a million chunks takes 0.6 s, not 3.3
+  (each bucket's chunks of the look before were found by counting from
+  the first). A region no longer moves all its boxes when one small
+  bucket comes or goes (its gap was held to twice its smallest child's
+  height): each such look had sent the whole map again, and lopan asked
+  for every text again (70 MB at a million chunks).
+- Paused, the chunks first seen are read at once, and kept in one pass:
+  each was read alone, and kept by copying all kept before it.
+- `HEAPPOPOTAMUS_PROF=1`: where each build's time goes, on stderr.
+- A page's bytes are cells for lopan's cursor (`c LINE COL LEN KEY
+  NOTE`): a byte's hex digits and its character under one key (its
+  offset), lit together, with a note of what it is (`+0x1a4 = 0x42 66
+  'B'`, and the chunk a pointer it is part of points to).
 - A chunk's box with room for more than its first lines (a runtime's
   block, as tall as its fullest) is filled: more of its bytes, more of its
   pointers, the counts of what is left after them. Malloc's chunks in a
