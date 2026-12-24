@@ -39,7 +39,8 @@ def write(edit, text):
     return st, f[0] if f else "", f[1].split(T) if len(f) > 1 and f[1] else [], f[2] if len(f) > 2 else ""
 
 wrong = []
-ask("open", program + T)
+argv = program.split()  # the program, then its arguments: each a field after the (empty) grain
+ask("open", T.join([argv[0], ""] + argv[1:]))
 time.sleep(1.5)
 ask("refresh", NL + T.join(["0", "0", "30000", "30000", "0.05", "", "150"]))
 _, index = ask("index-delta", "0")

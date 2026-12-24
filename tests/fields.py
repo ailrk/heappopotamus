@@ -20,7 +20,8 @@ def ask(word, body=""):
 def unescape(s):
     return re.sub(r"\\(.)", lambda m: {"n": NL, "t": T}.get(m.group(1), m.group(1)), s)
 
-ask("open", program + T)
+argv = program.split()  # the program, then its arguments: each a field after the (empty) grain
+ask("open", T.join([argv[0], ""] + argv[1:]))
 time.sleep(3)
 _, index = ask("index-delta", "0")
 version = index.split(NL, 1)[0].split()[-1]

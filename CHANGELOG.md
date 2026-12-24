@@ -48,6 +48,11 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   cells have no id). The answer's undo is the write that puts the old
   bytes back. The program is not stopped for it: a pause holds the map,
   not the program.
+- Protocol 3: `open`'s arguments for the program are fields of their own
+  after the grain, each whole (`lopan heap:PROG -- one "two words"`), and
+  the program is all of its field: an argument or a path with a space in
+  it works. A program and its arguments in one field, split at spaces, is
+  no longer read. The root answered is the program alone.
 - `just compdb`: `compile_commands.json` for a language server, every C
   file with the flags it is built with.
 - Fixed: the released binaries (`just package`) loaded no runtime: the

@@ -205,7 +205,7 @@ if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x 
     jbin=$(dirname "$(readlink -f "$java")")
     mkdir -p "$t/java" && cp toys/java/Toy.java "$t/java/" && "$jbin/javac" -d "$t/java" "$t/java/Toy.java"
     {
-        msg open "$jbin/java -cp $t/java Toy$tab"
+        msg open "$jbin/java$tab$tab-cp$tab$t/java${tab}Toy"
         msg index-delta ""
         sleep 3
         msg refresh ""
@@ -401,6 +401,19 @@ check "serve: the index comes" 'grep -aq "^lopan${tab}1$" "$t/wire"'
 check "serve: after a while, something changed, and a refresh says so" 'grep -aq "^1${tab}[0-9]*${tab}[0-9]*\(ok\)\?$" "$t/wire"'
 check "serve: files answers each path with a t line, empty for one it has not" 'grep -aq "^t${tab}heap/does-not-exist${tab}${tab}${tab}$" "$t/wire"'
 check "serve: a word the protocol left out is refused (changed)" 'grep -aq "does not know .changed." "$t/wire"'
+# open's arguments: each a field after the grain, whole (one with a space stays one); the program whole
+# too (a path with a space in it), and the root answered is the program alone
+cp "$toy" "$t/a toy"
+{
+    msg open "$(command -v sh)$tab$tab-c${tab}printf '%s|' \"\$@\" > $t/args; sleep 2${tab}sh${tab}one${tab}two words${tab}--three"
+    sleep 1
+    msg open "$t/a toy$tab"
+    sleep 0.5
+    msg quit ""
+} | "$hp" serve > "$t/awire" 2>/dev/null
+check "serve: open's arguments are fields, each whole (got $(cat "$t/args" 2>/dev/null))" '[ "$(cat "$t/args" 2>/dev/null)" = "one|two words|--three|" ]'
+check "serve: a program whose path has a space is started, and the root answered is the program alone" \
+    'grep -aq "$t/a toy${tab}a toy (pid [0-9]*)${tab}3${tab}" "$t/awire" && grep -aq "^$(command -v sh)${tab}sh (pid" "$t/awire"'
 served=$(grep -ao "toy (pid [0-9]*" "$t/wire" | head -1 | sed "s/.*pid //")
 sleep 0.2
 check "serve: the program it started is gone after quit (pid $served)" '[ -n "$served" ] && ! kill -0 "$served" 2>/dev/null'

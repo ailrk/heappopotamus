@@ -21,7 +21,8 @@ def tops():
     return {l.split(T)[1]: l.split(T)[2:4] for l in idx if l.startswith("b" + T) and l.split(T)[1] in top}
 
 far = "\n" + T.join(["0", "0", "30000", "30000", "0.05", "", "150"])  # no flags, then the view
-ask("open", program + T)
+argv = program.split()  # the program, then its arguments: each a field after the (empty) grain
+ask("open", T.join([argv[0], ""] + argv[1:]))
 time.sleep(1.5)
 ask("refresh", far)
 time.sleep(0.5)

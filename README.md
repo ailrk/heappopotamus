@@ -32,7 +32,7 @@ Then:
 
 ```sh
 lopan heap:/path/to/program          # start it and show its heap
-lopan "heap:/path/to/program arg1"   # with arguments
+lopan heap:/path/to/program -- arg1 "arg two"   # with arguments, after --
 lopan heap:1234                      # attach to process 1234 (just caps, below)
 just run                             # the toy, in a lopan window
 ```

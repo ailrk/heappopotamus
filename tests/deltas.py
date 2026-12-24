@@ -29,7 +29,8 @@ def records(lines):
 
 T = "\t"
 view = "\n" + T.join(["0", "0", "3000", "3000", scale, "", "150"])  # no flags, then the view
-ask("open", program + T)
+argv = program.split()  # the program, then its arguments: each a field after the (empty) grain
+ask("open", T.join([argv[0], ""] + argv[1:]))
 out = ask("index-delta", "").split("\n")
 version, have = out[0].split()[-1], records(out[1:])
 bad = 0

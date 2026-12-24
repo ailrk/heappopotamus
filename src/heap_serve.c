@@ -9,8 +9,8 @@
  *   lopan heap:1234            attaches to process 1234 (eBPF; just caps)
  *
  * Each message both ways is `WORD \t SIZE \n` and SIZE bytes; the window
- * asks, this answers `ok` or `no`. The program given to `open` is split at
- * spaces into its arguments. Its grain picks the view: `file` groups the
+ * asks, this answers `ok` or `no`. `open` names the program, and after the
+ * grain its arguments, a field each. Its grain picks the view: `file` groups the
  * chunks by call site, anything else by region of memory.
  *
  * Protocol 3. The answer to `open` says `layout-given boxes-relative`:
@@ -258,7 +258,8 @@ internal String8 log_path(Arena *arena, String8 program) {
     return Str8PathJoin(arena, dir, Str8F(arena, "%.*s.log", Str8Expand(Str8PathBase(program))));
 }
 
-internal b32 session_open(Session *s, String8 what, String8 grain, Arena *arena, String8 *error) {
+internal b32 session_open(Session *s, String8 what, String8 grain, String8 const *args, u32 nargs, Arena *arena,
+                          String8 *error) {
     session_close(s);
     /* a number: a program already running, attached to with eBPF; else a program to start with the tap */
     b32 digits = what.size > 0;
@@ -294,14 +295,13 @@ internal b32 session_open(Session *s, String8 what, String8 grain, Arena *arena,
         s->view = view_of(grain);
         return b_true;
     }
+    /* the program, whole (a path may have spaces), and its arguments as they came, each whole */
     String8 argv[64];
     u32 argc = 0;
-    String8 rest = what;
-    while (rest.size && argc < ArrayCount(argv)) {
-        String8 word = Str8Eat(&rest, ' ');
-        if (word.size)
-            argv[argc++] = word;
-    }
+    if (what.size)
+        argv[argc++] = what;
+    for (u32 i = 0; argc && i < nargs && argc < ArrayCount(argv); i++)
+        argv[argc++] = args[i];
     if (!argc) {
         *error = Str8Lit("no program to start");
         return b_false;
@@ -603,15 +603,21 @@ internal void serve_index_delta(Session *s, String8 have, Out *o) {
 internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body, Out *o) {
     String8 f[2];
     if (Str8Match(word, Str8Lit("open"))) {
-        /* open WHAT GRAIN: ok ROOT NAME PROTOCOL FLAGS GRAINS */
-        fields(arena, body, f, 2);
+        /* open WHAT GRAIN [ARG...]: ok ROOT NAME PROTOCOL FLAGS GRAINS. WHAT is the program (or a pid);
+         * each argument for it a field of its own after the grain, whole */
+        String8 rest = body, args[62];
+        u32 nargs = 0;
+        f[0] = Str8Unescape(arena, Str8Eat(&rest, '\t'));
+        f[1] = Str8Unescape(arena, Str8Eat(&rest, '\t'));
+        while (rest.size && nargs < ArrayCount(args))
+            args[nargs++] = Str8Unescape(arena, Str8Eat(&rest, '\t'));
         String8 error;
-        if (!session_open(s, f[0], f[1], arena, &error)) {
+        if (!session_open(s, f[0], f[1], args, nargs, arena, &error)) {
             OutStr(o, error);
             return Str8Lit("no");
         }
-        /* the root is what was asked for, the program and its arguments: lopan opens
-         * it again with that (another grain is another connection) */
+        /* the root is the program asked for, alone: lopan opens it again with that and the arguments it
+         * was given (another grain is another connection) */
         OutField(o, f[0]);
         OutStr(o, Str8Lit("\t"));
         OutField(o, Str8F(arena, "%.*s (pid %d)", Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc)));
