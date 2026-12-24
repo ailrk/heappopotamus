@@ -7,6 +7,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## 0.3.3
 
+- A page's cells say a key's note once, on its first cell (lopan 0.7.1
+  takes it for the rest): pages a third of the size.
+
 - A page says what its bytes are, field by field (each field's bytes one
   cell's key, its note what it is), without debug info:
   - anyone's: a pointer to a chunk (its size and site), code (its

@@ -2532,6 +2532,7 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
     u32 nfield = 0;
     ChunkField *fields = page_fields(map, p, arena, ci >= 0 ? &b->snapshot[ci] : 0, off0, bytes, got, &nfield);
     u32 *field_of = PushArray(arena, u32, got + 1); /* each byte's field + 1; 0: none */
+    u8 *noted = PushArray(arena, u8, nfield + 1);   /* a field's note sent (on its first cell) */
     for (u32 f = 0; f < nfield; f++)
         for (u64 j = Max(fields[f].off, off0); j < fields[f].off + fields[f].len && j < off0 + got; j++)
             if (!field_of[j - off0])
@@ -2638,28 +2639,34 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
             if (bytes[off + j] == 0)
                 paint(&t, hex0 + j * 3 + (j >= 8) + 1, 2, Paint_Comment);
         /* a cell for each byte (`c LINE COL LEN KEY NOTE`): its hex digits and its character, one key
-         * (its offset), so lopan's cursor lights both; the note says what it is */
+         * (its offset), so lopan's cursor lights both. A byte in a field has the field's key, so all of
+         * its bytes light together. The note goes once, on a key's first cell: lopan takes it for the
+         * others (an empty NOTE) */
         for (u32 j = 0; j < row; j++) {
             u64 at = off0 + off + j;
             u8 v = bytes[off + j];
-            String8 key = Str8F(arena, "+%llx", (unsigned long long)at);
-            String8 ch = v >= 32 && v < 127 ? Str8F(arena, " '%c'", (char)v) : Str8Lit("");
-            String8 note = Str8F(arena, "+0x%llx = 0x%02x %u%.*s%.*s", (unsigned long long)at, v, v, Str8Expand(ch),
-                                 Str8Expand(in_ptr[j / 8]));
             u32 fi = field_of[off + j];
+            String8 key, note = Str8(0, 0);
             if (fi) {
-                /* in a field: its bytes light together (one key), and it says what it is */
                 ChunkField *fd = &fields[fi - 1];
                 key = Str8F(arena, "f%llx", (unsigned long long)fd->off);
-                note = Str8F(arena, "+0x%llx  %.*s   (byte +0x%llx = 0x%02x%.*s)", (unsigned long long)fd->off,
-                             Str8Expand(fd->note), (unsigned long long)at, v, Str8Expand(ch));
+                if (!noted[fi - 1]) {
+                    note = Str8F(arena, "+0x%llx  %.*s", (unsigned long long)fd->off, Str8Expand(fd->note));
+                    noted[fi - 1] = 1;
+                }
+            } else {
+                key = Str8F(arena, "+%llx", (unsigned long long)at);
+                String8 ch = v >= 32 && v < 127 ? Str8F(arena, " '%c'", (char)v) : Str8Lit("");
+                note = Str8F(arena, "+0x%llx = 0x%02x %u%.*s%.*s", (unsigned long long)at, v, v, Str8Expand(ch),
+                             Str8Expand(in_ptr[j / 8]));
             }
             u32 cols[2] = { hex0 + j * 3 + (j >= 8) + 1, asc0 + j + 1 }, lens[2] = { 2, 1 };
             for (u32 q = 0; q < 2; q++) {
                 OutF(&refs, "c\t%u\t%u\t%u\t", t.line, cols[q], lens[q]);
                 OutField(&refs, key);
                 OutStr(&refs, Str8Lit("\t"));
-                OutField(&refs, note);
+                if (q == 0)
+                    OutField(&refs, note);
                 OutStr(&refs, Str8Lit("\n"));
             }
         }
