@@ -759,9 +759,11 @@ internal void head_line(Arena *arena, TextOut *t, Chunk *c, String8 site) {
     paint(t, (u32)addr_at + 1, (u32)(head.size - addr_at), Paint_Number);
 }
 
-/* The chunk's lines into t (t->line moves on), its mentions and edges; its node's id is `id` */
+/* The chunk's lines into t (t->line moves on), its mentions and edges; its node's id is `id`. A box
+ * sized for more lines than it has (`fill`: its runtime's most) is filled: more of its bytes, then more
+ * of its pointers, as much as was read and fits */
 internal void chunk_text(Arena *arena, TextOut *t, Chunk *chunks, u32 n, ChunkInfo *info, TNode *nodes, u32 ci,
-                         String8 site) {
+                         String8 site, u32 fill) {
     Chunk *c = &chunks[ci];
     ChunkInfo *in = &info[ci];
     String8 id = nodes[in->node].id;
@@ -800,7 +802,6 @@ internal void chunk_text(Arena *arena, TextOut *t, Chunk *chunks, u32 n, ChunkIn
     u32 words = in->got / 8;
     Ptr *ptrs = PushArrayNoZero(tmp.arena, Ptr, words + 1);
     u32 nptr = 0;
-    u8 is_ptr[HEX_BYTES / 8] = { 0 };
     for (u32 w = 0; w < words; w++) {
         u64 v = GetLE(in->bytes + w * 8, 8);
         if (v < chunks[0].addr)
@@ -809,46 +810,69 @@ internal void chunk_text(Arena *arena, TextOut *t, Chunk *chunks, u32 n, ChunkIn
         if (to < 0 || (u32)to == ci)
             continue;
         ptrs[nptr++] = (Ptr){ (u64)w * 8, v, to };
-        if (w < HEX_BYTES / 8)
-            is_ptr[w] = 1;
     }
 
-    /* the first bytes */
+    /* how much is shown: the first bytes and pointers, and in a box with room for more, more */
     u32 shown = d->no_bytes ? 0 : Min(in->got, (u32)Min(c->size, (u64)HEX_BYTES));
+    u32 ptr_lines = Min(nptr, (u32)PTR_LINES);
+    if (fill) {
+        u32 has = 1;
+        for (String8 rest = d->lines; rest.size; has++)
+            Str8Eat(&rest, '\n');
+        has += (c->size && !in->got) + (shown + 15) / 16 + (c->size > shown && in->got && !d->no_bytes) + ptr_lines +
+               (nptr > ptr_lines);
+        u32 spare = fill > has ? fill - has : 0;
+        u32 readable = d->no_bytes ? 0 : (u32)Min((u64)in->got, c->size);
+        u32 more_rows = (readable - shown + 15) / 16, more_ptrs = nptr - ptr_lines;
+        u32 to_ptrs = Min(more_ptrs, spare / 2);
+        u32 to_rows = Min(more_rows, spare - to_ptrs);
+        to_ptrs = Min(more_ptrs, spare - to_rows);
+        shown = Min(readable, shown + to_rows * 16);
+        ptr_lines += to_ptrs;
+    }
+    u8 *is_ptr = PushArray(tmp.arena, u8, shown / 8 + 1);
+    for (u32 k = 0; k < nptr && ptrs[k].off < shown; k++)
+        is_ptr[ptrs[k].off / 8] = 1;
+    /* offsets as wide as the last shown needs (3 digits at least): the rows' columns move with it */
+    u32 ow = 3;
+    while (ow < 8 && shown > (1u << (4 * ow)))
+        ow++;
+    u32 hex0 = ow + 3, asc0 = ow + 53;
+
+    /* the first bytes */
     if (c->size && !in->got) {
         t->line++;
         OutStr(&t->text, Str8Lit("(not readable)\n"));
         paint(t, 1, 14, Paint_Comment);
     }
     for (u32 off = 0; off < shown; off += 16) {
-        char line[CHUNK_COLS + 8];
+        char line[CHUNK_COLS + 16];
         MemSet(line, ' ', sizeof(line));
-        snprintf(line, 5, "+%03x", off);
-        line[4] = ' ';
+        snprintf(line, ow + 2, "+%0*x", (int)ow, off);
+        line[ow + 1] = ' ';
         u32 row = Min(16u, shown - off);
         t->line++;
         for (u32 k = 0; k < row; k++) {
             u8 byte = in->bytes[off + k];
-            u32 col = 6 + k * 3 + (k >= 8);
+            u32 col = hex0 + k * 3 + (k >= 8);
             char hex[3];
             snprintf(hex, 3, "%02x", byte);
             line[col] = hex[0];
             line[col + 1] = hex[1];
-            line[56 + k] = (byte >= 32 && byte < 127) ? (char)byte : '.';
+            line[asc0 + k] = (byte >= 32 && byte < 127) ? (char)byte : '.';
         }
-        u32 len = 56 + row;
+        u32 len = asc0 + row;
         OutStr(&t->text, Str8(line, len));
         OutStr(&t->text, Str8Lit("\n"));
-        paint(t, 1, 4, Paint_Comment);
+        paint(t, 1, ow + 1, Paint_Comment);
         for (u32 k = 0; k < row; k++) {
-            u32 col = 6 + k * 3 + (k >= 8) + 1;
-            u32 w = (off + k) / 8;
-            if (w < HEX_BYTES / 8 && is_ptr[w])
+            u32 col = hex0 + k * 3 + (k >= 8) + 1;
+            if (is_ptr[(off + k) / 8])
                 paint(t, col, 2, Paint_Type);
             else if (in->bytes[off + k] == 0)
                 paint(t, col, 2, Paint_Comment);
         }
-        paint(t, 57, row, Paint_String);
+        paint(t, asc0 + 1, row, Paint_String);
     }
     if (c->size > shown && in->got && !d->no_bytes) {
         String8 more = Str8F(tmp.arena, "... %llu more bytes", (unsigned long long)(c->size - shown));
@@ -859,30 +883,30 @@ internal void chunk_text(Arena *arena, TextOut *t, Chunk *chunks, u32 n, ChunkIn
     }
 
     /* a line for each of the first pointers: the address is a mention of the chunk it points to */
-    for (u32 k = 0; k < nptr && k < PTR_LINES; k++) {
+    for (u32 k = 0; k < ptr_lines; k++) {
         Ptr *pt = &ptrs[k];
         Chunk *to = &chunks[pt->to];
         String8 addr = Str8F(tmp.arena, "0x%llx", (unsigned long long)pt->target);
         String8 where = pt->target == to->addr
                             ? Str8Lit("")
                             : Str8F(tmp.arena, " (+%llu)", (unsigned long long)(pt->target - to->addr));
-        String8 line =
-            Str8F(tmp.arena, "+%03llx -> %.*s%.*s", (unsigned long long)pt->off, Str8Expand(addr), Str8Expand(where));
+        String8 off = Str8F(tmp.arena, "+%03llx -> ", (unsigned long long)pt->off);
+        String8 line = Str8F(tmp.arena, "%.*s%.*s%.*s", Str8Expand(off), Str8Expand(addr), Str8Expand(where));
         t->line++;
         OutStr(&t->text, line);
         OutStr(&t->text, Str8Lit("\n"));
-        paint(t, 1, 4, Paint_Comment);
+        paint(t, 1, (u32)off.size - 4, Paint_Comment);
         String8 dst = nodes[info[pt->to].node].id;
         OutStr(&t->refs, Str8Lit("r\tuse\t"));
         OutField(&t->refs, id);
-        OutF(&t->refs, "\t%u\t9\t", t->line);
+        OutF(&t->refs, "\t%u\t%u\t", t->line, (u32)off.size + 1);
         OutField(&t->refs, addr);
         OutStr(&t->refs, Str8Lit("\t"));
         OutField(&t->refs, dst);
         OutStr(&t->refs, Str8Lit("\tg\n"));
     }
-    if (nptr > PTR_LINES) {
-        String8 more = Str8F(tmp.arena, "... %u more pointers", nptr - PTR_LINES);
+    if (nptr > ptr_lines) {
+        String8 more = Str8F(tmp.arena, "... %u more pointers", nptr - ptr_lines);
         t->line++;
         OutStr(&t->text, more);
         OutStr(&t->text, Str8Lit("\n"));
@@ -1224,9 +1248,11 @@ internal void lines_keep(Map *map, u64 addr, u32 lines) {
         *slot = lines;
 }
 
-/* the most lines its runtime says such a chunk has (0: it does not say): its box is never smaller,
+/* the most lines its runtime says such a chunk of its own has (0: it does not say): its box is never smaller,
  * so a block that fills and empties (GHC's nursery) keeps its size and moves nothing */
 internal u32 lines_most(Map *map, Chunk const *c) {
+    if (!c->allocator)
+        return 0; /* one of malloc's, a runtime's or not: as tall as its text */
     Runtime const *rt = runtime_of(map, c->allocator);
     return rt && rt->lines_hint ? rt->lines_hint(c) : 0;
 }
@@ -1794,7 +1820,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             TNode *cn = &nodes[c];
             usize text_from = OutString(&t.text).size;
             cn->line0 = t.line + 1;
-            chunk_text(arena, &t, chunks, n, info, nodes, cn->chunk, cn->name);
+            chunk_text(arena, &t, chunks, n, info, nodes, cn->chunk, cn->name, lines_most(map, &chunks[cn->chunk]));
             if (info[cn->chunk].desc.kind.size)
                 cn->name = info[cn->chunk].desc.kind; /* what it is, more than where it was made */
             cn->line1 = t.line;

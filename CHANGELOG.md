@@ -5,6 +5,11 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- A chunk's box with room for more than its first lines (a runtime's
+  block, as tall as its fullest) is filled: more of its bytes, more of its
+  pointers, the counts of what is left after them. Malloc's chunks in a
+  program with a runtime (OCaml) are as tall as their text again, not as
+  the runtime's blocks: they were big boxes, mostly blank.
 - Pages for a mapping without chunks too (a library, a stack, Go's
   heap): its bytes as they are. Rows like the one before are folded into
   one line, as hexdump does.
