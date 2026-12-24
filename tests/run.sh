@@ -101,6 +101,12 @@ if py=$(command -v python3); then
     PYTHONMALLOC=malloc "$hp" index --after 1500 "$py" "$t/toy.py" > "$t/py" 2>/dev/null
     check "python: objects are named by their type, the program's classes too" \
         '[ "$(awk -F"$tab" "\$1 == \"n\" && \$4 == \"chunk\" && \$8 == \"Person\"" "$t/py" | wc -l)" -ge 500 ] && grep -q "${tab}str$" "$t/py"'
+    # what each field is, from the interpreter's own table of its objects' layouts (3.13 on)
+    if "$py" -c 'import sys; sys.exit(sys.version_info < (3, 13))'; then
+        out=$(PYTHONMALLOC=malloc python3 tests/fields.py "$hp" "$py toys/toy.py" 'Person\.name -> str "person-[0-9]+"' \
+            'Person\.age -> int [0-9]+' 'float [0-9.]+' 'item [0-9]+ -> ' 'entry [0-9]+: key -> str' 'int: 1 digit, positive; its value [0-9]+' 2>&1)
+        check "python: a page says what each field is: refcount, type, values, items, a class's attributes by name ($out)" '[ -z "$out" ]'
+    fi
 fi
 if [ -x dist/toy-hs ]; then
     "$hp" index --after 1000 --texts dist/toy-hs > "$t/hs" 2>/dev/null
@@ -112,6 +118,12 @@ if [ -x dist/toy-hs ]; then
     out=$(python3 tests/fields.py "$hp" dist/toy-hs 'info: Main.Node, 2 pointers' 'pointer [0-9] -> 0x[0-9a-f]+ Main.Leaf' \
         'evaluated to -> ' '-> 0x[0-9a-f]+ Int [0-9]+' 2>&1)
     check "ghc: a page says what each word is: info (constructor), pointers (to what), a boxed Int's value ($out)" '[ -z "$out" ]'
+    # built with the info table map: each closure's type, the binding that made it, where in the source
+    if command -v ghc > /dev/null && ghc -O -threaded -rtsopts -finfo-table-map -fdistinct-constructor-tables \
+        -outputdir "$t/hs-ipe" -o "$t/toy-hs-ipe" toys/hs/Toy.hs > "$t/hs-ipe.log" 2>&1; then
+        out=$(python3 tests/fields.py "$hp" "$t/toy-hs-ipe" 'info: Main.Node, 2 pointers 1 word, type Tree, made in insert at [a-z/]*Toy.hs:[0-9]+' 2>&1)
+        check "ghc: with the info table map, each closure's type, the binding that made it, where ($out)" '[ -z "$out" ]'
+    fi
 else
     echo "skip  ghc: build dist/toy-hs first (just toy-hs)"
 fi
@@ -139,7 +151,8 @@ if [ -x dist/toy-ml ]; then
 else
     echo "skip  ocaml: build dist/toy-ml first (just toy-ml)"
 fi
-java=$(command -v java || true)
+java=${JAVA_HOME:+$JAVA_HOME/bin/java}
+[ -x "$java" ] || java=$(command -v java || true)
 if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x "$(dirname "$(readlink -f "$java")")/jcmd" ]; then
     jbin=$(dirname "$(readlink -f "$java")")
     mkdir -p "$t/java" && cp toys/java/Toy.java "$t/java/" && "$jbin/javac" -d "$t/java" "$t/java/Toy.java"
@@ -155,8 +168,35 @@ if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x 
         'grep -q "${tab}Java heap (.*heap)  " "$t/jwire"'
     check "jvm: the classes that take the most of it, in the stats panel" \
         'grep -q "^stat${tab}Java classes${tab}Person${tab}" "$t/jwire"'
+    # what each field is, from the JVM's own description of itself (gHotSpotVMStructs): with references
+    # 4 bytes and 8, and with compact object headers (JDK 24 on) and without, if it has them
+    for flags in "" "-XX:-UseCompressedOops" "-XX:+UseCompactObjectHeaders" "-XX:-UseCompactObjectHeaders"; do
+        [ -n "$flags" ] && ! "$jbin/java" $flags -version > /dev/null 2>&1 && continue
+        out=$(python3 tests/fields.py "$hp" "$jbin/java $flags -cp $t/java Toy" 'Toy\$Person\.name -> String "person-[0-9]+"' \
+            'Toy\$Person\.age = [0-9]+' 'HashMap\$Node\.key -> Integer [0-9]+' 'header: mark word: unlocked' 2>&1)
+        check "jvm${flags:+ ($flags)}: a page of the Java heap says what each field is, by its class's names ($out)" '[ -z "$out" ]'
+    done
 else
     echo "skip  jvm: no JDK with javac and jcmd"
+fi
+if command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-cpp" toys/toy.cpp 2> "$t/cpp.log"; then
+    # C++ by its debug info: a class made with new (its type by where it was made), its base classes'
+    # members (std::vector's), a char array's text
+    out=$(python3 tests/fields.py "$hp" "$t/toy-cpp" 'Account\.owner = "owner-[0-9]+" \(char\[16\]\)' \
+        'Account\.balance = [0-9.]+' 'Bank\.accounts\._M_impl\._M_start' 'Bank\.total = 500' 2>&1)
+    check "c++: by its debug info, an object's class, its members, its bases' members ($out)" '[ -z "$out" ]'
+else
+    echo "skip  c++: no C++ compiler"
+fi
+if command -v dotnet > /dev/null && cp -r toys/dotnet "$t/dotnet" &&
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 dotnet build -c Release -o "$t/dotnet/out" "$t/dotnet" > "$t/dotnet.log" 2>&1; then
+    # what each field is: CoreCLR's own structures (MethodTables, their fields' descriptions), the names
+    # from the assemblies' metadata
+    out=$(python3 tests/fields.py "$hp" "$(command -v dotnet) $t/dotnet/out/Toy.dll" 'Person\.Name -> "person-[0-9]+"' \
+        'Person\.Age = [0-9]+' 'Person\.Score = [0-9.]+' 'System\.String "' 'Entry\[\] \[[0-9]+\]\.key' 2>&1)
+    check "dotnet: a page of the GC heap says what each field is, by its type's names ($out)" '[ -z "$out" ]'
+else
+    echo "skip  dotnet: no .NET SDK (or the toy did not build)"
 fi
 if command -v rustc > /dev/null; then
     printf 'fn main() { let v: Vec<String> = (0..100).map(|i| i.to_string()).collect(); println!("{}", v.len()); }\n' > "$t/toy.rs"
@@ -279,8 +319,12 @@ if command -v python3 > /dev/null; then
     out=$(python3 tests/pages.py "$hp" "$toy" 2>&1)
     check "pages: the big buffer has 512, each its bytes, none past them; a mapping has them too ($out)" '[ -z "$out" ]'
     # what the bytes are: pointers to chunks, with their size and site; code, by its function
-    out=$(python3 tests/fields.py "$hp" "$toy" 'pointer to 0x[0-9a-f]+ \([0-9]+ B, ' 'code: main \(toy\)' 2>&1)
+    out=$(python3 tests/fields.py "$hp" "$toy" 'pointer to 0x[0-9a-f]+ \([0-9]+ B, ' 'code: main \(toy\)' 'pointer into ' 2>&1)
     check "fields: a page says what its words are, pointers and code ($out)" '[ -z "$out" ]'
+    # by its debug info (DWARF): its type by where it was made, else by a typed pointer to it from a global
+    out=$(python3 tests/fields.py "$hp" "$toy" 'Node\.next \(struct Node \*\) -> ' 'Node\.value = [0-9]+' \
+        '"node-[0-9]+" \(char\[[0-9]+\]\)' '\[[0-9]+\] \(Entry \*\) ->' 2>&1)
+    check "fields: by its debug info, a chunk's type and its members: by where it was made, or a typed pointer ($out)" '[ -z "$out" ]'
 fi
 
 # the source describes itself: its grains, switched in place (the same program); news for the log

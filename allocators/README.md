@@ -17,8 +17,9 @@ runtime module GLOB...    frames in these files are the allocator's, not the
                           call site (`*` matches any run of characters)
 runtime function GLOB...  so are frames in functions with these names, as
                           written or as read (`_ZN2os6malloc*`, `alloc::*`)
-describe NAME             a built-in describer: what each chunk is (python,
-                          ghc), and for some what was there before attaching
+describe NAME             a built-in describer (runtimes/): what each chunk is,
+                          what each field (python, ghc, ocaml, go, jvm,
+                          dotnet), for some what was there before attaching
 helper PROGRAM ARGS...    a program of yours that tells more (below)
 
 alloc SYMBOL... size=V addr=V        a chunk was given out

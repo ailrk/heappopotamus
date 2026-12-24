@@ -5,6 +5,38 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- What each field of a page is, for every runtime, with debug info and
+  without:
+  - with debug info (DWARF 4, 5: C, C++, Rust...): a chunk's type, by the
+    pointer its allocation site declares for it, else by a typed pointer
+    to it followed from the program's globals (through objects made since
+    the map's look too); its members, its base classes' (`std::vector`'s),
+    text, enums, what each pointer points to. The type on the page's
+    first line;
+  - GHC, with the info table map (`-finfo-table-map`): each closure's type,
+    the binding that made it, where in the source;
+  - Python (3.13 on): each object's refcount, type, value (ints by their
+    digits, floats, strings by their kind), items, a dict's keys table, a
+    set's, a class's attributes by name (its shared keys), from CPython's
+    own table of its layouts (`_Py_DebugOffsets`);
+  - the JVM (HotSpot): the Java heap walked by its G1 regions, each object's
+    mark word, class, fields by name and value (Strings' text, boxes'
+    values, arrays' elements), from the JVM's own description of itself
+    (`gHotSpotVMStructs`); JDK 21 to 27, compact object headers or not,
+    references of 4 bytes or 8;
+  - .NET (CoreCLR): the GC heap, each object's type and fields by name
+    (strings, arrays, arrays of structs: a Dictionary's entries), from its
+    MethodTables and the assemblies' metadata (read from their files);
+  - a pointer into a mapping is named as the map names it (a thread's
+    stack), or by the variable it is in (a library's data symbols).
+  Every chunk has its pages, small ones too (one).
+- Runtimes may say what a page of a heap of their own is (`mapping_fields`),
+  keep what they read of a program once (`Rt_Kept`), and share one field
+  builder.
+- Symbols by name from the files' tables read once (each file was read
+  whole again for each name looked up: seconds for a JVM); a file's
+  contents not kept once its symbols are.
+
 ## 0.3.3
 
 - A page's cells say a key's note once, on its first cell (lopan 0.7.1

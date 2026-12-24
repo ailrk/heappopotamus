@@ -30,15 +30,20 @@ typedef struct {
     String8 name;
 } Sym;
 typedef struct {
-    u64 vaddr, offset, filesz;
+    u64 vaddr, offset, filesz, memsz;
 } Load;
 typedef struct Module Module;
 struct Module {
     Module *next;
     String8 path, base;
     b32 runtime;
-    Sym *syms;
+    Sym *syms; /* its functions, by address */
     u32 sym_count;
+    Sym *objs; /* its variables, by address */
+    u32 obj_count;
+    u32 *by_name; /* both by name: index + 1 (objs after syms), open addressing; made when first asked */
+    u32 by_name_cap;
+    b32 fixed; /* loaded where it says (not position-independent) */
     Load *loads;
     u32 load_count;
 };
@@ -55,8 +60,8 @@ struct Proc {
     String8 program; /* the file started, as found in PATH */
     Module *modules;
     int report_fd;         /* started without the tap, stopped before exec: says if exec failed, once it goes on */
-    String8 sym_names[16]; /* symbols' addresses looked up (Proc_SymbolAddress), kept */
-    u64 sym_addrs[16];
+    String8 sym_names[64]; /* symbols' addresses looked up (Proc_SymbolAddress), kept */
+    u64 sym_addrs[64];
     u32 sym_count;
 };
 
@@ -240,6 +245,37 @@ b32 Proc_Continue(Proc *p, String8 *error) {
     return b_true;
 }
 
+internal Module *module_of(Proc *p, Mapping const *m);
+
+/* a module's symbol (a function or variable) by its name as written: its address in the file, 0 if none */
+internal u64 module_find(Arena *a, Module *mod, String8 name) {
+    u32 total = mod->sym_count + mod->obj_count;
+    if (!total)
+        return 0;
+    if (!mod->by_name) {
+        u32 cap = 16;
+        while (cap < total * 2)
+            cap *= 2;
+        mod->by_name = PushArray(a, u32, cap);
+        mod->by_name_cap = cap;
+        for (u32 i = 0; i < total; i++) {
+            Sym *s = i < mod->sym_count ? &mod->syms[i] : &mod->objs[i - mod->sym_count];
+            u32 k = (u32)Str8Hash(s->name) & (cap - 1);
+            while (mod->by_name[k])
+                k = (k + 1) & (cap - 1);
+            mod->by_name[k] = i + 1;
+        }
+    }
+    u32 mask = mod->by_name_cap - 1;
+    for (u32 k = (u32)Str8Hash(name) & mask; mod->by_name[k]; k = (k + 1) & mask) {
+        u32 i = mod->by_name[k] - 1;
+        Sym *s = i < mod->sym_count ? &mod->syms[i] : &mod->objs[i - mod->sym_count];
+        if (Str8Match(s->name, name))
+            return s->addr;
+    }
+    return 0;
+}
+
 u64 Proc_SymbolAddress(Proc *p, String8 name) {
     for (u32 i = 0; i < p->sym_count; i++)
         if (Str8Match(p->sym_names[i], name))
@@ -252,10 +288,10 @@ u64 Proc_SymbolAddress(Proc *p, String8 name) {
         /* each file once: at its mapping of offset 0, where it is loaded */
         if (m->offset || !m->path.size || m->path.str[0] != '/')
             continue;
-        b32 fixed = b_false;
-        u64 v = Elf_Symbol(m->path, name, &fixed);
+        Module *mod = module_of(p, m);
+        u64 v = module_find(p->arena, mod, name);
         if (v)
-            addr = fixed ? v : m->lo + v; /* a position-independent file: from where it is mapped */
+            addr = mod->fixed ? v : m->lo + v; /* a position-independent file: from where it is mapped */
     }
     ScratchRelease(t);
     if (p->sym_count < ArrayCount(p->sym_names)) {
@@ -263,6 +299,25 @@ u64 Proc_SymbolAddress(Proc *p, String8 name) {
         p->sym_addrs[p->sym_count++] = addr;
     }
     return addr;
+}
+
+u32 Proc_SymbolsEnding(Proc *p, String8 suffix, u64 *out, u32 max) {
+    ArenaTemp t = ScratchGet(0, 0);
+    Mappings maps = Proc_Maps(p, t.arena);
+    u32 n = 0;
+    for (u32 i = 0; i < maps.count && n < max; i++) {
+        Mapping *m = &maps.maps[i];
+        if (m->offset || !m->path.size || m->path.str[0] != '/')
+            continue;
+        Module *mod = module_of(p, m);
+        for (u32 k = 0; k < mod->obj_count && n < max; k++) {
+            String8 name = mod->objs[k].name;
+            if (name.size >= suffix.size && Str8Match(Str8Suffix(name, suffix.size), suffix))
+                out[n++] = mod->fixed ? mod->objs[k].addr : m->lo + mod->objs[k].addr;
+        }
+    }
+    ScratchRelease(t);
+    return n;
 }
 
 String8 *Proc_MappedFiles(Proc *p, Arena *arena, u32 *count) {
@@ -608,6 +663,8 @@ internal b32 module_is_runtime(String8 base) {
 }
 
 /* the functions of an ELF file, from .symtab, else .dynsym; its PT_LOAD segments */
+internal void module_read(Arena *a, Module *mod, String8 file);
+
 internal Module *module_load(Proc *p, String8 path) {
     Arena *a = p->arena;
     Module *mod = PushStruct(a, Module);
@@ -617,25 +674,33 @@ internal Module *module_load(Proc *p, String8 path) {
     mod->next = p->modules;
     p->modules = mod;
 
-    String8 file = OS_FileRead(a, path);
+    /* the file in scratch (headers read in place: aligned as their types want); what is kept, copied */
+    ArenaTemp t = ScratchGet(&a, 1);
+    String8 file = OS_FileRead(t.arena, path);
     if ((usize)file.str & 15) {
-        /* the headers are read in place: aligned as their types want */
-        u8 *aligned = (u8 *)ArenaPushAligned(a, file.size, 16);
+        u8 *aligned = (u8 *)ArenaPushAligned(t.arena, file.size, 16);
         MemCopy(aligned, file.str, file.size);
         file.str = aligned;
     }
+    module_read(a, mod, file);
+    ScratchRelease(t);
+    return mod;
+}
+
+internal void module_read(Arena *a, Module *mod, String8 file) {
     if (file.size < sizeof(Elf64_Ehdr) || !MemMatch(file.str, ELFMAG, SELFMAG) || file.str[EI_CLASS] != ELFCLASS64)
-        return mod;
+        return;
     Elf64_Ehdr *eh = (Elf64_Ehdr *)file.str;
     if (eh->e_phoff + (u64)eh->e_phnum * sizeof(Elf64_Phdr) > file.size ||
         eh->e_shoff + (u64)eh->e_shnum * sizeof(Elf64_Shdr) > file.size)
-        return mod;
+        return;
+    mod->fixed = eh->e_type == ET_EXEC;
 
     Elf64_Phdr *ph = (Elf64_Phdr *)(file.str + eh->e_phoff);
     mod->loads = PushArray(a, Load, eh->e_phnum + 1);
     for (u32 i = 0; i < eh->e_phnum; i++)
         if (ph[i].p_type == PT_LOAD)
-            mod->loads[mod->load_count++] = (Load){ ph[i].p_vaddr, ph[i].p_offset, ph[i].p_filesz };
+            mod->loads[mod->load_count++] = (Load){ ph[i].p_vaddr, ph[i].p_offset, ph[i].p_filesz, ph[i].p_memsz };
 
     Elf64_Shdr *sh = (Elf64_Shdr *)(file.str + eh->e_shoff);
     Elf64_Shdr *table = 0;
@@ -644,24 +709,28 @@ internal Module *module_load(Proc *p, String8 path) {
             if (sh[i].sh_type == (pass == 0 ? SHT_SYMTAB : SHT_DYNSYM))
                 table = &sh[i];
     if (!table || table->sh_link >= eh->e_shnum)
-        return mod;
+        return;
     Elf64_Shdr *strs = &sh[table->sh_link];
     if (table->sh_offset + table->sh_size > file.size || strs->sh_offset + strs->sh_size > file.size)
-        return mod;
+        return;
     u64 n = table->sh_size / sizeof(Elf64_Sym);
     Elf64_Sym *syms = (Elf64_Sym *)(file.str + table->sh_offset);
     mod->syms = PushArray(a, Sym, n + 1);
+    mod->objs = PushArray(a, Sym, n + 1);
     for (u64 i = 0; i < n; i++) {
-        if (ELF64_ST_TYPE(syms[i].st_info) != STT_FUNC || !syms[i].st_value || syms[i].st_name >= strs->sh_size)
+        u32 type = ELF64_ST_TYPE(syms[i].st_info);
+        if ((type != STT_FUNC && type != STT_OBJECT) || !syms[i].st_value || syms[i].st_name >= strs->sh_size)
             continue;
+        if (type == STT_OBJECT && !syms[i].st_size)
+            continue; /* a variable without a size covers nothing */
         char const *name = (char const *)file.str + strs->sh_offset + syms[i].st_name;
-        Sym *s = &mod->syms[mod->sym_count++];
+        Sym *s = type == STT_FUNC ? &mod->syms[mod->sym_count++] : &mod->objs[mod->obj_count++];
         s->addr = syms[i].st_value;
         s->size = syms[i].st_size;
-        s->name = Str8(name, strnlen(name, strs->sh_size - syms[i].st_name));
+        s->name = Str8Copy(a, Str8((u8 *)name, strnlen(name, strs->sh_size - syms[i].st_name)));
     }
     Sort(mod->syms, mod->sym_count, sizeof(Sym), sym_cmp, 0);
-    return mod;
+    Sort(mod->objs, mod->obj_count, sizeof(Sym), sym_cmp, 0);
 }
 
 /* ---- names as people read them ---- */
@@ -1014,17 +1083,100 @@ String8 Sym_Readable(Arena *arena, String8 name) {
     return Str8Copy(arena, out);
 }
 
+internal Module *module_of(Proc *p, Mapping const *m) {
+    for (Module *x = p->modules; x; x = x->next)
+        if (Str8Match(x->path, m->path))
+            return x;
+    return module_load(p, m->path);
+}
+
+/* the sym of n (sorted by address) that holds vaddr: one with no size, the last before it (functions:
+ * some have none), if sized_only is false; 0 if none */
+internal Sym *sym_holding(Sym *syms, u32 n, u64 vaddr, b32 sized_only) {
+    u32 lo = 0, hi = n;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (syms[mid].addr <= vaddr)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo == 0)
+        return 0;
+    Sym *best = &syms[lo - 1];
+    if (best->size ? vaddr >= best->addr + best->size : sized_only)
+        return 0;
+    return best;
+}
+
+Symbol Proc_DataSymbol(Proc *p, Mappings maps, u64 addr, Arena *arena) {
+    Symbol s = { 0 };
+    Mapping *m = Maps_Find(maps, addr);
+    /* zeroed data (.bss) past what the file holds: an anonymous mapping right after the file's last */
+    while (m && !m->path.size && m > maps.maps && m[-1].hi == m->lo && m[-1].path.size)
+        m--;
+    if (!m || !m->path.size || m->path.str[0] != '/')
+        return s;
+    Module *mod = module_of(p, m);
+    u64 at = addr - m->lo + m->offset;
+    for (u32 i = 0; i < mod->load_count; i++) {
+        Load *l = &mod->loads[i];
+        if (l->offset <= at && at < l->offset + l->memsz) {
+            Sym *v = sym_holding(mod->objs, mod->obj_count, at - l->offset + l->vaddr, b_true);
+            if (v) {
+                s.name = Sym_Readable(arena, v->name);
+                s.module = Str8Copy(arena, mod->base);
+            }
+            break;
+        }
+    }
+    return s;
+}
+
+b32 Proc_FileAddress(Proc *p, Mappings maps, u64 addr, String8 *path, u64 *vaddr) {
+    Mapping *m = Maps_Find(maps, addr);
+    while (m && !m->path.size && m > maps.maps && m[-1].hi == m->lo && m[-1].path.size)
+        m--; /* zeroed data past the file's: the anonymous mapping right after its last */
+    if (!m || !m->path.size || m->path.str[0] != '/')
+        return b_false;
+    Module *mod = module_of(p, m);
+    u64 at = addr - m->lo + m->offset;
+    for (u32 i = 0; i < mod->load_count; i++) {
+        Load *l = &mod->loads[i];
+        if (l->offset <= at && at < l->offset + l->memsz) {
+            *path = mod->path;
+            *vaddr = at - l->offset + l->vaddr;
+            return b_true;
+        }
+    }
+    return b_false;
+}
+
+u64 Proc_RuntimeAddress(Proc *p, Mappings maps, String8 path, u64 vaddr) {
+    /* the file's bias: where its mapping of offset 0 is, less the address it gives that part */
+    for (u32 i = 0; i < maps.count; i++) {
+        Mapping *m = &maps.maps[i];
+        if (m->offset || !Str8Match(m->path, path))
+            continue;
+        Module *mod = module_of(p, m);
+        for (u32 k = 0; k < mod->load_count; k++)
+            if (vaddr >= mod->loads[k].vaddr && vaddr < mod->loads[k].vaddr + mod->loads[k].memsz) {
+                if (mod->fixed)
+                    return vaddr;
+                Load *first = &mod->loads[0];
+                return m->lo + vaddr - (first->vaddr - first->offset);
+            }
+        return 0;
+    }
+    return 0;
+}
+
 Symbol Proc_Symbol(Proc *p, Mappings maps, u64 addr, Arena *arena) {
     Symbol s = { 0 };
     Mapping *m = Maps_Find(maps, addr);
     if (!m || !m->path.size || m->path.str[0] != '/')
         return s;
-    Module *mod = 0;
-    for (Module *x = p->modules; x && !mod; x = x->next)
-        if (Str8Match(x->path, m->path))
-            mod = x;
-    if (!mod)
-        mod = module_load(p, m->path);
+    Module *mod = module_of(p, m);
     s.module = Str8Copy(arena, mod->base);
     s.runtime = mod->runtime;
 
@@ -1039,20 +1191,8 @@ Symbol Proc_Symbol(Proc *p, Mappings maps, u64 addr, Arena *arena) {
             found = b_true;
         }
     }
-    if (!found || !mod->sym_count)
-        return s;
-    u32 lo = 0, hi = mod->sym_count;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (mod->syms[mid].addr <= vaddr)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-    if (lo == 0)
-        return s;
-    Sym *best = &mod->syms[lo - 1];
-    if (best->size && vaddr >= best->addr + best->size)
+    Sym *best = found ? sym_holding(mod->syms, mod->sym_count, vaddr, b_false) : 0;
+    if (!best)
         return s;
     s.name = Sym_Readable(arena, best->name);
     /* an allocator's own, its spec says: by the name as written or as read (`alloc::*`: a mangled name

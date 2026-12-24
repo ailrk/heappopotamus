@@ -1,0 +1,1111 @@
+/*
+ * Debug info (DWARF 4 and 5): what a chunk of a program built with it is.
+ *
+ * A chunk from malloc says nothing of its type; the code that allocated it
+ * does: `Node *n = malloc(sizeof *n)` declares a pointer whose pointee is as
+ * big as the chunk. So a chunk is typed by its allocation site's function (a
+ * return address in it, its call site's): of the pointers declared in it, the
+ * one type of the chunk's size (or dividing it: an array). Failing that, by a
+ * typed pointer to it, followed from the program's globals through the chunks
+ * already typed. Its fields then by the type's members: integers, floats,
+ * enums, text, pointers (to what), structs within.
+ *
+ * Each file's .debug_info is read once, keeping only what this needs: the
+ * functions with their ranges, the variables, the types and their members.
+ * Compressed debug sections are left out (nothing is said of them).
+ */
+
+#define _GNU_SOURCE
+#include "heap_rt.h"
+
+#include <elf.h>
+#include <string.h>
+
+enum {
+    T_array = 0x01,
+    T_class = 0x02,
+    T_enum = 0x04,
+    T_param = 0x05,
+    T_lexical = 0x0b,
+    T_member = 0x0d,
+    T_pointer = 0x0f,
+    T_reference = 0x10,
+    T_compile_unit = 0x11,
+    T_struct = 0x13,
+    T_typedef = 0x16,
+    T_union = 0x17,
+    T_inheritance = 0x1c,
+    T_inlined = 0x1d,
+    T_subrange = 0x21,
+    T_base = 0x24,
+    T_const = 0x26,
+    T_enumerator = 0x28,
+    T_subprogram = 0x2e,
+    T_variable = 0x34,
+    T_volatile = 0x35,
+    T_restrict = 0x37,
+    T_rvalue_ref = 0x42,
+    T_atomic = 0x47,
+};
+
+typedef struct {
+    u32 off; /* in .debug_info */
+    u16 tag;
+    u8 depth;
+    u8 decl; /* a declaration only (an incomplete struct) */
+    u8 c;    /* in a C unit: its structs are "struct X" (C++'s, Rust's are "X") */
+    String8 name;
+    u32 type;            /* its type's offset; 0 none */
+    u32 origin;          /* abstract_origin or specification's offset */
+    u64 size;            /* byte_size; ~0 none */
+    i64 value;           /* a member's offset (-1 none, a bit field too); a subrange's count; an enumerator's value */
+    u64 low, high, addr; /* a function's range; a global's address */
+    u32 encoding;
+} Die;
+
+typedef struct {
+    String8 path;
+    Die *dies;
+    u32 count;
+    u32 *fns; /* the functions with a range, by low */
+    u32 fn_count;
+    u32 *globals; /* the variables with an address */
+    u32 global_count;
+} DwFile;
+
+#define DW_FILES 32
+
+typedef struct {
+    DwFile files[DW_FILES];
+    u32 file_count;
+    String8 none[DW_FILES]; /* files with no debug info (looked at once) */
+    u32 none_count;
+    RtCache typed; /* a chunk's address -> what it was typed: (file << 48) | (count << 32) | die */
+    u64 walked_ms; /* when the chunks were last typed by pointers (not again for a while) */
+} DwState;
+
+/* ---- reading ---- */
+
+internal u64 uleb(u8 const *b, u64 n, u64 *at) {
+    u64 v = 0;
+    for (u32 shift = 0; *at < n && shift < 64; shift += 7) {
+        u8 x = b[(*at)++];
+        v |= (u64)(x & 0x7f) << shift;
+        if (!(x & 0x80))
+            break;
+    }
+    return v;
+}
+
+internal i64 sleb(u8 const *b, u64 n, u64 *at) {
+    i64 v = 0;
+    u32 shift = 0;
+    u8 x = 0;
+    while (*at < n && shift < 64) {
+        x = b[(*at)++];
+        v |= (i64)(x & 0x7f) << shift;
+        shift += 7;
+        if (!(x & 0x80))
+            break;
+    }
+    if (shift < 64 && (x & 0x40))
+        v |= -((i64)1 << shift);
+    return v;
+}
+
+typedef struct {
+    String8 info, abbrev, str, line_str, str_offsets, addr;
+} Sections;
+
+internal String8 elf_section(String8 f, char const *name) {
+    Elf64_Ehdr *eh = (Elf64_Ehdr *)f.str;
+    if (eh->e_shoff + (u64)eh->e_shnum * sizeof(Elf64_Shdr) > f.size || eh->e_shstrndx >= eh->e_shnum)
+        return Str8(0, 0);
+    Elf64_Shdr *sh = (Elf64_Shdr *)(f.str + eh->e_shoff);
+    Elf64_Shdr *names = &sh[eh->e_shstrndx];
+    for (u32 i = 0; i < eh->e_shnum; i++) {
+        if (sh[i].sh_name >= names->sh_size || names->sh_offset + sh[i].sh_name >= f.size)
+            continue;
+        if (strcmp((char const *)f.str + names->sh_offset + sh[i].sh_name, name))
+            continue;
+        if ((sh[i].sh_flags & SHF_COMPRESSED) || sh[i].sh_type == SHT_NOBITS ||
+            sh[i].sh_offset + sh[i].sh_size > f.size)
+            return Str8(0, 0);
+        return Str8(f.str + sh[i].sh_offset, sh[i].sh_size);
+    }
+    return Str8(0, 0);
+}
+
+typedef struct {
+    u32 code, tag;
+    b32 children;
+    u32 first, count; /* its attributes in the attrs array */
+} Abbrev;
+
+typedef struct {
+    u32 name, form;
+    i64 implicit;
+} AbbrevAttr;
+
+typedef struct {
+    u64 u;
+    String8 s;
+    u8 const *block;
+    u64 block_len;
+    u8 kind; /* 0 none, 1 a constant, 2 a string, 3 a block, 4 a reference (absolute), 5 an address */
+} FormValue;
+
+typedef struct {
+    Sections *sec;
+    u64 cu, str_base, addr_base;
+    u32 addr_size, version;
+} Cu;
+
+internal String8 str_at(String8 sec, u64 off) {
+    if (off >= sec.size)
+        return Str8(0, 0);
+    return Str8((u8 *)sec.str + off, strnlen((char const *)sec.str + off, sec.size - off));
+}
+
+internal String8 strx(Cu *cu, u64 i) {
+    u64 at = cu->str_base + i * 4;
+    return at + 4 <= cu->sec->str_offsets.size ? str_at(cu->sec->str, GetLE(cu->sec->str_offsets.str + at, 4))
+                                               : Str8(0, 0);
+}
+
+internal u64 addrx(Cu *cu, u64 i) {
+    u64 at = cu->addr_base + i * cu->addr_size;
+    return at + cu->addr_size <= cu->sec->addr.size ? GetLE(cu->sec->addr.str + at, cu->addr_size) : 0;
+}
+
+/* a value of a form at *at in .debug_info; false if the form is not known (the unit is left) */
+internal b32 form_read(Cu *cu, u32 form, i64 implicit, u64 *at, FormValue *v) {
+    u8 const *b = cu->sec->info.str;
+    u64 n = cu->sec->info.size;
+    MemZero(v, sizeof(*v));
+#define NEED(k)                                                                                                        \
+    if (*at + (k) > n)                                                                                                 \
+    return b_false
+    switch (form) {
+    case 0x01: /* addr */
+        NEED(cu->addr_size);
+        v->u = GetLE(b + *at, cu->addr_size), v->kind = 5, *at += cu->addr_size;
+        return b_true;
+    case 0x0b: /* data1 */
+    case 0x11: /* ref1 */
+    case 0x0c: /* flag */
+    case 0x25: /* strx1 */
+    case 0x29: /* addrx1 */
+        NEED(1);
+        v->u = b[*at], *at += 1;
+        break;
+    case 0x05:
+    case 0x12:
+    case 0x26:
+    case 0x2a:
+        NEED(2);
+        v->u = GetLE(b + *at, 2), *at += 2;
+        break;
+    case 0x27:
+    case 0x2b:
+        NEED(3);
+        v->u = GetLE(b + *at, 3), *at += 3;
+        break;
+    case 0x06:
+    case 0x13:
+    case 0x0e: /* strp */
+    case 0x10: /* ref_addr */
+    case 0x17: /* sec_offset */
+    case 0x1f: /* line_strp */
+    case 0x1c:
+    case 0x1d:
+    case 0x28:
+    case 0x2c:
+        NEED(4);
+        v->u = GetLE(b + *at, 4), *at += 4;
+        break;
+    case 0x07:
+    case 0x14:
+    case 0x20:
+    case 0x24:
+        NEED(8);
+        v->u = GetLE(b + *at, 8), *at += 8;
+        break;
+    case 0x1e:
+        NEED(16);
+        *at += 16;
+        return b_true;
+    case 0x0d:
+        v->u = (u64)sleb(b, n, at), v->kind = 1;
+        return b_true;
+    case 0x0f:
+    case 0x15:
+    case 0x1a:
+    case 0x1b:
+    case 0x22:
+    case 0x23:
+        v->u = uleb(b, n, at);
+        break;
+    case 0x08: { /* string */
+        String8 s = str_at(cu->sec->info, *at);
+        *at += s.size + 1;
+        v->s = s, v->kind = 2;
+        return b_true;
+    }
+    case 0x0a:
+        NEED(1);
+        v->block_len = b[*at], *at += 1;
+        goto block;
+    case 0x03:
+        NEED(2);
+        v->block_len = GetLE(b + *at, 2), *at += 2;
+        goto block;
+    case 0x04:
+        NEED(4);
+        v->block_len = GetLE(b + *at, 4), *at += 4;
+        goto block;
+    case 0x09:
+    case 0x18:
+        v->block_len = uleb(b, n, at);
+    block:
+        NEED(v->block_len);
+        v->block = b + *at, v->kind = 3, *at += v->block_len;
+        return b_true;
+    case 0x19: /* flag_present */
+        v->u = 1, v->kind = 1;
+        return b_true;
+    case 0x21: /* implicit_const */
+        v->u = (u64)implicit, v->kind = 1;
+        return b_true;
+    default:
+        return b_false;
+    }
+#undef NEED
+    switch (form) {
+    case 0x11:
+    case 0x12:
+    case 0x13:
+    case 0x14:
+    case 0x15:
+        v->u += cu->cu, v->kind = 4;
+        break;
+    case 0x10:
+        v->kind = 4;
+        break;
+    case 0x0e:
+        v->s = str_at(cu->sec->str, v->u), v->kind = 2;
+        break;
+    case 0x1f:
+        v->s = str_at(cu->sec->line_str, v->u), v->kind = 2;
+        break;
+    case 0x1a:
+    case 0x25:
+    case 0x26:
+    case 0x27:
+    case 0x28:
+        v->s = strx(cu, v->u), v->kind = 2;
+        break;
+    case 0x1b:
+    case 0x29:
+    case 0x2a:
+    case 0x2b:
+    case 0x2c:
+        v->u = addrx(cu, v->u), v->kind = 5;
+        break;
+    default:
+        v->kind = 1;
+    }
+    return b_true;
+}
+
+internal b32 tag_kept(u32 tag) {
+    switch (tag) {
+    case T_array:
+    case T_class:
+    case T_enum:
+    case T_param:
+    case T_member:
+    case T_pointer:
+    case T_reference:
+    case T_compile_unit:
+    case T_struct:
+    case T_typedef:
+    case T_union:
+    case T_inlined:
+    case T_inheritance:
+    case T_subrange:
+    case T_base:
+    case T_const:
+    case T_enumerator:
+    case T_subprogram:
+    case T_variable:
+    case T_volatile:
+    case T_restrict:
+    case T_rvalue_ref:
+    case T_atomic:
+    case T_lexical:
+        return b_true;
+    }
+    return b_false;
+}
+
+internal int fn_cmp(void const *a, void const *b, void *ctx) {
+    Die const *d = ctx;
+    u64 x = d[*(u32 const *)a].low, y = d[*(u32 const *)b].low;
+    return x < y ? -1 : x > y;
+}
+
+/* a file's .debug_info, what is kept of it; false if it has none (or not readable) */
+internal b32 dw_read(Arena *a, String8 path, DwFile *df) {
+    MemZero(df, sizeof(*df));
+    df->path = path;
+    ArenaTemp t = ScratchGet(&a, 1);
+    String8 f = OS_FileRead(t.arena, path);
+    b32 ok = b_false;
+    if (f.size >= sizeof(Elf64_Ehdr) && MemMatch(f.str, ELFMAG, SELFMAG) && f.str[EI_CLASS] == ELFCLASS64) {
+        if ((usize)f.str & 15) {
+            u8 *aligned = (u8 *)ArenaPushAligned(t.arena, f.size, 16);
+            MemCopy(aligned, f.str, f.size);
+            f.str = aligned;
+        }
+        Sections sec = { elf_section(f, ".debug_info"),        elf_section(f, ".debug_abbrev"),
+                         elf_section(f, ".debug_str"),         elf_section(f, ".debug_line_str"),
+                         elf_section(f, ".debug_str_offsets"), elf_section(f, ".debug_addr") };
+        ok = sec.info.size && sec.abbrev.size;
+        u32 cap = 1 << 14, n = 0;
+        Die *dies = ok ? PushArrayNoZero(a, Die, cap) : 0;
+        Abbrev *abbrevs = PushArrayNoZero(t.arena, Abbrev, 1 << 16);
+        AbbrevAttr *attrs = PushArrayNoZero(t.arena, AbbrevAttr, 1 << 18);
+        for (u64 at = 0; ok && at + 11 <= sec.info.size;) {
+            u64 cu_at = at, len = GetLE(sec.info.str + at, 4);
+            if (len >= 0xfffffff0)
+                break; /* 64-bit DWARF: not read */
+            u64 end = at + 4 + len;
+            u32 version = (u32)GetLE(sec.info.str + at + 4, 2);
+            u64 abbrev_off;
+            u32 addr_size, unit_type = 1;
+            if (version >= 5) {
+                unit_type = sec.info.str[at + 6];
+                addr_size = sec.info.str[at + 7];
+                abbrev_off = GetLE(sec.info.str + at + 8, 4);
+                at += 12;
+            } else {
+                abbrev_off = GetLE(sec.info.str + at + 6, 4);
+                addr_size = sec.info.str[at + 10];
+                at += 11;
+            }
+            if (end > sec.info.size || (unit_type != 1 && unit_type != 3) || abbrev_off >= sec.abbrev.size) {
+                at = end;
+                continue;
+            }
+            /* its abbreviations */
+            u32 na = 0, nattr = 0;
+            for (u64 q = abbrev_off; q < sec.abbrev.size && na < (1u << 16);) {
+                u32 code = (u32)uleb(sec.abbrev.str, sec.abbrev.size, &q);
+                if (!code)
+                    break;
+                Abbrev *ab = &abbrevs[na++];
+                ab->code = code;
+                ab->tag = (u32)uleb(sec.abbrev.str, sec.abbrev.size, &q);
+                ab->children = q < sec.abbrev.size && sec.abbrev.str[q++];
+                ab->first = nattr;
+                for (;;) {
+                    u32 name = (u32)uleb(sec.abbrev.str, sec.abbrev.size, &q);
+                    u32 form = (u32)uleb(sec.abbrev.str, sec.abbrev.size, &q);
+                    if (!name && !form)
+                        break;
+                    i64 implicit = form == 0x21 ? sleb(sec.abbrev.str, sec.abbrev.size, &q) : 0;
+                    if (nattr < (1u << 18))
+                        attrs[nattr++] = (AbbrevAttr){ name, form, implicit };
+                }
+                ab->count = nattr - ab->first;
+            }
+            Cu cu = { &sec, cu_at, 8, 8, addr_size, version };
+            /* its unit's DIE first, for where its strings' and addresses' indexes start */
+            for (u32 pass = 0; pass < 2; pass++) {
+                u64 q = at;
+                u32 code = (u32)uleb(sec.info.str, end, &q);
+                Abbrev *ab = 0;
+                for (u32 k = 0; k < na && !ab; k++)
+                    if (abbrevs[k].code == code)
+                        ab = &abbrevs[k];
+                if (!ab || pass == 1)
+                    break;
+                for (u32 k = 0; k < ab->count; k++) {
+                    FormValue v;
+                    AbbrevAttr *aa = &attrs[ab->first + k];
+                    if (!form_read(&cu, aa->form, aa->implicit, &q, &v))
+                        break;
+                    if (aa->name == 0x72)
+                        cu.str_base = v.u;
+                    if (aa->name == 0x73)
+                        cu.addr_base = v.u;
+                }
+            }
+            /* its DIEs; its language (C's 0x01 0x02 0x0c 0x1d 0x2c) */
+            u32 depth = 0;
+            b32 in_c = b_true;
+            for (u64 q = at; q < end;) {
+                u64 die_at = q;
+                u32 code = (u32)uleb(sec.info.str, end, &q);
+                if (!code) {
+                    depth = depth ? depth - 1 : 0;
+                    continue;
+                }
+                Abbrev *ab = 0;
+                for (u32 k = 0; k < na && !ab; k++)
+                    if (abbrevs[k].code == code)
+                        ab = &abbrevs[k];
+                if (!ab)
+                    break;
+                Die d = { (u32)die_at, (u16)ab->tag, (u8)Min(depth, 255u), 0, 0, { 0 }, 0, 0, ~0ull, -1, 0, 0, 0, 0 };
+                b32 high_offset = b_false, bad = b_false;
+                for (u32 k = 0; k < ab->count && !bad; k++) {
+                    AbbrevAttr *aa = &attrs[ab->first + k];
+                    FormValue v;
+                    if (!form_read(&cu, aa->form, aa->implicit, &q, &v)) {
+                        bad = b_true;
+                        break;
+                    }
+                    switch (aa->name) {
+                    case 0x03:
+                        d.name = v.s;
+                        break;
+                    case 0x49:
+                        d.type = (u32)v.u;
+                        break;
+                    case 0x31:
+                    case 0x47:
+                        d.origin = (u32)v.u;
+                        break;
+                    case 0x0b:
+                        d.size = v.u;
+                        break;
+                    case 0x3c:
+                        d.decl = (u8)(v.u != 0);
+                        break;
+                    case 0x3e:
+                        d.encoding = (u32)v.u;
+                        break;
+                    case 0x11:
+                        d.low = v.u;
+                        break;
+                    case 0x12:
+                        d.high = v.u;
+                        high_offset = v.kind != 5;
+                        break;
+                    case 0x0d: /* bit_size: a bit field, not said */
+                        if (ab->tag == T_member)
+                            d.value = -2;
+                        break;
+                    case 0x38: /* data_member_location: a constant, or DW_OP_plus_uconst */
+                        if (d.value == -2)
+                            break;
+                        if (v.kind == 1)
+                            d.value = (i64)v.u;
+                        else if (v.kind == 3 && v.block_len && v.block[0] == 0x23) {
+                            u64 z = 1;
+                            d.value = (i64)uleb(v.block, v.block_len, &z);
+                        }
+                        break;
+                    case 0x02: /* location: a global's, DW_OP_addr or DW_OP_addrx alone */
+                        if (v.kind == 3 && v.block_len == 1u + addr_size && v.block[0] == 0x03)
+                            d.addr = GetLE(v.block + 1, addr_size);
+                        else if (v.kind == 3 && v.block_len >= 2 && v.block[0] == 0xa1) {
+                            u64 z = 1;
+                            d.addr = addrx(&cu, uleb(v.block, v.block_len, &z));
+                        }
+                        break;
+                    case 0x37: /* count */
+                        d.value = (i64)v.u;
+                        break;
+                    case 0x2f: /* upper_bound */
+                        if (d.value < 0)
+                            d.value = (i64)v.u + 1;
+                        break;
+                    case 0x1c: /* const_value (an enumerator's) */
+                        d.value = (i64)v.u;
+                        break;
+                    case 0x13: /* language, a unit's */
+                        in_c = v.u == 0x01 || v.u == 0x02 || v.u == 0x0c || v.u == 0x1d || v.u == 0x2c;
+                        break;
+                    }
+                }
+                if (bad)
+                    break;
+                if (high_offset)
+                    d.high += d.low;
+                d.c = (u8)in_c;
+                if (ab->children)
+                    depth++;
+                if (!tag_kept(ab->tag))
+                    continue;
+                if (n == cap) {
+                    if (cap >= (1u << 24))
+                        break; /* enough of it */
+                    Die *more = PushArrayNoZero(a, Die, cap * 2);
+                    MemCopy(more, dies, (usize)n * sizeof(Die));
+                    dies = more;
+                    cap *= 2;
+                }
+                if (d.name.size)
+                    d.name = Str8Copy(a, d.name);
+                dies[n++] = d;
+            }
+            at = end;
+        }
+        df->dies = dies;
+        df->count = n;
+        ok = ok && n > 0;
+        /* the functions by their start, the globals */
+        if (ok) {
+            df->fns = PushArrayNoZero(a, u32, n);
+            df->globals = PushArrayNoZero(a, u32, n);
+            for (u32 i = 0; i < n; i++) {
+                if (dies[i].tag == T_subprogram && dies[i].high > dies[i].low)
+                    df->fns[df->fn_count++] = i;
+                if (dies[i].tag == T_variable && dies[i].addr)
+                    df->globals[df->global_count++] = i;
+            }
+            Sort(df->fns, df->fn_count, sizeof(u32), fn_cmp, dies);
+        }
+    }
+    ScratchRelease(t);
+    return ok;
+}
+
+/* ---- types ---- */
+
+internal i64 dw_at(DwFile *df, u32 off) {
+    u32 lo = 0, hi = df->count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (df->dies[mid].off < off)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < df->count && df->dies[lo].off == off ? (i64)lo : -1;
+}
+
+/* a struct declared only (incomplete): its definition, by its name */
+internal i64 dw_complete(DwFile *df, i64 i) {
+    Die *d = &df->dies[i];
+    if (!d->decl || !d->name.size)
+        return i;
+    for (u32 k = 0; k < df->count; k++)
+        if (df->dies[k].tag == d->tag && !df->dies[k].decl && Str8Match(df->dies[k].name, d->name))
+            return k;
+    return i;
+}
+
+/* a type with its typedefs and qualifiers seen through */
+internal i64 dw_strip(DwFile *df, i64 i) {
+    for (u32 guard = 0; i >= 0 && guard < 32; guard++) {
+        u16 tag = df->dies[i].tag;
+        if (tag != T_typedef && tag != T_const && tag != T_volatile && tag != T_restrict && tag != T_atomic)
+            return dw_complete(df, i);
+        i = df->dies[i].type ? dw_at(df, df->dies[i].type) : -1;
+    }
+    return -1;
+}
+
+/* an array's element count: its subranges' counts multiplied (0 if not known) */
+internal u64 dw_count(DwFile *df, i64 i) {
+    u64 n = 1;
+    b32 any = b_false;
+    for (u32 k = (u32)i + 1; k < df->count && df->dies[k].depth > df->dies[i].depth; k++)
+        if (df->dies[k].tag == T_subrange && df->dies[k].depth == df->dies[i].depth + 1) {
+            n *= df->dies[k].value > 0 ? (u64)df->dies[k].value : 0;
+            any = b_true;
+        }
+    return any ? n : 0;
+}
+
+internal u64 dw_size(DwFile *df, i64 i) {
+    i = dw_strip(df, i);
+    if (i < 0)
+        return 0;
+    Die *d = &df->dies[i];
+    if (d->tag == T_array) {
+        i64 e = d->type ? dw_at(df, d->type) : -1;
+        return e >= 0 ? dw_size(df, e) * dw_count(df, i) : 0;
+    }
+    if (d->tag == T_pointer || d->tag == T_reference || d->tag == T_rvalue_ref)
+        return d->size != ~0ull ? d->size : 8;
+    return d->size != ~0ull ? d->size : 0;
+}
+
+internal String8 dw_name(Arena *arena, DwFile *df, i64 i) {
+    for (u32 guard = 0; i >= 0 && guard < 16; guard++) {
+        Die *d = &df->dies[i];
+        i64 inner = d->type ? dw_at(df, d->type) : -1;
+        switch (d->tag) {
+        case T_typedef:
+        case T_base:
+            return d->name;
+        case T_struct:
+            if (!d->name.size)
+                return Str8Lit("struct");
+            return d->c ? Str8F(arena, "struct %.*s", Str8Expand(d->name)) : d->name;
+        case T_class:
+            return d->name.size ? d->name : Str8Lit("class");
+        case T_union:
+            if (!d->name.size)
+                return Str8Lit("union");
+            return d->c ? Str8F(arena, "union %.*s", Str8Expand(d->name)) : d->name;
+        case T_enum:
+            return d->name.size ? Str8F(arena, "enum %.*s", Str8Expand(d->name)) : Str8Lit("enum");
+        case T_pointer:
+        case T_reference:
+        case T_rvalue_ref:
+            return inner >= 0 ? Str8F(arena, "%.*s *", Str8Expand(dw_name(arena, df, inner))) : Str8Lit("void *");
+        case T_array:
+            return Str8F(arena, "%.*s[%llu]", Str8Expand(inner >= 0 ? dw_name(arena, df, inner) : Str8Lit("?")),
+                         (unsigned long long)dw_count(df, i));
+        }
+        i = inner; /* const, volatile... */
+    }
+    return Str8Lit("void");
+}
+
+/* ---- typing a chunk ---- */
+
+/* the function (its DIE) a file address is in: the narrowest range holding it */
+internal i64 dw_function(DwFile *df, u64 vaddr) {
+    u32 lo = 0, hi = df->fn_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (df->dies[df->fns[mid]].low <= vaddr)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    i64 best = -1;
+    for (u32 k = lo; k-- > 0 && k + 64 >= lo;) {
+        Die *d = &df->dies[df->fns[k]];
+        if (vaddr >= d->low && vaddr < d->high &&
+            (best < 0 || d->high - d->low < df->dies[best].high - df->dies[best].low))
+            best = df->fns[k];
+    }
+    return best;
+}
+
+/* of the pointers declared in the function at fn (its variables, parameters, those of what it inlined),
+ * the one pointee type as big as size, or that many times; -1 if none or more than one. *count: how many */
+internal i64 dw_site_type(DwFile *df, i64 fn, u64 size, u64 *count) {
+    i64 exact = -1, divides = -1;
+    b32 exact_many = b_false, divides_many = b_false;
+    u64 div_n = 0;
+    for (u32 k = (u32)fn + 1; k < df->count && df->dies[k].depth > df->dies[fn].depth; k++) {
+        Die *v = &df->dies[k];
+        if (v->tag != T_variable && v->tag != T_param)
+            continue;
+        u32 type = v->type;
+        if (!type && v->origin) {
+            i64 o = dw_at(df, v->origin);
+            type = o >= 0 ? df->dies[o].type : 0;
+        }
+        i64 t = type ? dw_strip(df, dw_at(df, type)) : -1;
+        if (t < 0 || df->dies[t].tag != T_pointer || !df->dies[t].type)
+            continue;
+        i64 pointee = dw_at(df, df->dies[t].type), core = dw_strip(df, pointee);
+        if (core < 0)
+            continue;
+        u16 tag = df->dies[core].tag;
+        if (tag != T_struct && tag != T_class && tag != T_union)
+            continue; /* a struct's: a pointer to char or int says too little */
+        u64 tsize = dw_size(df, pointee);
+        if (!tsize)
+            continue;
+        if (tsize == size) {
+            if (exact >= 0 && dw_strip(df, exact) != core)
+                exact_many = b_true;
+            exact = pointee;
+        } else if (size % tsize == 0 && size / tsize >= 2) {
+            if (divides >= 0 && dw_strip(df, divides) != core)
+                divides_many = b_true;
+            divides = pointee;
+            div_n = size / tsize;
+        }
+    }
+    if (exact >= 0 && !exact_many) {
+        *count = 1;
+        return exact;
+    }
+    if (exact < 0 && divides >= 0 && !divides_many) {
+        *count = div_n;
+        return divides;
+    }
+    return -1;
+}
+
+internal DwState *dw_state(Proc *p) {
+    b32 fresh;
+    DwState *s = Rt_Kept(p, "dwarf", sizeof(DwState), &fresh);
+    if (fresh)
+        s->typed = Rt_CacheMake(Rt_KeptArena(p), 1 << 16);
+    return s;
+}
+
+internal DwFile *dw_file(Proc *p, DwState *s, String8 path) {
+    for (u32 i = 0; i < s->file_count; i++)
+        if (Str8Match(s->files[i].path, path))
+            return &s->files[i];
+    for (u32 i = 0; i < s->none_count; i++)
+        if (Str8Match(s->none[i], path))
+            return 0;
+    Arena *a = Rt_KeptArena(p);
+    if (s->file_count < DW_FILES && dw_read(a, Str8Copy(a, path), &s->files[s->file_count]))
+        return &s->files[s->file_count++];
+    if (s->none_count < DW_FILES)
+        s->none[s->none_count++] = Str8Copy(a, path);
+    return 0;
+}
+
+/* the chunk starting at addr, if one does: its index */
+internal i64 chunk_starting(Chunk const *chunks, u32 n, u64 addr) {
+    u32 lo = 0, hi = n;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (chunks[mid].addr < addr)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < n && chunks[lo].addr == addr ? (i64)lo : -1;
+}
+
+/* the pointers in an object of type t at addr (bytes b, n of them): each (where, its pointee type) */
+typedef struct {
+    u64 target;
+    i64 pointee;
+} DwRef;
+
+internal void dw_refs(DwFile *df, i64 t, u8 const *b, u64 n, u64 off, DwRef *out, u32 *count, u32 max, u32 depth) {
+    t = dw_strip(df, t);
+    if (t < 0 || depth > 8 || *count >= max)
+        return;
+    Die *d = &df->dies[t];
+    if (d->tag == T_pointer && d->type && off + 8 <= n) {
+        u64 v = GetLE(b + off, 8);
+        if (v)
+            out[(*count)++] = (DwRef){ v, dw_at(df, d->type) };
+    } else if (d->tag == T_struct || d->tag == T_class) {
+        for (u32 k = (u32)t + 1; k < df->count && df->dies[k].depth > d->depth && *count < max; k++)
+            if ((df->dies[k].tag == T_member || df->dies[k].tag == T_inheritance) &&
+                df->dies[k].depth == d->depth + 1 && df->dies[k].value >= 0)
+                dw_refs(df, dw_at(df, df->dies[k].type), b, n, off + (u64)df->dies[k].value, out, count, max,
+                        depth + 1);
+    } else if (d->tag == T_array && d->type) {
+        i64 e = dw_at(df, d->type);
+        u64 es = dw_size(df, e), c = dw_count(df, t);
+        for (u64 i = 0; es && i < c && off + i * es < n && *count < max; i++)
+            dw_refs(df, e, b, n, off + i * es, out, count, max, depth + 1);
+    }
+}
+
+/* whether a type may hold a pointer (its members', its elements') */
+internal b32 dw_has_pointers(DwFile *df, i64 t, u32 depth) {
+    t = dw_strip(df, t);
+    if (t < 0 || depth > 8)
+        return b_false;
+    Die *d = &df->dies[t];
+    if (d->tag == T_pointer || d->tag == T_reference || d->tag == T_rvalue_ref)
+        return b_true;
+    if (d->tag == T_array)
+        return d->type && dw_has_pointers(df, dw_at(df, d->type), depth + 1);
+    if (d->tag == T_struct || d->tag == T_class || d->tag == T_union)
+        for (u32 k = (u32)t + 1; k < df->count && df->dies[k].depth > d->depth; k++)
+            if ((df->dies[k].tag == T_member || df->dies[k].tag == T_inheritance) &&
+                df->dies[k].depth == d->depth + 1 && dw_has_pointers(df, dw_at(df, df->dies[k].type), depth + 1))
+                return b_true;
+    return b_false;
+}
+
+/* the chunks typed by a pointer to them, from the globals through the chunks typed so: breadth first,
+ * all that can be reached in a while, kept (later pages find them) */
+internal void dw_by_pointers(Proc *p, Mappings maps, DwState *s, u32 fi, DwFile *df, Chunk const *chunks, u32 nchunks,
+                             Arena *arena) {
+    typedef struct {
+        u64 addr, size;
+        i64 type;
+    } Item;
+    u32 cap = 1 << 20, head = 0, tail = 0;
+    Item *q = PushArrayNoZero(arena, Item, cap);
+    for (u32 g = 0; g < df->global_count && tail < cap; g++) {
+        Die *v = &df->dies[df->globals[g]];
+        i64 t = v->type ? dw_at(df, v->type) : -1;
+        u64 size = t >= 0 ? dw_size(df, t) : 0;
+        u64 at = Proc_RuntimeAddress(p, maps, df->path, v->addr);
+        if (size && size <= 65536 && at)
+            q[tail++] = (Item){ at, size, t };
+    }
+    DwRef *refs = PushArrayNoZero(arena, DwRef, 4096);
+    u64 start = OS_NowMs();
+    u32 visits = 0;
+    for (; head < tail && visits < 1000000; visits++) {
+        if (!(visits & 1023) && OS_NowMs() - start > 400)
+            break; /* enough for one page: the rest at a later one */
+        Item it = q[head++];
+        u8 *b = Rt_ReadBytes(p, arena, it.addr, (u32)Min(it.size, (u64)65536));
+        if (!b)
+            continue;
+        u32 nref = 0;
+        dw_refs(df, it.type, b, Min(it.size, (u64)65536), 0, refs, &nref, 4096, 0);
+        for (u32 r = 0; r < nref; r++) {
+            u64 ts = refs[r].pointee >= 0 ? dw_size(df, refs[r].pointee) : 0;
+            if (!ts)
+                continue;
+            i64 c = chunk_starting(chunks, nchunks, refs[r].target);
+            u64 n = 1;
+            if (c >= 0 && chunks[c].size >= ts) {
+                b32 found;
+                u64 *slot = Rt_CacheSlot(&s->typed, chunks[c].addr, &found);
+                if (!slot || *slot)
+                    continue; /* typed already (a slot of 0: looked up, never typed) */
+                n = chunks[c].size / ts;
+                *slot = ((u64)fi << 48) | (Min(n, 0xffffull) << 32) | (u64)refs[r].pointee;
+            } else if (c >= 0) {
+                continue; /* smaller than what it would be: not one */
+            }
+            /* followed even if not a chunk of the snapshot (made since: the program goes on); it and each
+             * element of it, if they may hold pointers */
+            if (!dw_has_pointers(df, refs[r].pointee, 0))
+                continue;
+            for (u64 e = 0; e < n && e < 65536 && tail < cap; e++)
+                q[tail++] = (Item){ refs[r].target + e * ts, ts, refs[r].pointee };
+        }
+    }
+}
+
+/* ---- fields ---- */
+
+typedef struct {
+    DwFile *df;
+    Arena *arena;
+    u8 const *bytes;
+    u32 got;
+    u64 base, from, to;
+    ChunkField *out;
+    u32 count, cap;
+} Emit;
+
+internal void emit_add(Emit *e, u64 off, u32 len, String8 note) {
+    if (e->count == e->cap) {
+        u32 cap = e->cap ? e->cap * 2 : 256;
+        ChunkField *more = PushArrayNoZero(e->arena, ChunkField, cap);
+        MemCopy(more, e->out, e->count * sizeof(ChunkField));
+        e->out = more;
+        e->cap = cap;
+    }
+    e->out[e->count++] = (ChunkField){ off, len, note };
+}
+
+internal b32 emit_in(Emit *e, u64 off, u64 len) {
+    return off + len > e->from && off < e->to && off >= e->base && off + len <= e->base + e->got;
+}
+
+internal String8 emit_base(Emit *e, Die *d, u8 const *b) {
+    u64 size = d->size != ~0ull ? d->size : 0;
+    switch (d->encoding) {
+    case 0x02:
+        return b[0] ? Str8Lit("true") : Str8Lit("false");
+    case 0x04: {
+        if (size == 4) {
+            u32 raw = (u32)GetLE(b, 4);
+            f32 v;
+            MemCopy(&v, &raw, 4);
+            return Str8F(e->arena, "%g", (f64)v);
+        }
+        if (size == 8) {
+            u64 raw = GetLE(b, 8);
+            f64 v;
+            MemCopy(&v, &raw, 8);
+            return Str8F(e->arena, "%.17g", v);
+        }
+        break;
+    }
+    case 0x05:
+    case 0x0d: {
+        i64 v = (i64)(GetLE(b, (u32)size) << (64 - size * 8)) >> (64 - size * 8);
+        return Str8F(e->arena, "%lld", (long long)v);
+    }
+    case 0x06:
+    case 0x08: {
+        u8 c = b[0];
+        return c >= 32 && c < 127 ? Str8F(e->arena, "%d '%c'", (i8)c, (char)c) : Str8F(e->arena, "%d", (i8)c);
+    }
+    case 0x07:
+    case 0x0e:
+    case 0x10:
+        return Str8F(e->arena, "%llu", (unsigned long long)GetLE(b, (u32)size));
+    }
+    return Str8F(e->arena, "0x%llx", (unsigned long long)GetLE(b, (u32)Min(size, 8ull)));
+}
+
+internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
+    DwFile *df = e->df;
+    i64 core = dw_strip(df, t);
+    u64 size = dw_size(df, t);
+    if (core < 0 || depth > 12 || off >= e->to || (size && off + size <= e->from))
+        return;
+    Die *d = &df->dies[core];
+    switch (d->tag) {
+    case T_struct:
+    case T_class:
+    case T_union:
+        for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth; k++) {
+            Die *m = &df->dies[k];
+            if ((m->tag != T_member && m->tag != T_inheritance) || m->depth != d->depth + 1 || !m->type)
+                continue;
+            if (m->value < 0)
+                continue; /* a bit field, or a static member */
+            if (m->tag == T_inheritance) {
+                /* a base class: its members as this one's */
+                emit_type(e, dw_at(df, m->type), off + (u64)m->value, path, depth + 1);
+                continue;
+            }
+            String8 name = m->name.size ? m->name : Str8Lit("(anonymous)");
+            emit_type(e, dw_at(df, m->type), off + (u64)m->value,
+                      Str8F(e->arena, "%.*s.%.*s", Str8Expand(path), Str8Expand(name)), depth + 1);
+            if (d->tag == T_union)
+                break; /* its first member only: which one it holds is not said */
+        }
+        break;
+    case T_array: {
+        i64 el = d->type ? dw_at(df, d->type) : -1;
+        i64 ec = el >= 0 ? dw_strip(df, el) : -1;
+        u64 es = el >= 0 ? dw_size(df, el) : 0, n = dw_count(df, core);
+        if (!es || !n)
+            break;
+        if (ec >= 0 && df->dies[ec].tag == T_base && es == 1 &&
+            (df->dies[ec].encoding == 0x06 || df->dies[ec].encoding == 0x08)) {
+            /* chars: its text */
+            if (!emit_in(e, off, 1))
+                break;
+            u8 const *b = e->bytes + (off - e->base);
+            u64 len = Min(n, e->base + e->got - off), shown = 0;
+            Out o = OutMake();
+            for (; shown < len && b[shown] && shown < 80; shown++)
+                OutStr(&o,
+                       b[shown] >= 32 && b[shown] < 127 && b[shown] != '"' ? Str8((u8 *)&b[shown], 1) : Str8Lit("."));
+            emit_add(e, off, (u32)len,
+                     Str8F(e->arena, "%.*s = \"%.*s\"%s (char[%llu])", Str8Expand(path), Str8Expand(OutString(&o)),
+                           shown < len && b[shown] ? "..." : "", (unsigned long long)n));
+            OutRelease(&o);
+            break;
+        }
+        u64 first = off < e->from ? (e->from - off) / es : 0;
+        for (u64 i = first; i < n && off + i * es < e->to && i < first + 4096; i++)
+            emit_type(e, el, off + i * es, Str8F(e->arena, "%.*s[%llu]", Str8Expand(path), (unsigned long long)i),
+                      depth + 1);
+        break;
+    }
+    case T_pointer:
+    case T_reference:
+    case T_rvalue_ref:
+        if (emit_in(e, off, 8))
+            emit_add(e, off, 8,
+                     Str8F(e->arena, "%.*s (%.*s) ->", Str8Expand(path), Str8Expand(dw_name(e->arena, df, t))));
+        break;
+    case T_enum: {
+        if (!emit_in(e, off, size) || !size || size > 8)
+            break;
+        i64 v = (i64)GetLE(e->bytes + (off - e->base), (u32)size);
+        String8 named = Str8(0, 0);
+        for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth && !named.size; k++)
+            if (df->dies[k].tag == T_enumerator && df->dies[k].value == v)
+                named = df->dies[k].name;
+        emit_add(e, off, (u32)size,
+                 named.size ? Str8F(e->arena, "%.*s = %.*s (%lld)", Str8Expand(path), Str8Expand(named), (long long)v)
+                            : Str8F(e->arena, "%.*s = %lld", Str8Expand(path), (long long)v));
+        break;
+    }
+    case T_base:
+        if (size && size <= 8 && emit_in(e, off, size))
+            emit_add(e, off, (u32)size,
+                     Str8F(e->arena, "%.*s = %.*s", Str8Expand(path),
+                           Str8Expand(emit_base(e, d, e->bytes + (off - e->base)))));
+        break;
+    }
+}
+
+u32 Dwarf_ChunkFields(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks,
+                      u8 const *bytes, u32 got, u64 base, u64 from, u64 to, Arena *arena, ChunkField **out,
+                      String8 *what) {
+    DwState *s = dw_state(p);
+    *what = Str8(0, 0);
+    /* typed before (by pointers): if still the chunk it was */
+    b32 found;
+    u64 *slot = Rt_CacheSlot(&s->typed, c->addr, &found);
+    DwFile *df = 0;
+    i64 type = -1;
+    u64 count = 1;
+    if (found && slot && *slot && (*slot >> 48) < s->file_count) {
+        df = &s->files[*slot >> 48];
+        type = (i64)(*slot & 0xffffffff);
+        count = (*slot >> 32) & 0xffff;
+        if (dw_size(df, type) * count > c->size || !count)
+            type = -1, df = 0;
+    }
+    /* by where it was allocated */
+    String8 path;
+    u64 vaddr;
+    if (type < 0 && site_pc && Proc_FileAddress(p, maps, site_pc - 1, &path, &vaddr) && (df = dw_file(p, s, path))) {
+        i64 fn = dw_function(df, vaddr);
+        if (fn >= 0)
+            type = dw_site_type(df, fn, c->size, &count);
+    }
+    /* by a pointer to it, from the program's globals (once in a while: what is reached is kept) */
+    if (type < 0 && OS_NowMs() - s->walked_ms > 5000) {
+        String8 program = Str8(0, 0);
+        for (u32 i = 0; i < maps.count && !program.size; i++)
+            if (maps.maps[i].executable && maps.maps[i].path.size && maps.maps[i].path.str[0] == '/')
+                program = maps.maps[i].path; /* the program's own file: its globals */
+        DwFile *pf = program.size ? dw_file(p, s, program) : 0;
+        if (pf) {
+            dw_by_pointers(p, maps, s, (u32)(pf - s->files), pf, chunks, nchunks, arena);
+            s->walked_ms = OS_NowMs();
+            slot = Rt_CacheSlot(&s->typed, c->addr, &found);
+            if (slot && *slot) {
+                df = &s->files[*slot >> 48];
+                type = (i64)(*slot & 0xffffffff);
+                count = (*slot >> 32) & 0xffff;
+            }
+        }
+    }
+    if (type < 0 || !df)
+        return 0;
+    String8 name = dw_name(arena, df, type);
+    *what = count > 1 ? Str8F(arena, "%.*s[%llu]", Str8Expand(name), (unsigned long long)count) : name;
+    Emit e = { df, arena, bytes, got, base, from, to, 0, 0, 0 };
+    u64 ts = dw_size(df, type);
+    i64 core = dw_strip(df, type);
+    if (count > 1 && ts == 1 && core >= 0 && df->dies[core].tag == T_base &&
+        (df->dies[core].encoding == 0x06 || df->dies[core].encoding == 0x08) && from < count && base <= from) {
+        /* chars: its text, as one */
+        u8 const *b = bytes + (from - base);
+        u64 len = Min(count, base + got) - from, shown = 0;
+        Out o = OutMake();
+        for (; shown < len && b[shown] && shown < 120; shown++)
+            OutStr(&o, b[shown] >= 32 && b[shown] < 127 && b[shown] != '"' ? Str8((u8 *)&b[shown], 1) : Str8Lit("."));
+        emit_add(&e, from, (u32)len,
+                 Str8F(arena, "\"%.*s\"%s (%.*s)", Str8Expand(OutString(&o)), shown < len && b[shown] ? "..." : "",
+                       Str8Expand(*what)));
+        OutRelease(&o);
+        *out = e.out;
+        return e.count;
+    }
+    for (u64 i = 0; i < count && ts; i++) {
+        u64 off = i * ts;
+        if (off >= to)
+            break;
+        if (off + ts <= from)
+            continue;
+        String8 root = count > 1 ? Str8F(arena, "[%llu]", (unsigned long long)i) : name;
+        emit_type(&e, type, off, root, 0);
+    }
+    *out = e.out;
+    return e.count;
+}

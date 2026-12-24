@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""fields.py HEAPPOPOTAMUS PROGRAM PATTERN...: the pages of a program's chunks and mappings say what
-their bytes are (`c` cells with a field's note): each PATTERN (a regular expression) is in some note.
-A field's cells share a key, and each is at its hex digits or its character. Prints what was wrong;
-exits 1 if anything was."""
+"""fields.py HEAPPOPOTAMUS "PROGRAM ARGS" PATTERN...: the pages of a program's chunks and mappings say
+what their bytes are (`c` cells with a field's note): each PATTERN (a regular expression) is in some
+note. Its mappings are paged, then the chunks of its buckets, opened one by one (every region's), until
+all are found. Each cell is at its hex digits or its character. Prints what was wrong; exits 1 if
+anything was."""
 import re, subprocess, sys, time
 
 hp, program, patterns = sys.argv[1], sys.argv[2], sys.argv[3:]
@@ -17,35 +18,74 @@ def ask(word, body=""):
     return head.split(T)[0], p.stdout.read(int(head.split(T)[1])).decode(errors="replace")
 
 def unescape(s):
-    return s.replace("\\n", NL).replace("\\t", T).replace("\\\\", "\\")
+    return re.sub(r"\\(.)", lambda m: {"n": NL, "t": T}.get(m.group(1), m.group(1)), s)
 
 ask("open", program + T)
 time.sleep(3)
 _, index = ask("index-delta", "0")
-for _ in range(3):  # everything open, close up
-    ask("refresh", T.join(["-100000", "-100000", "100000000", "100000000", "50", "", "1"]))
-    _, more = ask("index-delta", "")
-    index += NL + more
-ids = []
-for l in index.split(NL):
-    f = l.split(T)
-    if l.startswith("a" + T) and len(f) > 3 and f[2] == "pages" and f[1] not in ids:
-        ids.append(f[1])
-notes, wrong = set(), []
-for i in ids[:600]:
-    st, t = ask("page", i + T + "1")
+version = index.split(NL, 1)[0].split()[-1]
+# bucket after bucket, close up: the pages of the chunks each opens, until every pattern is in a note
+# boxes are relative to their parent's (boxes-relative): where each is, summed up its parents
+parent = {l.split(T)[1]: l.split(T)[2] for l in index.split(NL) if l.startswith("n" + T)}
+rel = {l.split(T)[1]: l.split(T) for l in index.split(NL) if l.startswith("b" + T)}
+
+def absolute(i):
+    x, y = 0.0, 0.0
+    while i in rel:
+        x, y, i = x + float(rel[i][2]), y + float(rel[i][3]), parent.get(i, "")
+    return x, y
+
+boxes = []
+for i, b in rel.items():
+    if "/" in i:
+        x, y = absolute(i)
+        boxes.append([b[0], i, str(x), str(y), b[4], b[5]])
+# round the groups (regions): each is looked into, the small ones too
+groups = {}
+for b in boxes:
+    groups.setdefault(b[1].split("/")[0], []).append(b)
+picks = [g if len(g) <= 200 else [g[j * len(g) // 80] for j in range(80)] for g in groups.values()]
+order = []
+for k in range(max(map(len, picks), default=0)):
+    order += [g[k] for g in picks if k < len(g)]
+notes, wrong, paged = set(), [], set()
+
+def page(i, k=1):
+    paged.add(i)
+    st, t = ask("page", i + T + str(k))
     if st != "ok":
-        continue
+        return
     lines = unescape(t.split(T)[2]).split(NL)
     for c in (l.split(T) for l in t.split(NL) if l.startswith("c" + T)):
         ln, col, n = int(c[1]), int(c[2]), int(c[3])
         text = lines[ln - 1][col - 1 : col - 1 + n] if ln <= len(lines) else ""
         if not (n == 2 and re.fullmatch("[0-9a-f]{2}", text) or n == 1 and len(text) == 1):
             wrong.append(f"{i}: cell {c[1:4]} on {text!r}")
-        if c[4].startswith("f") and len(c) > 5:
+        if c[4].startswith("f") and len(c) > 5 and c[5]:
             notes.add(unescape(c[5]))
-    if len(wrong) > 3:
+
+def done():
+    return len(wrong) > 3 or len(paged) > 4000 or all(any(re.search(pt, n) for n in notes) for pt in patterns)
+
+# the mappings without chunks first (a library, a stack, a runtime's own heap: a page every megabyte),
+# then the buckets
+for l in index.split(NL):
+    f = l.split(T)
+    if l.startswith("a" + T) and f[2:3] == ["pages"] and f[1].startswith("map-"):
+        for k in range(1, int(f[3]) + 1, 256):
+            if not done():
+                page(f[1], k)
+for b in order[:600]:
+    if done():
         break
+    x, y, w, h = map(float, b[2:6])
+    ask("refresh", T.join(map(str, [x, y, x + w, y + h, 600 / max(w, h, 1), "", 150])))
+    _, delta = ask("index-delta", version)
+    version = delta.split(NL, 1)[0].split()[-1]
+    ids = [l.split(T)[1] for l in delta.split(NL) if l.startswith("a" + T) and l.split(T)[2:3] == ["pages"]]
+    for i in ids:
+        if i not in paged and not done():
+            page(i)
 missing = [pt for pt in patterns if not any(re.search(pt, n) for n in notes)]
 if missing:
     wrong.append(f"no note says {missing} (of {len(notes)})")

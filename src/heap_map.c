@@ -208,12 +208,14 @@ typedef struct {
     u64 live_bytes;
     u32 sight_count;
     u64 *span_lo, *span_hi; /* the mappings without chunks, for their pages */
+    String8 *span_name;     /* what the map calls each ("a thread's stack") */
     u32 span_count;
 } Build;
 
 /* a call site: the first function of the program's own on a stack */
 typedef struct {
     String8 name;
+    u64 pc; /* a return address in it, the first seen (for its debug info) */
 } Site;
 
 struct Map {
@@ -290,6 +292,7 @@ internal u32 site_named(Map *map, String8 name) {
         map->site_cap = cap;
     }
     map->sites[map->site_count].name = Str8Copy(map->keep, name);
+    map->sites[map->site_count].pc = 0;
     return map->site_count++;
 }
 
@@ -330,12 +333,14 @@ internal u32 site_of(Map *map, Proc *p, Model *m, Mappings maps, u32 stack) {
     /* no frames: a chunk found by walking the heap, there before heappopotamus came */
     String8 name = s.nframes ? Str8Lit("?") : Str8Lit("(found)"); /* walked: there before, or kept by a runtime */
     b32 found = b_false;
+    u64 pc = 0;
     for (u32 i = 0; i < s.nframes && !found; i++) {
         Symbol sym = Proc_Symbol(p, maps, s.frames[i], t.arena);
         if (sym.runtime || !sym.module.size)
             continue;
         name = sym.name.size ? sym.name
                              : Str8F(t.arena, "%.*s+%llx", Str8Expand(sym.module), (unsigned long long)s.frames[i]);
+        pc = s.frames[i];
         found = b_true;
     }
     /* all of it in the runtime (the C library's own allocations; its frames, built without frame
@@ -349,9 +354,12 @@ internal u32 site_of(Map *map, Proc *p, Model *m, Mappings maps, u32 stack) {
                 Str8HasPrefix(sym.module, Str8Lit("libheappopotamus")))
                 continue;
             name = sym.name;
+            pc = s.frames[i];
             found = b_true;
         }
     u32 site = site_named(map, name);
+    if (!map->sites[site].pc)
+        map->sites[site].pc = pc;
     ScratchRelease(t);
     map->site_of_stack[stack] = site + 1;
     return site;
@@ -2067,6 +2075,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
     u32 emitted = 0;
     b->span_lo = PushArrayNoZero(arena, u64, node_count + 1);
     b->span_hi = PushArrayNoZero(arena, u64, node_count + 1);
+    b->span_name = PushArrayNoZero(arena, String8, node_count + 1);
     b->span_count = 0;
     for (u32 i = 0; i < node_count; i++) {
         TNode *nd = &nodes[i];
@@ -2076,7 +2085,9 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
         if (nd->kind == N_Mapping && Str8HasPrefix(nd->id, Str8Lit("map-"))) {
             u64 lo = Str8ToU64(Str8Skip(nd->id, 4), 16);
             b->span_lo[b->span_count] = lo;
-            b->span_hi[b->span_count++] = lo + nd->bytes;
+            b->span_hi[b->span_count] = lo + nd->bytes;
+            usize cut = Str8FindSubstr(nd->name, Str8Lit("  ")); /* its name, less its size and permissions */
+            b->span_name[b->span_count++] = cut == STR8_NOT_FOUND ? nd->name : Str8Prefix(nd->name, cut);
         }
         if (nd->kind == N_Chunk) {
             OutStr(&o, Str8Lit("a\t"));
@@ -2085,9 +2096,10 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             OutStr(&o, Str8Lit("a\t"));
             OutField(&o, nd->id);
             OutF(&o, "\tbytes\t%llu\n", (unsigned long long)chunks[nd->chunk].size);
-            /* all its bytes, a page at a time, for lopan's pager (the box shows the first HEX_BYTES) */
+            /* all its bytes, a page at a time, for lopan's pager: what each is said there (its cells), so a
+             * small chunk has its page too, though its box shows all of it */
             u64 size = chunks[nd->chunk].size;
-            if (size > HEX_BYTES) {
+            if (size) {
                 OutStr(&o, Str8Lit("a\t"));
                 OutField(&o, nd->id);
                 OutF(&o, "\tpages\t%llu\n", (unsigned long long)((size + PAGE_BYTES - 1) / PAGE_BYTES));
@@ -2438,24 +2450,49 @@ internal String8 word_says(Map *map, Proc *p, Arena *arena, u64 v) {
     Mapping *m = Maps_Find(b->maps, v);
     if (!m)
         return Str8(0, 0);
+    if (!m->executable)
+        for (u32 i = 0; i < b->span_count; i++)
+            if (v >= b->span_lo[i] && v < b->span_hi[i]) {
+                String8 name = b->span_name[i];
+                if (Str8HasPrefix(name, Str8Lit("[stack]")))
+                    name = Str8Lit("the main thread's stack");
+                /* a library's data: the variable it is in, if its symbols say */
+                Symbol sym = Proc_DataSymbol(p, b->maps, v, arena);
+                if (sym.name.size)
+                    return Str8F(arena, "pointer to %.*s (in %.*s)", Str8Expand(Sym_Readable(arena, sym.name)),
+                                 Str8Expand(name));
+                return Str8F(arena, "pointer into %.*s (+0x%llx)", Str8Expand(name),
+                             (unsigned long long)(v - b->span_lo[i]));
+            }
     if (m->executable) {
         Symbol sym = Proc_Symbol(p, b->maps, v + 1, arena);
         if (sym.name.size)
             return Str8F(arena, "code: %.*s (%.*s)", Str8Expand(Sym_Readable(arena, sym.name)), Str8Expand(sym.module));
         return Str8F(arena, "code in %.*s", Str8Expand(m->path.size ? m->path : Str8Lit("an anonymous mapping")));
     }
+    Symbol var = Proc_DataSymbol(p, b->maps, v, arena);
+    if (var.name.size)
+        return Str8F(arena, "pointer to %.*s (in %.*s)", Str8Expand(var.name), Str8Expand(var.module));
     usize slash = Str8FindByteRev(m->path, '/');
     String8 name = slash == STR8_NOT_FOUND ? m->path : Str8Skip(m->path, slash + 1);
     return Str8F(arena, "pointer into %.*s (+0x%llx)", Str8Expand(name.size ? name : Str8Lit("an anonymous mapping")),
                  (unsigned long long)(v - m->lo));
 }
 
-/* the fields of a page of chunk c (0 for a mapping's page): its runtime's, then each aligned word that
- * points somewhere the others leave */
-internal ChunkField *page_fields(Map *map, Proc *p, Arena *arena, Chunk const *c, u64 off0, u8 const *bytes, u32 got,
-                                 u32 *count) {
+/* the fields of a page of chunk c, or (c 0) of the mapping [lo, hi): its runtime's, then each aligned
+ * word that points somewhere the others leave */
+internal ChunkField *page_fields(Map *map, Proc *p, Arena *arena, Chunk const *c, u64 site_pc, u64 lo, u64 hi, u64 off0,
+                                 u8 const *bytes, u32 got, u32 *count, String8 *what) {
     ChunkField *rt_fields = 0;
     u32 n = 0;
+    if (!c && lo) {
+        /* a mapping's page: a runtime's own heap, if one of the program's says it is */
+        for (u32 id = 1; id < Alloc_Count() && id < 64 && !n; id++) {
+            Runtime const *mr = map->runtimes >> id & 1 ? Runtime_Named(Alloc_Get(id)->describe) : 0;
+            if (mr && mr->mapping_fields)
+                n = mr->mapping_fields(p, lo, hi, bytes, got, off0, off0 + got, arena, &rt_fields);
+        }
+    }
     Runtime const *rt = c && c->allocator ? runtime_of(map, c->allocator) : c ? runtime_of(map, 0) : 0;
     if (rt && rt->fields) {
         /* from the chunk's start, if the page is in what its runtime reads: a walk can start there */
@@ -2474,6 +2511,22 @@ internal ChunkField *page_fields(Map *map, Proc *p, Arena *arena, Chunk const *c
             }
         }
         n = rt->fields(p, c, from, have, base, off0, off0 + got, arena, &rt_fields);
+    }
+    /* none: what its debug info says of it (C, C++, Rust...); a pointer's, what it points to after */
+    if (c && !n) {
+        Build *b = &map->builds[map->cur];
+        n = Dwarf_ChunkFields(p, b->maps, c, site_pc, b->snapshot, b->chunks, bytes, got, off0, off0, off0 + got, arena,
+                              &rt_fields, what);
+        for (u32 f = 0; f < n; f++) {
+            String8 note = rt_fields[f].note;
+            u64 at = rt_fields[f].off;
+            if (note.size > 2 && Str8Match(Str8Suffix(note, 2), Str8Lit("->")) && at >= off0 && at + 8 <= off0 + got) {
+                u64 v = GetLE(bytes + (at - off0), 8);
+                String8 says = v ? word_says(map, p, arena, v) : Str8Lit("NULL");
+                rt_fields[f].note = Str8F(arena, "%.*s %.*s", Str8Expand(note),
+                                          Str8Expand(says.size ? says : Str8F(arena, "0x%llx", (unsigned long long)v)));
+            }
+        }
     }
     ChunkField *out = PushArrayNoZero(arena, ChunkField, n + got / 8 + 1);
     MemCopy(out, rt_fields, n * sizeof(ChunkField));
@@ -2530,7 +2583,10 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
     Proc_ReadMany(p, &src, &bytes, &len, &got, 1);
     /* what its bytes are, field by field: its runtime's say, then pointers and code anyone's are */
     u32 nfield = 0;
-    ChunkField *fields = page_fields(map, p, arena, ci >= 0 ? &b->snapshot[ci] : 0, off0, bytes, got, &nfield);
+    String8 typed = Str8(0, 0);
+    ChunkField *fields =
+        page_fields(map, p, arena, ci >= 0 ? &b->snapshot[ci] : 0, ci >= 0 ? map->sites[b->site[ci]].pc : 0, addr,
+                    addr + size, off0, bytes, got, &nfield, &typed);
     u32 *field_of = PushArray(arena, u32, got + 1); /* each byte's field + 1; 0: none */
     u8 *noted = PushArray(arena, u8, nfield + 1);   /* a field's note sent (on its first cell) */
     for (u32 f = 0; f < nfield; f++)
@@ -2555,6 +2611,8 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
                                 h & 2 ? ", mapped alone" : "", h & 4 ? ", not the main arena" : "",
                                 h & 1 ? "" : ", the chunk before it free");
     }
+    if (typed.size)
+        malloc_head = Str8F(arena, "  %.*s (its debug info)%.*s", Str8Expand(typed), Str8Expand(malloc_head));
     /* its first line: which page, where, of what; read now (a pause holds the map, not this) */
     String8 head = Str8F(arena, "page %llu of %llu  +%llx..+%llx  of 0x%llx  %.*s  %.*s%.*s%s", (unsigned long long)k,
                          (unsigned long long)pages, (unsigned long long)off0, (unsigned long long)(off0 + len),

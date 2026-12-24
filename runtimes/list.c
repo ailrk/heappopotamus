@@ -6,7 +6,8 @@
  */
 #include "heap_rt.h"
 
-extern Runtime const Runtime_Ghc, Runtime_Python, Runtime_Go, Runtime_OCaml;
+extern Runtime const Runtime_Ghc, Runtime_Python, Runtime_Go, Runtime_OCaml, Runtime_Jvm, Runtime_Dotnet;
 
-Runtime const *const g_runtimes[] = { &Runtime_Ghc, &Runtime_Python, &Runtime_Go, &Runtime_OCaml };
+Runtime const *const g_runtimes[] = { &Runtime_Ghc,   &Runtime_Python, &Runtime_Go,
+                                      &Runtime_OCaml, &Runtime_Jvm,    &Runtime_Dotnet };
 u32 const g_runtime_count = ArrayCount(g_runtimes);

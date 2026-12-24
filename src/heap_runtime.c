@@ -21,6 +21,8 @@
 #define _GNU_SOURCE
 #include "heap_rt.h"
 
+#include <string.h>
+
 /* ---- the runtimes: each in a file of its own (runtimes/), listed in runtimes/list.c ---- */
 
 Runtime const *Runtime_Named(String8 name) {
@@ -113,4 +115,64 @@ void Rt_TallySort(RtTally *tally, u32 count) {
             tally[k] = tally[k - 1];
             tally[k - 1] = sw;
         }
+}
+
+/* ---- kept per program ---- */
+
+global struct {
+    Proc *p;
+    i32 pid;
+    Arena *arena;
+    u32 count;
+    struct {
+        char const *key;
+        void *block;
+    } items[16];
+} g_kept;
+
+internal void kept_for(Proc *p) {
+    if (g_kept.p == p && g_kept.pid == Proc_Pid(p) && g_kept.arena)
+        return;
+    if (g_kept.arena)
+        ArenaRelease(g_kept.arena);
+    MemZero(&g_kept, sizeof(g_kept));
+    g_kept.p = p;
+    g_kept.pid = Proc_Pid(p);
+    g_kept.arena = ArenaAlloc(GB(1));
+}
+
+void *Rt_Kept(Proc *p, char const *key, usize size, b32 *fresh) {
+    kept_for(p);
+    for (u32 i = 0; i < g_kept.count; i++)
+        if (g_kept.items[i].key == key || !strcmp(g_kept.items[i].key, key)) {
+            *fresh = b_false;
+            return g_kept.items[i].block;
+        }
+    *fresh = b_true;
+    void *block = PushArray(g_kept.arena, u8, size);
+    if (g_kept.count < ArrayCount(g_kept.items)) {
+        g_kept.items[g_kept.count].key = key;
+        g_kept.items[g_kept.count++].block = block;
+    }
+    return block;
+}
+
+Arena *Rt_KeptArena(Proc *p) {
+    kept_for(p);
+    return g_kept.arena;
+}
+
+void Rt_FieldAdd(RtFields *f, Arena *arena, u64 off, u32 len, String8 note, u64 ref) {
+    if (f->count == f->cap) {
+        u32 cap = f->cap ? f->cap * 2 : 256;
+        ChunkField *items = PushArrayNoZero(arena, ChunkField, cap);
+        u64 *refs = PushArrayNoZero(arena, u64, cap);
+        MemCopy(items, f->items, f->count * sizeof(ChunkField));
+        MemCopy(refs, f->ref, f->count * sizeof(u64));
+        f->items = items;
+        f->ref = refs;
+        f->cap = cap;
+    }
+    f->items[f->count] = (ChunkField){ off, len, note };
+    f->ref[f->count++] = ref;
 }

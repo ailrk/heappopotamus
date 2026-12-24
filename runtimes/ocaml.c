@@ -382,27 +382,6 @@ internal void ocaml_describe(Proc *p, Chunk const *chunks, u8 *const *bytes, u32
 
 /* ---- fields, for a page: each block's header and fields, said by its tag ---- */
 
-typedef struct {
-    ChunkField *items;
-    u32 count, cap;
-    u64 *ptr; /* a field's value, if it may be a pointer to a block (said once their headers are read) */
-} OcFields;
-
-internal void oc_add(OcFields *f, Arena *arena, u64 off, u32 len, String8 note, u64 ptr) {
-    if (f->count == f->cap) {
-        u32 cap = f->cap ? f->cap * 2 : 256;
-        ChunkField *items = PushArrayNoZero(arena, ChunkField, cap);
-        u64 *ptrs = PushArrayNoZero(arena, u64, cap);
-        MemCopy(items, f->items, f->count * sizeof(ChunkField));
-        MemCopy(ptrs, f->ptr, f->count * sizeof(u64));
-        f->items = items;
-        f->ptr = ptrs;
-        f->cap = cap;
-    }
-    f->items[f->count] = (ChunkField){ off, len, note };
-    f->ptr[f->count++] = ptr;
-}
-
 /* a field's value: an immediate (its int), or 0x.. to be said once read (ptr set) */
 internal String8 oc_value(Arena *arena, u64 v, u64 *ptr) {
     *ptr = 0;
@@ -424,7 +403,7 @@ internal String8 oc_value(Arena *arena, u64 v, u64 *ptr) {
 
 /* the block whose header is at `at` (from the chunk's start; bytes from base): its header and the fields
  * of it that are in [from, to) */
-internal void oc_block_fields(OcCtx *c, OcFields *f, u8 const *bytes, u32 got, u64 base, u64 at, u64 hd, u64 from,
+internal void oc_block_fields(OcCtx *c, RtFields *f, u8 const *bytes, u32 got, u64 base, u64 at, u64 hd, u64 from,
                               u64 to) {
     Arena *arena = c->arena;
     u32 tag = (u32)(hd & 0xff);
@@ -438,10 +417,10 @@ internal void oc_block_fields(OcCtx *c, OcFields *f, u8 const *bytes, u32 got, u
         String8 what =
             tag < 244 ? Str8F(arena, "a block of tag %u, %llu field%s", tag, (unsigned long long)wo, wo == 1 ? "" : "s")
                       : Str8F(arena, "%.*s, %llu word%s", Str8Expand(kind), (unsigned long long)wo, wo == 1 ? "" : "s");
-        oc_add(f, arena, at, 8,
-               Str8F(arena, "header: %.*s (colour %llu%s)", Str8Expand(what), (unsigned long long)((hd >> 8) & 3),
-                     dead ? ", dead: not swept yet" : ""),
-               0);
+        Rt_FieldAdd(f, arena, at, 8,
+                    Str8F(arena, "header: %.*s (colour %llu%s)", Str8Expand(what), (unsigned long long)((hd >> 8) & 3),
+                          dead ? ", dead: not swept yet" : ""),
+                    0);
     }
     /* a string's text, for each of its words */
     String8 text = Str8(0, 0);
@@ -505,7 +484,7 @@ internal void oc_block_fields(OcCtx *c, OcFields *f, u8 const *bytes, u32 got, u
             note = Str8F(arena, "field %llu of %.*s: %.*s", (unsigned long long)i, Str8Expand(kind), Str8Expand(val));
         }
         }
-        oc_add(f, arena, off, 8, note, ptr);
+        Rt_FieldAdd(f, arena, off, 8, note, ptr);
     }
 }
 
@@ -513,7 +492,7 @@ internal u32 ocaml_fields(Proc *p, Chunk const *ch, u8 const *bytes, u32 got, u6
                           ChunkField **out) {
     OcCtx c = { p, arena, Proc_Maps(p, arena), Rt_CacheMake(arena, 1024),
                 oc_read_global(p, "caml_global_heap_state", 2) };
-    OcFields f = { 0 };
+    RtFields f = { 0 };
     if (ch->allocator && ch->cls == OC_MINOR) {
         /* a piece of the minor heap: blocks one after another, from its start */
         if (base)
@@ -535,25 +514,25 @@ internal u32 ocaml_fields(Proc *p, Chunk const *ch, u8 const *bytes, u32 got, u6
                                                         "pool: the domain it is owned by", "pool: its size class" };
         for (u32 w = 0; w < OC_POOL_HEAD; w++)
             if (w * 8 + 8 > from && w * 8 < to)
-                oc_add(&f, arena, w * 8, 8,
-                       w == 3 ? Str8F(arena, "pool: size class %u (%u-word slots)", sz, oc_wsize[sz]) : Str8C(head[w]),
-                       0);
+                Rt_FieldAdd(
+                    &f, arena, w * 8, 8,
+                    w == 3 ? Str8F(arena, "pool: size class %u (%u-word slots)", sz, oc_wsize[sz]) : Str8C(head[w]), 0);
         u32 slot = oc_wsize[sz] * 8, first = (OC_POOL_HEAD + oc_wastage[sz]) * 8;
         if (first > OC_POOL_HEAD * 8 && first > from && OC_POOL_HEAD * 8 < to)
-            oc_add(&f, arena, OC_POOL_HEAD * 8, first - OC_POOL_HEAD * 8, Str8Lit("pool: unused (its slots' slack)"),
-                   0);
+            Rt_FieldAdd(&f, arena, OC_POOL_HEAD * 8, first - OC_POOL_HEAD * 8,
+                        Str8Lit("pool: unused (its slots' slack)"), 0);
         for (u64 at = first; at + slot <= OC_POOL && at < to; at += slot) {
             if (at + slot <= from || at + 8 > got)
                 continue;
             u64 hd = GetLE(bytes + at, 8);
             if (!hd) {
-                oc_add(&f, arena, at, slot, Str8F(arena, "a free slot (%u words)", oc_wsize[sz]), 0);
+                Rt_FieldAdd(&f, arena, at, slot, Str8F(arena, "a free slot (%u words)", oc_wsize[sz]), 0);
                 continue;
             }
             oc_block_fields(&c, &f, bytes, got, base, at, hd, from, to);
             u64 used = (oc_wosize(hd) + 1) * 8;
             if (used < slot && at + slot > from)
-                oc_add(&f, arena, at + used, (u32)(slot - used), Str8Lit("the slot's slack, after its block"), 0);
+                Rt_FieldAdd(&f, arena, at + used, (u32)(slot - used), Str8Lit("the slot's slack, after its block"), 0);
         }
     } else {
         /* one of malloc's: a big block after two words (its owner, the next), if a header that fits it is there */
@@ -568,13 +547,13 @@ internal u32 ocaml_fields(Proc *p, Chunk const *ch, u8 const *bytes, u32 got, u6
         if (!hd || oc_wosize(hd) <= 128 || whole > ch->size || whole + 64 < ch->size)
             return 0;
         if (from < 16)
-            oc_add(&f, arena, 0, 16, Str8Lit("big block: its owner and the next (OCaml's list of big blocks)"), 0);
+            Rt_FieldAdd(&f, arena, 0, 16, Str8Lit("big block: its owner and the next (OCaml's list of big blocks)"), 0);
         oc_block_fields(&c, &f, bytes, got, base, 16, hd, from, to);
     }
     /* what each pointer points to: a block's header before it, read all at once */
     u32 np = 0;
     for (u32 i = 0; i < f.count; i++)
-        np += f.ptr[i] != 0;
+        np += f.ref[i] != 0;
     if (np) {
         u64 *src = PushArrayNoZero(arena, u64, np);
         u8 **dst = PushArrayNoZero(arena, u8 *, np);
@@ -582,8 +561,8 @@ internal u32 ocaml_fields(Proc *p, Chunk const *ch, u8 const *bytes, u32 got, u6
             *which = PushArrayNoZero(arena, u32, np);
         u32 k = 0;
         for (u32 i = 0; i < f.count; i++)
-            if (f.ptr[i]) {
-                src[k] = f.ptr[i] - 8;
+            if (f.ref[i]) {
+                src[k] = f.ref[i] - 8;
                 dst[k] = PushArrayNoZero(arena, u8, 8 + 128 + 8);
                 want[k] = 8 + 128; /* its header, and a string's text (oc_line says one read whole) */
                 which[k++] = i;

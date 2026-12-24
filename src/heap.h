@@ -73,6 +73,8 @@ String8 *Proc_FilesOf(String8 program, Arena *arena, u32 *count);
 String8 *Proc_MappedFiles(Proc *p, Arena *arena, u32 *count); /* the files it has mapped now, each once */
 /* where a symbol (a function or a variable: a runtime's global) is in its memory; 0 if not found. Kept */
 u64 Proc_SymbolAddress(Proc *p, String8 name);
+/* the addresses of the variables (sized data symbols) whose names end so, in every file mapped; at most max */
+u32 Proc_SymbolsEnding(Proc *p, String8 suffix, u64 *out, u32 max);
 /* A program already running, by pid: not started, so not ended either
  * (Proc_Stop lets it be). Reading its memory needs CAP_SYS_PTRACE unless
  * ptrace_scope is 0. 0, with *error, if there is no such process. */
@@ -107,6 +109,13 @@ typedef struct {
     b32 runtime;
 } Symbol;
 Symbol Proc_Symbol(Proc *p, Mappings maps, u64 addr, Arena *arena);
+/* where an address of the program's is in its file: the file's path and the address the file gives it
+ * (its symbols', its debug info's); false if in no file */
+b32 Proc_FileAddress(Proc *p, Mappings maps, u64 addr, String8 *path, u64 *vaddr);
+/* the other way: where the program has a file's address (0 if the file is not mapped) */
+u64 Proc_RuntimeAddress(Proc *p, Mappings maps, String8 path, u64 vaddr);
+/* the variable (a sized data symbol) addr is in, as Proc_Symbol says a function; its name empty if none */
+Symbol Proc_DataSymbol(Proc *p, Mappings maps, u64 addr, Arena *arena);
 /* a function's name as people read it: C++ and Rust demangled to the name alone ("os::malloc"), the
  * compiler's clones' suffixes dropped ("foo.isra.0" -> "foo") */
 String8 Sym_Readable(Arena *arena, String8 name);
@@ -255,10 +264,26 @@ typedef struct {
      * start at the chunk's start). Fields may begin before from. Returns how many, in *out */
     u32 (*fields)(Proc *p, Chunk const *c, u8 const *bytes, u32 got, u64 base, u64 from, u64 to, Arena *arena,
                   ChunkField **out);
+    /* the same for a page of a mapping without chunks (a runtime's own heap: the Java heap), if it is
+     * one of its own: [lo, hi) the mapping, the page bytes [from, to) from lo (offsets from lo too).
+     * 0 fields: not its own, or nothing to say */
+    u32 (*mapping_fields)(Proc *p, u64 lo, u64 hi, u8 const *bytes, u32 got, u64 from, u64 to, Arena *arena,
+                          ChunkField **out);
 } Runtime;
 Runtime const *Runtime_Named(String8 name); /* 0 if none */
 /* of the allocators in bits (as Alloc_Detect gives them), one whose runtime has no malloc to tap; 0 if none */
 Runtime const *Runtime_NoMalloc(u64 bits);
+
+/* ---- debug info (heap_dwarf.c) ---- */
+
+/* the fields of a page of chunk c (bytes [from, to), got of them from base), by the type its debug info
+ * gives it: by its allocation site (site_pc, a return address in the function that allocated it), else
+ * by a typed pointer to it from the program's globals (chunks: all of them, by address). *what: the
+ * type ("Node", "struct entry *[64]"); 0 fields if its debug info says nothing. A pointer's note ends
+ * in "->", for what it points to to be said after */
+u32 Dwarf_ChunkFields(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks,
+                      u8 const *bytes, u32 got, u64 base, u64 from, u64 to, Arena *arena, ChunkField **out,
+                      String8 *what);
 
 /* a spec's helper: a program of the user's, run every few seconds with the pid (its last argument) */
 typedef struct Helper Helper;

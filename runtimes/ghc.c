@@ -469,28 +469,105 @@ internal u32 ghc_lines(Chunk const *c) {
 
 /* ---- fields, for a page: each closure's info pointer and payload, said by its info table ---- */
 
-typedef struct {
-    ChunkField *items;
-    u64 *ptr; /* a payload word that is a pointer to a closure: said once it is read */
-    u32 count, cap;
-} GhcFields;
+/* what a closure is called: its constructor, else the symbol its info pointer is at, else its type */
+/* ---- the info table map (-finfo-table-map): each info table's type, its binding, where in the source ---- */
 
-internal void ghc_add(GhcFields *f, Arena *arena, u64 off, u32 len, String8 note, u64 ptr) {
-    if (f->count == f->cap) {
-        u32 cap = f->cap ? f->cap * 2 : 256;
-        ChunkField *items = PushArrayNoZero(arena, ChunkField, cap);
-        u64 *ptrs = PushArrayNoZero(arena, u64, cap);
-        MemCopy(items, f->items, f->count * sizeof(ChunkField));
-        MemCopy(ptrs, f->ptr, f->count * sizeof(u64));
-        f->items = items;
-        f->ptr = ptrs;
-        f->cap = cap;
+/*
+ * GHC 9.10 on: a node per module (MODULE_ipe_buf), linked from ipeBufferList
+ * until the runtime first looks one up (then drained into its own table; the
+ * nodes stay where they are): next, compressed, count, tables (the info
+ * pointers), entries (24 bytes: table name, closure type, type, label, file,
+ * span, each an index in its strings but the closure type), entries' size,
+ * strings, strings' size, unit, module. Taken only if those agree with each
+ * other; compressed ones (zstd) are left out.
+ */
+
+typedef struct {
+    String8 ty, label, where; /* its type ("Tree Int"), its binding ("go"), "Toy.hs:12:5-20" */
+} GhcIpe;
+
+typedef struct {
+    RtCache by_info; /* info pointer -> GhcIpe* (as u64) */
+    u32 count;
+} GhcIpes;
+
+internal void ghc_ipe_node(Proc *p, Arena *a, GhcIpes *ipes, u64 node) {
+    u8 *n = Rt_ReadBytes(p, a, node, 72);
+    if (!n)
+        return;
+    u64 compressed = GetLE(n + 8, 8), count = GetLE(n + 16, 8), tables = GetLE(n + 24, 8), entries = GetLE(n + 32, 8);
+    u64 entries_size = GetLE(n + 40, 8), strings = GetLE(n + 48, 8), strings_size = GetLE(n + 56, 8);
+    if (compressed || !count || count > (1u << 20) || entries_size != count * 24 || strings_size > (64u << 20))
+        return;
+    u8 *t = Rt_ReadBytes(p, a, tables, (u32)(count * 8)), *e = Rt_ReadBytes(p, a, entries, (u32)entries_size);
+    u8 *str = Rt_ReadBytes(p, a, strings, (u32)strings_size);
+    if (!t || !e || !str)
+        return;
+#define STR(i) ((i) < strings_size ? Str8C((char *)str + (i)) : Str8(0, 0))
+    for (u64 i = 0; i < count; i++) {
+        u8 *ent = e + i * 24;
+        GhcIpe *ipe = PushStruct(a, GhcIpe);
+        ipe->ty = STR(GetLE(ent + 8, 4));
+        ipe->label = STR(GetLE(ent + 12, 4));
+        String8 file = STR(GetLE(ent + 16, 4)), span = STR(GetLE(ent + 20, 4));
+        ipe->where = file.size ? Str8F(a, "%.*s:%.*s", Str8Expand(file), Str8Expand(span)) : Str8(0, 0);
+        b32 found;
+        u64 *slot = Rt_CacheSlot(&ipes->by_info, GetLE(t + i * 8, 8), &found);
+        if (slot)
+            *slot = (u64)ipe;
+        ipes->count++;
     }
-    f->items[f->count] = (ChunkField){ off, len, note };
-    f->ptr[f->count++] = ptr;
+#undef STR
 }
 
-/* what a closure is called: its constructor, else the symbol its info pointer is at, else its type */
+internal GhcIpes *ghc_ipes(Proc *p) {
+    b32 fresh;
+    GhcIpes *ipes = Rt_Kept(p, "ghc-ipe", sizeof(GhcIpes), &fresh);
+    if (!fresh)
+        return ipes;
+    Arena *a = Rt_KeptArena(p);
+    ipes->by_info = Rt_CacheMake(a, 1 << 16);
+    /* the nodes: from the list while it has them, else where each module's is */
+    b32 ok;
+    u32 walked = 0;
+    u64 head = Proc_SymbolAddress(p, Str8Lit("ipeBufferList"));
+    for (u64 node = head ? Rt_ReadWord(p, head, &ok) : 0; node && walked < 65536; walked++) {
+        ghc_ipe_node(p, a, ipes, node);
+        node = Rt_ReadWord(p, node, &ok);
+    }
+    if (!walked) {
+        u64 nodes[4096];
+        u32 n = Proc_SymbolsEnding(p, Str8Lit("_ipe_buf"), nodes, ArrayCount(nodes));
+        for (u32 i = 0; i < n; i++)
+            ghc_ipe_node(p, a, ipes, nodes[i]);
+    }
+    return ipes;
+}
+
+internal GhcIpe *ghc_ipe(GhcCtx *g, u64 info) {
+    GhcIpes *ipes = ghc_ipes(g->p);
+    if (!ipes->count)
+        return 0;
+    b32 found;
+    u64 *slot = Rt_CacheSlot(&ipes->by_info, info, &found);
+    return found && slot ? (GhcIpe *)*slot : 0;
+}
+
+/* what the info table map says of a closure: ", type Tree Int, made in go at Toy.hs:12:5-20"; empty if nothing */
+internal String8 ghc_ipe_text(GhcCtx *g, u64 info) {
+    GhcIpe *ipe = ghc_ipe(g, info);
+    if (!ipe)
+        return Str8(0, 0);
+    String8 out = Str8(0, 0);
+    if (ipe->ty.size)
+        out = Str8F(g->arena, ", type %.*s", Str8Expand(ipe->ty));
+    if (ipe->label.size)
+        out = Str8F(g->arena, "%.*s, made in %.*s", Str8Expand(out), Str8Expand(ipe->label));
+    if (ipe->where.size)
+        out = Str8F(g->arena, "%.*s at %.*s", Str8Expand(out), Str8Expand(ipe->where));
+    return out;
+}
+
 internal String8 ghc_called(GhcCtx *g, GhcInfo *gi, u64 info) {
     if (gi->type == 27 || gi->type == 38)
         return Str8Lit("indirection (a thunk, evaluated)");
@@ -525,7 +602,7 @@ internal String8 ghc_boxed(Arena *arena, String8 con, u64 v) {
 
 /* the closure at `at` (from the chunk's start; bytes from base): its words in [from, to). hdr: its first
  * words (hdr_got bytes of them), for what its header says of the rest */
-internal void ghc_closure_fields(GhcCtx *g, GhcFields *f, u8 const *bytes, u32 got, u64 base, u64 at, GhcInfo *gi,
+internal void ghc_closure_fields(GhcCtx *g, RtFields *f, u8 const *bytes, u32 got, u64 base, u64 at, GhcInfo *gi,
                                  u64 words, u64 from, u64 to, u8 const *hdr, u32 hdr_got) {
     Arena *arena = g->arena;
     u64 info = Rt_WordAt(hdr, hdr_got, 0);
@@ -543,6 +620,7 @@ internal void ghc_closure_fields(GhcCtx *g, GhcFields *f, u8 const *bytes, u32 g
                        ? Str8F(arena, "info: %.*s, %u pointer%s %u word%s", Str8Expand(name), gi->ptrs,
                                gi->ptrs == 1 ? "" : "s", gi->nptrs, gi->nptrs == 1 ? "" : "s")
                        : Str8F(arena, "info: %.*s", Str8Expand(name));
+            note = Str8Cat2(arena, note, ghc_ipe_text(g, info)); /* its type, binding, source: if built so */
         } else if (w < head) {
             note = Str8Lit("thunk: a word kept for when it is evaluated");
         } else if (t == 27 || t == 38 || t == 47 || t == 48) {
@@ -589,7 +667,7 @@ internal void ghc_closure_fields(GhcCtx *g, GhcFields *f, u8 const *bytes, u32 g
         } else {
             note = Str8F(arena, "%.*s, word %llu", Str8Expand(name), (unsigned long long)w);
         }
-        ghc_add(f, arena, off, 8, note, ptr);
+        Rt_FieldAdd(f, arena, off, 8, note, ptr);
     }
 }
 
@@ -598,7 +676,7 @@ internal u32 ghc_fields(Proc *p, Chunk const *ch, u8 const *bytes, u32 got, u64 
     if (!ch->allocator)
         return 0;
     GhcCtx g = ghc_ctx(p, arena);
-    GhcFields f = { 0 };
+    RtFields f = { 0 };
     u64 used = ch->used ? ch->used : ch->size;
     if (base) {
         /* past what is read to walk: one closure only, a large object's, from its start */
@@ -623,8 +701,8 @@ internal u32 ghc_fields(Proc *p, Chunk const *ch, u8 const *bytes, u32 got, u64 
                 if (skip > 32 * 8 || at + skip + 8 > got)
                     break;
                 if (at + skip > from)
-                    ghc_add(&f, arena, at, (u32)skip,
-                            Str8Lit("slop: the rest of a closure overwritten by a smaller one"), 0);
+                    Rt_FieldAdd(&f, arena, at, (u32)skip,
+                                Str8Lit("slop: the rest of a closure overwritten by a smaller one"), 0);
                 at += skip;
                 continue;
             }
@@ -635,20 +713,20 @@ internal u32 ghc_fields(Proc *p, Chunk const *ch, u8 const *bytes, u32 got, u64 
             at += words * 8;
         }
         if (used < ch->size && used < to && used + 8 > from)
-            ghc_add(&f, arena, used, (u32)Min(ch->size - used, to - used), Str8Lit("free: not filled yet"), 0);
+            Rt_FieldAdd(&f, arena, used, (u32)Min(ch->size - used, to - used), Str8Lit("free: not filled yet"), 0);
     }
     /* what each pointer points to: its info pointer (the tag bits off), and a word of payload for a box */
     u32 np = 0;
     for (u32 i = 0; i < f.count; i++)
-        np += f.ptr[i] != 0;
+        np += f.ref[i] != 0;
     if (np) {
         u64 *src = PushArrayNoZero(arena, u64, np);
         u8 **dst = PushArrayNoZero(arena, u8 *, np);
         u32 *want = PushArrayNoZero(arena, u32, np), *had = PushArray(arena, u32, np);
         u32 *which = PushArrayNoZero(arena, u32, np), k = 0;
         for (u32 i = 0; i < f.count; i++)
-            if (f.ptr[i]) {
-                src[k] = f.ptr[i] & ~7ull;
+            if (f.ref[i]) {
+                src[k] = f.ref[i] & ~7ull;
                 dst[k] = PushArrayNoZero(arena, u8, 24);
                 want[k] = 16;
                 which[k++] = i;
@@ -662,8 +740,11 @@ internal u32 ghc_fields(Proc *p, Chunk const *ch, u8 const *bytes, u32 got, u64 
             if (!gi)
                 continue;
             String8 called = ghc_called(&g, gi, info);
+            GhcIpe *ipe = gi->name.size ? 0 : ghc_ipe(&g, info);
+            if (ipe && ipe->label.size)
+                called = Str8F(arena, "%.*s (made in %.*s)", Str8Expand(called), Str8Expand(ipe->label));
             String8 boxed = had[j] >= 16 ? ghc_boxed(arena, called, GetLE(dst[j] + 8, 8)) : Str8(0, 0);
-            u32 tag = (u32)(f.ptr[which[j]] & 7);
+            u32 tag = (u32)(f.ref[which[j]] & 7);
             ChunkField *it = &f.items[which[j]];
             it->note = Str8F(arena, "%.*s %.*s%s", Str8Expand(it->note), Str8Expand(boxed.size ? boxed : called),
                              tag ? " (evaluated)" : "");

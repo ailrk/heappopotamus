@@ -1,0 +1,33 @@
+// A C++ program with a heap worth looking at, for heappopotamus's debug info support: objects made
+// with new, linked and in a std::vector, a global that leads to them.
+#include <cstdio>
+#include <string>
+#include <vector>
+#include <unistd.h>
+struct Account {
+    long id;
+    double balance;
+    char owner[16];
+    Account *next;
+};
+class Bank {
+  public:
+    std::vector<Account *> accounts;
+    Account *first = nullptr;
+    long total = 0;
+};
+Bank *bank;
+int main() {
+    bank = new Bank();
+    for (long i = 0; i < 500; i++) {
+        Account *a = new Account();
+        a->id = i;
+        a->balance = i * 1.5;
+        snprintf(a->owner, sizeof a->owner, "owner-%ld", i);
+        a->next = bank->first;
+        bank->first = a;
+        bank->accounts.push_back(a);
+        bank->total++;
+    }
+    for (;;) sleep(1);
+}

@@ -8,3 +8,4 @@ allocator jvm
 title JVM
 detect JNI_CreateJavaVM
 helper jvm
+describe jvm

@@ -9,8 +9,8 @@ bpfarch  := if arch() == "aarch64" { "arm64" } else { "x86" }
 
 # lopan's base and OS layer (copied from lopan: keep them as they are there)
 base   := "src/base_arena.c src/base_string.c src/base_hash.c src/base_intern.c src/base_sort.c src/os_posix.c"
-runtimes := "runtimes/list.c runtimes/ghc.c runtimes/ocaml.c runtimes/python.c runtimes/go.c"
-srcs   := base + " src/heap_proc.c src/heap_model.c src/heap_walk.c src/heap_alloc.c src/heap_runtime.c src/heap_helper.c " + runtimes + " src/heap_bpf.c src/heap_map.c src/heap_serve.c src/main.c"
+runtimes := "runtimes/list.c runtimes/ghc.c runtimes/ocaml.c runtimes/python.c runtimes/go.c runtimes/jvm.c runtimes/dotnet.c"
+srcs   := base + " src/heap_proc.c src/heap_model.c src/heap_walk.c src/heap_alloc.c src/heap_runtime.c src/heap_helper.c " + runtimes + " src/heap_bpf.c src/heap_dwarf.c src/heap_map.c src/heap_serve.c src/main.c"
 libs   := "-lm -lpthread $(pkg-config --libs libbpf)"
 
 # list recipes

@@ -4,7 +4,7 @@ pages are its bytes: the first starts with its text, the last is its end, one pa
 mapping's pages are its bytes too, and rows like the one above are folded; each byte is a cell (`c`),
 its hex digits and its character under one key.
 Prints what was wrong; exits 1 if anything was."""
-import subprocess, sys, time
+import re, subprocess, sys, time
 
 hp, program = sys.argv[1], sys.argv[2]
 p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -18,7 +18,7 @@ def ask(word, body=""):
     return head.split(T)[0], p.stdout.read(int(head.split(T)[1])).decode(errors="replace")
 
 def unescape(s):
-    return s.replace("\\n", NL).replace("\\t", T).replace("\\\\", "\\")
+    return re.sub(r"\\(.)", lambda m: {"n": NL, "t": T}.get(m.group(1), m.group(1)), s)
 
 ask("open", program + T)
 time.sleep(1.5)
@@ -48,7 +48,9 @@ else:
         cells.setdefault(c[4], []).append(lines[ln - 1][col - 1 : col - 1 + n] if ln <= len(lines) else "")
     # (a field's bytes share one key: tests/fields.py checks those)
     odd = [(k, v) for k, v in cells.items() if k.startswith("+") and (len(v) != 2 or not (v[1] == "." or chr(int(v[0], 16)) == v[1]))]
-    if len(cells) < 16 or len(cells) % 16 or odd:  # the rows shown (folded ones are one line, no cells)
+    # its bytes' own keys (16 a row shown; folded rows have none), or a field's (typed by its debug info)
+    plain = [k for k in cells if k.startswith("+")]
+    if not cells or (plain and len(plain) % 16) or odd:
         wrong.append(f"cells: {len(cells)} keys, {odd[:3]}")
     st, t = ask("page", big + T + "512")
     if st != "ok" or "+1ff000" not in t:
