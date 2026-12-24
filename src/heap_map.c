@@ -206,6 +206,8 @@ typedef struct {
     u32 region_count;
     u64 live_bytes;
     u32 sight_count;
+    u64 *span_lo, *span_hi; /* the mappings without chunks, for their pages */
+    u32 span_count;
 } Build;
 
 /* a call site: the first function of the program's own on a stack */
@@ -339,14 +341,15 @@ internal u32 site_of(Map *map, Proc *p, Model *m, Mappings maps, u32 stack) {
      * pointers, are where a stack stops being followed truly): the innermost function that is not an
      * allocator's or a wrapper's, the one that called malloc, which is sure. The outermost was most
      * often a frame the walk made up */
-    for (u32 i = 0; i < s.nframes && !found; i++) {
-        Symbol sym = Proc_Symbol(p, maps, s.frames[i], t.arena);
-        if (!sym.name.size || Alloc_RuntimeFunction(sym.name) || is_allocator_name(sym.name) ||
-            Str8HasPrefix(sym.module, Str8Lit("libheappopotamus")))
-            continue;
-        name = sym.name;
-        found = b_true;
-    }
+    for (u32 pass = 0; pass < 2 && !found; pass++) /* a wrapper's name only if all of them are */
+        for (u32 i = 0; i < s.nframes && !found; i++) {
+            Symbol sym = Proc_Symbol(p, maps, s.frames[i], t.arena);
+            if (!sym.name.size || (pass == 0 && Alloc_RuntimeFunction(sym.name)) || is_allocator_name(sym.name) ||
+                Str8HasPrefix(sym.module, Str8Lit("libheappopotamus")))
+                continue;
+            name = sym.name;
+            found = b_true;
+        }
     u32 site = site_named(map, name);
     ScratchRelease(t);
     map->site_of_stack[stack] = site + 1;
@@ -951,7 +954,7 @@ internal void flow_size(TNode *nodes, u32 i, Build *prev) {
     } else if (p->kind == N_Mapping) {
         /* as wide as a chunk, taller the bigger it is: a line for each doubling from a page */
         f64 rows =
-            Clamp(2.0, floor(log2(Max((f64)p->bytes, 4096.0) / 4096.0)) + 2, 24.0); /* tall enough for its name */
+            Clamp(3.0, floor(log2(Max((f64)p->bytes, 4096.0) / 4096.0)) + 3, 24.0); /* tall enough for its name */
         p->w = CHUNK_COLS + 4;
         p->h = 2.0 * rows + 2;
     } else {
@@ -1221,14 +1224,19 @@ internal void lines_keep(Map *map, u64 addr, u32 lines) {
         *slot = lines;
 }
 
+/* the most lines its runtime says such a chunk has (0: it does not say): its box is never smaller,
+ * so a block that fills and empties (GHC's nursery) keeps its size and moves nothing */
+internal u32 lines_most(Map *map, Chunk const *c) {
+    Runtime const *rt = runtime_of(map, c->allocator);
+    return rt && rt->lines_hint ? rt->lines_hint(c) : 0;
+}
+
 internal u32 lines_known(Map *map, Chunk const *c) {
     u32 *slot = lines_slot(map, c->addr, b_false);
+    u32 most = lines_most(map, c);
     if (slot && *slot)
-        return *slot;
-    Runtime const *rt = runtime_of(map, c->allocator);
-    if (rt && rt->lines_hint)
-        return rt->lines_hint(c);
-    return est_lines(c);
+        return Max(*slot, most);
+    return most ? most : est_lines(c);
 }
 
 typedef struct {
@@ -1792,6 +1800,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             cn->line1 = t.line;
             cn->lines = cn->line1 - cn->line0 + 1;
             lines_keep(map, chunks[cn->chunk].addr, cn->lines);
+            cn->lines = Max(cn->lines, lines_most(map, &chunks[cn->chunk]));
             if (!b->texts)
                 cn->line0 = cn->line1 = 0; /* far: a box with its name; its size as if it had its lines */
             String8 text = Str8Skip(OutString(&t.text), text_from);
@@ -1982,11 +1991,19 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
         OutStr(&o, Str8Lit("\n"));
     }
     u32 emitted = 0;
+    b->span_lo = PushArrayNoZero(arena, u64, node_count + 1);
+    b->span_hi = PushArrayNoZero(arena, u64, node_count + 1);
+    b->span_count = 0;
     for (u32 i = 0; i < node_count; i++) {
         TNode *nd = &nodes[i];
         if (nd->kind == N_Chunk && !nd->promoted)
             continue;
         emitted++;
+        if (nd->kind == N_Mapping && Str8HasPrefix(nd->id, Str8Lit("map-"))) {
+            u64 lo = Str8ToU64(Str8Skip(nd->id, 4), 16);
+            b->span_lo[b->span_count] = lo;
+            b->span_hi[b->span_count++] = lo + nd->bytes;
+        }
         if (nd->kind == N_Chunk) {
             OutStr(&o, Str8Lit("a\t"));
             OutField(&o, nd->id);
@@ -2001,6 +2018,11 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
                 OutField(&o, nd->id);
                 OutF(&o, "\tpages\t%llu\n", (unsigned long long)((size + PAGE_BYTES - 1) / PAGE_BYTES));
             }
+        }
+        if (nd->kind == N_Mapping && nd->bytes) {
+            OutStr(&o, Str8Lit("a\t"));
+            OutField(&o, nd->id);
+            OutF(&o, "\tpages\t%llu\n", (unsigned long long)((nd->bytes + PAGE_BYTES - 1) / PAGE_BYTES));
         }
         b32 leaf = nd->kind == N_Chunk || nd->kind == N_Mapping || (nd->kind == N_Bucket && !nd->promoted);
         /* a summary is a leaf without text, a box with its name; so is a chunk while too far to read */
@@ -2307,18 +2329,34 @@ String8 Map_Paint(Map *map, String8 id) {
 }
 b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, String8 *paints, String8 *links) {
     Build *b = &map->builds[map->cur];
-    if (id.size < 3 || !Str8Match(Str8Prefix(id, 2), Str8Lit("0x")) || !b->chunks)
+    u64 addr = 0, size = 0;
+    String8 where = Str8(0, 0);
+    if (id.size > 2 && Str8Match(Str8Prefix(id, 2), Str8Lit("0x")) && b->chunks) {
+        addr = Str8ToU64(Str8Skip(id, 2), 16);
+        i64 ci = chunk_at(b->snapshot, b->chunks, addr);
+        if (ci < 0 || b->snapshot[ci].addr != addr)
+            return b_false;
+        size = b->snapshot[ci].size;
+        where = map->sites[b->site[ci]].name;
+        if (Str8Match(where, Str8Lit("(found)")))
+            where = Str8Lit("walked"); /* no call site: found walking a runtime's heap */
+    } else if (Str8HasPrefix(id, Str8Lit("map-"))) {
+        /* a mapping without chunks (a library, a stack, Go's heap): its bytes as they are */
+        addr = Str8ToU64(Str8Skip(id, 4), 16);
+        for (u32 i = 0; i < b->span_count && !size; i++)
+            if (b->span_lo[i] == addr)
+                size = b->span_hi[i] - addr;
+        if (!size)
+            return b_false;
+        where = Str8Lit("mapping");
+    } else {
         return b_false;
-    u64 addr = Str8ToU64(Str8Skip(id, 2), 16);
-    i64 ci = chunk_at(b->snapshot, b->chunks, addr);
-    if (ci < 0 || b->snapshot[ci].addr != addr)
-        return b_false;
-    Chunk *c = &b->snapshot[ci];
-    u64 pages = (c->size + PAGE_BYTES - 1) / PAGE_BYTES;
+    }
+    u64 pages = (size + PAGE_BYTES - 1) / PAGE_BYTES;
     if (!k || k > pages)
         return b_false;
     u64 off0 = (k - 1) * PAGE_BYTES;
-    u32 len = (u32)Min((u64)PAGE_BYTES, c->size - off0);
+    u32 len = (u32)Min((u64)PAGE_BYTES, size - off0);
     u8 *bytes = PushArray(arena, u8, len + 8);
     u64 src = addr + off0;
     u32 got = 0;
@@ -2328,13 +2366,10 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
     t.text = OutMake();
     t.paint = OutMake();
     Out refs = OutMake();
-    String8 where = map->sites[b->site[ci]].name;
-    if (Str8Match(where, Str8Lit("(found)")))
-        where = Str8Lit("walked"); /* no call site: found walking a runtime's heap */
     /* its first line: which page, where, of what; read now (a pause holds the map, not this) */
     String8 head = Str8F(arena, "page %llu of %llu  +%llx..+%llx  of 0x%llx  %.*s  %.*s%s", (unsigned long long)k,
                          (unsigned long long)pages, (unsigned long long)off0, (unsigned long long)(off0 + len),
-                         (unsigned long long)addr, Str8Expand(where), Str8Expand(size_text(arena, c->size)),
+                         (unsigned long long)addr, Str8Expand(where), Str8Expand(size_text(arena, size)),
                          map->frozen ? "  (read now, not at the pause)" : "");
     t.line++;
     OutStr(&t.text, head);
@@ -2347,13 +2382,29 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
         paint(&t, 1, 14, Paint_Comment);
     }
     int digits = 4; /* the offsets as wide as the chunk's last, so the rows line up on every page */
-    while (digits < 16 && (c->size - 1) >> (4 * digits))
+    while (digits < 16 && (size - 1) >> (4 * digits))
         digits++;
     /* rows of 16, the pointers to chunks on the map in their colour and named after the row */
+    u32 same = 0; /* rows like the one before, folded into one line (as hexdump does) */
     for (u32 off = 0; off < got; off += 16) {
         char line[176];
         MemSet(line, ' ', sizeof(line));
         u32 row = Min(16u, got - off);
+        b32 like = off >= 16 && row == 16 && MemMatch(bytes + off, bytes + off - 16, 16);
+        if (like && off + 16 < got) {
+            same++;
+            continue;
+        }
+        if (same) {
+            String8 fold = Str8F(arena, "*  %u rows as the one above", same + (like ? 1 : 0));
+            t.line++;
+            OutStr(&t.text, fold);
+            OutStr(&t.text, Str8Lit("\n"));
+            paint(&t, 1, (u32)fold.size, Paint_Comment);
+            same = 0;
+            if (like)
+                continue;
+        }
         int w0 = snprintf(line, 24, "+%0*llx", digits, (unsigned long long)(off0 + off));
         line[w0] = ' ';
         u32 hex0 = (u32)w0 + 2, asc0 = hex0 + 50;

@@ -271,7 +271,7 @@ if command -v python3 > /dev/null; then
     check "steady: zooming into the heap and out moves no region ($out)" '[ -z "$out" ]'
     # a big chunk's bytes a page at a time (lopan's pager: `a ID pages N`, `page ID K`)
     out=$(python3 tests/pages.py "$hp" "$toy" 2>&1)
-    check "pages: the big buffer has 512, each its bytes, none past them ($out)" '[ -z "$out" ]'
+    check "pages: the big buffer has 512, each its bytes, none past them; a mapping has them too ($out)" '[ -z "$out" ]'
 fi
 
 # the source describes itself: its grains, switched in place (the same program); news for the log

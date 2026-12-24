@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """pages.py HEAPPOPOTAMUS PROGRAM: the toy's big buffer, opened, has `pages` (lopan's pager), and its
-pages are its bytes: the first starts with its text, the last is its end, one past it is refused.
+pages are its bytes: the first starts with its text, the last is its end, one past it is refused; a
+mapping's pages are its bytes too, and rows like the one above are folded.
 Prints what was wrong; exits 1 if anything was."""
 import subprocess, sys, time
 
@@ -29,7 +30,7 @@ for _ in range(6):  # into the big buffer's group, following it as the map settl
     time.sleep(0.3)
     _, index = ask("index-delta", "0")
 wrong = []
-pages = [l.split(T) for l in index.split(NL) if T + "pages" + T in l]
+pages = [l.split(T) for l in index.split(NL) if T + "pages" + T in l and l.split(T)[1].startswith("0x")]
 if [f[3] for f in pages] != ["512"]:
     wrong.append(f"pages: {pages}")
 else:
@@ -44,6 +45,15 @@ else:
     st, t = ask("page", big + T + "513")
     if st != "no":
         wrong.append(f"page 513 given: {t[:100]!r}")
+# a mapping without chunks has pages too: the program's own starts with its ELF header
+first = sorted(l.split(T)[1] for l in index.split(NL) if T + "pages" + T in l and l.split(T)[1].startswith("map-"))
+st, t = ask("page", first[0] + T + "1") if first else ("no", "no mapping has pages")
+if st != "ok" or "7f 45 4c 46" not in t:
+    wrong.append(f"mapping page: {t[:200]!r}")
+# rows like the one before are folded: the big buffer's B's are one line, not 256
+st, t = ask("page", (pages[0][1] if pages else "") + T + "2")
+if st == "ok" and unescape(t.split(T)[2]).count(NL) > 4:
+    wrong.append("page 2 not folded")
 print("; ".join(wrong), end="")
 p.stdin.close()
 sys.exit(1 if wrong else 0)

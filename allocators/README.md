@@ -14,8 +14,9 @@ detect SYMBOL...          it is there when any of these functions is in the
                           program or a library it loads
 abi sysv|go               how arguments are passed (default sysv: C's)
 runtime module GLOB...    frames in these files are the allocator's, not the
-                          call site (`*` at the end matches the rest)
-runtime function GLOB...  so are frames in functions with these names
+                          call site (`*` matches any run of characters)
+runtime function GLOB...  so are frames in functions with these names, as
+                          written or as read (`_ZN2os6malloc*`, `alloc::*`)
 describe NAME             a built-in describer: what each chunk is (python,
                           ghc), and for some what was there before attaching
 helper PROGRAM ARGS...    a program of yours that tells more (below)

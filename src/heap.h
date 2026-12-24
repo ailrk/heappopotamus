@@ -235,8 +235,8 @@ typedef struct {
      * heap is shown in parts (GHC's generations); 0: its chunks are one region */
     String8 (*region)(u32 cls, Arena *arena, String8 *name);
     b32 also_malloc; /* describe glibc's chunks too (Python's big objects come from malloc) */
-    /* how many lines a chunk's text will have, before its memory is read (so its box is about its size
-     * from the first, and nothing moves when it opens); 0: as any chunk's */
+    /* the most lines a chunk's text can have: its box is that tall from the first, open or not, full or
+     * not, so nothing moves when it opens or fills (0 or none: guessed, as any chunk's) */
     u32 (*lines_hint)(Chunk const *c);
 } Runtime;
 Runtime const *Runtime_Named(String8 name); /* 0 if none */

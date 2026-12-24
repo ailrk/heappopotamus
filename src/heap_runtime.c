@@ -1065,8 +1065,10 @@ internal String8 ocaml_mapping(Proc *p, Mapping const *m, Arena *arena) {
 /* lines a described chunk's text has, about, before it is read (a little more rather than less: a
  * box that shrinks a little keeps its place, one that grows moves its neighbours) */
 internal u32 ghc_lines(Chunk const *c) {
-    /* header, a summary, up to 4 constructors, 12 closures, 4 pointers and "more" */
-    return c->used ? 1 + 1 + 4 + GHC_LIST + 5 : 1 + 1 + 4 + 1;
+    /* the most: header, a summary, up to 4 constructors, 12 closures, 4 pointers and "more", full
+     * or not (a nursery block fills and empties: its box the same all along) */
+    Unused(c);
+    return 1 + 1 + 4 + GHC_LIST + 5;
 }
 
 internal u32 ocaml_lines(Chunk const *c) {

@@ -5,6 +5,18 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- Pages for a mapping without chunks too (a library, a stack, Go's
+  heap): its bytes as they are. Rows like the one before are folded into
+  one line, as hexdump does.
+- C++ and Rust call sites past their libraries: the C++ library's
+  containers and strings (`std::vector`, `std::basic_string`...), a
+  class's own operator new, and Rust's `alloc` crate (Vec, String,
+  format!) are wrappers, so the site is who used them. A spec's names
+  may have `*` anywhere and match the name as read (`alloc::*`); Rust's
+  v0 names are read in full (impls, generics).
+- A GHC block's box is as tall as it can get from the first, full or
+  not, so a nursery block filling and emptying moves nothing; a small
+  mapping's box is a line taller, for its name.
 - A chunk the C library allocated for itself is named by the function
   that called malloc (`tsearch`, `add_alias2`), not by the outermost
   frame reached: past the C library's first frame (built without frame
