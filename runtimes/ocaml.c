@@ -611,7 +611,7 @@ internal u32 ocaml_lines(Chunk const *c) {
 
 /* ---- the table ---- */
 
-Runtime const Runtime_OCaml = {
+internal Runtime const Runtime_OCaml = {
     .name = "ocaml",
     .language = "OCaml",
     .read_max = OC_POOL,
@@ -623,3 +623,5 @@ Runtime const Runtime_OCaml = {
     .lines_hint = ocaml_lines,
     .fields = ocaml_fields,
 };
+
+HEAP_RUNTIME_EXPORT(Runtime_OCaml);

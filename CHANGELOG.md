@@ -5,6 +5,14 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- Runtimes are plugins: each `runtimes/NAME.c` is built as `NAME.so` and
+  loaded the first time a program's spec names it (`describe NAME`), so a
+  program loads only its own. Looked for in `$HEAPPOPOTAMUS_RUNTIMES`,
+  `~/.config/heappopotamus/runtimes/`, then beside heappopotamus; one of
+  yours is a C file and a spec (`just runtime foo.c` builds it there).
+  `heappopotamus runtimes` says where each is and whether it loads; a
+  plugin built for another heappopotamus (`HEAP_RUNTIME_ABI`) is not
+  loaded, and a program whose runtime did not load says so in its title.
 - What each field of a page is, for every runtime, with debug info and
   without:
   - with debug info (DWARF 4, 5: C, C++, Rust...): a chunk's type, by the

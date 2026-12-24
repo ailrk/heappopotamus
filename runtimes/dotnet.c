@@ -609,9 +609,11 @@ internal String8 dotnet_mapping(Proc *p, Mapping const *m, Arena *arena) {
     return Str8(0, 0);
 }
 
-Runtime const Runtime_Dotnet = {
+internal Runtime const Runtime_Dotnet = {
     .name = "dotnet",
     .language = ".NET",
     .mapping = dotnet_mapping,
     .mapping_fields = dotnet_mapping_fields,
 };
+
+HEAP_RUNTIME_EXPORT(Runtime_Dotnet);

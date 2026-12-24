@@ -1,13 +1,30 @@
 /*
- * What a runtime's file (runtimes/NAME.c) is built on: the Runtime it defines is in heap.h; these are
- * helpers for reading a program's memory as it runs. runtimes/list.c lists the runtimes; nothing in
- * src/ knows one by name.
+ * What a runtime (runtimes/NAME.c) is built on: the Runtime it defines is in heap.h; these are helpers
+ * for reading a program's memory as it runs. Each runtime is a plugin of its own, NAME.so, loaded when
+ * a program's spec says `describe NAME` (heap_runtime.c finds it); nothing in src/ knows one by name.
+ *
+ * A runtime's file defines its Runtime and exports it:
+ *
+ *     static Runtime const Runtime_Foo = { .name = "foo", .language = "Foo", .describe = foo_describe };
+ *     HEAP_RUNTIME_EXPORT(Runtime_Foo);
+ *
+ * and is built as a shared library (just runtime runtimes/foo.c, or -fPIC -shared): what it calls of
+ * heappopotamus (these, Proc_*, Str8*, arenas) it takes from the program that loads it.
  */
 #pragma once
 #include "heap.h"
 
-extern Runtime const *const g_runtimes[]; /* runtimes/list.c */
-extern u32 const g_runtime_count;
+/* what a plugin exports, by the name heappopotamus_runtime. The ABI is raised whenever what a runtime
+ * sees changes (the Runtime, Chunk, Proc's functions, these): a plugin of another is not loaded */
+#define HEAP_RUNTIME_ABI 1
+typedef struct {
+    u32 abi;
+    u32 size; /* sizeof(Runtime) as it was built */
+    Runtime const *runtime;
+} RuntimePlugin;
+#define HEAP_RUNTIME_EXPORT(rt)                                                                                        \
+    __attribute__((visibility("default"))) RuntimePlugin const heappopotamus_runtime = { HEAP_RUNTIME_ABI,             \
+                                                                                         sizeof(Runtime), &(rt) }
 
 /* the word at off of what was read (0 past it) */
 u64 Rt_WordAt(u8 const *bytes, u32 got, u32 off);

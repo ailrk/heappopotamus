@@ -10,8 +10,10 @@
  *   mapping   name a mapping of its own (Go's heap arenas)
  *   fields    say what each field of a page of a chunk is (lopan's cursor)
  *
- * They are in runtimes/, one file each, listed in runtimes/list.c: the rest
- * of heappopotamus knows none by name, only what its Runtime says.
+ * They are plugins, one each (runtimes/NAME.c, built as NAME.so), loaded
+ * the first time a program's spec names one (`describe NAME`): the rest of
+ * heappopotamus knows none by name, only what its Runtime says, and a
+ * runtime of yours is a .so in ~/.config/heappopotamus/runtimes/.
  *
  * All of it is read from the program's memory (process_vm_readv) while it
  * runs: what is read may be half-written, so everything is checked as it
@@ -21,20 +23,136 @@
 #define _GNU_SOURCE
 #include "heap_rt.h"
 
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
-/* ---- the runtimes: each in a file of its own (runtimes/), listed in runtimes/list.c ---- */
+/* ---- the runtimes: plugins, each loaded the first time its allocator is asked for ---- */
 
-Runtime const *Runtime_Named(String8 name) {
-    for (u32 i = 0; i < g_runtime_count; i++)
-        if (Str8Match(Str8C(g_runtimes[i]->name), name))
-            return g_runtimes[i];
-    return 0;
+global pthread_mutex_t g_rt_lock = PTHREAD_MUTEX_INITIALIZER;
+global Runtime const *g_rt_of[64];
+global u8 g_rt_done[64]; /* looked for (g_rt_of then set, or 0 if none): read without the lock */
+global Arena *g_rt_arena;
+global String8 g_rt_problems;
+
+internal String8 rt_dir_list(Arena *arena) {
+    String8 out = Str8Lit("");
+    char const *env = getenv("HEAPPOPOTAMUS_RUNTIMES");
+    if (env && env[0])
+        for (String8 rest = Str8C(env); rest.size;) {
+            usize colon = Str8FindByte(rest, ':');
+            String8 dir = colon == STR8_NOT_FOUND ? rest : Str8Prefix(rest, colon);
+            rest = colon == STR8_NOT_FOUND ? Str8(0, 0) : Str8Skip(rest, colon + 1);
+            if (dir.size)
+                out = Str8F(arena, "%.*s%.*s\n", Str8Expand(out), Str8Expand(dir));
+        }
+    out = Str8F(arena, "%.*s%.*s/heappopotamus/runtimes\n", Str8Expand(out),
+                Str8Expand(OS_UserDir(arena, OS_Dir_Config)));
+    char self[4096];
+    ssize_t got = readlink("/proc/self/exe", self, sizeof(self) - 1);
+    if (got > 0) {
+        String8 dir = Str8PathDir(Str8Copy(arena, Str8((u8 *)self, (usize)got)));
+        out = Str8F(arena, "%.*s%.*s/runtimes\n%.*s/../lib/heappopotamus/runtimes\n", Str8Expand(out), Str8Expand(dir),
+                    Str8Expand(dir));
+    }
+    return out;
+}
+
+String8 Runtime_Dirs(Arena *arena) {
+    return rt_dir_list(arena);
+}
+
+String8 Runtime_Find(Arena *arena, String8 name) {
+    if (!name.size)
+        return Str8(0, 0);
+    if (Str8FindByte(name, '/') != STR8_NOT_FOUND) { /* a path, as a spec gave it (~/ is the home) */
+        if (name.size > 1 && name.str[0] == '~' && name.str[1] == '/') {
+            char const *home = getenv("HOME");
+            name = Str8F(arena, "%s%.*s", home ? home : "", Str8Expand(Str8Skip(name, 1)));
+        }
+        return OS_StatPath(name).kind != OS_Kind_None ? name : Str8(0, 0);
+    }
+    for (String8 rest = rt_dir_list(arena); rest.size;) {
+        usize nl = Str8FindByte(rest, '\n');
+        String8 path = Str8F(arena, "%.*s/%.*s.so", Str8Expand(Str8Prefix(rest, nl)), Str8Expand(name));
+        rest = Str8Skip(rest, nl + 1);
+        if (OS_StatPath(path).kind != OS_Kind_None)
+            return path;
+    }
+    return Str8(0, 0);
+}
+
+internal void rt_problem(String8 name, String8 what) {
+    g_rt_problems =
+        Str8F(g_rt_arena, "%.*sruntime %.*s: %.*s\n", Str8Expand(g_rt_problems), Str8Expand(name), Str8Expand(what));
+}
+
+/* the plugin of a runtime named so, loaded (with the lock held); 0, and why, if it will not load */
+internal Runtime const *rt_load(String8 name) {
+    if (!g_rt_arena)
+        g_rt_arena = ArenaAlloc(MB(1));
+    ArenaTemp t = ScratchGet(0, 0);
+    Runtime const *rt = 0;
+    String8 path = Runtime_Find(t.arena, name);
+    if (!path.size) {
+        rt_problem(name, Str8Lit("no plugin (NAME.so) in the runtime directories (heappopotamus runtimes)"));
+        ScratchRelease(t);
+        return 0;
+    }
+    /* its own symbols first (RTLD_LOCAL): two plugins' helpers of one name stay apart */
+    void *so = dlopen((char const *)Str8F(t.arena, "%.*s", Str8Expand(path)).str, RTLD_NOW | RTLD_LOCAL);
+    RuntimePlugin const *plug = so ? dlsym(so, "heappopotamus_runtime") : 0;
+    if (!so)
+        rt_problem(name, Str8C(dlerror()));
+    else if (!plug)
+        rt_problem(name, Str8F(t.arena, "%.*s exports no heappopotamus_runtime", Str8Expand(path)));
+    else if (plug->abi != HEAP_RUNTIME_ABI || plug->size != sizeof(Runtime) || !plug->runtime)
+        rt_problem(name, Str8F(t.arena,
+                               "%.*s was built for another heappopotamus (ABI %u, this one's %u): build "
+                               "it again",
+                               Str8Expand(path), plug->abi, HEAP_RUNTIME_ABI));
+    else
+        rt = plug->runtime;
+    if (so && !rt)
+        dlclose(so);
+    ScratchRelease(t);
+    return rt; /* a plugin loaded stays: its Runtime and what it keeps are used until the end */
+}
+
+Runtime const *Runtime_Of(u32 allocator) {
+    if (!allocator || allocator >= 64)
+        return 0;
+    if (__atomic_load_n(&g_rt_done[allocator], __ATOMIC_ACQUIRE))
+        return g_rt_of[allocator];
+    pthread_mutex_lock(&g_rt_lock);
+    if (!g_rt_done[allocator]) {
+        String8 name = Alloc_Get(allocator)->describe;
+        Runtime const *rt = 0;
+        /* a runtime two allocators describe is loaded once */
+        for (u32 id = 1; id < 64 && !rt; id++)
+            if (g_rt_done[id] && g_rt_of[id] && Str8Match(Alloc_Get(id)->describe, name))
+                rt = g_rt_of[id];
+        if (!rt && name.size)
+            rt = rt_load(name);
+        g_rt_of[allocator] = rt;
+        __atomic_store_n(&g_rt_done[allocator], 1, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&g_rt_lock);
+    return g_rt_of[allocator];
+}
+
+String8 Runtime_Problems(void) {
+    pthread_mutex_lock(&g_rt_lock);
+    String8 out = g_rt_problems;
+    pthread_mutex_unlock(&g_rt_lock);
+    return out;
 }
 
 Runtime const *Runtime_NoMalloc(u64 bits) {
     for (u32 id = 1; id < Alloc_Count() && id < 64; id++) {
-        Runtime const *rt = bits >> id & 1 ? Runtime_Named(Alloc_Get(id)->describe) : 0;
+        Runtime const *rt = bits >> id & 1 ? Runtime_Of(id) : 0;
         if (rt && rt->no_malloc)
             return rt;
     }

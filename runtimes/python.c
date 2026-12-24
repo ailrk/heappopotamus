@@ -589,7 +589,7 @@ internal u32 py_fields(Proc *p, Chunk const *ch, u8 const *bytes, u32 got, u64 b
     return n;
 }
 
-Runtime const Runtime_Python = {
+internal Runtime const Runtime_Python = {
     .name = "python",
     .language = "Python",
     .read_max = 1024,
@@ -597,3 +597,5 @@ Runtime const Runtime_Python = {
     .also_malloc = b_true,
     .fields = py_fields,
 };
+
+HEAP_RUNTIME_EXPORT(Runtime_Python);

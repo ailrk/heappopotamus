@@ -242,15 +242,51 @@ tap (it waits before running while they are put in, so nothing is
 missed); `HEAPPOPOTAMUS_PROBES=0` starts it with the tap anyway, `=1`
 always with probes.
 
-Runtimes that need reading from the inside (`describe` in a spec) are
-built in, one file each in `runtimes/` (GHC, OCaml, Python, Go, the JVM,
-.NET), listed in `runtimes/list.c`. Each defines a `Runtime` (`src/heap.h`)
-with the hooks it has: walk its heap, describe a chunk, name a mapping, say
-what each field of a page is (of a chunk, or of a heap of its own: the
-Java heap, the .NET GC heap). Nothing else in the code knows a runtime by
-name, so a new one is a file there, a line in the list and one in the
-justfile's `runtimes`. A spec's `helper` names a program of yours instead,
-which heappopotamus runs without its privileges.
+Runtimes that need reading from the inside (`describe NAME` in a spec) are
+plugins, one each: `runtimes/NAME.c`, built as `NAME.so` (GHC, OCaml,
+Python, Go, the JVM, .NET), loaded the first time a program's spec names
+one, so a program loads only its own. Each defines a `Runtime`
+(`src/heap.h`) with the hooks it has: walk its heap, describe a chunk, name
+a mapping, say what each field of a page is (of a chunk, or of a heap of
+its own: the Java heap, the .NET GC heap). Nothing else in the code knows a
+runtime by name.
+
+A plugin is looked for, by name, in `$HEAPPOPOTAMUS_RUNTIMES` (directories,
+`:` between), then `~/.config/heappopotamus/runtimes/`, then beside
+heappopotamus (`runtimes/`, or `../lib/heappopotamus/runtimes/` installed);
+a spec may give a path instead (`describe ~/rt/foo.so`). The first found is
+taken, so one of yours stands in for a built-in one of its name.
+`heappopotamus runtimes` says which each is, whether it loads, and why not;
+a program whose runtime would not load says so in its map's title.
+
+A runtime of your own is one C file and a spec:
+
+```c
+#include "heap_rt.h"   /* the Runtime, and helpers to read the program: Rt_*, Proc_* */
+
+static void foo_describe(Proc *p, Chunk const *chunks, u8 *const *bytes, u32 const *got,
+                         u32 n, Arena *arena, Described *out) {
+    for (u32 i = 0; i < n; i++)
+        out[i].kind = Str8Lit("a foo");
+}
+static Runtime const Runtime_Foo = { .name = "foo", .language = "Foo",
+                                     .describe = foo_describe, .also_malloc = 1 };
+HEAP_RUNTIME_EXPORT(Runtime_Foo);
+```
+
+```
+# ~/.config/heappopotamus/allocators/foo.spec
+allocator foo
+detect foo_init        # a function only programs with the runtime have
+describe foo
+```
+
+`just runtime foo.c` builds it into `~/.config/heappopotamus/runtimes/`
+(any `cc -fPIC -shared -Isrc` does; installed, the headers are in
+`include/heappopotamus/`). A plugin carries the ABI it was built for
+(`HEAP_RUNTIME_ABI`): one built for another heappopotamus is not loaded,
+and is said to need building again. A spec's `helper` names a program of
+yours instead, which heappopotamus runs without its privileges.
 
 ### What a page says of its bytes
 
@@ -352,12 +388,12 @@ src/
   heap_bpf.bpf.c       the probes (eBPF) for attaching to a running program
   heap_bpf.c           putting them in, and taking their events
   heap_alloc.c         the allocators' specs, and which a program has
-  heap_runtime.c       the runtimes as one: found by name, and what they share (heap_rt.h)
+  heap_runtime.c       the runtimes' plugins: found and loaded by name, and what they share (heap_rt.h)
   heap_dwarf.c         debug info (DWARF 4, 5): a chunk's type, its members
   heap_helper.c        helpers: programs of yours a spec runs
   heap_serve.c         lopan's remote protocol
   main.c               the `heappopotamus` command
-runtimes/              one runtime each (ghc.c, ocaml.c, python.c, go.c, jvm.c, dotnet.c), listed in list.c
+runtimes/              one runtime each, a plugin (ghc.c, ocaml.c, python.c, go.c, jvm.c, dotnet.c -> NAME.so)
 allocators/            the allocators' specs
 toys/                  programs with a heap worth looking at: toy.c, toy.cpp, toy.py, hs/, ml/, java/, dotnet/
 tests/run.sh           end to end; LOPAN_APP=path/to/lopan-app also opens the map in lopan;

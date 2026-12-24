@@ -14,6 +14,9 @@
  *                  the allocators it knows (allocators/, built in, then yours in
  *                  ~/.config/heappopotamus/allocators/), what is wrong in their specs; with PROG,
  *                  which of them PROG has, and how it would be started
+ *   heappopotamus runtimes
+ *                  the runtimes the specs name (`describe`), each a plugin (NAME.so): where it was
+ *                  found, whether it loads, and where plugins are looked for
  *   heappopotamus name SYMBOL
  *                  a function's name as the map shows it: C++ and Rust demangled to the name
  *                  alone, the compiler's clones' suffixes dropped
@@ -31,6 +34,7 @@ internal void usage(void) {
                "       heappopotamus index [--after MS] [--site] [--texts] --pid PID\n"
                "       heappopotamus walkcheck [--after MS] PROG [ARGS...]\n"
                "       heappopotamus allocators [PROG]\n"
+               "       heappopotamus runtimes\n"
                "       heappopotamus version\n");
 }
 
@@ -270,6 +274,34 @@ internal int cmd_allocators(int argc, char **argv) {
     return problems.size ? 1 : 0;
 }
 
+internal int cmd_runtimes(void) {
+    Arena *arena = ArenaAlloc(MB(16));
+    Out o = OutMake();
+    for (u32 id = 1; id < Alloc_Count() && id < 64; id++) {
+        String8 name = Alloc_Get(id)->describe;
+        b32 seen = !name.size;
+        for (u32 k = 1; k < id && !seen; k++)
+            seen = Str8Match(Alloc_Get(k)->describe, name);
+        if (seen)
+            continue;
+        String8 path = Runtime_Find(arena, name);
+        Runtime const *rt = Runtime_Of(id);
+        OutF(&o, "%-8.*s %-8s %.*s\n", Str8Expand(name), rt ? rt->language : "-",
+             Str8Expand(path.size ? path : Str8Lit("not found")));
+    }
+    OutF(&o, "looked for in:\n");
+    for (String8 rest = Runtime_Dirs(arena); rest.size;) {
+        usize nl = Str8FindByte(rest, '\n');
+        OutF(&o, "  %.*s\n", Str8Expand(Str8Prefix(rest, nl)));
+        rest = Str8Skip(rest, nl + 1);
+    }
+    String8 problems = Runtime_Problems();
+    if (problems.size)
+        OutF(&o, "problems:\n%.*s", Str8Expand(problems));
+    OS_WriteAll(OS_STDOUT, OutString(&o));
+    return problems.size ? 1 : 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         usage();
@@ -290,6 +322,8 @@ int main(int argc, char **argv) {
     }
     if (Str8Match(cmd, Str8Lit("allocators")))
         return cmd_allocators(argc - 2, argv + 2);
+    if (Str8Match(cmd, Str8Lit("runtimes")))
+        return cmd_runtimes();
     if (Str8Match(cmd, Str8Lit("walkcheck")))
         return cmd_walkcheck(argc - 2, argv + 2);
     if (Str8Match(cmd, Str8Lit("version"))) {

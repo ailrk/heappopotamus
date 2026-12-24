@@ -92,6 +92,33 @@ printf 'allocator toyhelp\ndetect table_put\nhelper %s\n' "$t/help.sh" > "$t/xdg
 XDG_CONFIG_HOME="$t/xdg2" "$hp" index --after 500 "$toy" > "$t/helped" 2>/dev/null
 check "helper: what it says is on the map: a region's name, a chunk of its own with its name" \
     'grep -q "${tab}the main stack, says the helper  " "$t/helped" && grep -q "${tab}chunk${tab}.*${tab}the vdso s start$" "$t/helped"'
+# the runtimes, each a plugin, all found beside heappopotamus and loaded
+"$hp" runtimes > "$t/rts" 2>&1
+check "runtimes: each a plugin, found and loaded" \
+    'for r in ghc:Haskell python:Python go:Go ocaml:OCaml jvm:Java dotnet:.NET; do grep -q "^${r%%:*}  *${r#*:}  */.*/${r%%:*}.so$" "$t/rts" || exit 1; done'
+# a runtime of the user's: a plugin built apart (src/heap_rt.h alone), in their runtimes directory,
+# named by a spec of theirs, says what the toy's chunks are
+mkdir -p "$t/xdg3/heappopotamus/allocators" "$t/xdg3/heappopotamus/runtimes"
+printf 'allocator toyrt\ndetect table_put\ndescribe mine\n' > "$t/xdg3/heappopotamus/allocators/mine.spec"
+cat > "$t/mine.c" <<'RT'
+#include "heap_rt.h"
+static void mine_describe(Proc *p, Chunk const *chunks, u8 *const *bytes, u32 const *got, u32 n, Arena *arena,
+                          Described *out) {
+    (void)p, (void)bytes, (void)got, (void)arena;
+    for (u32 i = 0; i < n; i++)
+        out[i].kind = chunks[i].size == 48 ? Str8Lit("lost, says mine") : Str8(0, 0);
+}
+static Runtime const Runtime_Mine = { .name = "mine", .language = "Mine", .describe = mine_describe, .also_malloc = 1 };
+HEAP_RUNTIME_EXPORT(Runtime_Mine);
+RT
+${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc "$t/mine.c" -o "$t/xdg3/heappopotamus/runtimes/mine.so" 2>"$t/mine.err"
+XDG_CONFIG_HOME="$t/xdg3" "$hp" runtimes > "$t/rts3" 2>&1
+XDG_CONFIG_HOME="$t/xdg3" "$hp" index --after 500 "$toy" > "$t/mined" 2>/dev/null
+check "runtimes: one of the user's is built apart, found in their directory, and says what chunks are" \
+    'grep -q "^mine  *Mine  *$t/xdg3/heappopotamus/runtimes/mine.so$" "$t/rts3" && grep -q "${tab}lost, says mine$" "$t/mined"'
+printf 'int x;\n' > "$t/bad.c" && ${CC:-cc} -shared -fPIC "$t/bad.c" -o "$t/xdg3/heappopotamus/runtimes/mine.so" 2>/dev/null
+XDG_CONFIG_HOME="$t/xdg3" "$hp" runtimes > "$t/rts4" 2>&1
+check "runtimes: a plugin that is not one is said, and why" 'grep -q "^runtime mine: .*mine.so exports no heappopotamus_runtime" "$t/rts4"'
 # call sites as people read them
 names=$("$hp" name _ZN2os6mallocEm8MEMFLAGSRK15NativeCallStack)\|$("$hp" name _ZN6AnyObjnwEm)\|$("$hp" name new_keys_object.isra.0)\|$("$hp" name _RNvCsg899DppFvEh_7___rustc12___rust_alloc)\|$("$hp" name _ZN4node10cares_wrap9QueryWrapINS0_10AaaaTraitsEE10ParseErrorEi)\|$("$hp" name _ZN12v8_inspector12V8DebuggerIdC2Ev)
 check "names: C++ and Rust demangled, the compiler's clones' suffixes dropped ($names)" \

@@ -16,7 +16,7 @@ internal String8 go_mapping(Proc *p, Mapping const *m, Arena *arena) {
     return Str8(0, 0);
 }
 
-Runtime const Runtime_Go = {
+internal Runtime const Runtime_Go = {
     .name = "go",
     .language = "Go",
     .no_malloc = "it has no malloc to tap (it maps its memory itself). The map shows its mappings, named as Go "
@@ -24,3 +24,5 @@ Runtime const Runtime_Go = {
     .read_max = 1024,
     .mapping = go_mapping,
 };
+
+HEAP_RUNTIME_EXPORT(Runtime_Go);

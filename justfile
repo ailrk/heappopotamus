@@ -9,17 +9,29 @@ bpfarch  := if arch() == "aarch64" { "arm64" } else { "x86" }
 
 # lopan's base and OS layer (copied from lopan: keep them as they are there)
 base   := "src/base_arena.c src/base_string.c src/base_hash.c src/base_intern.c src/base_sort.c src/os_posix.c"
-runtimes := "runtimes/list.c runtimes/ghc.c runtimes/ocaml.c runtimes/python.c runtimes/go.c runtimes/jvm.c runtimes/dotnet.c"
-srcs   := base + " src/heap_proc.c src/heap_model.c src/heap_walk.c src/heap_alloc.c src/heap_runtime.c src/heap_helper.c " + runtimes + " src/heap_bpf.c src/heap_dwarf.c src/heap_map.c src/heap_serve.c src/main.c"
-libs   := "-lm -lpthread $(pkg-config --libs libbpf)"
+srcs   := base + " src/heap_proc.c src/heap_model.c src/heap_walk.c src/heap_alloc.c src/heap_runtime.c src/heap_helper.c src/heap_bpf.c src/heap_dwarf.c src/heap_map.c src/heap_serve.c src/main.c"
+# -rdynamic: the runtimes' plugins call into heappopotamus (Proc_*, Rt_*, Str8*...)
+libs   := "-rdynamic -lm -lpthread -ldl $(pkg-config --libs libbpf)"
 
 # list recipes
 default:
     @just --list
 
-# optimized build -> dist/heappopotamus, dist/libheappopotamus.so, dist/toy
-build: (tap "-O2 -g") toy bpf
+# optimized build -> dist/heappopotamus, dist/libheappopotamus.so, dist/runtimes/*.so, dist/toy
+build: (tap "-O2 -g") toy bpf (runtimes "-O2 -g")
     {{cc}} {{warn}} -O2 -g {{srcs}} {{libs}} -o dist/heappopotamus
+
+# the runtimes, a plugin each (runtimes/NAME.c) -> dist/runtimes/NAME.so; loaded when a program needs one
+runtimes flags="-O2 -g":
+    mkdir -p dist/runtimes
+    for f in runtimes/*.c; do just cc={{cc}} out=dist/runtimes runtime "$f" "{{flags}}" || exit 1; done
+
+out := "~/.config/heappopotamus/runtimes"
+# one runtime's plugin, yours too (FILE.c defines a Runtime and HEAP_RUNTIME_EXPORTs it: src/heap_rt.h)
+# -> ~/.config/heappopotamus/runtimes/NAME.so, where heappopotamus finds it (out=DIR: there instead)
+runtime file flags="-O2 -g":
+    mkdir -p {{out}}
+    {{cc}} {{warn}} {{flags}} -fPIC -shared -fvisibility=hidden -I{{justfile_directory()}}/src {{file}} -o {{out}}/$(basename {{file}} .c).so
 
 # the probes for attaching to a running program (src/heap_bpf.bpf.c), as a C array -> dist/heap_bpf_o.h;
 # and the built-in allocator specs (allocators/*.spec), one after another -> dist/allocators_txt.h
@@ -59,7 +71,7 @@ toy-ml ocamlopt="ocamlopt":
     cd dist/ml && {{ocamlopt}} -g -I +unix unix.cmxa toy.ml -o ../toy-ml
 
 # -O0 + AddressSanitizer/UBSan for heappopotamus itself (the tap stays plain: it lives in another program)
-debug: (tap "-O0 -g") toy bpf
+debug: (tap "-O0 -g") toy bpf (runtimes "-g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer")
     {{cc}} {{warn}} -g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer {{srcs}} {{libs}} -o dist/heappopotamus
 
 # end to end: the toy's map, and the protocol as lopan speaks it
@@ -73,6 +85,9 @@ package:
     rm -rf dist/pkg && mkdir -p dist/pkg/heappopotamus-{{version}}/bin dist/pkg/heappopotamus-{{version}}/lib
     cp dist/heappopotamus dist/pkg/heappopotamus-{{version}}/bin/
     cp dist/libheappopotamus.so dist/pkg/heappopotamus-{{version}}/lib/
+    mkdir -p dist/pkg/heappopotamus-{{version}}/lib/heappopotamus/runtimes dist/pkg/heappopotamus-{{version}}/include/heappopotamus
+    cp dist/runtimes/*.so dist/pkg/heappopotamus-{{version}}/lib/heappopotamus/runtimes/
+    cp src/*.h dist/pkg/heappopotamus-{{version}}/include/heappopotamus/
     cp README.md CHANGELOG.md dist/pkg/heappopotamus-{{version}}/
     cp -r allocators dist/pkg/heappopotamus-{{version}}/
     mkdir -p dist/pkg/heappopotamus-{{version}}/libexec/heappopotamus

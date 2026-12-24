@@ -754,7 +754,7 @@ internal u32 ghc_fields(Proc *p, Chunk const *ch, u8 const *bytes, u32 got, u64 
     return f.count;
 }
 
-Runtime const Runtime_Ghc = {
+internal Runtime const Runtime_Ghc = {
     .name = "ghc",
     .language = "Haskell",
     .read_max = GHC_READ,
@@ -764,3 +764,5 @@ Runtime const Runtime_Ghc = {
     .lines_hint = ghc_lines,
     .fields = ghc_fields,
 };
+
+HEAP_RUNTIME_EXPORT(Runtime_Ghc);

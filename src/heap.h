@@ -223,7 +223,7 @@ String8 Elf_Functions(Arena *arena, String8 path); /* its functions' names: "\nn
 /* a symbol's value in a file (0 if none); *fixed: the file is loaded where it says (not position-independent) */
 u64 Elf_Symbol(String8 path, String8 name, b32 *fixed);
 
-/* ---- runtimes known from the inside (heap_runtime.c, rt_*.c): a spec's `describe` ---- */
+/* ---- runtimes known from the inside (heap_runtime.c; plugins, runtimes/NAME.c): a spec's `describe` ---- */
 
 /* what some bytes of a chunk are, for a page of it (lopan's cursor): from off (the chunk's start is 0),
  * len bytes, and what they are, said as a note ("field 1 of tag 0, 3 fields: int 37") */
@@ -270,7 +270,14 @@ typedef struct {
     u32 (*mapping_fields)(Proc *p, u64 lo, u64 hi, u8 const *bytes, u32 got, u64 from, u64 to, Arena *arena,
                           ChunkField **out);
 } Runtime;
-Runtime const *Runtime_Named(String8 name); /* 0 if none */
+/* allocator id's runtime (its spec's `describe`), its plugin loaded the first time; 0 if none */
+Runtime const *Runtime_Of(u32 allocator);
+/* where a runtime's plugin is (NAME.so, or a path as a spec gave it), by the first of these that has
+ * it: $HEAPPOPOTAMUS_RUNTIMES (directories, `:` between), ~/.config/heappopotamus/runtimes/, runtimes/
+ * beside heappopotamus, ../lib/heappopotamus/runtimes/ from it. Empty if none has it */
+String8 Runtime_Find(Arena *arena, String8 name);
+String8 Runtime_Dirs(Arena *arena); /* those directories, a line each */
+String8 Runtime_Problems(void);     /* the plugins that would not load and why, a line each */
 /* of the allocators in bits (as Alloc_Detect gives them), one whose runtime has no malloc to tap; 0 if none */
 Runtime const *Runtime_NoMalloc(u64 bits);
 

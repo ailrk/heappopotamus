@@ -460,7 +460,7 @@ internal String8 region_key(Arena *arena, Mappings maps, Chunk *c, String8 *name
         /* another allocator's: its heap is one region, whatever mappings it is in; or in parts, by
          * what its runtime says its chunks are (GHC's generations) */
         Allocator const *a = Alloc_Get(c->allocator);
-        Runtime const *rt = Runtime_Named(a->describe);
+        Runtime const *rt = Runtime_Of(c->allocator);
         if (rt && rt->region && c->cls) {
             String8 part = rt->region(c->cls, arena, name);
             return Str8F(arena, "alloc-%.*s-%.*s", Str8Expand(a->name), Str8Expand(part));
@@ -517,11 +517,11 @@ internal String8 region_short(Arena *arena, String8 key, String8 name, ViewKind 
  * program's that describes those too (Python's big objects) */
 internal Runtime const *runtime_of(Map *map, u32 allocator) {
     if (allocator)
-        return Runtime_Named(Alloc_Get(allocator)->describe);
+        return Runtime_Of(allocator);
     for (u32 id = 1; id < Alloc_Count(); id++) {
         if (!(map->runtimes >> id & 1))
             continue;
-        Runtime const *rt = Runtime_Named(Alloc_Get(id)->describe);
+        Runtime const *rt = Runtime_Of(id);
         if (rt && rt->also_malloc)
             return rt;
     }
@@ -542,7 +542,7 @@ internal Chunk *walked_in(Map *map, Proc *p, Model *m, Mappings maps, Chunk *chu
     for (u32 id = 1; id < Alloc_Count(); id++) {
         if (!(map->runtimes >> id & 1))
             continue;
-        Runtime const *rt = Runtime_Named(Alloc_Get(id)->describe);
+        Runtime const *rt = Runtime_Of(id);
         if (!rt || !rt->walk)
             continue;
         u32 got = 0;
@@ -641,7 +641,7 @@ internal void mapping_groups(Arena *arena, Map *map, Proc *p, Model *m, Mappings
             if (lo >= map->says.regions[k].lo && lo < map->says.regions[k].hi)
                 what = map->says.regions[k].name; /* a helper's name for it */
         for (u32 id = 1; id < Alloc_Count() && !what.size; id++) {
-            Runtime const *rt = (map->runtimes >> id & 1) ? Runtime_Named(Alloc_Get(id)->describe) : 0;
+            Runtime const *rt = (map->runtimes >> id & 1) ? Runtime_Of(id) : 0;
             if (rt && rt->mapping)
                 what = rt->mapping(p, mp, arena);
         }
@@ -1612,6 +1612,11 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             how = Str8F(arena, "%.*s, %s", Str8Expand(how), bare->language);
         else if (Proc_TapTrouble(p, arena).size)
             how = Str8Cat2(arena, how, Str8Lit(", the tap did not load"));
+        /* a runtime of the program's whose plugin would not load: its heap is read as anyone's */
+        for (u32 id = 1; id < Alloc_Count() && id < 64; id++)
+            if (map->runtimes >> id & 1 && Alloc_Get(id)->describe.size && !Runtime_Of(id))
+                how = Str8F(arena, "%.*s, its %.*s runtime did not load (heappopotamus runtimes)", Str8Expand(how),
+                            Str8Expand(Alloc_Get(id)->describe));
         nodes[0].name = Str8F(arena, "%.*s (pid %d%.*s)  %u chunks  %.*s", Str8Expand(Proc_Name(p)), Proc_Pid(p),
                               Str8Expand(how), n, Str8Expand(size_text(arena, stats.live_bytes)));
     }
@@ -2488,7 +2493,7 @@ internal ChunkField *page_fields(Map *map, Proc *p, Arena *arena, Chunk const *c
     if (!c && lo) {
         /* a mapping's page: a runtime's own heap, if one of the program's says it is */
         for (u32 id = 1; id < Alloc_Count() && id < 64 && !n; id++) {
-            Runtime const *mr = map->runtimes >> id & 1 ? Runtime_Named(Alloc_Get(id)->describe) : 0;
+            Runtime const *mr = map->runtimes >> id & 1 ? Runtime_Of(id) : 0;
             if (mr && mr->mapping_fields)
                 n = mr->mapping_fields(p, lo, hi, bytes, got, off0, off0 + got, arena, &rt_fields);
         }

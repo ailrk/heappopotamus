@@ -33,6 +33,8 @@
             install -Dm755 dist/heappopotamus $out/bin/heappopotamus
             install -Dm755 dist/libheappopotamus.so $out/lib/libheappopotamus.so
             install -Dm755 -t $out/libexec/heappopotamus helpers/*
+            install -Dm755 -t $out/lib/heappopotamus/runtimes dist/runtimes/*.so
+            install -Dm644 -t $out/include/heappopotamus src/*.h
           '';
           # the tap is found beside the program or in ../lib; keep its symbols for the stacks it takes
           dontStrip = true;

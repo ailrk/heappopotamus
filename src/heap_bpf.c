@@ -412,9 +412,11 @@ u64 Bpf_WantsProbes(String8 program, Arena *arena) {
     String8 *files = Proc_FilesOf(program, arena, &n);
     u64 found = Alloc_Detect(files, n);
     /* those whose runtime walks its own heap (GHC's) are seen without probes: no need for them */
-    for (u32 id = 1; id < Alloc_Count(); id++) {
+    for (u32 id = 1; id < Alloc_Count() && id < 64; id++) {
+        if (!(found >> id & 1))
+            continue; /* only the program's runtimes are loaded */
         Allocator const *a = Alloc_Get(id);
-        Runtime const *rt = Runtime_Named(a->describe);
+        Runtime const *rt = Runtime_Of(id);
         if ((rt && rt->walk) || !a->probe_count)
             found &= ~(1ull << id);
     }
