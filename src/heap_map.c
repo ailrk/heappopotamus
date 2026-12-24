@@ -290,6 +290,19 @@ internal u32 site_named(Map *map, String8 name) {
     return map->site_count++;
 }
 
+/* malloc's family and its insides, as a C library names them */
+internal b32 is_allocator_name(String8 name) {
+    char const *own[] = {
+        "malloc",        "calloc",         "realloc", "reallocarray", "free",     "memalign",
+        "aligned_alloc", "posix_memalign", "valloc",  "pvalloc",      "__libc_",  "_int_",
+        "tcache_",       "sysmalloc",      "_dl_",    "__GI_",        "__malloc", "__posix_memalign"
+    };
+    for (u32 k = 0; k < ArrayCount(own); k++)
+        if (Str8HasPrefix(name, Str8C(own[k])))
+            return b_true;
+    return b_false;
+}
+
 /* the site of a stack: its first frame outside the C library, the C++ one and the tap */
 internal u32 site_of(Map *map, Proc *p, Model *m, Mappings maps, u32 stack) {
     if (stack >= map->stack_cap) {
@@ -322,11 +335,17 @@ internal u32 site_of(Map *map, Proc *p, Model *m, Mappings maps, u32 stack) {
                              : Str8F(t.arena, "%.*s+%llx", Str8Expand(sym.module), (unsigned long long)s.frames[i]);
         found = b_true;
     }
-    if (!found && s.nframes) {
-        /* all of it in the runtime: the outermost frame says the most */
-        Symbol sym = Proc_Symbol(p, maps, s.frames[s.nframes - 1], t.arena);
-        if (sym.name.size)
-            name = sym.name;
+    /* all of it in the runtime (the C library's own allocations; its frames, built without frame
+     * pointers, are where a stack stops being followed truly): the innermost function that is not an
+     * allocator's or a wrapper's, the one that called malloc, which is sure. The outermost was most
+     * often a frame the walk made up */
+    for (u32 i = 0; i < s.nframes && !found; i++) {
+        Symbol sym = Proc_Symbol(p, maps, s.frames[i], t.arena);
+        if (!sym.name.size || Alloc_RuntimeFunction(sym.name) || is_allocator_name(sym.name) ||
+            Str8HasPrefix(sym.module, Str8Lit("libheappopotamus")))
+            continue;
+        name = sym.name;
+        found = b_true;
     }
     u32 site = site_named(map, name);
     ScratchRelease(t);
@@ -753,7 +772,10 @@ internal void chunk_text(Arena *arena, TextOut *t, Chunk *chunks, u32 n, ChunkIn
         site = Str8F(tmp.arena, "%.*s (read in the pause)", Str8Expand(site));
     if (d->kind.size) {
         String8 kind = d->kind.size > 40 ? Str8Prefix(d->kind, 40) : d->kind;
-        String8 both = Str8F(tmp.arena, "%.*s  %.*s", Str8Expand(kind), Str8Expand(site));
+        /* found by walking its runtime, no call site: what the runtime says it is, alone */
+        b32 found = Str8HasPrefix(site, Str8Lit("(found)"));
+        String8 rest = found ? Str8Skip(site, 7) : site;
+        String8 both = Str8F(tmp.arena, "%.*s%s%.*s", Str8Expand(kind), found ? "" : "  ", Str8Expand(rest));
         head_line(tmp.arena, t, c, both);
     } else {
         head_line(tmp.arena, t, c, site);
@@ -973,17 +995,27 @@ internal void flow_size(TNode *nodes, u32 i, Build *prev) {
             }
             keep = tallest_col <= column * 1.5 + tallest;
         }
-        if (!keep) {
-            f64 y = top;
+        /* laid out afresh with a place kept (a bucket opening, its chunks taller than guessed): in
+         * the room it had, the columns made taller before another is added. Wider, it would move all
+         * to its right across the map; taller, only what is under it in its own column */
+        for (u32 tries = 0; !keep && tries < 24; tries++) {
+            f64 y = top, x = gap, colw = 0;
             u32 col = 0;
             for (u32 c = p->first; c < p->first + p->count; c++) {
                 if (y > top && y + nodes[c].slot_h > top + column) {
                     col++;
                     y = top;
+                    x += colw + gap;
+                    colw = 0;
                 }
                 nodes[c].col = col;
                 y += nodes[c].slot_h + gap;
+                colw = Max(colw, nodes[c].slot_w);
             }
+            if (!was || x + colw + gap <= was->slot_w || col == 0)
+                break;
+            column *= 1.12;
+            p->column = column;
         }
         f64 x = gap, y = top, colw = 0, bottom = y;
         for (u32 c = p->first; c < p->first + p->count; c++) {
@@ -2296,11 +2328,14 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
     t.text = OutMake();
     t.paint = OutMake();
     Out refs = OutMake();
+    String8 where = map->sites[b->site[ci]].name;
+    if (Str8Match(where, Str8Lit("(found)")))
+        where = Str8Lit("walked"); /* no call site: found walking a runtime's heap */
     /* its first line: which page, where, of what; read now (a pause holds the map, not this) */
     String8 head = Str8F(arena, "page %llu of %llu  +%llx..+%llx  of 0x%llx  %.*s  %.*s%s", (unsigned long long)k,
                          (unsigned long long)pages, (unsigned long long)off0, (unsigned long long)(off0 + len),
-                         (unsigned long long)addr, Str8Expand(map->sites[b->site[ci]].name),
-                         Str8Expand(size_text(arena, c->size)), map->frozen ? "  (read now, not at the pause)" : "");
+                         (unsigned long long)addr, Str8Expand(where), Str8Expand(size_text(arena, c->size)),
+                         map->frozen ? "  (read now, not at the pause)" : "");
     t.line++;
     OutStr(&t.text, head);
     OutStr(&t.text, Str8Lit("\n"));

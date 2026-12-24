@@ -5,6 +5,21 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- A chunk the C library allocated for itself is named by the function
+  that called malloc (`tsearch`, `add_alias2`), not by the outermost
+  frame reached: past the C library's first frame (built without frame
+  pointers) the stack is a guess, and that name often a wrong one
+  (`__pthread_once`). Symbols' versions are dropped (`@GLIBC_2.2.5`),
+  and run-once trampolines (`pthread_once`, `call_once`) are wrappers.
+- GHC: a thunk once evaluated (a BLACKHOLE pointing to its value) is
+  called an indirection, and a block is named by its most common closure
+  of the program's own (`Main.Node`, `Data.Map.Internal.Bin`), not by
+  them: a busy nursery was all "BLACKHOLE x36".
+- A chunk found by walking its runtime says what it is, without
+  "(found)".
+- A bucket opening (or filling) where it was placed grows its columns
+  down before it adds one: one more column made it wider than its room,
+  and every region to its right jumped across the map as you zoomed in.
 - A chunk bigger than its box shows has pages (`a ID pages N`, 4 KB
   each), for lopan's pager: `page ID K` reads that page now and answers
   it as a `t` record, in rows of 16 bytes, the pointers to chunks on the

@@ -494,7 +494,12 @@ internal void ghc_describe(Proc *p, Chunk const *chunks, u8 *const *bytes, u32 c
                              gi ? gi->type : 0, gi ? gi->ptrs : 0, gi ? gi->nptrs : 0);
                     break;
                 }
-                String8 name = gi->name.size ? ghc_short(arena, gi->name) : Str8C(ghc_type_name(gi->type));
+                /* a thunk once evaluated is overwritten with a BLACKHOLE (an IND before GHC 7) pointing to
+                 * its value: what most of a busy nursery is, and nothing of the program's own */
+                b32 ind = gi->type == 27 || gi->type == 38;
+                String8 name = ind             ? Str8Lit("indirection (a thunk, evaluated)")
+                               : gi->name.size ? ghc_short(arena, gi->name)
+                                               : Str8C(ghc_type_name(gi->type));
                 closures++;
                 u32 k = 0;
                 while (k < tallies && !Str8Match(tally[k].name, name))
@@ -532,7 +537,11 @@ internal void ghc_describe(Proc *p, Chunk const *chunks, u8 *const *bytes, u32 c
             OutF(&head, "  %.*s x%u\n", Str8Expand(tally[k].name), tally[k].count);
         d->lines = Str8Cat2(arena, OutString(&head), OutString(&lines));
         d->no_bytes = closures > 0;
-        d->kind = tallies ? Str8F(arena, "gen %u: %.*s x%u", gen, Str8Expand(tally[0].name), tally[0].count)
+        /* named by its most common closure of the program's own: indirections only if that is all */
+        u32 top = 0;
+        while (top + 1 < tallies && Str8HasPrefix(tally[top].name, Str8Lit("indirection")))
+            top++;
+        d->kind = tallies ? Str8F(arena, "gen %u: %.*s x%u", gen, Str8Expand(tally[top].name), tally[top].count)
                           : Str8F(arena, "gen %u %.*s", gen, Str8Expand(what));
         OutRelease(&head);
         OutRelease(&lines);

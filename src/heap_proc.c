@@ -814,6 +814,10 @@ String8 Sym_Readable(Arena *arena, String8 name) {
         if (d.size)
             out = d;
     }
+    /* a symbol's version (`pthread_once@GLIBC_2.2.5`, `memcpy@@GLIBC_2.14`): the name alone */
+    usize ver = Str8FindByte(out, '@');
+    if (ver != STR8_NOT_FOUND && ver > 0)
+        out = Str8Prefix(out, ver);
     /* the compiler's copies of a function (inlined into, specialized, split): its name alone */
     char const *clones[] = { ".isra.", ".part.", ".constprop.", ".lto_priv.", ".cold", ".llvm." };
     for (u32 k = 0; k < ArrayCount(clones); k++) {
