@@ -11,7 +11,7 @@
 #define HEX_BYTES   64   /* shown */
 #define PTR_LINES   4    /* pointer lines shown per chunk */
 #define CHUNK_COLS  72
-#define PAGE_BYTES  4096 /* a page of a chunk unfolded (lopan's `page`): 256 rows of 16 */
+#define PAGE_BYTES  4096 /* a page of a chunk unfolded (lopan's pager): 256 rows of 16 */
 #define GAP         2
 #define CHANGE_KEEP 10000 /* ms a change is shown as one (lopan's change marks) */
 

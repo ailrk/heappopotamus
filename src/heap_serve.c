@@ -26,7 +26,7 @@
  * its outline); the answer
  * carries what heappopotamus has to tell, for the window's log. Then
  * `index-delta` for what changed, and `files` for the texts it still
- * lacks (most come with the delta).
+ * lacks (most come with the delta), and for a chunk's pages.
  */
 
 #define _GNU_SOURCE
@@ -684,40 +684,37 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
     } else if (Str8Match(word, Str8Lit("index-delta"))) {
         serve_index_delta(s, Str8Trim(body), o);
     } else if (Str8Match(word, Str8Lit("files"))) {
-        /* files: a path a line (raw); for each, `t ID TEXT PAINT HUNKS` as the deltas push them (empty if
-         * it has none: a summary, a mapping, or gone) */
+        /* files: a line each, `ID` (a node's own text, the id escaped as a field) or `ID \t K` (page K of its bytes, from 1, read
+         * now: its `pages` attribute says how many); for each, in the order asked, `t ID TEXT SPANS HUNKS
+         * [K]` (empty if it has none: a summary, a mapping's own text, no such page, or gone). A page's
+         * spans carry its bytes' cells and its pointers' links; nothing follows the record */
         String8 rest = body;
         while (rest.size) {
-            String8 id = Str8Eat(&rest, '\n');
+            String8 line = Str8Eat(&rest, '\n'), id = Str8Eat(&line, '\t'), text, spans;
             if (!id.size)
                 continue;
+            id = Str8Unescape(arena, id); /* escaped as a field, so a tab in an id is not taken for a page */
+            u64 k = Str8ToU64(line, 10);
             OutStr(o, Str8Lit("t\t"));
             OutField(o, id);
             OutStr(o, Str8Lit("\t"));
-            OutField(o, Map_Text(s->map, id));
-            OutStr(o, Str8Lit("\t"));
-            OutField(o, Map_Paint(s->map, id));
-            OutStr(o, Str8Lit("\t"));
-            OutField(o, Map_Hunks(s->map, id));
+            if (line.size) {
+                if (!Map_Page(s->map, s->proc, arena, id, k, &text, &spans))
+                    text = spans = Str8(0, 0);
+                OutField(o, text);
+                OutStr(o, Str8Lit("\t"));
+                OutField(o, spans);
+                OutStr(o, Str8Lit("\t\t"));
+                OutField(o, line);
+            } else {
+                OutField(o, Map_Text(s->map, id));
+                OutStr(o, Str8Lit("\t"));
+                OutField(o, Map_Paint(s->map, id));
+                OutStr(o, Str8Lit("\t"));
+                OutField(o, Map_Hunks(s->map, id));
+            }
             OutStr(o, Str8Lit("\n"));
         }
-    } else if (Str8Match(word, Str8Lit("page"))) {
-        /* page ID K: `t ID TEXT PAINT HUNKS`, the Kth page of a chunk's bytes (its `pages` attribute),
-         * then an `r` for each pointer on it to a chunk on the map and a `c` for each byte (its cells) */
-        fields(arena, body, f, 2);
-        String8 text, pt, links;
-        if (!Map_Page(s->map, s->proc, arena, f[0], Str8ToU64(f[1], 10), &text, &pt, &links)) {
-            OutF(o, "no page %.*s of %.*s", Str8Expand(f[1]), Str8Expand(f[0]));
-            return Str8Lit("no");
-        }
-        OutStr(o, Str8Lit("t\t"));
-        OutField(o, f[0]);
-        OutStr(o, Str8Lit("\t"));
-        OutField(o, text);
-        OutStr(o, Str8Lit("\t"));
-        OutField(o, pt);
-        OutStr(o, Str8Lit("\t\n"));
-        OutStr(o, links);
     } else if (Str8Match(word, Str8Lit("edit"))) {
         /* DONE UNDO MESSAGE NOW */
         OutStr(o, Str8Lit("0\t\theappopotamus does not change the program's memory\t"));

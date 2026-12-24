@@ -12,7 +12,15 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   to the first that does not; `all`), so `pause`, `resume` and `touch`
   are gone; a delta's marks are `node ID [KIND]` and `drop ID [KIND]`
   alone, `shown` and `hidden` kinds of them. A view where the flags go
-  (protocol 2's body) is refused. Pages are as they were.
+  (protocol 2's body) is refused.
+- Protocol 3, its second step: a page is asked through `files` (`ID`, or
+  `ID` and its page K), answered `t ID TEXT SPANS HUNKS K`; `page` and
+  the `c` and `r` records after it are gone. What is said of a piece of a
+  page is a span, `LINE COL LEN CLASS [KEY [NOTE [DST [EDIT [PAGE]]]]]`:
+  a byte's colour, key and note on one line, a pointer's link one span
+  over its 8 bytes (and over its chunk's name after the row), with the
+  page of a big chunk it points into. Spans come in order (line, column,
+  the wider first).
 - `just compdb`: `compile_commands.json` for a language server, every C
   file with the flags it is built with.
 - Fixed: the released binaries (`just package`) loaded no runtime: the

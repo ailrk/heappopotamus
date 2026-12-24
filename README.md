@@ -374,7 +374,8 @@ lopan's window
   a second passed, for memory written in place) and brings the messages
   for the log; `index-delta` hands over what changed since the version
   the window has (or all of it), with the texts of the buckets that can
-  be read; `files` the texts it still lacks, all at once. A bucket's hash
+  be read; `files` the texts it still lacks, all at once, and a chunk's
+  pages (its bytes, with what each is said to be: spans). A bucket's hash
   covers its text and its change marks, so lopan asks again exactly when
   either changed.
 

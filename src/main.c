@@ -55,16 +55,15 @@ internal void index_fields(Map *map, Proc *p, Arena *arena, String8 index, Strin
         shown++;
         OutF(&o, "# fields %.*s %.*s\n", Str8Expand(f[1]), Str8Expand(f[7]));
         for (u64 k = 1; k <= 4; k++) {
-            String8 text, paint, links;
-            if (!Map_Page(map, p, arena, Str8Unescape(arena, f[1]), k, &text, &paint, &links))
+            String8 text, spans;
+            if (!Map_Page(map, p, arena, Str8Unescape(arena, f[1]), k, &text, &spans))
                 break;
-            /* its cells: c LINE COL LEN KEY NOTE, a key's note on its first */
-            while (links.size) {
-                String8 rec = Str8Eat(&links, '\n');
-                if (!Str8HasPrefix(rec, Str8Lit("c\t")))
-                    continue;
-                usize tab = Str8FindByteRev(rec, '\t');
-                String8 note = Str8Skip(rec, tab + 1);
+            /* its spans: LINE COL LEN CLASS KEY NOTE..., a key's note on its first */
+            while (spans.size) {
+                String8 span = Str8Eat(&spans, '\n');
+                for (u32 skip = 0; skip < 5; skip++)
+                    Str8Eat(&span, '\t');
+                String8 note = Str8Eat(&span, '\t');
                 if (note.size)
                     OutF(&o, "%.*s\n", Str8Expand(Str8Unescape(arena, note)));
             }

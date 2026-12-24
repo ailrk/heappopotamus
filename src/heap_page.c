@@ -1,5 +1,5 @@
 /*
- * A chunk's pages (lopan's pager: `page ID K`): its bytes unfolded, 4 KB a page, in rows of 16, read now;
+ * A chunk's pages (lopan's pager, through `files`: `ID K`): its bytes unfolded, 4 KB a page, in rows of 16, read now;
  * and what each byte is, field by field (a cell for lopan's cursor: its key, its note). What a field is
  * its runtime says (Runtime.fields: a Python object's, a Go struct's...), else its debug info
  * (heap_dwarf.c), else what anyone's bytes can be: a pointer to a chunk on the map, to code (its
@@ -130,7 +130,73 @@ internal ChunkField *page_fields(Map *map, Proc *p, Arena *arena, Chunk const *c
     return out;
 }
 
-b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, String8 *paints, String8 *links) {
+/* ---- a page's spans: what is said of each piece of its text (lopan's protocol 3) ---- */
+
+/* a piece of the text (a line, columns from 1) and what is said of it: its colour, the key the cursor
+ * takes it by (pieces of one key light together), its note, where it leads (a node, and a page of it) */
+typedef struct {
+    u32 line, col, len;
+    u32 cls; /* a colour (Paint_*); 0 none */
+    String8 key, note, dst;
+    u64 page;
+} Span;
+
+typedef struct {
+    Span *items;
+    u32 count, cap;
+} Spans;
+
+internal Span *span_add(Spans *sp, Arena *arena, u32 line, u32 col, u32 len, u32 cls) {
+    if (sp->count == sp->cap) {
+        u32 cap = sp->cap ? sp->cap * 2 : 1024;
+        Span *more = PushArrayNoZero(arena, Span, cap);
+        MemCopy(more, sp->items, (usize)sp->count * sizeof(Span));
+        sp->items = more;
+        sp->cap = cap;
+    }
+    Span *x = &sp->items[sp->count++];
+    *x = (Span){ line, col, len, cls, { 0 }, { 0 }, { 0 }, 0 };
+    return x;
+}
+
+/* by line, then column, a wider one before the narrower ones it covers */
+internal int span_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    Span const *x = a, *y = b;
+    if (x->line != y->line)
+        return x->line < y->line ? -1 : 1;
+    if (x->col != y->col)
+        return x->col < y->col ? -1 : 1;
+    return x->len > y->len ? -1 : x->len < y->len;
+}
+
+/* LINE COL LEN CLASS [KEY [NOTE [DST [EDIT [PAGE]]]]], a line each: each field escaped as a field, the
+ * fields after CLASS left out from the end when empty (EDIT always is: nothing is written yet) */
+internal String8 spans_text(Arena *arena, Spans *sp) {
+    Sort(sp->items, sp->count, sizeof(Span), span_cmp, 0);
+    Out o = OutMake();
+    for (u32 i = 0; i < sp->count; i++) {
+        Span *x = &sp->items[i];
+        OutF(&o, "%u\t%u\t%u\t", x->line, x->col, x->len);
+        if (x->cls)
+            OutF(&o, "%u", x->cls);
+        u32 last = x->page ? 5 : x->dst.size ? 3 : x->note.size ? 2 : x->key.size ? 1 : 0;
+        String8 more[3] = { x->key, x->note, x->dst };
+        for (u32 f = 1; f <= last; f++) {
+            OutStr(&o, Str8Lit("\t"));
+            if (f <= 3)
+                OutField(&o, more[f - 1]);
+            else if (f == 5)
+                OutF(&o, "%llu", (unsigned long long)x->page);
+        }
+        OutStr(&o, Str8Lit("\n"));
+    }
+    String8 text = Str8Copy(arena, OutString(&o));
+    OutRelease(&o);
+    return text;
+}
+
+b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans) {
     Build *b = &map->builds[map->cur];
     u64 addr = 0, size = 0;
     String8 where = Str8(0, 0);
@@ -178,10 +244,9 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
             if (!field_of[j - off0])
                 field_of[j - off0] = f + 1;
 
-    TextOut t = { 0 };
-    t.text = OutMake();
-    t.paint = OutMake();
-    Out refs = OutMake();
+    Out out = OutMake();
+    Spans sp = { 0 };
+    u32 line_no = 0;
     /* glibc's header, the word before the chunk: its size with the header, and its flags */
     String8 malloc_head = Str8(0, 0);
     if (ci >= 0 && !b->snapshot[ci].allocator && addr >= 8) {
@@ -202,15 +267,16 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
                          (unsigned long long)pages, (unsigned long long)off0, (unsigned long long)(off0 + len),
                          (unsigned long long)addr, Str8Expand(where), Str8Expand(Map_SizeText(arena, size)),
                          Str8Expand(malloc_head), map->frozen ? "  (read now, not at the pause)" : "");
-    t.line++;
-    OutStr(&t.text, head);
-    OutStr(&t.text, Str8Lit("\n"));
-    Text_Paint(&t, 1, (u32)Str8F(arena, "page %llu of %llu", (unsigned long long)k, (unsigned long long)pages).size,
-               Paint_Keyword);
+    line_no++;
+    OutStr(&out, head);
+    OutStr(&out, Str8Lit("\n"));
+    span_add(&sp, arena, line_no, 1,
+             (u32)Str8F(arena, "page %llu of %llu", (unsigned long long)k, (unsigned long long)pages).size,
+             Paint_Keyword);
     if (!got) {
-        t.line++;
-        OutStr(&t.text, Str8Lit("(not readable)\n"));
-        Text_Paint(&t, 1, 14, Paint_Comment);
+        line_no++;
+        OutStr(&out, Str8Lit("(not readable)\n"));
+        span_add(&sp, arena, line_no, 1, 14, Paint_Comment);
     }
     int digits = 4; /* the offsets as wide as the chunk's last, so the rows line up on every page */
     while (digits < 16 && (size - 1) >> (4 * digits))
@@ -228,10 +294,10 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
         }
         if (same) {
             String8 fold = Str8F(arena, "*  %u rows as the one above", same + (like ? 1 : 0));
-            t.line++;
-            OutStr(&t.text, fold);
-            OutStr(&t.text, Str8Lit("\n"));
-            Text_Paint(&t, 1, (u32)fold.size, Paint_Comment);
+            line_no++;
+            OutStr(&out, fold);
+            OutStr(&out, Str8Lit("\n"));
+            span_add(&sp, arena, line_no, 1, (u32)fold.size, Paint_Comment);
             same = 0;
             if (like)
                 continue;
@@ -248,8 +314,8 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
             line[asc0 + j] = (bytes[off + j] >= 32 && bytes[off + j] < 127) ? (char)bytes[off + j] : '.';
         }
         u32 n = asc0 + row;
-        t.line++;
-        Text_Paint(&t, 1, (u32)w0, Paint_Comment);
+        line_no++;
+        span_add(&sp, arena, line_no, 1, (u32)w0, Paint_Comment);
         String8 tail = Str8(0, 0);
         String8 in_ptr[2] = { 0 }; /* what each word points to, if a chunk: said with each of its bytes */
         for (u32 w = 0; w + 8 <= row; w += 8) {
@@ -262,28 +328,25 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
                     ? Str8F(arena, "  in a pointer to 0x%llx", (unsigned long long)v)
                     : Str8F(arena, "  in a pointer to 0x%llx (0x%llx +%llu)", (unsigned long long)v,
                             (unsigned long long)b->snapshot[to].addr, (unsigned long long)(v - b->snapshot[to].addr));
-            for (u32 j = w; j < w + 8; j++)
-                Text_Paint(&t, hex0 + j * 3 + (j >= 8) + 1, 2, Paint_Type);
             u64 base = b->snapshot[to].addr;
             String8 named = Str8F(arena, "0x%llx", (unsigned long long)base);
-            /* a link on it to the chunk, or to its bucket while that shows a summary */
+            /* a link over the whole pointer, and over its chunk's name after the row: to the chunk (the page
+             * of it the pointer is in, if it is a big one), or to its bucket while that shows a summary */
             Bin *bk = &b->buckets[b->bucket_of[to]];
-            OutStr(&refs, Str8Lit("r\tuse\t"));
-            OutField(&refs, id);
-            OutF(&refs, "\t%u\t%u\t", t.line, n + (u32)tail.size + 6);
-            OutField(&refs, named);
-            OutStr(&refs, Str8Lit("\t"));
-            OutField(&refs, bk->promoted ? named : bk->id);
-            OutStr(&refs, Str8Lit("\tg\n"));
+            String8 dst = bk->promoted ? named : bk->id;
+            u64 page = bk->promoted && b->snapshot[to].size > PAGE_BYTES ? (v - base) / PAGE_BYTES + 1 : 0;
+            Span *over = span_add(&sp, arena, line_no, hex0 + w * 3 + (w >= 8) + 1, 23, Paint_Type);
+            over->dst = dst;
+            over->page = page;
+            Span *name = span_add(&sp, arena, line_no, n + (u32)tail.size + 6, (u32)named.size, 0);
+            name->dst = dst;
+            name->page = page;
             tail = Str8F(arena, "%.*s  -> %.*s%s", Str8Expand(tail), Str8Expand(named), v == base ? "" : " (inside)");
         }
-        for (u32 j = 0; j < row; j++)
-            if (bytes[off + j] == 0)
-                Text_Paint(&t, hex0 + j * 3 + (j >= 8) + 1, 2, Paint_Comment);
-        /* a cell for each byte (`c LINE COL LEN KEY NOTE`): its hex digits and its character, one key
-         * (its offset), so lopan's cursor lights both. A byte in a field has the field's key, so all of
-         * its bytes light together. The note goes once, on a key's first cell: lopan takes it for the
-         * others (an empty NOTE) */
+        /* a cell for each byte: its hex digits and its character, one key (its offset), so lopan's cursor
+         * lights both. A byte in a field has the field's key, so all of its bytes light together. The
+         * note goes once, on a key's first cell: lopan takes it for the others. A zero byte is greyed;
+         * the rest take the colour of what is over them (a pointer's, the characters') */
         for (u32 j = 0; j < row; j++) {
             u64 at = off0 + off + j;
             u8 v = bytes[off + j];
@@ -302,36 +365,28 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
                 note = Str8F(arena, "+0x%llx = 0x%02x %u%.*s%.*s", (unsigned long long)at, v, v, Str8Expand(ch),
                              Str8Expand(in_ptr[j / 8]));
             }
-            u32 cols[2] = { hex0 + j * 3 + (j >= 8) + 1, asc0 + j + 1 }, lens[2] = { 2, 1 };
-            for (u32 q = 0; q < 2; q++) {
-                OutF(&refs, "c\t%u\t%u\t%u\t", t.line, cols[q], lens[q]);
-                OutField(&refs, key);
-                OutStr(&refs, Str8Lit("\t"));
-                if (q == 0)
-                    OutField(&refs, note);
-                OutStr(&refs, Str8Lit("\n"));
-            }
+            Span *hex = span_add(&sp, arena, line_no, hex0 + j * 3 + (j >= 8) + 1, 2, v ? 0 : Paint_Comment);
+            hex->key = key;
+            hex->note = note;
+            span_add(&sp, arena, line_no, asc0 + j + 1, 1, 0)->key = key;
         }
-        Text_Paint(&t, asc0 + 1, row, Paint_String);
-        OutStr(&t.text, Str8(line, n));
+        span_add(&sp, arena, line_no, asc0 + 1, row, Paint_String);
+        OutStr(&out, Str8(line, n));
         if (tail.size) {
-            Text_Paint(&t, n + 1, (u32)tail.size, Paint_Comment);
-            OutStr(&t.text, tail);
+            span_add(&sp, arena, line_no, n + 1, (u32)tail.size, Paint_Comment);
+            OutStr(&out, tail);
         }
-        OutStr(&t.text, Str8Lit("\n"));
+        OutStr(&out, Str8Lit("\n"));
     }
     if (got && got < len) {
         String8 more = Str8F(arena, "(the rest, %u bytes, not readable)", len - got);
-        t.line++;
-        OutStr(&t.text, more);
-        OutStr(&t.text, Str8Lit("\n"));
-        Text_Paint(&t, 1, (u32)more.size, Paint_Comment);
+        line_no++;
+        OutStr(&out, more);
+        OutStr(&out, Str8Lit("\n"));
+        span_add(&sp, arena, line_no, 1, (u32)more.size, Paint_Comment);
     }
-    *text = Str8Copy(arena, OutString(&t.text));
-    *paints = Str8Copy(arena, OutString(&t.paint));
-    *links = Str8Copy(arena, OutString(&refs));
-    OutRelease(&t.text);
-    OutRelease(&t.paint);
-    OutRelease(&refs);
+    *text = Str8Copy(arena, OutString(&out));
+    *spans = spans_text(arena, &sp);
+    OutRelease(&out);
     return b_true;
 }

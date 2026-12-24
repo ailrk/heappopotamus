@@ -36,37 +36,77 @@ if [f[3] for f in pages] != ["512"]:
     wrong.append(f"pages: {pages}")
 else:
     big = pages[0][1]
-    st, t = ask("page", big + T + "1")
-    text = unescape(t.split(T)[2]) if st == "ok" else t
+
+    def page(i, k):
+        """page k of node i, asked through `files`: its text, its spans (each a list of fields), and the record"""
+        st, t = ask("files", i + T + str(k))
+        f = t.rstrip(NL).split(T)
+        if st != "ok" or t.count(NL) != 1 or len(f) != 6 or f[0] != "t" or f[1] != i or f[5] != str(k):
+            return "", [], t  # one record, nothing after it, its page said last
+        spans = [[unescape(x) for x in l.split(T)] for l in unescape(f[3]).split(NL) if l]
+        return unescape(f[2]), spans, t
+
+    text, spans, t = page(big, 1)
     if not text.split(NL)[1:2] or "a big buffer" not in text.split(NL)[1]:
-        wrong.append(f"page 1: {text[:200]!r}")
+        wrong.append(f"page 1: {t[:200]!r}")
+    # spans: by line, then column, a wider one before those it covers
+    places = [(int(x[0]), int(x[1]), -int(x[2])) for x in spans]
+    if places != sorted(places):
+        wrong.append("spans not in order")
     # cells: each byte's two hex digits and its character, one key, at their columns
-    lines = unescape(t.split(T)[2]).split(NL) if st == "ok" else []
+    lines = text.split(NL)
     cells = {}
-    for c in (l.split(T) for l in t.split(NL) if l.startswith("c" + T)):
-        ln, col, n = int(c[1]), int(c[2]), int(c[3])
-        cells.setdefault(c[4], []).append(lines[ln - 1][col - 1 : col - 1 + n] if ln <= len(lines) else "")
+    for x in spans:
+        if len(x) > 4 and x[4]:
+            ln, col, n = int(x[0]), int(x[1]), int(x[2])
+            cells.setdefault(x[4], []).append(lines[ln - 1][col - 1 : col - 1 + n] if ln <= len(lines) else "")
     # (a field's bytes share one key: tests/fields.py checks those)
     odd = [(k, v) for k, v in cells.items() if k.startswith("+") and (len(v) != 2 or not (v[1] == "." or chr(int(v[0], 16)) == v[1]))]
     # its bytes' own keys (16 a row shown; folded rows have none), or a field's (typed by its debug info)
     plain = [k for k in cells if k.startswith("+")]
     if not cells or (plain and len(plain) % 16) or odd:
         wrong.append(f"cells: {len(cells)} keys, {odd[:3]}")
-    st, t = ask("page", big + T + "512")
-    if st != "ok" or "+1ff000" not in t:
+    text, spans, t = page(big, 512)
+    if "+1ff000" not in text:
         wrong.append(f"page 512: {t[:200]!r}")
-    st, t = ask("page", big + T + "513")
-    if st != "no":
+    text, spans, t = page(big, 513)
+    if text or spans or not t.startswith("t" + T + big + T):
         wrong.append(f"page 513 given: {t[:100]!r}")
-# a mapping without chunks has pages too: the program's own starts with its ELF header
-first = sorted(l.split(T)[1] for l in index.split(NL) if T + "pages" + T in l and l.split(T)[1].startswith("map-"))
-st, t = ask("page", first[0] + T + "1") if first else ("no", "no mapping has pages")
-if st != "ok" or "7f 45 4c 46" not in t:
-    wrong.append(f"mapping page: {t[:200]!r}")
-# rows like the one before are folded: the big buffer's B's are one line, not 256
-st, t = ask("page", (pages[0][1] if pages else "") + T + "2")
-if st == "ok" and unescape(t.split(T)[2]).count(NL) > 4:
-    wrong.append("page 2 not folded")
+    # a mapping without chunks has pages too: the program's own starts with its ELF header
+    first = sorted(l.split(T)[1] for l in index.split(NL) if T + "pages" + T in l and l.split(T)[1].startswith("map-"))
+    text, spans, t = page(first[0], 1) if first else ("", [], "no mapping has pages")
+    if "7f 45 4c 46" not in text:
+        wrong.append(f"mapping page: {t[:200]!r}")
+    # rows like the one before are folded: the big buffer's B's are one line, not 256
+    text, spans, t = page(big, 2)
+    if text.count(NL) > 4:
+        wrong.append("page 2 not folded")
+    # a node's own text and a page asked together: a record each, in the order asked, the page's with its K
+    st, t = ask("files", big + NL + big + T + "2")
+    recs = [r.split(T) for r in t.rstrip(NL).split(NL)]
+    if st != "ok" or [len(r) for r in recs] != [5, 6] or recs[1][5] != "2":
+        wrong.append(f"files with a page: {[len(r) for r in recs]}")
+    # links: a pointer to a chunk is one span over its 8 bytes (23 columns) that says where it leads, a node
+    # on the map (the chunk, or its bucket while that is a summary); its bytes' cells are under it
+    ask("refresh", "\n" + T.join(["0", "0", "3000", "3000", "3", "", "150"]))  # the main heap, close enough to open
+    time.sleep(0.5)
+    ask("refresh", "")
+    _, now = ask("index-delta", "0")
+    ids = {l.split(T)[1] for l in now.split(NL) if l.startswith("n" + T)}
+    small = [l.split(T)[1] for l in now.split(NL) if l.startswith("a" + T) and l.split(T)[2] == "pages" and l.split(T)[1] != big]
+    links = []
+    for i in small[:200]:
+        text, spans, t = page(i, 1)
+        links += [x for x in spans if len(x) > 6 and x[6]]
+        if len(links) > 20:
+            break
+    over = [x for x in links if x[2] == "23"]
+    if not over or [x for x in links if x[6] not in ids]:
+        wrong.append(f"links: {len(links)} spans with a destination, {len(over)} over a pointer, off the map: {[x[6] for x in links if x[6] not in ids][:3]}")
+    # `page` is gone
+    st, t = ask("page", big + T + "1")
+    if st != "no":
+        wrong.append("page still answered")
 print("; ".join(wrong), end="")
 p.stdin.close()
 sys.exit(1 if wrong else 0)

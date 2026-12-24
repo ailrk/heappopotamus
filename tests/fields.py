@@ -52,17 +52,20 @@ notes, wrong, paged = set(), [], set()
 
 def page(i, k=1):
     paged.add(i)
-    st, t = ask("page", i + T + str(k))
-    if st != "ok":
+    st, t = ask("files", i + T + str(k))
+    f = t.rstrip(NL).split(T)
+    if st != "ok" or len(f) < 4 or not f[2]:
         return
-    lines = unescape(t.split(T)[2]).split(NL)
-    for c in (l.split(T) for l in t.split(NL) if l.startswith("c" + T)):
-        ln, col, n = int(c[1]), int(c[2]), int(c[3])
+    lines = unescape(f[2]).split(NL)
+    for c in ([unescape(x) for x in l.split(T)] for l in unescape(f[3]).split(NL) if l):
+        if len(c) < 5 or not c[4]:
+            continue  # a colour alone, or a link: no cell
+        ln, col, n = int(c[0]), int(c[1]), int(c[2])
         text = lines[ln - 1][col - 1 : col - 1 + n] if ln <= len(lines) else ""
         if not (n == 2 and re.fullmatch("[0-9a-f]{2}", text) or n == 1 and len(text) == 1):
-            wrong.append(f"{i}: cell {c[1:4]} on {text!r}")
+            wrong.append(f"{i}: cell {c[:3]} on {text!r}")
         if c[4].startswith("f") and len(c) > 5 and c[5]:
-            notes.add(unescape(c[5]))
+            notes.add(c[5])
 
 def done():
     return len(wrong) > 3 or len(paged) > 4000 or all(any(re.search(pt, n) for n in notes) for pt in patterns)
