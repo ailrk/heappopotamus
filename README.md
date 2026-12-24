@@ -403,6 +403,7 @@ src/
   heap_map.c           the map, in lopan's format (heap_map.h: what its files share)
   heap_page.c          a chunk's pages: its bytes, and what each field is
   heap_out.c           the output buffer all of it is written through
+  heap_names.c         a function's name as people read it: C++ and Rust demangled
   heap_walk.c          the chunks a running program already had, read from its heap
   heap_bpf.bpf.c       the probes (eBPF) for attaching to a running program
   heap_bpf.c           putting them in, and taking their events

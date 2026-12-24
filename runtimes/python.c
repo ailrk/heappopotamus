@@ -307,8 +307,11 @@ internal u32 py_attr_names(PyCtx *c, PyLayout *l, u64 type, String8 **names, u64
 }
 
 /* the object at `at` in a chunk (bytes from base): its fields in [from, to) */
-internal void py_object_fields(PyCtx *c, PyLayout *l, RtFields *f, Chunk const *ch, u8 const *bytes, u32 got, u64 base,
-                               u64 at, String8 type, u64 from, u64 to) {
+internal void py_object_fields(PyCtx *c, PyLayout *l, RtFields *f, Chunk const *ch, PageView const *page, u64 at,
+                               String8 type) {
+    u8 const *bytes = page->bytes;
+    u32 got = page->got;
+    u64 base = page->base, from = page->from, to = page->to;
     Arena *arena = c->arena;
     if (at >= 32 && from < at)
         Rt_FieldAdd(f, arena, at - 32, 16, Str8Lit("the object's pre-header: its managed dict, its weak references"),
@@ -483,7 +486,10 @@ internal void py_object_fields(PyCtx *c, PyLayout *l, RtFields *f, Chunk const *
  * bytes, its kind (0 general, 1 str keys, 2 split), a version, room left, entries used; then its index,
  * then its entries ({hash, key, value}, or {key, value} for str keys). Told by its numbers agreeing
  * with each other and with the chunk's size. Its fields in [from, to), or 0 if it is not one */
-internal b32 py_dict_keys(RtFields *f, Arena *arena, Chunk const *ch, u8 const *b, u32 got, u64 from, u64 to) {
+internal b32 py_dict_keys(RtFields *f, Arena *arena, Chunk const *ch, PageView const *page) {
+    u8 const *b = page->bytes;
+    u32 got = page->got;
+    u64 from = page->from, to = page->to;
     if (got < 32)
         return b_false;
     u64 refs = GetLE(b, 8), usable = GetLE(b + 16, 8), used = GetLE(b + 24, 8);
@@ -546,9 +552,9 @@ internal u32 py_fields(Proc *p, Chunk const *ch, PageView const *page, Arena *ar
             if (GetLE(bytes + off, 8) && (type = py_type_name(&c, GetLE(bytes + off + 8, 8))).size)
                 obj = off;
     if (obj != ~0ull)
-        py_object_fields(&c, &l, &f, ch, bytes, got, base, obj, type, from, to);
+        py_object_fields(&c, &l, &f, ch, page, obj, type);
     else if (base == 0)
-        py_dict_keys(&f, arena, ch, bytes, got, from, to);
+        py_dict_keys(&f, arena, ch, page);
     /* any word left that points to an object: said by what it points to */
     for (u64 w = (from + 7) & ~7ull; w + 8 <= to && w + 8 <= base + got; w += 8) {
         b32 taken = b_false;

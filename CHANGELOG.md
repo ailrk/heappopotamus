@@ -47,8 +47,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   arguments, with `Rt_PageHas` and `Rt_PageAt` for it; `Rt_Text`,
   `RtChunks`, `Rt_LowerBound` for what every runtime did its own way. A
   plugin built for 1 is said to need building again.
-- The pager is a file of its own (`heap_page.c`), the output buffer too
-  (`heap_out.c`); `heap_map.c` is 500 lines shorter.
+- Each in the file it belongs to: the pager (`heap_page.c`), the output
+  buffer (`heap_out.c`) and the names' demangling (`heap_names.c`: text
+  in, text out, no program read) were in the map's and the program's.
 - Fixed: OCaml's last piece of the minor heap was left out when the walk
   stopped short with its list of chunks just full.
 ## 0.3.4

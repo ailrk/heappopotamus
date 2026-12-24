@@ -597,8 +597,11 @@ internal String8 ghc_boxed(Arena *arena, String8 con, u64 v) {
 
 /* the closure at `at` (from the chunk's start; bytes from base): its words in [from, to). hdr: its first
  * words (hdr_got bytes of them), for what its header says of the rest */
-internal void ghc_closure_fields(GhcCtx *g, RtFields *f, u8 const *bytes, u32 got, u64 base, u64 at, GhcInfo *gi,
-                                 u64 words, u64 from, u64 to, u8 const *hdr, u32 hdr_got) {
+internal void ghc_closure_fields(GhcCtx *g, RtFields *f, PageView const *page, u64 at, GhcInfo *gi, u64 words,
+                                 u8 const *hdr, u32 hdr_got) {
+    u8 const *bytes = page->bytes;
+    u32 got = page->got;
+    u64 base = page->base, from = page->from, to = page->to;
     Arena *arena = g->arena;
     u64 info = Rt_WordAt(hdr, hdr_got, 0);
     String8 name = ghc_called(g, gi, info);
@@ -684,7 +687,7 @@ internal u32 ghc_fields(Proc *p, Chunk const *ch, PageView const *page, Arena *a
         u64 words = gi ? ghc_size(gi, head, 24, 0) : 0;
         if (!words)
             return 0;
-        ghc_closure_fields(&g, &f, bytes, got, base, 0, gi, words, from, to, head, 24);
+        ghc_closure_fields(&g, &f, page, 0, gi, words, head, 24);
     } else {
         for (u64 at = 0; at + 8 <= Min((u64)got, used) && at < to;) {
             u64 info = GetLE(bytes + at, 8);
@@ -706,7 +709,7 @@ internal u32 ghc_fields(Proc *p, Chunk const *ch, PageView const *page, Arena *a
             if (!words || at + words * 8 > used)
                 break;
             if (at + words * 8 > from)
-                ghc_closure_fields(&g, &f, bytes, got, base, at, gi, words, from, to, bytes + at, (u32)(got - at));
+                ghc_closure_fields(&g, &f, page, at, gi, words, bytes + at, (u32)(got - at));
             at += words * 8;
         }
         if (used < ch->size && used < to && used + 8 > from)

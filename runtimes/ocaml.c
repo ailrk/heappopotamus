@@ -384,8 +384,10 @@ internal String8 oc_value(Arena *arena, u64 v, u64 *ptr) {
 
 /* the block whose header is at `at` (from the chunk's start; bytes from base): its header and the fields
  * of it that are in [from, to) */
-internal void oc_block_fields(OcCtx *c, RtFields *f, u8 const *bytes, u32 got, u64 base, u64 at, u64 hd, u64 from,
-                              u64 to) {
+internal void oc_block_fields(OcCtx *c, RtFields *f, PageView const *page, u64 at, u64 hd) {
+    u8 const *bytes = page->bytes;
+    u32 got = page->got;
+    u64 base = page->base, from = page->from, to = page->to;
     Arena *arena = c->arena;
     u32 tag = (u32)(hd & 0xff);
     u64 wo = oc_wosize(hd);
@@ -485,7 +487,7 @@ internal u32 ocaml_fields(Proc *p, Chunk const *ch, PageView const *page, Arena 
             if (!hd || at + whole > ch->size)
                 break;
             if (at + whole > from)
-                oc_block_fields(&c, &f, bytes, got, base, at, hd, from, to);
+                oc_block_fields(&c, &f, page, at, hd);
             at += whole;
         }
     } else if (ch->allocator && ch->cls) {
@@ -512,7 +514,7 @@ internal u32 ocaml_fields(Proc *p, Chunk const *ch, PageView const *page, Arena 
                 Rt_FieldAdd(&f, arena, at, slot, Str8F(arena, "a free slot (%u words)", oc_wsize[sz]), 0);
                 continue;
             }
-            oc_block_fields(&c, &f, bytes, got, base, at, hd, from, to);
+            oc_block_fields(&c, &f, page, at, hd);
             u64 used = (oc_wosize(hd) + 1) * 8;
             if (used < slot && at + slot > from)
                 Rt_FieldAdd(&f, arena, at + used, (u32)(slot - used), Str8Lit("the slot's slack, after its block"), 0);
@@ -531,7 +533,7 @@ internal u32 ocaml_fields(Proc *p, Chunk const *ch, PageView const *page, Arena 
             return 0;
         if (from < 16)
             Rt_FieldAdd(&f, arena, 0, 16, Str8Lit("big block: its owner and the next (OCaml's list of big blocks)"), 0);
-        oc_block_fields(&c, &f, bytes, got, base, 16, hd, from, to);
+        oc_block_fields(&c, &f, page, 16, hd);
     }
     /* what each pointer points to: a block's header before it, read all at once */
     u32 np = 0;
