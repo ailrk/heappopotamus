@@ -92,6 +92,10 @@ printf 'allocator toyhelp\ndetect table_put\nhelper %s\n' "$t/help.sh" > "$t/xdg
 XDG_CONFIG_HOME="$t/xdg2" "$hp" index --after 500 "$toy" > "$t/helped" 2>/dev/null
 check "helper: what it says is on the map: a region's name, a chunk of its own with its name" \
     'grep -q "${tab}the main stack, says the helper  " "$t/helped" && grep -q "${tab}chunk${tab}.*${tab}the vdso s start$" "$t/helped"'
+# call sites as people read them
+names=$("$hp" name _ZN2os6mallocEm8MEMFLAGSRK15NativeCallStack)\|$("$hp" name _ZN6AnyObjnwEm)\|$("$hp" name new_keys_object.isra.0)\|$("$hp" name _RNvCsg899DppFvEh_7___rustc12___rust_alloc)\|$("$hp" name _ZN4node10cares_wrap9QueryWrapINS0_10AaaaTraitsEE10ParseErrorEi)\|$("$hp" name _ZN12v8_inspector12V8DebuggerIdC2Ev)
+check "names: C++ and Rust demangled, the compiler's clones' suffixes dropped ($names)" \
+    '[ "$names" = "os::malloc|AnyObj::operator new|new_keys_object|__rustc::__rust_alloc|node::cares_wrap::QueryWrap::ParseError|v8_inspector::V8DebuggerId::V8DebuggerId" ]'
 if py=$(command -v python3); then
     printf 'import time\nclass Person:\n    pass\npeople = [Person() for i in range(500)]\ntime.sleep(20)\n' > "$t/toy.py"
     PYTHONMALLOC=malloc "$hp" index --after 1500 "$py" "$t/toy.py" > "$t/py" 2>/dev/null
@@ -115,6 +119,17 @@ if [ -x dist/toy-ml ]; then
         'grep -q "^n${tab}alloc-ocaml-minor${tab}.${tab}dir${tab}.*OCaml minor heap (young)" "$t/ml"'
     check "ocaml: blocks by kind: records by tag, strings with their text, closures by their code" \
         'grep -q "tag 0, 3 fields x" "$t/ml" && grep -qF "$person" "$t/ml" && grep -q "Closure camlToy" "$t/ml"'
+    # the young keep their pieces from one look to the next (on fixed windows): little changes
+    {
+        msg open "$(realpath dist/toy-ml)$tab"
+        msg index-delta ""
+        sleep 1.2
+        msg refresh ""
+        msg index-delta "1"
+        msg quit ""
+    } | "$hp" serve > "$t/mlwire" 2>/dev/null
+    moved=$(awk '/^delta /{p=1} p && /^node\t/' "$t/mlwire" | wc -l)
+    check "ocaml: from one look to the next, the young pieces stay as they were (nodes changed: $moved)" '[ "$moved" -le 8 ]'
 else
     echo "skip  ocaml: build dist/toy-ml first (just toy-ml)"
 fi
@@ -242,6 +257,17 @@ awk "$owner"' FNR == 1 { next }
 tail -n +2 "$t/d5" | grep -v "^lopan$tab" | sort > "$t/whole"
 check "delta: the first with the delta applied is the whole index, line for line" 'cmp -s "$t/applied" "$t/whole"'
 
+# deltas, applied as a window applies them, are the whole index after every look (a mark drops a node's
+# records: they must come along, or the node loses its box and is drawn anywhere)
+if command -v python3 > /dev/null; then
+    out=$(python3 tests/deltas.py "$hp" "$toy" 5 2>&1)
+    check "delta: applied as a window does, the whole index after every look ($out)" '[ -z "$out" ]'
+    if [ -x dist/toy-hs ]; then
+        out=$(python3 tests/deltas.py "$hp" "$(realpath dist/toy-hs) 4000 +RTS -A64k -RTS" 6 2>&1)
+        check "delta: and so with GHC's heap collected often ($out)" '[ -z "$out" ]'
+    fi
+fi
+
 # the source describes itself: its grains, switched in place (the same program); news for the log
 {
     msg open "$toy$tab"
@@ -303,6 +329,26 @@ again=$(awk -F"\t" '/^(delta|full) /{d=$0} /^t\t/{ if (d ~ /^delta 2 /) seen[$2]
 check "pause: and stays so: a bucket's text, once sent in the pause, is not sent again (got $again)" \
     '[ "$again" = 0 ] && ! grep -q "^3 [0-9]* \(node\|drop\)" "$t/pmarks"'
 check "pause: resumed, the delta brings what changed meanwhile" 'grep -q "^[34] [0-9]* node new$" "$t/pmarks"'
+
+# paused and zoomed in, a bucket keeps its size as it opens (its chunks' lines were known or guessed
+# right, and the pause's note adds no line): nothing around it moves
+far="0${tab}0${tab}4000${tab}4000${tab}0.3${tab}${tab}150"
+near="0${tab}0${tab}4000${tab}4000${tab}6${tab}${tab}150"
+{
+    msg open "$toy$tab"
+    msg index-delta ""
+    msg pause ""
+    msg refresh "$far"
+    msg refresh "$far"
+    msg index-delta ""
+    msg refresh "$near"
+    msg refresh "$near"
+    msg refresh "$near"
+    msg index-delta ""
+    msg quit ""
+} | "$hp" serve > "$t/zwire" 2>/dev/null
+sizes=$(awk -F"$tab" '$1 == "b" && $2 == "heap" { print $5 "x" $6 }' "$t/zwire" | sort -u | tr "\n" " ")
+check "pause: zoomed in, buckets open and nothing around them moves (the region: $sizes)" '[ "$(echo $sizes | wc -w)" = 1 ]'
 
 {
     msg open "/no/such/program$tab"

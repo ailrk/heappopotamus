@@ -222,8 +222,11 @@ struct Map {
     u32 site_count, site_cap;
     Hash last;
     u64 last_ms;
-    b32 relative;            /* boxes from their parent's corner (lopan's boxes-relative) */
-    b32 frozen;              /* paused (Map_Freeze): built from the chunks of the build before, as they were */
+    b32 relative;   /* boxes from their parent's corner (lopan's boxes-relative) */
+    b32 frozen;     /* paused (Map_Freeze): built from the chunks of the build before, as they were */
+    u64 *seen_addr; /* each chunk's lines the last time its text was made, by address (open addressing) */
+    u32 *seen_lines;
+    u32 seen_cap, seen_count;
     u64 stack_seen[2 * 256]; /* mappings once seen with a thread's stack pointer in them: lo, hi */
     u32 stacks_seen;
     Arena *fz_arena; /* what was kept at the pause */
@@ -743,17 +746,16 @@ internal void chunk_text(Arena *arena, TextOut *t, Chunk *chunks, u32 n, ChunkIn
 
     /* the header: site, size, when, where (what it is first, if its runtime says) */
     Described *d = &in->desc;
+    /* read after a pause began (the program has gone on since): said on its first line, which adds no
+     * line, so the box keeps its size as it opens */
+    if (in->late)
+        site = Str8F(tmp.arena, "%.*s (read in the pause)", Str8Expand(site));
     if (d->kind.size) {
         String8 kind = d->kind.size > 40 ? Str8Prefix(d->kind, 40) : d->kind;
         String8 both = Str8F(tmp.arena, "%.*s  %.*s", Str8Expand(kind), Str8Expand(site));
         head_line(tmp.arena, t, c, both);
     } else {
         head_line(tmp.arena, t, c, site);
-    }
-    if (in->late) {
-        t->line++;
-        OutStr(&t->text, Str8Lit("(read after the pause: the program has gone on since)\n"));
-        paint(t, 1, 54, Paint_Comment);
     }
     for (String8 rest = d->lines; rest.size;) {
         String8 line = Str8Eat(&rest, '\n');
@@ -925,7 +927,8 @@ internal void flow_size(TNode *nodes, u32 i, Build *prev) {
         p->h = 2.0 * p->lines + 2;
     } else if (p->kind == N_Mapping) {
         /* as wide as a chunk, taller the bigger it is: a line for each doubling from a page */
-        f64 rows = Clamp(1.0, floor(log2(Max((f64)p->bytes, 4096.0) / 4096.0)) + 1, 24.0);
+        f64 rows =
+            Clamp(2.0, floor(log2(Max((f64)p->bytes, 4096.0) / 4096.0)) + 2, 24.0); /* tall enough for its name */
         p->w = CHUNK_COLS + 4;
         p->h = 2.0 * rows + 2;
     } else {
@@ -998,8 +1001,11 @@ internal void flow_size(TNode *nodes, u32 i, Build *prev) {
         p->w = p->count ? x + colw + gap : 30;
         p->h = p->count ? bottom : 12;
     }
-    p->slot_w = sticky(was ? was->slot_w : 0, p->w);
-    p->slot_h = sticky(was ? was->slot_h : 0, p->h);
+    /* a bucket shown as a summary, placed the first time: room to open in (its chunks' lines are a
+     * guess until read), so when it opens nothing around it moves */
+    f64 room = !was && p->kind == N_Bucket && !p->promoted ? 1.2 : 1.0;
+    p->slot_w = was ? sticky(was->slot_w, p->w) : ceil(p->w * room);
+    p->slot_h = was ? sticky(was->slot_h, p->h) : ceil(p->h * room);
 }
 
 internal int place_cmp(void const *a, void const *b, void *ctx) {
@@ -1127,7 +1133,69 @@ internal b32 view_reads(Visible const *vis);
 /* the lines a chunk will have, before its memory is read: as if it held no pointer */
 internal u32 est_lines(Chunk const *c) {
     u64 shown = Min(c->size, (u64)HEX_BYTES);
-    return 1 + (u32)((shown + 15) / 16) + (c->size > HEX_BYTES ? 1 : 0);
+    /* pointers: about one in two words is (a guess on the high side: a box a little smaller than
+     * guessed keeps its place, one bigger moves its neighbours) */
+    u64 words = Min(c->size, (u64)SCAN_MAX) / 8, ptrs = (words + 1) / 2;
+    u32 ptr_lines = (u32)Min(ptrs, (u64)PTR_LINES) + (ptrs > PTR_LINES ? 1 : 0);
+    return 1 + (u32)((shown + 15) / 16) + (c->size > HEX_BYTES ? 1 : 0) + ptr_lines;
+}
+
+/* ---- how many lines a chunk's text has: as last made, else as its runtime guesses, else from its size ---- */
+
+internal u32 *lines_slot(Map *map, u64 addr, b32 make) {
+    if (!map->seen_cap) {
+        if (!make)
+            return 0;
+        map->seen_cap = 1 << 12;
+        map->seen_addr = PushArray(map->keep, u64, map->seen_cap);
+        map->seen_lines = PushArray(map->keep, u32, map->seen_cap);
+    }
+    if (make && (map->seen_count + 1) * 2 > map->seen_cap) {
+        /* grown: in the map's arena, which only grows (a few MB at most for a large heap) */
+        u32 cap = map->seen_cap * 2;
+        u64 *addrs = PushArray(map->keep, u64, cap);
+        u32 *lines = PushArray(map->keep, u32, cap);
+        for (u32 i = 0; i < map->seen_cap; i++) {
+            if (!map->seen_addr[i])
+                continue;
+            u32 k = (u32)((map->seen_addr[i] * 0x9e3779b97f4a7c15ull) >> 32) & (cap - 1);
+            while (addrs[k])
+                k = (k + 1) & (cap - 1);
+            addrs[k] = map->seen_addr[i];
+            lines[k] = map->seen_lines[i];
+        }
+        map->seen_addr = addrs;
+        map->seen_lines = lines;
+        map->seen_cap = cap;
+    }
+    u32 mask = map->seen_cap - 1;
+    for (u32 k = (u32)((addr * 0x9e3779b97f4a7c15ull) >> 32) & mask;; k = (k + 1) & mask) {
+        if (map->seen_addr[k] == addr)
+            return &map->seen_lines[k];
+        if (!map->seen_addr[k]) {
+            if (!make || map->seen_count >= (1u << 22))
+                return 0;
+            map->seen_addr[k] = addr;
+            map->seen_count++;
+            return &map->seen_lines[k];
+        }
+    }
+}
+
+internal void lines_keep(Map *map, u64 addr, u32 lines) {
+    u32 *slot = lines_slot(map, addr, b_true);
+    if (slot)
+        *slot = lines;
+}
+
+internal u32 lines_known(Map *map, Chunk const *c) {
+    u32 *slot = lines_slot(map, c->addr, b_false);
+    if (slot && *slot)
+        return *slot;
+    Runtime const *rt = runtime_of(map, c->allocator);
+    if (rt && rt->lines_hint)
+        return rt->lines_hint(c);
+    return est_lines(c);
 }
 
 typedef struct {
@@ -1425,7 +1493,11 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
     nodes[0].parent = ~0u;
     {
         String8 how = Proc_Held(p) ? Str8Lit(", ended") : Proc_Alive(p) ? Str8Lit("") : Str8Lit(", gone");
-        if (Proc_TapTrouble(p, arena).size)
+        /* the tap not loaded is trouble, but not for a runtime with no malloc to tap (Go): said otherwise */
+        Allocator const *go = Alloc_Named(Str8Lit("go"));
+        if (go && (map->runtimes >> go->id & 1))
+            how = Str8Cat2(arena, how, Str8Lit(", Go"));
+        else if (Proc_TapTrouble(p, arena).size)
             how = Str8Cat2(arena, how, Str8Lit(", the tap did not load"));
         nodes[0].name = Str8F(arena, "%.*s (pid %d%.*s)  %u chunks  %.*s", Str8Expand(Proc_Name(p)), Proc_Pid(p),
                               Str8Expand(how), n, Str8Expand(size_text(arena, stats.live_bytes)));
@@ -1491,7 +1563,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
                 cn->name = map->sites[site[ci]].name;
                 cn->parent = (u32)(bn - nodes);
                 cn->chunk = ci;
-                cn->lines = est_lines(&chunks[ci]);
+                cn->lines = lines_known(map, &chunks[ci]);
                 info[ci].node = next_chunk;
                 info[ci].bucket = (u32)(bn - nodes);
                 next_chunk++;
@@ -1686,6 +1758,7 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
                 cn->name = info[cn->chunk].desc.kind; /* what it is, more than where it was made */
             cn->line1 = t.line;
             cn->lines = cn->line1 - cn->line0 + 1;
+            lines_keep(map, chunks[cn->chunk].addr, cn->lines);
             if (!b->texts)
                 cn->line0 = cn->line1 = 0; /* far: a box with its name; its size as if it had its lines */
             String8 text = Str8Skip(OutString(&t.text), text_from);

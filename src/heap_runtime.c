@@ -708,7 +708,10 @@ internal b32 oc_young(Proc *p, u64 *lo, u64 *hi) {
     return b_true;
 }
 
-/* the live part of the minor heap, cut at blocks into pieces of about a pool's size */
+/* the live part of the minor heap, in pieces: the blocks that start in each window of a pool's size,
+ * the windows on fixed addresses (32 KB aligned). Blocks don't move while they are young and new ones
+ * come below (the heap fills downward), so a piece keeps its address from one look to the next but
+ * the lowest, the one being filled */
 internal void oc_minor(Proc *p, u32 allocator, Arena *arena, Chunk **out, u32 *n, u32 *cap) {
     u64 lo, hi;
     if (!oc_young(p, &lo, &hi) || hi <= lo)
@@ -717,23 +720,40 @@ internal void oc_minor(Proc *p, u32 allocator, Arena *arena, Chunk **out, u32 *n
     u8 *b = read_bytes(p, arena, lo, len);
     if (!b)
         return;
-    u64 piece = 0;
-    for (u64 at = 0; at + 8 <= len;) {
+    u64 piece = ~0ull, window = 0, at = 0;
+    while (at + 8 <= len) {
         u64 hd = GetLE(b + at, 8), whole = (oc_wosize(hd) + 1) * 8;
         if (!hd || at + whole > len)
             break; /* not a block: the walk ends here (half written, or not OCaml's) */
-        if (at + whole - piece >= OC_POOL || at + whole >= len) {
+        u64 w = (lo + at) & ~(OC_POOL - 1);
+        if (piece != ~0ull && w != window) {
             if (*n == *cap) {
                 Chunk *grown = PushArrayNoZero(arena, Chunk, *cap * 2);
                 MemCopy(grown, *out, *n * sizeof(Chunk));
                 *out = grown;
                 *cap *= 2;
             }
-            (*out)[(*n)++] = (Chunk){ lo + piece, at + whole - piece, BORN_BEFORE, 0, (u16)allocator, OC_MINOR, 0 };
-            piece = at + whole;
+            (*out)[(*n)++] = (Chunk){ lo + piece, at - piece, BORN_BEFORE, 0, (u16)allocator, OC_MINOR, 0 };
+            piece = ~0ull;
+        }
+        if (piece == ~0ull) {
+            piece = at;
+            window = w;
         }
         at += whole;
+        if (at + 8 > len || at >= len) {
+            if (*n == *cap) {
+                Chunk *grown = PushArrayNoZero(arena, Chunk, *cap * 2);
+                MemCopy(grown, *out, *n * sizeof(Chunk));
+                *out = grown;
+                *cap *= 2;
+            }
+            (*out)[(*n)++] = (Chunk){ lo + piece, at - piece, BORN_BEFORE, 0, (u16)allocator, OC_MINOR, 0 };
+            piece = ~0ull;
+        }
     }
+    if (piece != ~0ull && *n < *cap) /* the walk stopped short: what it had */
+        (*out)[(*n)++] = (Chunk){ lo + piece, at - piece, BORN_BEFORE, 0, (u16)allocator, OC_MINOR, 0 };
 }
 
 internal Chunk *ocaml_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
@@ -1033,13 +1053,25 @@ internal String8 ocaml_mapping(Proc *p, Mapping const *m, Arena *arena) {
     return Str8(0, 0);
 }
 
+/* lines a described chunk's text has, about, before it is read (a little more rather than less: a
+ * box that shrinks a little keeps its place, one that grows moves its neighbours) */
+internal u32 ghc_lines(Chunk const *c) {
+    /* header, a summary, up to 4 constructors, 12 closures, 4 pointers and "more" */
+    return c->used ? 1 + 1 + 4 + GHC_LIST + 5 : 1 + 1 + 4 + 1;
+}
+
+internal u32 ocaml_lines(Chunk const *c) {
+    Unused(c);
+    return 1 + 1 + 4 + OC_LIST + 5;
+}
+
 /* ---- the table ---- */
 
 global Runtime const g_runtimes[] = {
-    { "ghc", GHC_READ, ghc_walk, ghc_describe, 0, ghc_region, b_false },
-    { "python", 1024, 0, py_describe, 0, 0, b_true },
-    { "go", 1024, 0, 0, go_mapping, 0, b_false },
-    { "ocaml", OC_POOL, ocaml_walk, ocaml_describe, ocaml_mapping, ocaml_region, b_true },
+    { "ghc", GHC_READ, ghc_walk, ghc_describe, 0, ghc_region, b_false, ghc_lines },
+    { "python", 1024, 0, py_describe, 0, 0, b_true, 0 },
+    { "go", 1024, 0, 0, go_mapping, 0, b_false, 0 },
+    { "ocaml", OC_POOL, ocaml_walk, ocaml_describe, ocaml_mapping, ocaml_region, b_true, ocaml_lines },
 };
 
 Runtime const *Runtime_Named(String8 name) {

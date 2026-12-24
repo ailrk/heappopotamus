@@ -666,6 +666,164 @@ internal Module *module_load(Proc *p, String8 path) {
     return mod;
 }
 
+/* ---- names as people read them ---- */
+
+/* <len><identifier> at *at in s: the identifier, *at past it; empty if none */
+internal String8 mangled_ident(String8 s, usize *at) {
+    usize i = *at, len = 0;
+    if (i >= s.size || s.str[i] < '0' || s.str[i] > '9')
+        return Str8(0, 0);
+    while (i < s.size && s.str[i] >= '0' && s.str[i] <= '9')
+        len = len * 10 + (usize)(s.str[i++] - '0');
+    if (i + len > s.size)
+        return Str8(0, 0);
+    *at = i + len;
+    return Str8(s.str + i, len);
+}
+
+/* Itanium C++ (and Rust's legacy) mangling, the name only: "_ZN2os6mallocEm..." -> "os::malloc";
+ * template arguments and parameters left out */
+internal String8 demangle_itanium(Arena *arena, String8 s) {
+    usize i = 2;
+    if (i < s.size && s.str[i] == 'L')
+        i++; /* a static function */
+    if (i < s.size && s.str[i] != 'N') {
+        String8 one = mangled_ident(s, &i);
+        return one.size ? Str8Copy(arena, one) : Str8(0, 0);
+    }
+    i++;
+    String8 out = Str8(0, 0);
+    while (i < s.size && s.str[i] != 'E') {
+        u8 c = s.str[i];
+        if (c >= '0' && c <= '9') {
+            String8 id = mangled_ident(s, &i);
+            if (!id.size)
+                break;
+            /* Rust's legacy names end in a hash: h0123456789abcdef */
+            if (id.size == 17 && id.str[0] == 'h')
+                continue;
+            out = out.size ? Str8F(arena, "%.*s::%.*s", Str8Expand(out), Str8Expand(id)) : Str8Copy(arena, id);
+        } else if (c == 'I') {
+            /* template arguments: skipped, balanced (nested names and arguments open, E closes; an
+             * identifier is stepped over whole, its letters being no codes) */
+            u32 depth = 0;
+            do {
+                u8 k = s.str[i];
+                if (k >= '0' && k <= '9') {
+                    if (!mangled_ident(s, &i).size)
+                        break;
+                    continue;
+                }
+                if (k == 'S') {
+                    /* a substitution: S and a lowercase letter (St, Sa...), or S<seq>_ */
+                    if (i + 1 < s.size && s.str[i + 1] >= 'a' && s.str[i + 1] <= 'z')
+                        i += 2;
+                    else {
+                        while (i < s.size && s.str[i] != '_')
+                            i++;
+                        i++;
+                    }
+                    continue;
+                }
+                if (k == 'I' || k == 'N')
+                    depth++;
+                else if (k == 'E')
+                    depth--;
+                i++;
+            } while (i < s.size && depth);
+        } else if (c == 'C' || c == 'D') {
+            /* a constructor is named as its class, a destructor ~so (as c++filt shows them) */
+            usize colon = Str8FindByteRev(out, ':');
+            String8 cls = colon == STR8_NOT_FOUND ? out : Str8Skip(out, colon + 1);
+            out = Str8F(arena, "%.*s::%s%.*s", Str8Expand(out), c == 'C' ? "" : "~", Str8Expand(cls));
+            i += 2;
+        } else if (c == 'S' && i + 1 < s.size && s.str[i + 1] == 't') {
+            out = out.size ? out : Str8Lit("std");
+            i += 2;
+        } else if (c == 'S') {
+            /* a substitution (an earlier part of the name, again): skipped */
+            if (i + 1 < s.size && s.str[i + 1] >= 'a' && s.str[i + 1] <= 'z')
+                i += 2;
+            else {
+                while (i < s.size && s.str[i] != '_')
+                    i++;
+                i++;
+            }
+        } else if (c >= 'a' && c <= 'z' && i + 1 < s.size &&
+                   ((s.str[i + 1] >= 'a' && s.str[i + 1] <= 'z') || (s.str[i + 1] >= 'A' && s.str[i + 1] <= 'Z'))) {
+            /* an operator: the allocating ones by name, the rest as "operator" */
+            char const *op = "operator";
+            if (s.str[i] == 'n' && s.str[i + 1] == 'w')
+                op = "operator new";
+            else if (s.str[i] == 'n' && s.str[i + 1] == 'a')
+                op = "operator new[]";
+            else if (s.str[i] == 'd' && s.str[i + 1] == 'l')
+                op = "operator delete";
+            else if (s.str[i] == 'd' && s.str[i + 1] == 'a')
+                op = "operator delete[]";
+            out = out.size ? Str8F(arena, "%.*s::%s", Str8Expand(out), op) : Str8C(op);
+            break; /* an operator is the name's last part */
+        } else if (c == 'K' || c == 'V' || c == 'r' || c == 'L') {
+            i++;
+        } else {
+            break;
+        }
+    }
+    return out;
+}
+
+/* Rust's v0 mangling: "_RNvCs..._7___rustc12___rust_alloc" -> "__rustc::__rust_alloc", near enough:
+ * each identifier is <length>[_]<bytes> (the _ when the bytes start with _ or a digit); a crate's is
+ * after its disambiguator, Cs<base62>_ */
+internal String8 demangle_rust_v0(Arena *arena, String8 s) {
+    String8 out = Str8(0, 0);
+    for (usize i = 2; i < s.size;) {
+        u8 c = s.str[i];
+        if (c == 'C' && i + 1 < s.size && s.str[i + 1] == 's') {
+            while (i < s.size && s.str[i] != '_')
+                i++;
+            i++;
+            continue;
+        }
+        if (c >= '0' && c <= '9') {
+            usize len = 0, u = i;
+            while (u < s.size && s.str[u] >= '0' && s.str[u] <= '9')
+                len = len * 10 + (usize)(s.str[u++] - '0');
+            if (u < s.size && s.str[u] == '_')
+                u++;
+            if (u + len > s.size)
+                break;
+            String8 id = Str8(s.str + u, len);
+            i = u + len;
+            out = out.size ? Str8F(arena, "%.*s::%.*s", Str8Expand(out), Str8Expand(id)) : Str8Copy(arena, id);
+            continue;
+        }
+        i++;
+    }
+    return out;
+}
+
+String8 Sym_Readable(Arena *arena, String8 name) {
+    String8 out = name;
+    if (Str8HasPrefix(name, Str8Lit("_Z"))) {
+        String8 d = demangle_itanium(arena, name);
+        if (d.size)
+            out = d;
+    } else if (Str8HasPrefix(name, Str8Lit("_R"))) {
+        String8 d = demangle_rust_v0(arena, name);
+        if (d.size)
+            out = d;
+    }
+    /* the compiler's copies of a function (inlined into, specialized, split): its name alone */
+    char const *clones[] = { ".isra.", ".part.", ".constprop.", ".lto_priv.", ".cold", ".llvm." };
+    for (u32 k = 0; k < ArrayCount(clones); k++) {
+        usize at = Str8FindSubstr(out, Str8C(clones[k]));
+        if (at != STR8_NOT_FOUND && at > 0)
+            out = Str8Prefix(out, at);
+    }
+    return Str8Copy(arena, out);
+}
+
 Symbol Proc_Symbol(Proc *p, Mappings maps, u64 addr, Arena *arena) {
     Symbol s = { 0 };
     Mapping *m = Maps_Find(maps, addr);
@@ -706,7 +864,7 @@ Symbol Proc_Symbol(Proc *p, Mappings maps, u64 addr, Arena *arena) {
     Sym *best = &mod->syms[lo - 1];
     if (best->size && vaddr >= best->addr + best->size)
         return s;
-    s.name = Str8Copy(arena, best->name);
-    s.runtime = s.runtime || Alloc_RuntimeFunction(s.name); /* an allocator's own (its spec says) */
+    s.runtime = s.runtime || Alloc_RuntimeFunction(best->name); /* an allocator's own (its spec says) */
+    s.name = Sym_Readable(arena, best->name);
     return s;
 }

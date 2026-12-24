@@ -502,6 +502,24 @@ internal void stats_of(Session *s, Arena *arena, Out *o) {
 /* index-delta HAVE: the index whole (`full V`), or what changed since HAVE (`delta HAVE V`):
  * the nodes whose records changed or are new (`node ID`), those gone (`drop ID`), then the
  * records of the changed ones (lopan docs/remote.md, "Only what changed") */
+internal int u64_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = *(u64 const *)a, y = *(u64 const *)b;
+    return x < y ? -1 : x > y;
+}
+
+internal b32 u64_find(u64 const *v, u32 n, u64 key) {
+    u32 lo = 0, hi = n;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (v[mid] < key)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < n && v[lo] == key;
+}
+
 internal void serve_index_delta(Session *s, String8 have, Out *o) {
     if (!s->built)
         session_refresh(s);
@@ -531,7 +549,10 @@ internal void serve_index_delta(Session *s, String8 have, Out *o) {
                                       : Str8F(t.arena, "%s\t%.*s", quiet ? "shown" : "node", Str8Expand(now.keys[i]));
         }
         /* a node with a kind of change and no record changed (busy: filled and emptied again) is lit by
-         * its kind alone */
+         * its kind. A mark makes the window drop the node's records and take the delta's, so its records
+         * go along, unchanged as they are (without them it would lose its box: drawn anywhere) */
+        u64 *resend = PushArray(t.arena, u64, now.cap + 1);
+        u32 resends = 0;
         for (u32 i = 0; i < now.cap; i++) {
             if (!now.keys[i].str)
                 continue;
@@ -539,9 +560,12 @@ internal void serve_index_delta(Session *s, String8 have, Out *o) {
             if (!was || *was != now.vals[i])
                 continue;
             String8 kind = Map_Kind(s->map, now.keys[i]);
-            if (kind.size)
+            if (kind.size) {
                 mark[marks++] = Str8F(t.arena, "node\t%.*s\t%.*s", Str8Expand(now.keys[i]), Str8Expand(kind));
+                resend[resends++] = Str8Hash(now.keys[i]);
+            }
         }
+        Sort(resend, resends, sizeof(u64), u64_cmp, 0);
         for (u32 i = 0; i < s->owners.cap; i++)
             if (s->owners.keys[i].str && !owners_at(&now, s->owners.keys[i], b_false))
                 mark[marks++] = Str8F(t.arena, "%s\t%.*s", Map_InSight(s->map, s->owners.keys[i]) ? "hidden" : "drop",
@@ -561,7 +585,8 @@ internal void serve_index_delta(Session *s, String8 have, Out *o) {
             if (!owner.size)
                 continue;
             u64 *was = owners_at(&s->owners, owner, b_false);
-            if (!was || *was != *owners_at(&now, owner, b_false)) {
+            b32 again = resends && u64_find(resend, resends, Str8Hash(owner));
+            if (!was || *was != *owners_at(&now, owner, b_false) || again) {
                 OutStr(o, line);
                 OutStr(o, Str8Lit("\n"));
             }

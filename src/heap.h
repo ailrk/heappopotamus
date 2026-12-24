@@ -107,6 +107,9 @@ typedef struct {
     b32 runtime;
 } Symbol;
 Symbol Proc_Symbol(Proc *p, Mappings maps, u64 addr, Arena *arena);
+/* a function's name as people read it: C++ and Rust demangled to the name alone ("os::malloc"), the
+ * compiler's clones' suffixes dropped ("foo.isra.0" -> "foo") */
+String8 Sym_Readable(Arena *arena, String8 name);
 /* the tap's file: $HEAPPOPOTAMUS_TAP, else libheappopotamus.so next to this program, else in ../lib */
 String8 Tap_Path(Arena *arena);
 
@@ -232,6 +235,9 @@ typedef struct {
      * heap is shown in parts (GHC's generations); 0: its chunks are one region */
     String8 (*region)(u32 cls, Arena *arena, String8 *name);
     b32 also_malloc; /* describe glibc's chunks too (Python's big objects come from malloc) */
+    /* how many lines a chunk's text will have, before its memory is read (so its box is about its size
+     * from the first, and nothing moves when it opens); 0: as any chunk's */
+    u32 (*lines_hint)(Chunk const *c);
 } Runtime;
 Runtime const *Runtime_Named(String8 name); /* 0 if none */
 

@@ -14,6 +14,9 @@
  *                  the allocators it knows (allocators/, built in, then yours in
  *                  ~/.config/heappopotamus/allocators/), what is wrong in their specs; with PROG,
  *                  which of them PROG has, and how it would be started
+ *   heappopotamus name SYMBOL
+ *                  a function's name as the map shows it: C++ and Rust demangled to the name
+ *                  alone, the compiler's clones' suffixes dropped
  *   heappopotamus version
  */
 
@@ -279,6 +282,12 @@ int main(int argc, char **argv) {
     }
     if (Str8Match(cmd, Str8Lit("index")))
         return cmd_index(argc - 2, argv + 2);
+    if (Str8Match(cmd, Str8Lit("name")) && argc == 3) {
+        /* a function's name as the map shows it (demangled, clones' suffixes dropped) */
+        Arena *arena = ArenaAlloc(MB(1));
+        OS_WriteAll(OS_STDOUT, Str8F(arena, "%.*s\n", Str8Expand(Sym_Readable(arena, Str8C(argv[2])))));
+        return 0;
+    }
     if (Str8Match(cmd, Str8Lit("allocators")))
         return cmd_allocators(argc - 2, argv + 2);
     if (Str8Match(cmd, Str8Lit("walkcheck")))

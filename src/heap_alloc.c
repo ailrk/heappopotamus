@@ -315,10 +315,12 @@ String8 Alloc_Names(u64 bits, Arena *arena) {
     return out;
 }
 
-/* GLOB: exact, or a prefix and `*` */
+/* GLOB: exact, a prefix and `*`, or `*` and a suffix */
 internal b32 glob_match(String8 glob, String8 s) {
     if (glob.size && glob.str[glob.size - 1] == '*')
         return Str8HasPrefix(s, Str8Prefix(glob, glob.size - 1));
+    if (glob.size && glob.str[0] == '*')
+        return s.size >= glob.size - 1 && Str8Match(Str8Suffix(s, glob.size - 1), Str8Skip(glob, 1));
     return Str8Match(glob, s);
 }
 

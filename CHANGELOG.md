@@ -5,6 +5,29 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- Fixed: a node lit by its kind of change alone was sent without its
+  records, so the window dropped its box and drew it anywhere (GHC's
+  gen 1 shrunk and over gen 0). A test now applies the deltas as a window
+  does and checks them against the whole index after every look.
+- Call sites as people read them: C++ and Rust names demangled to the
+  name alone (`os::malloc`, `node::cares_wrap::QueryWrap::ParseError`),
+  the compiler's clones' suffixes dropped (`.isra.0`, `.lto_priv.0`);
+  well-known wrappers left out of call sites (operator new, OpenSSL's
+  `CRYPTO_malloc`, HotSpot's `os::malloc`, `xmalloc`...).
+  `heappopotamus name SYMBOL` shows one.
+- A Go program's title says Go, not "the tap did not load"; a small
+  mapping's box is tall enough for its name.
+
+- OCaml: the minor heap's pieces are cut on fixed windows, so they keep
+  their addresses from one look to the next (they were cut from where
+  allocation was, so every piece moved each look and the map was rebuilt
+  from scratch).
+- A bucket opens without moving what is around it: its chunks' lines are
+  remembered once seen and guessed better before (a runtime says how many
+  its chunks have; pointers are counted in), a closed bucket is given room
+  to open in, and the pause's note is on a chunk's first line, not one of
+  its own. Zooming in while paused moved boxes and the view.
+
 - OCaml 5: its heap walked each look, without probes: the minor heap's
   live blocks and the major heap's pools, each block by its tag, strings
   with their text, closures by the function their code is, custom blocks
