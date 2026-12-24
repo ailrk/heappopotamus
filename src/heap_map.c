@@ -1599,9 +1599,9 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
     {
         String8 how = Proc_Held(p) ? Str8Lit(", ended") : Proc_Alive(p) ? Str8Lit("") : Str8Lit(", gone");
         /* the tap not loaded is trouble, but not for a runtime with no malloc to tap (Go): said otherwise */
-        Allocator const *go = Alloc_Named(Str8Lit("go"));
-        if (go && (map->runtimes >> go->id & 1))
-            how = Str8Cat2(arena, how, Str8Lit(", Go"));
+        Runtime const *bare = Runtime_NoMalloc(map->runtimes);
+        if (bare)
+            how = Str8F(arena, "%.*s, %s", Str8Expand(how), bare->language);
         else if (Proc_TapTrouble(p, arena).size)
             how = Str8Cat2(arena, how, Str8Lit(", the tap did not load"));
         nodes[0].name = Str8F(arena, "%.*s (pid %d%.*s)  %u chunks  %.*s", Str8Expand(Proc_Name(p)), Proc_Pid(p),
@@ -2419,13 +2419,88 @@ String8 Map_Paint(Map *map, String8 id) {
         summary_make(map, bk);
     return bk ? bk->paint : Str8(0, 0);
 }
+/* what a word that may be a pointer points to, said short: a chunk on the map, code (its function), or
+ * a mapping; empty if none of these */
+internal String8 word_says(Map *map, Proc *p, Arena *arena, u64 v) {
+    Build *b = &map->builds[map->cur];
+    if (v < 4096)
+        return Str8(0, 0);
+    i64 to = b->chunks && v >= b->snapshot[0].addr ? chunk_at(b->snapshot, b->chunks, v) : -1;
+    if (to >= 0) {
+        Chunk *c = &b->snapshot[to];
+        String8 site = map->sites[b->site[to]].name;
+        if (Str8Match(site, Str8Lit("(found)")))
+            site = Str8Lit("walked"); /* no call site: found walking a runtime's heap */
+        String8 at = v == c->addr ? Str8Lit("") : Str8F(arena, " +%llu", (unsigned long long)(v - c->addr));
+        return Str8F(arena, "pointer to 0x%llx%.*s (%.*s, %.*s)", (unsigned long long)c->addr, Str8Expand(at),
+                     Str8Expand(size_text(arena, c->size)), Str8Expand(site));
+    }
+    Mapping *m = Maps_Find(b->maps, v);
+    if (!m)
+        return Str8(0, 0);
+    if (m->executable) {
+        Symbol sym = Proc_Symbol(p, b->maps, v + 1, arena);
+        if (sym.name.size)
+            return Str8F(arena, "code: %.*s (%.*s)", Str8Expand(Sym_Readable(arena, sym.name)), Str8Expand(sym.module));
+        return Str8F(arena, "code in %.*s", Str8Expand(m->path.size ? m->path : Str8Lit("an anonymous mapping")));
+    }
+    usize slash = Str8FindByteRev(m->path, '/');
+    String8 name = slash == STR8_NOT_FOUND ? m->path : Str8Skip(m->path, slash + 1);
+    return Str8F(arena, "pointer into %.*s (+0x%llx)", Str8Expand(name.size ? name : Str8Lit("an anonymous mapping")),
+                 (unsigned long long)(v - m->lo));
+}
+
+/* the fields of a page of chunk c (0 for a mapping's page): its runtime's, then each aligned word that
+ * points somewhere the others leave */
+internal ChunkField *page_fields(Map *map, Proc *p, Arena *arena, Chunk const *c, u64 off0, u8 const *bytes, u32 got,
+                                 u32 *count) {
+    ChunkField *rt_fields = 0;
+    u32 n = 0;
+    Runtime const *rt = c && c->allocator ? runtime_of(map, c->allocator) : c ? runtime_of(map, 0) : 0;
+    if (rt && rt->fields) {
+        /* from the chunk's start, if the page is in what its runtime reads: a walk can start there */
+        u8 const *from = bytes;
+        u32 have = got;
+        u64 base = off0;
+        if (off0 && off0 + got <= rt->read_max) {
+            u8 *whole = PushArrayNoZero(arena, u8, off0 + got + 8);
+            u64 src = c->addr;
+            u32 want = (u32)(off0 + got), had = 0;
+            Proc_ReadMany(p, &src, &whole, &want, &had, 1);
+            if (had == want) {
+                from = whole;
+                have = had;
+                base = 0;
+            }
+        }
+        n = rt->fields(p, c, from, have, base, off0, off0 + got, arena, &rt_fields);
+    }
+    ChunkField *out = PushArrayNoZero(arena, ChunkField, n + got / 8 + 1);
+    MemCopy(out, rt_fields, n * sizeof(ChunkField));
+    u32 k = n;
+    for (u32 w = 0; w + 8 <= got; w += 8) {
+        u64 at = off0 + w;
+        b32 taken = b_false;
+        for (u32 f = 0; f < n && !taken; f++)
+            taken = at < out[f].off + out[f].len && out[f].off < at + 8;
+        if (taken)
+            continue;
+        String8 says = word_says(map, p, arena, GetLE(bytes + w, 8));
+        if (says.size)
+            out[k++] = (ChunkField){ at, 8, says };
+    }
+    *count = k;
+    return out;
+}
+
 b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, String8 *paints, String8 *links) {
     Build *b = &map->builds[map->cur];
     u64 addr = 0, size = 0;
     String8 where = Str8(0, 0);
+    i64 ci = -1;
     if (id.size > 2 && Str8Match(Str8Prefix(id, 2), Str8Lit("0x")) && b->chunks) {
         addr = Str8ToU64(Str8Skip(id, 2), 16);
-        i64 ci = chunk_at(b->snapshot, b->chunks, addr);
+        ci = chunk_at(b->snapshot, b->chunks, addr);
         if (ci < 0 || b->snapshot[ci].addr != addr)
             return b_false;
         size = b->snapshot[ci].size;
@@ -2453,16 +2528,37 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
     u64 src = addr + off0;
     u32 got = 0;
     Proc_ReadMany(p, &src, &bytes, &len, &got, 1);
+    /* what its bytes are, field by field: its runtime's say, then pointers and code anyone's are */
+    u32 nfield = 0;
+    ChunkField *fields = page_fields(map, p, arena, ci >= 0 ? &b->snapshot[ci] : 0, off0, bytes, got, &nfield);
+    u32 *field_of = PushArray(arena, u32, got + 1); /* each byte's field + 1; 0: none */
+    for (u32 f = 0; f < nfield; f++)
+        for (u64 j = Max(fields[f].off, off0); j < fields[f].off + fields[f].len && j < off0 + got; j++)
+            if (!field_of[j - off0])
+                field_of[j - off0] = f + 1;
 
     TextOut t = { 0 };
     t.text = OutMake();
     t.paint = OutMake();
     Out refs = OutMake();
+    /* glibc's header, the word before the chunk: its size with the header, and its flags */
+    String8 malloc_head = Str8(0, 0);
+    if (ci >= 0 && !b->snapshot[ci].allocator && addr >= 8) {
+        u8 word[8], *dst = word;
+        u64 at = addr - 8;
+        u32 want = 8, had = 0;
+        Proc_ReadMany(p, &at, &dst, &want, &had, 1);
+        u64 h = had == 8 ? GetLE(word, 8) : 0;
+        if (h & ~7ull)
+            malloc_head = Str8F(arena, "  (malloc: %llu B with its header%s%s%s)", (unsigned long long)(h & ~7ull),
+                                h & 2 ? ", mapped alone" : "", h & 4 ? ", not the main arena" : "",
+                                h & 1 ? "" : ", the chunk before it free");
+    }
     /* its first line: which page, where, of what; read now (a pause holds the map, not this) */
-    String8 head = Str8F(arena, "page %llu of %llu  +%llx..+%llx  of 0x%llx  %.*s  %.*s%s", (unsigned long long)k,
+    String8 head = Str8F(arena, "page %llu of %llu  +%llx..+%llx  of 0x%llx  %.*s  %.*s%.*s%s", (unsigned long long)k,
                          (unsigned long long)pages, (unsigned long long)off0, (unsigned long long)(off0 + len),
                          (unsigned long long)addr, Str8Expand(where), Str8Expand(size_text(arena, size)),
-                         map->frozen ? "  (read now, not at the pause)" : "");
+                         Str8Expand(malloc_head), map->frozen ? "  (read now, not at the pause)" : "");
     t.line++;
     OutStr(&t.text, head);
     OutStr(&t.text, Str8Lit("\n"));
@@ -2550,6 +2646,14 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
             String8 ch = v >= 32 && v < 127 ? Str8F(arena, " '%c'", (char)v) : Str8Lit("");
             String8 note = Str8F(arena, "+0x%llx = 0x%02x %u%.*s%.*s", (unsigned long long)at, v, v, Str8Expand(ch),
                                  Str8Expand(in_ptr[j / 8]));
+            u32 fi = field_of[off + j];
+            if (fi) {
+                /* in a field: its bytes light together (one key), and it says what it is */
+                ChunkField *fd = &fields[fi - 1];
+                key = Str8F(arena, "f%llx", (unsigned long long)fd->off);
+                note = Str8F(arena, "+0x%llx  %.*s   (byte +0x%llx = 0x%02x%.*s)", (unsigned long long)fd->off,
+                             Str8Expand(fd->note), (unsigned long long)at, v, Str8Expand(ch));
+            }
             u32 cols[2] = { hex0 + j * 3 + (j >= 8) + 1, asc0 + j + 1 }, lens[2] = { 2, 1 };
             for (u32 q = 0; q < 2; q++) {
                 OutF(&refs, "c\t%u\t%u\t%u\t", t.line, cols[q], lens[q]);

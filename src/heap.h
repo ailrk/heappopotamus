@@ -214,7 +214,15 @@ String8 Elf_Functions(Arena *arena, String8 path); /* its functions' names: "\nn
 /* a symbol's value in a file (0 if none); *fixed: the file is loaded where it says (not position-independent) */
 u64 Elf_Symbol(String8 path, String8 name, b32 *fixed);
 
-/* ---- runtimes known from the inside (heap_runtime.c): a spec's `describe` ---- */
+/* ---- runtimes known from the inside (heap_runtime.c, rt_*.c): a spec's `describe` ---- */
+
+/* what some bytes of a chunk are, for a page of it (lopan's cursor): from off (the chunk's start is 0),
+ * len bytes, and what they are, said as a note ("field 1 of tag 0, 3 fields: int 37") */
+typedef struct {
+    u64 off;
+    u32 len;
+    String8 note;
+} ChunkField;
 
 typedef struct {
     String8 kind;  /* what it is, short: its node's name ("dict", "gen 1: Main.Person x40") */
@@ -222,7 +230,11 @@ typedef struct {
     b32 no_bytes;  /* the lines say it better than its first bytes do: those are left out */
 } Described;
 typedef struct {
-    char const *name;
+    char const *name;     /* as a spec's `describe` names it */
+    char const *language; /* as people call it ("Go"), in what is said of its programs */
+    /* set if its programs have no malloc to tap (they map their memory themselves): what the map shows
+     * of them, said in place of "the tap did not load" */
+    char const *no_malloc;
     u32 read_max; /* bytes of each of its chunks read (for describe, and for pointers) */
     /* the chunks it keeps itself, as they are now: in place of its allocator's from events */
     Chunk *(*walk)(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count);
@@ -238,8 +250,15 @@ typedef struct {
     /* the most lines a chunk's text can have: its box is that tall from the first, open or not, full or
      * not, so nothing moves when it opens or fills (0 or none: guessed, as any chunk's) */
     u32 (*lines_hint)(Chunk const *c);
+    /* what the bytes [from, to) of chunk c are, field by field, for a page of it: bytes are the chunk's
+     * from offset base on (got of them; base is 0 when the page ends within read_max, so a walk can
+     * start at the chunk's start). Fields may begin before from. Returns how many, in *out */
+    u32 (*fields)(Proc *p, Chunk const *c, u8 const *bytes, u32 got, u64 base, u64 from, u64 to, Arena *arena,
+                  ChunkField **out);
 } Runtime;
 Runtime const *Runtime_Named(String8 name); /* 0 if none */
+/* of the allocators in bits (as Alloc_Detect gives them), one whose runtime has no malloc to tap; 0 if none */
+Runtime const *Runtime_NoMalloc(u64 bits);
 
 /* a spec's helper: a program of the user's, run every few seconds with the pid (its last argument) */
 typedef struct Helper Helper;

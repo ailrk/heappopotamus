@@ -109,6 +109,9 @@ if [ -x dist/toy-hs ]; then
     check "ghc: its heap in parts: the young (gen 0, the nursery), the old, large objects" \
         'grep -q "^n${tab}alloc-ghc-gen0${tab}.${tab}dir${tab}.*GHC gen 0, young (the nursery)  [0-9]* chunks" "$t/hs" &&
          grep -q "^n${tab}alloc-ghc-gen1${tab}.${tab}dir${tab}.*GHC gen 1, old" "$t/hs" && grep -q "^n${tab}alloc-ghc-large${tab}" "$t/hs"'
+    out=$(python3 tests/fields.py "$hp" dist/toy-hs 'info: Main.Node, 2 pointers' 'pointer [0-9] -> 0x[0-9a-f]+ Main.Leaf' \
+        'evaluated to -> ' '-> 0x[0-9a-f]+ Int [0-9]+' 2>&1)
+    check "ghc: a page says what each word is: info (constructor), pointers (to what), a boxed Int's value ($out)" '[ -z "$out" ]'
 else
     echo "skip  ghc: build dist/toy-hs first (just toy-hs)"
 fi
@@ -130,6 +133,9 @@ if [ -x dist/toy-ml ]; then
     } | "$hp" serve > "$t/mlwire" 2>/dev/null
     moved=$(awk '/^delta /{p=1} p && /^node\t/' "$t/mlwire" | wc -l)
     check "ocaml: from one look to the next, the young pieces stay as they were (nodes changed: $moved)" '[ "$moved" -le 8 ]'
+    out=$(python3 tests/fields.py "$hp" dist/toy-ml 'header: String' 'String "[^"]+" \(' \
+        'Float array, float [0-9]+ of [0-9]+: [0-9]' 'field [0-9]+ of a block of tag 0, [0-9]+ fields: int|field [0-9]+ of tag 0, [0-9]+ fields: int' 'pool: size class' 2>&1)
+    check "ocaml: a page says what each word is: headers, fields by tag (ints, strings, floats), pools ($out)" '[ -z "$out" ]'
 else
     echo "skip  ocaml: build dist/toy-ml first (just toy-ml)"
 fi
@@ -272,6 +278,9 @@ if command -v python3 > /dev/null; then
     # a big chunk's bytes a page at a time (lopan's pager: `a ID pages N`, `page ID K`)
     out=$(python3 tests/pages.py "$hp" "$toy" 2>&1)
     check "pages: the big buffer has 512, each its bytes, none past them; a mapping has them too ($out)" '[ -z "$out" ]'
+    # what the bytes are: pointers to chunks, with their size and site; code, by its function
+    out=$(python3 tests/fields.py "$hp" "$toy" 'pointer to 0x[0-9a-f]+ \([0-9]+ B, ' 'code: main \(toy\)' 2>&1)
+    check "fields: a page says what its words are, pointers and code ($out)" '[ -z "$out" ]'
 fi
 
 # the source describes itself: its grains, switched in place (the same program); news for the log

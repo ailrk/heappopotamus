@@ -243,8 +243,13 @@ missed); `HEAPPOPOTAMUS_PROBES=0` starts it with the tap anyway, `=1`
 always with probes.
 
 Runtimes that need reading from the inside (`describe` in a spec) are
-built in, in `src/heap_runtime.c`; a spec's `helper` names a program of
-yours instead, which heappopotamus runs without its privileges.
+built in, one file each in `runtimes/` (GHC, OCaml, Python, Go), listed in
+`runtimes/list.c`. Each defines a `Runtime` (`src/heap.h`) with the hooks
+it has: walk its heap, describe a chunk, name a mapping, say what each
+field of a page is. Nothing else in the code knows a runtime by name, so a
+new one is a file there, a line in the list and one in the justfile's
+`runtimes`. A spec's `helper` names a program of yours instead, which
+heappopotamus runs without its privileges.
 
 ## How it works
 
@@ -322,8 +327,13 @@ src/
   heap_walk.c          the chunks a running program already had, read from its heap
   heap_bpf.bpf.c       the probes (eBPF) for attaching to a running program
   heap_bpf.c           putting them in, and taking their events
+  heap_alloc.c         the allocators' specs, and which a program has
+  heap_runtime.c       the runtimes as one: found by name, and what they share (heap_rt.h)
+  heap_helper.c        helpers: programs of yours a spec runs
   heap_serve.c         lopan's remote protocol
   main.c               the `heappopotamus` command
+runtimes/              one runtime each (ghc.c, ocaml.c, python.c, go.c), listed in list.c
+allocators/            the allocators' specs
 toys/toy.c             a program with a heap worth looking at
 tests/run.sh           end to end; LOPAN_APP=path/to/lopan-app also opens the map in lopan;
                        after `just caps`, attaching too

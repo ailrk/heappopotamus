@@ -46,7 +46,8 @@ else:
     for c in (l.split(T) for l in t.split(NL) if l.startswith("c" + T)):
         ln, col, n = int(c[1]), int(c[2]), int(c[3])
         cells.setdefault(c[4], []).append(lines[ln - 1][col - 1 : col - 1 + n] if ln <= len(lines) else "")
-    odd = [(k, v) for k, v in cells.items() if len(v) != 2 or not (v[1] == "." or chr(int(v[0], 16)) == v[1])]
+    # (a field's bytes share one key: tests/fields.py checks those)
+    odd = [(k, v) for k, v in cells.items() if k.startswith("+") and (len(v) != 2 or not (v[1] == "." or chr(int(v[0], 16)) == v[1]))]
     if len(cells) < 16 or len(cells) % 16 or odd:  # the rows shown (folded ones are one line, no cells)
         wrong.append(f"cells: {len(cells)} keys, {odd[:3]}")
     st, t = ask("page", big + T + "512")

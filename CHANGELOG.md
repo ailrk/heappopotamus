@@ -5,6 +5,24 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- A page says what its bytes are, field by field (each field's bytes one
+  cell's key, its note what it is), without debug info:
+  - anyone's: a pointer to a chunk (its size and site), code (its
+    function: `code: main (toy)`), a pointer into a mapping; a malloc
+    chunk's header (its size, its flags) on the page's first line;
+  - OCaml: each block's header (its kind, size, colour), its fields by
+    its tag: ints, a string's text, floats, a closure's code and arity,
+    a custom block's ops, and what each pointer points to (`-> String
+    "late-7"`); a pool's header, free slots and slack;
+  - GHC: each closure's info pointer (its constructor, or the function
+    or thunk it is), its pointers and what they point to, its words, a
+    boxed Int's, Double's or Char's value, arrays, IORefs, partial
+    applications, indirections, slop.
+  A runtime says its own (`fields`, beside `describe`).
+- Runtimes each in a file of their own, in `runtimes/` (GHC, OCaml,
+  Python, Go), listed in `runtimes/list.c`: the rest of the code knows none
+  by name, only what its `Runtime` says (a Go program's "no malloc to tap"
+  is Go's to say). Helpers (programs of yours) in `src/heap_helper.c`.
 - Faster on a big heap: a look at a million chunks takes 0.6 s, not 3.3
   (each bucket's chunks of the look before were found by counting from
   the first). A region no longer moves all its boxes when one small

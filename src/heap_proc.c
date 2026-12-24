@@ -466,12 +466,10 @@ b32 Proc_Alive(Proc *p) {
 String8 Proc_TapTrouble(Proc *p, Arena *arena) {
     if (!p->ring || __atomic_load_n(&p->ring->pid, __ATOMIC_ACQUIRE))
         return Str8(0, 0);
-    if (Elf_HasFunction(p->program, Str8Lit("runtime.mallocgc")))
-        return Str8F(arena,
-                     "%.*s is a Go program: it has no malloc to tap (it maps its memory itself). The map shows its "
-                     "mappings, named as Go names them (its heap, its stacks, the collector's); its objects are not "
-                     "on it",
-                     Str8Expand(p->name));
+    /* a program of a runtime with no malloc to tap: nothing went wrong, it is so */
+    Runtime const *rt = Runtime_NoMalloc(Alloc_Detect(&p->program, 1));
+    if (rt)
+        return Str8F(arena, "%.*s is a %s program: %s", Str8Expand(p->name), rt->language, rt->no_malloc);
     /* the loader ignores LD_PRELOAD in a program that runs with more rights than its user's */
     char *path = Str8CStr(arena, p->program);
     struct stat st;
