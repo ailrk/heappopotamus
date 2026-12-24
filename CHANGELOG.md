@@ -5,6 +5,18 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- Fixed: the released binaries (`just package`) loaded no runtime: the
+  package's own libraries replaced the link's, and with them the export
+  of the program's functions the plugins call. What the plugins need is
+  linked whatever the libraries are.
+- .NET and PHP as they are shipped, without symbols: CoreCLR's globals
+  from the table it exports for its debugger (`g_dacTable`), each told by
+  its value (it was read by names only a build with symbols has); PHP's
+  heap by its main chunk (a chunk at 2 MB whose heap is 64 bytes into
+  itself) when there is no `alloc_globals`. PHP 8.3 too.
+- Tests: a check's loop no longer ends the whole run when it fails (it
+  did, without a word, under a plugin that would not load); the C++ test
+  is skipped without python3 (the nix build has none).
 - Four more runtimes, each a plugin, each walked without probes:
   - Go: its heap by its spans (`runtime.mheap_.allspans`), every object a
     chunk; what an object is by the type Go keeps with it (past 512 bytes,

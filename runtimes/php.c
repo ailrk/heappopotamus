@@ -11,8 +11,8 @@
  * out whole (a large block), or a run cut into slots of one size (one of 30 bins). A slot is free if it
  * is on its bin's free list (from the heap's free_slot[bin], each free slot holding the next); every
  * other slot, every large block, and every huge block (a mapping of its own, on the heap's huge list)
- * is a chunk. The heap is alloc_globals' (in the program's symbols), so it is walked each look, without
- * probes.
+ * is a chunk. The heap is alloc_globals' (in the program's symbols), or found by its main chunk when the
+ * program has none, so it is walked each look, without probes.
  *
  * What a chunk is, the engine's own values say: each starts with a header (a refcount and a type) if it
  * is a string, an array, an object or a reference; an object's class (zend_class_entry) has its name and
@@ -71,6 +71,7 @@ typedef struct {
 typedef struct {
     b32 ok;
     u64 globals;             /* alloc_globals: the heap's address */
+    u64 found;               /* the heap, found by its main chunk (a php without its symbols) */
     u32 free_off, chunk_off; /* in the heap: free_slot[], main_chunk */
     u32 map_off;             /* in a chunk: its pages' map */
     i32 props_off;           /* in a class: properties_info_table (-1 not found yet, -2 none found) */
@@ -88,9 +89,7 @@ internal Php *php_ctx(Proc *p) {
     Php *z = Rt_Kept(p, "php", sizeof(Php), &fresh);
     if (!fresh)
         return z->ok ? z : 0;
-    z->globals = Proc_SymbolAddress(p, Str8Lit("alloc_globals"));
-    if (!z->globals)
-        return 0;
+    z->globals = Proc_SymbolAddress(p, Str8Lit("alloc_globals")); /* 0 in a php without its symbols */
     Arena *a = Rt_KeptArena(p);
     z->props_off = -1;
     z->class_at = Rt_CacheMake(a, PHP_CLASSES_MAX * 2);
@@ -181,6 +180,31 @@ internal b32 php_calibrate(Php *z, u8 const *h, u64 heap) {
     return b_false;
 }
 
+/* the heap without alloc_globals to say it (a php as distributions ship it has no symbols): by its main
+ * chunk, which holds it: at 2 MB of an anonymous mapping, a chunk whose first word (its heap) points 64
+ * bytes into itself, its next and previous chunks at 2 MB too, its number 0. Kept while it still says so */
+internal u64 php_find_heap(Proc *p, Php *z, Mappings maps, Arena *arena) {
+    b32 ok;
+    if (z->found && Rt_ReadWord(p, z->found - 64, &ok) == z->found && ok)
+        return z->found;
+    z->found = 0;
+    for (u32 i = 0; i < maps.count && !z->found; i++) {
+        Mapping *m = &maps.maps[i];
+        if (!m->readable || !m->writable || !m->anonymous)
+            continue; /* (PHP names its own "zend_alloc": anonymous still) */
+        for (u64 a = (m->lo + PHP_CHUNK - 1) & ~(u64)(PHP_CHUNK - 1); a + PHP_CHUNK <= m->hi && !z->found;
+             a += PHP_CHUNK) {
+            u8 *c = Rt_ReadBytes(p, arena, a, 40);
+            if (!c || GetLE(c, 8) != a + 64)
+                continue;
+            u64 next = GetLE(c + 8, 8), prev = GetLE(c + 16, 8);
+            if (next && prev && !((next | prev) & (PHP_CHUNK - 1)) && !GetLE(c + 32, 4))
+                z->found = a + 64;
+        }
+    }
+    return z->found;
+}
+
 typedef struct {
     u64 at, of; /* where an array's data starts, the array */
 } PhpData;
@@ -192,15 +216,14 @@ internal int php_data_cmp(void const *a, void const *b, void *ctx) {
 }
 
 internal Chunk *php_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
-    Unused(maps);
     *count = 0;
     Php *z = php_ctx(p);
     if (!z)
         return 0;
     ArenaClear(z->walk_arena);
     z->data_count = 0;
-    b32 ok;
-    u64 heap = Rt_ReadWord(p, z->globals, &ok);
+    b32 ok = b_true;
+    u64 heap = z->globals ? Rt_ReadWord(p, z->globals, &ok) : php_find_heap(p, z, maps, arena);
     u8 *h = ok && heap ? Rt_ReadBytes(p, arena, heap, 1024) : 0;
     if (!h || (!z->chunk_off && !php_calibrate(z, h, heap)))
         return 0;

@@ -190,19 +190,85 @@ typedef struct {
     u32 field_count;
 } DnType;
 
+/* the runtime's globals without its symbols (a libcoreclr as shipped has none): from the table it keeps
+ * for its own debugger (g_dacTable, which it exports: each global's offset in the library), each told
+ * by its value. Object's MethodTable has a base size of 24 and no parent; String's has Object for its
+ * parent, a base size of 22 and components of 2 bytes; free space's has components of 1 byte and no
+ * parent; the heap's bounds are two globals side by side, pages apart, the widest such */
+internal b32 dn_from_dac(Proc *p, Dn *d) {
+    u64 table = Proc_SymbolAddress(p, Str8Lit("g_dacTable"));
+    if (!table)
+        return b_false;
+    ArenaTemp t = ScratchGet(0, 0);
+    Mappings maps = Proc_Maps(p, t.arena);
+    String8 path;
+    u64 vaddr;
+    enum {
+        N = 512
+    };
+    u8 *rvas = Proc_FileAddress(p, maps, table, &path, &vaddr) ? Rt_ReadBytes(p, t.arena, table, N * 4) : 0;
+    u64 addr[N], val[N];
+    u8 *bufs[N], word[N][8], head[N][24];
+    u32 want[N], got[N], n = 0;
+    for (u32 i = 0; rvas && i < N; i++) {
+        u64 rva = GetLE(rvas + i * 4, 4);
+        if (rva && rva < (64u << 20))
+            addr[n++] = table - vaddr + rva;
+    }
+    for (u32 i = 0; i < n; i++)
+        bufs[i] = word[i], want[i] = 8, got[i] = 0;
+    Proc_ReadMany(p, addr, bufs, want, got, n);
+    for (u32 i = 0; i < n; i++)
+        val[i] = got[i] == 8 ? GetLE(word[i], 8) : 0;
+    /* what each points to, as a MethodTable would be: its flags, its base size, its parent */
+    for (u32 i = 0; i < n; i++) {
+        bufs[i] = head[i], got[i] = 0;
+        want[i] = val[i] > 0x10000 && !(val[i] & 7) && val[i] < (1ull << 47) ? 24 : 0;
+    }
+    Proc_ReadMany(p, val, bufs, want, got, n);
+    u64 lo = 0, hi = 0;
+    for (u32 i = 0; i < n; i++) {
+        for (u32 j = 0; j < n; j++)
+            if (addr[j] == addr[i] + 8 && val[i] > 0x10000 && val[j] > val[i] && !((val[i] | val[j]) & 4095) &&
+                val[j] - val[i] >= (16u << 20) && val[j] - val[i] > hi - lo)
+                lo = val[i], hi = val[j];
+        if (got[i] != 24 || !want[i])
+            continue;
+        u32 flags = (u32)GetLE(head[i], 4), base = (u32)GetLE(head[i] + 4, 4);
+        u64 parent = GetLE(head[i] + 16, 8);
+        b32 parts = flags >> 31;
+        if (parts && (flags & 0xffff) == 2 && base == 22 && parent)
+            for (u32 j = 0; j < n; j++)
+                if (val[j] == parent && got[j] == 24 && !(GetLE(head[j], 4) >> 31) && GetLE(head[j] + 4, 4) == 24 &&
+                    !GetLE(head[j] + 16, 8)) {
+                    d->string_mt = val[i];
+                    d->object_mt = parent;
+                }
+        if (parts && (flags & 0xffff) == 1 && base == 24 && !parent)
+            d->free_mt = val[i];
+    }
+    d->heap_lo = lo;
+    d->heap_hi = hi;
+    ScratchRelease(t);
+    return hi > lo && d->object_mt && d->string_mt;
+}
+
 internal Dn *dn_of(Proc *p) {
     b32 fresh;
     Dn *d = Rt_Kept(p, "dotnet", sizeof(Dn), &fresh);
     if (!fresh)
         return d->ok ? d : 0;
-    b32 ok;
+    if (!dn_from_dac(p, d)) {
+        /* else by their names, if the library has its symbols */
+        b32 ok;
 #define GLOBAL(name) Rt_ReadWord(p, Proc_SymbolAddress(p, Str8Lit(name)), &ok)
-    d->heap_lo = GLOBAL("g_gc_lowest_address");
-    d->heap_hi = GLOBAL("g_gc_highest_address");
-    d->object_mt = GLOBAL("g_pObjectClass");
-    d->string_mt = GLOBAL("g_pStringClass");
-    d->free_mt = GLOBAL("g_pFreeObjectMethodTable");
+        d->heap_lo = GLOBAL("g_gc_lowest_address");
+        d->heap_hi = GLOBAL("g_gc_highest_address");
+        d->object_mt = GLOBAL("g_pObjectClass");
+        d->string_mt = GLOBAL("g_pStringClass");
+        d->free_mt = GLOBAL("g_pFreeObjectMethodTable");
 #undef GLOBAL
+    }
     d->mts = Rt_CacheMake(Rt_KeptArena(p), 1 << 14);
     d->modules = Rt_CacheMake(Rt_KeptArena(p), 1 << 10);
     d->ok = d->heap_hi > d->heap_lo && d->object_mt && d->string_mt;

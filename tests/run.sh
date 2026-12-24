@@ -76,7 +76,7 @@ check "mappings: the end of the heap moved by the program itself" \
 # ---- allocators: the specs, and runtimes known from the inside ----
 "$hp" allocators > "$t/allocs" 2>&1
 check "allocators: the built-in specs" \
-    'for a in jemalloc mimalloc python ghc go; do grep -q "^$a " "$t/allocs" || exit 1; done'
+    '(for a in jemalloc mimalloc python ghc go; do grep -q "^$a " "$t/allocs" || exit 1; done)'
 mkdir -p "$t/xdg/heappopotamus/allocators"
 cat > "$t/xdg/heappopotamus/allocators/mine.spec" <<'SPEC'
 # a spec of the user's: the toy's table as an allocator of its own
@@ -104,7 +104,7 @@ check "helper: what it says is on the map: a region's name, a chunk of its own w
 # the runtimes, each a plugin, all found beside heappopotamus and loaded
 "$hp" runtimes > "$t/rts" 2>&1
 check "runtimes: each a plugin, found and loaded" \
-    'for r in ghc:Haskell python:Python go:Go ocaml:OCaml jvm:Java dotnet:.NET php:PHP beam:Erlang node:JavaScript; do grep -q "^${r%%:*}  *${r#*:}  */.*/${r%%:*}.so$" "$t/rts" || exit 1; done'
+    '(for r in ghc:Haskell python:Python go:Go ocaml:OCaml jvm:Java dotnet:.NET php:PHP beam:Erlang node:JavaScript; do grep -q "^${r%%:*}  *${r#*:}  */.*/${r%%:*}.so$" "$t/rts" || exit 1; done)'
 # a runtime of the user's: a plugin built apart (src/heap_rt.h alone), in their runtimes directory,
 # named by a spec of theirs, says what the toy's chunks are
 mkdir -p "$t/xdg3/heappopotamus/allocators" "$t/xdg3/heappopotamus/runtimes"
@@ -221,14 +221,14 @@ if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x 
 else
     echo "skip  jvm: no JDK with javac and jcmd"
 fi
-if command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-cpp" toys/toy.cpp 2> "$t/cpp.log"; then
+if command -v python3 > /dev/null && command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-cpp" toys/toy.cpp 2> "$t/cpp.log"; then
     # C++ by its debug info: a class made with new (its type by where it was made), its base classes'
     # members (std::vector's), a char array's text
     out=$(python3 tests/fields.py "$hp" "$t/toy-cpp" 'Account\.owner = "owner-[0-9]+" \(char\[16\]\)' \
         'Account\.balance = [0-9.]+' 'Bank\.accounts\._M_impl\._M_start' 'Bank\.total = 500' 2>&1)
     check "c++: by its debug info, an object's class, its members, its bases' members ($out)" '[ -z "$out" ]'
 else
-    echo "skip  c++: no C++ compiler"
+    echo "skip  c++: no C++ compiler (or no python3, which reads its pages)"
 fi
 if command -v go > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/toy-go" toy.go && go build -ldflags=-w -o "$t/toy-go-nodwarf" toy.go) 2> "$t/go.log"; then
     # Go's heap walked by its spans; what an object is by the type Go keeps with it (past 512 bytes, or a

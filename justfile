@@ -10,8 +10,10 @@ bpfarch  := if arch() == "aarch64" { "arm64" } else { "x86" }
 # lopan's base and OS layer (copied from lopan: keep them as they are there)
 base   := "src/base_arena.c src/base_string.c src/base_hash.c src/base_intern.c src/base_sort.c src/os_posix.c"
 srcs   := base + " src/heap_proc.c src/heap_model.c src/heap_walk.c src/heap_alloc.c src/heap_out.c src/heap_names.c src/heap_runtime.c src/heap_helper.c src/heap_bpf.c src/heap_dwarf.c src/heap_map.c src/heap_page.c src/heap_serve.c src/main.c"
-# -rdynamic: the runtimes' plugins call into heappopotamus (Proc_*, Rt_*, Str8*...)
-libs   := "-rdynamic -lm -lpthread -ldl -lz $(pkg-config --libs libbpf)"
+libs   := "-lm -lpthread -lz $(pkg-config --libs libbpf)"
+# what the plugins need of the link, whatever the libraries are (package gives its own): the program's
+# functions exported for them to call (Proc_*, Rt_*, Str8*...), and dlopen
+plugins := "-rdynamic -ldl"
 
 # list recipes
 default:
@@ -19,7 +21,7 @@ default:
 
 # optimized build -> dist/heappopotamus, dist/libheappopotamus.so, dist/runtimes/*.so, dist/toy
 build: (tap "-O2 -g") toy bpf (runtimes "-O2 -g")
-    {{cc}} {{warn}} -O2 -g {{srcs}} {{libs}} -o dist/heappopotamus
+    {{cc}} {{warn}} -O2 -g {{srcs}} {{plugins}} {{libs}} -o dist/heappopotamus
 
 # the runtimes, a plugin each (runtimes/NAME.c) -> dist/runtimes/NAME.so; loaded when a program needs one
 runtimes flags="-O2 -g":
@@ -82,7 +84,7 @@ toy-erl:
 
 # -O0 + AddressSanitizer/UBSan for heappopotamus itself (the tap stays plain: it lives in another program)
 debug: (tap "-O0 -g") toy bpf (runtimes "-g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer")
-    {{cc}} {{warn}} -g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer {{srcs}} {{libs}} -o dist/heappopotamus
+    {{cc}} {{warn}} -g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer {{srcs}} {{plugins}} {{libs}} -o dist/heappopotamus
 
 # end to end: the toy's map, and the protocol as lopan speaks it
 test: debug
