@@ -5,6 +5,16 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- lopan's remote protocol 3 (its first step; lopan 93f3ffd on refuses 2):
+  `open` answers five fields (root, name, 3, flags, grains: no frontends
+  to say there are none of); `refresh` carries a line of flags before its
+  view (`paused`: the map as it was from the first refresh that says so
+  to the first that does not; `all`), so `pause`, `resume` and `touch`
+  are gone; a delta's marks are `node ID [KIND]` and `drop ID [KIND]`
+  alone, `shown` and `hidden` kinds of them. A view where the flags go
+  (protocol 2's body) is refused. Pages are as they were.
+- `just compdb`: `compile_commands.json` for a language server, every C
+  file with the flags it is built with.
 - Fixed: the released binaries (`just package`) loaded no runtime: the
   package's own libraries replaced the link's, and with them the export
   of the program's functions the plugins call. What the plugins need is

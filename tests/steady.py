@@ -20,7 +20,7 @@ def tops():
     top = {l.split(T)[1] for l in idx if l.startswith("n" + T) and l.split(T)[2] == "."}
     return {l.split(T)[1]: l.split(T)[2:4] for l in idx if l.startswith("b" + T) and l.split(T)[1] in top}
 
-far = T.join(["0", "0", "30000", "30000", "0.05", "", "150"])
+far = "\n" + T.join(["0", "0", "30000", "30000", "0.05", "", "150"])  # no flags, then the view
 ask("open", program + T)
 time.sleep(1.5)
 ask("refresh", far)
@@ -30,7 +30,7 @@ first = tops()
 idx = ask("index-delta", "0").split(NL)
 x, y, w, h = next(list(map(float, l.split(T)[2:6])) for l in idx if l.startswith("b" + T + group + T))
 for scale in ("0.5", "0.5", "0.5", "3"):  # its corner, close a while (the program goes on), then closer
-    ask("refresh", T.join([str(x), str(y), str(x + w / 4), str(y + h / 4), scale, "", "150"]))
+    ask("refresh", "\n" + T.join([str(x), str(y), str(x + w / 4), str(y + h / 4), scale, "", "150"]))
     time.sleep(0.8)
 ask("refresh", far)
 moved = [f"{k} {first[k]} -> {v}" for k, v in tops().items() if k in first and first[k] != v]

@@ -12,6 +12,8 @@ toy=$(realpath "$dist/toy")
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 tab=$(printf '\t')
+nl='
+'
 fails=0
 failed=""
 checks=0
@@ -371,12 +373,12 @@ msg() { # word body
     msg quit ""
 } | "$hp" serve > "$t/wire" 2>/dev/null
 check "serve: nothing before open" 'head -2 "$t/wire" | grep -q "no program open"'
-check "serve: open says protocol 2, layout-given no-frontends" 'grep -aq "${tab}2${tab}0${tab}${tab}layout-given no-frontends" "$t/wire"'
+check "serve: open says protocol 3, layout-given (five fields: root, name, protocol, flags, grains)" 'grep -aq "${tab}3${tab}layout-given boxes-relative in-sight${tab}address site" "$t/wire"'
 check "serve: the root is the program asked for (lopan opens it again with it, at another grain)" 'grep -aqF "$toy${tab}toy (pid" "$t/wire"'
 check "serve: the index comes" 'grep -aq "^lopan${tab}1$" "$t/wire"'
 check "serve: after a while, something changed, and a refresh says so" 'grep -aq "^1${tab}[0-9]*${tab}[0-9]*\(ok\)\?$" "$t/wire"'
 check "serve: files answers each path with a t line, empty for one it has not" 'grep -aq "^t${tab}heap/does-not-exist${tab}${tab}${tab}$" "$t/wire"'
-check "serve: a word protocol 2 left out is refused (changed)" 'grep -aq "does not know .changed." "$t/wire"'
+check "serve: a word the protocol left out is refused (changed)" 'grep -aq "does not know .changed." "$t/wire"'
 served=$(grep -ao "toy (pid [0-9]*" "$t/wire" | head -1 | sed "s/.*pid //")
 sleep 0.2
 check "serve: the program it started is gone after quit (pid $served)" '[ -n "$served" ] && ! kill -0 "$served" 2>/dev/null'
@@ -398,7 +400,7 @@ check "delta: a version never sent gets it whole" '[ "$(head -1 "$t/d5")" = "ful
 check "delta: smaller than the whole" '[ "$(wc -c < "$t/d4")" -lt "$(( $(wc -c < "$t/d5") / 4 ))" ]'
 owner='function owner(l,  f) { split(l, f, "\t"); return (f[1] == "e" || f[1] == "r") ? f[3] : f[2] }'
 awk "$owner"' FNR == 1 { next }
-    FILENAME ~ /d4$/ { if ($0 ~ /^(node|drop|shown|hidden)\t/) { split($0, f, "\t"); named[f[2]] = 1 } else rec[++nr] = $0; next }
+    FILENAME ~ /d4$/ { if ($0 ~ /^(node|drop)\t/) { split($0, f, "\t"); named[f[2]] = 1 } else rec[++nr] = $0; next }
     /^lopan\t/ { next }
     { base[++nb] = $0 }
     END { for (i = 1; i <= nb; i++) if (!(owner(base[i]) in named)) print base[i]; for (i = 1; i <= nr; i++) print rec[i] }' \
@@ -449,7 +451,7 @@ check "grain: the same program before and after (one pid, got $pids)" '[ "$pids"
 # refresh brings the view and answers with the news after its first line
 {
     msg open "$toy$tab"
-    msg refresh "0${tab}0${tab}4000${tab}4000${tab}1${tab}${tab}150"
+    msg refresh "${nl}0${tab}0${tab}4000${tab}4000${tab}1${tab}${tab}150"
     msg quit ""
 } | "$hp" serve > "$t/owire" 2>/dev/null
 check "refresh: with a view it builds it, and its answer carries the news" \
@@ -461,7 +463,8 @@ check "stats: refresh's answer has the heap's live bytes, and each big region wi
     'grep -q "^stat${tab}heap${tab}live${tab}[0-9]* [KM]\?B${tab}" "$t/stats" &&
      grep -q "^stat${tab}by region${tab}\[heap\]${tab}[0-9]* [KM]\?B${tab}0\.[0-9]*${tab}heap${tab}" "$t/stats"'
 
-# pause: the map as it was, the view still followed (shown, hidden: no change); resume: all that changed
+# pause: the map as it was (from the first refresh that says `paused` to the first that does not), the
+# view still followed (shown, hidden: no change); after it, all that changed
 view="0${tab}0${tab}2000${tab}2000${tab}3${tab}${tab}150"
 {
     msg open "$toy$tab"
@@ -469,28 +472,32 @@ view="0${tab}0${tab}2000${tab}2000${tab}3${tab}${tab}150"
     sleep 1.2
     msg refresh ""
     msg index-delta "1"
-    msg pause ""
+    msg refresh "paused$nl"
     sleep 1.2
-    msg refresh "$view"
+    msg refresh "paused$nl$view"
     msg index-delta "2"
     sleep 2
-    msg refresh "$view"
+    msg refresh "paused all$nl$view"
     msg index-delta "3"
-    msg resume ""
     msg refresh ""
     msg index-delta "4"
+    msg pause ""
+    msg refresh "$view"
     msg quit ""
 } | "$hp" serve > "$t/pwire" 2>/dev/null
-awk '/^delta /{d=$2" "$3} /^(node|drop|shown|hidden)\t/{split($0, f, "\t"); print d, f[1], f[3]}' "$t/pwire" > "$t/pmarks"
+awk '/^delta /{d=$2" "$3} /^(node|drop)\t/{split($0, f, "\t"); print d, f[1], f[3]}' "$t/pwire" > "$t/pmarks"
 check "change kinds: a delta says what kind of change (new, removed...)" 'grep -q "^1 2 node new$" "$t/pmarks"'
 check "change kinds: what each means here, told once (for the window's legend)" \
     '[ "$(grep -c "^kind${tab}" "$t/pwire")" = 6 ] && grep -q "^kind${tab}busy${tab}filled and emptied" "$t/pwire"'
 check "pause: paused, what the view opens is shown, and nothing is called a change" \
-    'grep -q "^2 3 shown" "$t/pmarks" && ! grep -q "^2 3 \(node\|drop\)" "$t/pmarks"'
+    'grep -q "^2 3 node shown$" "$t/pmarks" && ! grep "^2 3 " "$t/pmarks" | grep -qv " \(shown\|hidden\)$"'
 again=$(awk -F"\t" '/^(delta|full) /{d=$0} /^t\t/{ if (d ~ /^delta 2 /) seen[$2] = 1; else if (d ~ /^delta 3 / && ($2 in seen)) n++ } END{print n+0}' "$t/pwire")
 check "pause: and stays so: a bucket's text, once sent in the pause, is not sent again (got $again)" \
-    '[ "$again" = 0 ] && ! grep -q "^3 [0-9]* \(node\|drop\)" "$t/pmarks"'
+    '[ "$again" = 0 ] && ! grep "^3 [0-9]* " "$t/pmarks" | grep -qv " \(shown\|hidden\)$"'
 check "pause: resumed, the delta brings what changed meanwhile" 'grep -q "^[34] [0-9]* node new$" "$t/pmarks"'
+check "pause: the questions pause, resume and touch are gone (flags of refresh now)" 'grep -aq "does not know .pause." "$t/pwire"'
+check "refresh: a view where its flags go (protocol 2's body) is refused, not taken for flags" \
+    'grep -aq "refresh.s first line is its flags" "$t/pwire"'
 
 # paused and zoomed in, a bucket keeps its size as it opens (its chunks' lines were known or guessed
 # right, and the pause's note adds no line): nothing around it moves
@@ -499,13 +506,12 @@ near="0${tab}0${tab}4000${tab}4000${tab}6${tab}${tab}150"
 {
     msg open "$toy$tab"
     msg index-delta ""
-    msg pause ""
-    msg refresh "$far"
-    msg refresh "$far"
+    msg refresh "paused$nl$far"
+    msg refresh "paused$nl$far"
     msg index-delta ""
-    msg refresh "$near"
-    msg refresh "$near"
-    msg refresh "$near"
+    msg refresh "paused$nl$near"
+    msg refresh "paused$nl$near"
+    msg refresh "paused$nl$near"
     msg index-delta ""
     msg quit ""
 } | "$hp" serve > "$t/zwire" 2>/dev/null
@@ -591,8 +597,8 @@ if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
     # paused (space), what the view opens is still found: the chunks of a bucket gone to, as they were
     printf 'remote.heap env HEAPPOPOTAMUS_TRACE=%s/ptrace\nremote.heap.lopan %s\n' "$t" "$(realpath "$hp")" > "$t/config/lopan/settings"
     out=$(win "fit; refresh; key space; goto $bucket; refresh; sh sleep 1; refresh; goto $chunk; print; key space; refresh")
-    check "lopan: paused, going to a bucket still finds its chunks; told pause and resume" \
-        '[ "$(echo "$out" | tail -1)" = "$chunk" ] && cut -f3 "$t/ptrace" | grep -qx pause && cut -f3 "$t/ptrace" | grep -qx resume'
+    check "lopan: paused, going to a bucket still finds its chunks; told so in refresh's flags" \
+        '[ "$(echo "$out" | tail -1)" = "$chunk" ] && grep -q paused "$t/ptrace"'
     printf 'remote.heap env\nremote.heap.lopan %s\n' "$(realpath "$hp")" > "$t/config/lopan/settings"
     # kinds of change: the program, after a look at it running, is lit with one (its most telling child's)
     out=$(win "fit; refresh; sh sleep 1.5; refresh; goto .; state")

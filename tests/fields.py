@@ -79,7 +79,7 @@ for b in order[:600]:
     if done():
         break
     x, y, w, h = map(float, b[2:6])
-    ask("refresh", T.join(map(str, [x, y, x + w, y + h, 600 / max(w, h, 1), "", 150])))
+    ask("refresh", NL + T.join(map(str, [x, y, x + w, y + h, 600 / max(w, h, 1), "", 150])))
     _, delta = ask("index-delta", version)
     version = delta.split(NL, 1)[0].split()[-1]
     ids = [l.split(T)[1] for l in delta.split(NL) if l.startswith("a" + T) and l.split(T)[2:3] == ["pages"]]

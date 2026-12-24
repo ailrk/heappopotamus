@@ -28,7 +28,7 @@ def records(lines):
     return rs
 
 T = "\t"
-view = T.join(["0", "0", "3000", "3000", scale, "", "150"])
+view = "\n" + T.join(["0", "0", "3000", "3000", scale, "", "150"])  # no flags, then the view
 ask("open", program + T)
 out = ask("index-delta", "").split("\n")
 version, have = out[0].split()[-1], records(out[1:])
@@ -38,7 +38,7 @@ for i in range(looks):
     ask("refresh", view)
     d = ask("index-delta", version).split("\n")
     version = d[0].split()[-1]
-    marks = ("node", "shown", "hidden", "drop")
+    marks = ("node", "drop")  # each with a kind after its id, or none
     for l in d[1:]:
         f = l.split("\t")
         if f[0] in marks:

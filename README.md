@@ -18,6 +18,7 @@ nothing about heaps.
 nix develop            # or: direnv allow
 just build             # -> dist/heappopotamus, dist/libheappopotamus.so, dist/toy
 just test
+just compdb            # -> compile_commands.json, for a language server (clangd)
 ```
 
 Tell lopan how to reach it, in `~/.config/lopan/settings`:
@@ -366,9 +367,10 @@ lopan's window
   buckets, chunks, their text, the pointers between them, and every box.
   heappopotamus places the boxes itself (columns in address order) and
   says `layout-given` when lopan opens it, so lopan lays nothing out.
-- **The protocol** (`src/heap_serve.c`, lopan's remote protocol 2):
-  `open` starts the program; `refresh`, asked every look with what the
-  window shows when that changed, builds the map again if events came (or
+- **The protocol** (`src/heap_serve.c`, lopan's remote protocol 3):
+  `open` starts the program; `refresh`, asked every look with its flags
+  (`paused`: the map as it was, until a refresh without the word) and what
+  the window shows when that changed, builds the map again if events came (or
   a second passed, for memory written in place) and brings the messages
   for the log; `index-delta` hands over what changed since the version
   the window has (or all of it), with the texts of the buckets that can

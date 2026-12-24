@@ -119,6 +119,31 @@ release v:
     git tag -a v{{v}} -m "heappopotamus {{v}}"
     @echo "tagged v{{v}}; to publish: git push && git push origin v{{v}}"
 
+# compile_commands.json, for a language server (clangd): every C file with the flags it is built with
+# (the program's, the runtimes' plugins, the tap, the probes). Again after adding a file
+compdb: bpf
+    #!/bin/sh
+    dir=$(pwd)
+    flags='"-std=c11", "-Wall", "-Wextra", "-Wshadow", "-Wno-unused-function", "-Isrc", "-Idist", "-DHEAP_VERSION=\"{{version}}\""'
+    for inc in $(pkg-config --cflags libbpf); do flags="$flags, \"$inc\""; done
+    entry() { # FILE EXTRA-FLAGS (as JSON strings, each ending in a comma)
+        printf '%s  { "directory": "%s", "file": "%s", "arguments": ["{{cc}}", %s %s, "-c", "%s"] }' "$sep" "$dir" "$1" "$2" "$flags" "$1"
+        sep=',
+    '
+    }
+    {
+        echo '['
+        sep=''
+        for f in {{srcs}} tools/embed.c toys/toy.c; do entry "$f" ''; done
+        for f in src/tap.c runtimes/*.c; do entry "$f" '"-fPIC", "-fvisibility=hidden",'; done
+        # the probes, as `bpf` compiles them: for the BPF machine, GNU C (no -std), their own headers
+        bpf='"-target", "bpf", "-D__TARGET_ARCH_{{bpfarch}}", "-O2", "-g", "-Wall"'
+        for inc in {{bpfflags}}; do bpf="$bpf, \"$inc\""; done
+        printf '%s  { "directory": "%s", "file": "src/heap_bpf.bpf.c", "arguments": ["{{bpfcc}}", %s, "-c", "src/heap_bpf.bpf.c"] }' "$sep" "$dir" "$bpf"
+        printf '\n]\n'
+    } > compile_commands.json
+    echo "compile_commands.json: $(grep -c '"file"' compile_commands.json) files"
+
 # the C code formatted as .clang-format says
 fmt:
     git ls-files '*.c' '*.h' | xargs clang-format -i

@@ -22,12 +22,12 @@ def unescape(s):
 
 ask("open", program + T)
 time.sleep(1.5)
-ask("refresh", T.join(["0", "0", "30000", "30000", "0.05", "", "150"]))
+ask("refresh", "\n" + T.join(["0", "0", "30000", "30000", "0.05", "", "150"]))
 _, index = ask("index-delta", "0")
 for _ in range(6):  # into the big buffer's group, following it as the map settles
     boxes = {l.split(T)[1]: l.split(T) for l in index.split(NL) if l.startswith("b" + T)}
     x, y, w, h = map(float, boxes["mmapped"][2:6])
-    ask("refresh", T.join([str(x), str(y), str(x + w), str(y + h), "20", "", "150"]))
+    ask("refresh", "\n" + T.join([str(x), str(y), str(x + w), str(y + h), "20", "", "150"]))
     time.sleep(0.3)
     _, index = ask("index-delta", "0")
 wrong = []

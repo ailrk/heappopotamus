@@ -13,16 +13,17 @@
  * spaces into its arguments. Its grain picks the view: `file` groups the
  * chunks by call site, anything else by region of memory.
  *
- * Protocol 2. The answer to `open` says `layout-given no-frontends
- * boxes-relative`: the map comes with its boxes (each from its parent's
- * corner), so lopan lays nothing out; no language frontends are missing,
- * there being no files of a language to read. It lists its own grains,
+ * Protocol 3. The answer to `open` says `layout-given boxes-relative`:
+ * the map comes with its boxes (each from its parent's corner), so lopan
+ * lays nothing out. It lists its own grains,
  * `address` and `site`, which the window switches in place (`grain NAME`):
  * an attached program stays attached.
  *
- * The window asks `refresh` every look, with what it shows when that
- * changed (so only the chunks there are built, and memory is read for
- * them alone; before the first view, the map is its outline); the answer
+ * The window asks `refresh` every look, with its flags (`paused`: the map
+ * stays as it was when the word first came, until a refresh without it)
+ * and what it shows when that changed (so only the chunks there are built,
+ * and memory is read for them alone; before the first view, the map is
+ * its outline); the answer
  * carries what heappopotamus has to tell, for the window's log. Then
  * `index-delta` for what changed, and `files` for the texts it still
  * lacks (most come with the delta).
@@ -36,7 +37,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PROTOCOL 2
+#define PROTOCOL 3
 #define RING     (1u << 18) /* events */
 
 typedef struct {
@@ -546,7 +547,7 @@ internal void serve_index_delta(Session *s, String8 have, Out *o) {
             b32 quiet = moved || Map_InSight(s->map, now.keys[i]);
             String8 kind = quiet ? Str8(0, 0) : Map_Kind(s->map, now.keys[i]);
             mark[marks++] = kind.size ? Str8F(t.arena, "node\t%.*s\t%.*s", Str8Expand(now.keys[i]), Str8Expand(kind))
-                                      : Str8F(t.arena, "%s\t%.*s", quiet ? "shown" : "node", Str8Expand(now.keys[i]));
+                                      : Str8F(t.arena, "node\t%.*s%s", Str8Expand(now.keys[i]), quiet ? "\tshown" : "");
         }
         /* a node with a kind of change and no record changed (busy: filled and emptied again) is lit by
          * its kind. A mark makes the window drop the node's records and take the delta's, so its records
@@ -568,8 +569,8 @@ internal void serve_index_delta(Session *s, String8 have, Out *o) {
         Sort(resend, resends, sizeof(u64), u64_cmp, 0);
         for (u32 i = 0; i < s->owners.cap; i++)
             if (s->owners.keys[i].str && !owners_at(&now, s->owners.keys[i], b_false))
-                mark[marks++] = Str8F(t.arena, "%s\t%.*s", Map_InSight(s->map, s->owners.keys[i]) ? "hidden" : "drop",
-                                      Str8Expand(s->owners.keys[i]));
+                mark[marks++] = Str8F(t.arena, "drop\t%.*s%s", Str8Expand(s->owners.keys[i]),
+                                      Map_InSight(s->map, s->owners.keys[i]) ? "\thidden" : "");
         Sort(mark, marks, sizeof(String8), mark_cmp, 0);
         u64 from = s->version;
         if (marks)
@@ -602,7 +603,7 @@ internal void serve_index_delta(Session *s, String8 have, Out *o) {
 internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body, Out *o) {
     String8 f[2];
     if (Str8Match(word, Str8Lit("open"))) {
-        /* open WHAT GRAIN: ok ROOT NAME PROTOCOL FRONTENDS MISSING FLAGS */
+        /* open WHAT GRAIN: ok ROOT NAME PROTOCOL FLAGS GRAINS */
         fields(arena, body, f, 2);
         String8 error;
         if (!session_open(s, f[0], f[1], arena, &error)) {
@@ -614,21 +615,43 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         OutField(o, f[0]);
         OutStr(o, Str8Lit("\t"));
         OutField(o, Str8F(arena, "%.*s (pid %d)", Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc)));
-        OutF(o, "\t%u\t0\t\tlayout-given no-frontends boxes-relative in-sight\t" GRAINS, PROTOCOL);
+        OutF(o, "\t%u\tlayout-given boxes-relative in-sight\t" GRAINS, PROTOCOL);
         return Str8Lit("ok");
     }
     if (!s->proc) {
         OutStr(o, Str8Lit("no program open (ask `open` first)"));
         return Str8Lit("no");
     }
-    if (Str8Match(word, Str8Lit("touch"))) {
-        s->built_ms = 0;
-    } else if (Str8Match(word, Str8Lit("refresh"))) {
-        /* refresh [VIEW]: CHANGED MS PARSED (the chunks whose memory was read: those shown), then what
-         * there is to tell, a line each. Asked every look, the view with it when that changed: built
-         * only when something may have changed */
-        if (Str8Trim(body).size)
-            take_view(s, arena, body);
+    if (Str8Match(word, Str8Lit("refresh"))) {
+        /* refresh [FLAGS \n VIEW]: CHANGED MS PARSED (the chunks whose memory was read: those shown), then
+         * what there is to tell, a line each. Asked every look, the view with it when that changed: built
+         * only when something may have changed. An empty body: no flags, the view as last said */
+        String8 rest = body, flags = Str8Eat(&rest, '\n'), view = Str8Eat(&rest, '\n');
+        if (Str8FindByte(flags, '\t') != STR8_NOT_FOUND) {
+            /* a view where the flags go (protocol 2's body): said, not taken for flags and left unread */
+            OutStr(o, Str8Lit("refresh's first line is its flags (words, spaces between); the view is its second"));
+            return Str8Lit("no");
+        }
+        b32 paused = b_false;
+        for (String8 w = Str8Eat(&flags, ' '); w.size || flags.size; w = Str8Eat(&flags, ' ')) {
+            if (Str8Match(w, Str8Lit("paused")))
+                paused = b_true;
+            else if (Str8Match(w, Str8Lit("all")))
+                s->built_ms = 0; /* look at everything this time */
+        }
+        if (paused && !s->paused) {
+            /* the map stays as it is now; events go on being taken (nothing queues up) */
+            if (!s->built)
+                session_refresh(s);
+            Map_Freeze(s->map, b_true);
+        } else if (!paused && s->paused) {
+            /* the program as it is now: this refresh builds it, and the delta brings all that changed */
+            Map_Freeze(s->map, b_false);
+            s->built_ms = 0;
+        }
+        s->paused = paused;
+        if (Str8Trim(view).size)
+            take_view(s, arena, view);
         if (s->paused) {
             /* paused: built again only for what the view opens or closes, of the map as it was;
              * nothing to tell and no stats until it goes on (what there is waits) */
@@ -652,17 +675,6 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             kinds_of(o);
             s->kinds_told = b_true;
         }
-    } else if (Str8Match(word, Str8Lit("pause"))) {
-        /* the map stays as it is now; events go on being taken (nothing queues up) */
-        if (!s->built)
-            session_refresh(s);
-        Map_Freeze(s->map, b_true);
-        s->paused = b_true;
-    } else if (Str8Match(word, Str8Lit("resume"))) {
-        /* the program as it is now: the next refresh builds it, and the delta brings all that changed */
-        Map_Freeze(s->map, b_false);
-        s->paused = b_false;
-        s->built_ms = 0;
     } else if (Str8Match(word, Str8Lit("grain"))) {
         /* grain NAME: in place, the program and all that was learned of it kept; the next index whole */
         fields(arena, body, f, 1);
