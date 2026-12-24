@@ -266,6 +266,9 @@ if command -v python3 > /dev/null; then
         out=$(python3 tests/deltas.py "$hp" "$(realpath dist/toy-hs) 4000 +RTS -A64k -RTS" 6 2>&1)
         check "delta: and so with GHC's heap collected often ($out)" '[ -z "$out" ]'
     fi
+    # a big chunk's bytes a page at a time (lopan's pager: `a ID pages N`, `page ID K`)
+    out=$(python3 tests/pages.py "$hp" "$toy" 2>&1)
+    check "pages: the big buffer has 512, each its bytes, none past them ($out)" '[ -z "$out" ]'
 fi
 
 # the source describes itself: its grains, switched in place (the same program); news for the log

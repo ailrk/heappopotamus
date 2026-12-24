@@ -40,6 +40,7 @@
 #define HEX_BYTES   64   /* shown */
 #define PTR_LINES   4    /* pointer lines shown per chunk */
 #define CHUNK_COLS  72
+#define PAGE_BYTES  4096 /* a page of a chunk unfolded (lopan's `page`): 256 rows of 16 */
 #define GAP         2
 #define CHANGE_KEEP 10000 /* ms a change is shown as one (lopan's change marks) */
 
@@ -1961,6 +1962,13 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             OutStr(&o, Str8Lit("a\t"));
             OutField(&o, nd->id);
             OutF(&o, "\tbytes\t%llu\n", (unsigned long long)chunks[nd->chunk].size);
+            /* all its bytes, a page at a time, for lopan's pager (the box shows the first HEX_BYTES) */
+            u64 size = chunks[nd->chunk].size;
+            if (size > HEX_BYTES) {
+                OutStr(&o, Str8Lit("a\t"));
+                OutField(&o, nd->id);
+                OutF(&o, "\tpages\t%llu\n", (unsigned long long)((size + PAGE_BYTES - 1) / PAGE_BYTES));
+            }
         }
         b32 leaf = nd->kind == N_Chunk || nd->kind == N_Mapping || (nd->kind == N_Bucket && !nd->promoted);
         /* a summary is a leaf without text, a box with its name; so is a chunk while too far to read */
@@ -2264,6 +2272,113 @@ String8 Map_Paint(Map *map, String8 id) {
     if (bk)
         summary_make(map, bk);
     return bk ? bk->paint : Str8(0, 0);
+}
+b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, String8 *paints, String8 *links) {
+    Build *b = &map->builds[map->cur];
+    if (id.size < 3 || !Str8Match(Str8Prefix(id, 2), Str8Lit("0x")) || !b->chunks)
+        return b_false;
+    u64 addr = Str8ToU64(Str8Skip(id, 2), 16);
+    i64 ci = chunk_at(b->snapshot, b->chunks, addr);
+    if (ci < 0 || b->snapshot[ci].addr != addr)
+        return b_false;
+    Chunk *c = &b->snapshot[ci];
+    u64 pages = (c->size + PAGE_BYTES - 1) / PAGE_BYTES;
+    if (!k || k > pages)
+        return b_false;
+    u64 off0 = (k - 1) * PAGE_BYTES;
+    u32 len = (u32)Min((u64)PAGE_BYTES, c->size - off0);
+    u8 *bytes = PushArray(arena, u8, len + 8);
+    u64 src = addr + off0;
+    u32 got = 0;
+    Proc_ReadMany(p, &src, &bytes, &len, &got, 1);
+
+    TextOut t = { 0 };
+    t.text = OutMake();
+    t.paint = OutMake();
+    Out refs = OutMake();
+    /* its first line: which page, where, of what; read now (a pause holds the map, not this) */
+    String8 head = Str8F(arena, "page %llu of %llu  +%llx..+%llx  of 0x%llx  %.*s  %.*s%s", (unsigned long long)k,
+                         (unsigned long long)pages, (unsigned long long)off0, (unsigned long long)(off0 + len),
+                         (unsigned long long)addr, Str8Expand(map->sites[b->site[ci]].name),
+                         Str8Expand(size_text(arena, c->size)), map->frozen ? "  (read now, not at the pause)" : "");
+    t.line++;
+    OutStr(&t.text, head);
+    OutStr(&t.text, Str8Lit("\n"));
+    paint(&t, 1, (u32)Str8F(arena, "page %llu of %llu", (unsigned long long)k, (unsigned long long)pages).size,
+          Paint_Keyword);
+    if (!got) {
+        t.line++;
+        OutStr(&t.text, Str8Lit("(not readable)\n"));
+        paint(&t, 1, 14, Paint_Comment);
+    }
+    int digits = 4; /* the offsets as wide as the chunk's last, so the rows line up on every page */
+    while (digits < 16 && (c->size - 1) >> (4 * digits))
+        digits++;
+    /* rows of 16, the pointers to chunks on the map in their colour and named after the row */
+    for (u32 off = 0; off < got; off += 16) {
+        char line[176];
+        MemSet(line, ' ', sizeof(line));
+        u32 row = Min(16u, got - off);
+        int w0 = snprintf(line, 24, "+%0*llx", digits, (unsigned long long)(off0 + off));
+        line[w0] = ' ';
+        u32 hex0 = (u32)w0 + 2, asc0 = hex0 + 50;
+        for (u32 j = 0; j < row; j++) {
+            char hex[3];
+            snprintf(hex, 3, "%02x", bytes[off + j]);
+            u32 col = hex0 + j * 3 + (j >= 8);
+            line[col] = hex[0];
+            line[col + 1] = hex[1];
+            line[asc0 + j] = (bytes[off + j] >= 32 && bytes[off + j] < 127) ? (char)bytes[off + j] : '.';
+        }
+        u32 n = asc0 + row;
+        t.line++;
+        paint(&t, 1, (u32)w0, Paint_Comment);
+        String8 tail = Str8(0, 0);
+        for (u32 w = 0; w + 8 <= row; w += 8) {
+            u64 v = GetLE(bytes + off + w, 8);
+            i64 to = v >= b->snapshot[0].addr ? chunk_at(b->snapshot, b->chunks, v) : -1;
+            if (to < 0)
+                continue;
+            for (u32 j = w; j < w + 8; j++)
+                paint(&t, hex0 + j * 3 + (j >= 8) + 1, 2, Paint_Type);
+            u64 base = b->snapshot[to].addr;
+            String8 named = Str8F(arena, "0x%llx", (unsigned long long)base);
+            /* a link on it to the chunk, or to its bucket while that shows a summary */
+            Bin *bk = &b->buckets[b->bucket_of[to]];
+            OutStr(&refs, Str8Lit("r\tuse\t"));
+            OutField(&refs, id);
+            OutF(&refs, "\t%u\t%u\t", t.line, n + (u32)tail.size + 6);
+            OutField(&refs, named);
+            OutStr(&refs, Str8Lit("\t"));
+            OutField(&refs, bk->promoted ? named : bk->id);
+            OutStr(&refs, Str8Lit("\tg\n"));
+            tail = Str8F(arena, "%.*s  -> %.*s%s", Str8Expand(tail), Str8Expand(named), v == base ? "" : " (inside)");
+        }
+        for (u32 j = 0; j < row; j++)
+            if (bytes[off + j] == 0)
+                paint(&t, hex0 + j * 3 + (j >= 8) + 1, 2, Paint_Comment);
+        paint(&t, asc0 + 1, row, Paint_String);
+        OutStr(&t.text, Str8(line, n));
+        if (tail.size) {
+            paint(&t, n + 1, (u32)tail.size, Paint_Comment);
+            OutStr(&t.text, tail);
+        }
+        OutStr(&t.text, Str8Lit("\n"));
+    }
+    if (got && got < len) {
+        String8 more = Str8F(arena, "(the rest, %u bytes, not readable)", len - got);
+        t.line++;
+        OutStr(&t.text, more);
+        OutStr(&t.text, Str8Lit("\n"));
+        paint(&t, 1, (u32)more.size, Paint_Comment);
+    }
+    *text = Str8Copy(arena, OutString(&t.text));
+    *paints = Str8Copy(arena, OutString(&t.paint));
+    *links = Str8Copy(arena, OutString(&refs));
+    OutRelease(&t.text);
+    OutRelease(&t.paint);
+    OutRelease(&refs);
+    return b_true;
 }
 String8 Map_Hunks(Map *map, String8 id) {
     Bin *bk = bucket_find(map, id);

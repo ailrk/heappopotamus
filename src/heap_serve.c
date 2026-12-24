@@ -689,6 +689,23 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             OutField(o, Map_Hunks(s->map, id));
             OutStr(o, Str8Lit("\n"));
         }
+    } else if (Str8Match(word, Str8Lit("page"))) {
+        /* page ID K: `t ID TEXT PAINT HUNKS`, the Kth page of a chunk's bytes (its `pages` attribute),
+         * then an `r` for each pointer on it to a chunk on the map */
+        fields(arena, body, f, 2);
+        String8 text, pt, links;
+        if (!Map_Page(s->map, s->proc, arena, f[0], Str8ToU64(f[1], 10), &text, &pt, &links)) {
+            OutF(o, "no page %.*s of %.*s", Str8Expand(f[1]), Str8Expand(f[0]));
+            return Str8Lit("no");
+        }
+        OutStr(o, Str8Lit("t\t"));
+        OutField(o, f[0]);
+        OutStr(o, Str8Lit("\t"));
+        OutField(o, text);
+        OutStr(o, Str8Lit("\t"));
+        OutField(o, pt);
+        OutStr(o, Str8Lit("\t\n"));
+        OutStr(o, links);
     } else if (Str8Match(word, Str8Lit("edit"))) {
         /* DONE UNDO MESSAGE NOW */
         OutStr(o, Str8Lit("0\t\theappopotamus does not change the program's memory\t"));

@@ -343,6 +343,9 @@ String8 Map_Index(Map *map);             /* lopan's format: nodes, boxes, attrib
 String8 Map_Text(Map *map, String8 id);  /* a bucket's text; empty if no such */
 String8 Map_Paint(Map *map, String8 id); /* LINE COL LEN CLASS, a line each */
 String8 Map_Hunks(Map *map, String8 id); /* LINE0 LINE1 ONLY_REMOVED OLD, a line each */
+/* page K (from 1) of a chunk's bytes, PAGE_BYTES each, read now: its text, paint, and `r` records (its
+ * pointers' targets linked: lines from 1 at the page's top); false if no such */
+b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, String8 *paint, String8 *links);
 u64 Map_LastMs(Map *map);
 u32 Map_Chunks(Map *map); /* chunks on the map */
 u32 Map_Nodes(Map *map);

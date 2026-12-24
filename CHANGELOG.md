@@ -5,6 +5,13 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- A chunk bigger than its box shows has pages (`a ID pages N`, 4 KB
+  each), for lopan's pager: `page ID K` reads that page now and answers
+  it as a `t` record, in rows of 16 bytes, the pointers to chunks on the
+  map coloured and named at the end of their row, each a link (`r`) to
+  its chunk, or its bucket while that is closed. Nothing is kept: a
+  page costs its read, once, when it is shown.
+
 - Fixed: a node lit by its kind of change alone was sent without its
   records, so the window dropped its box and drew it anywhere (GHC's
   gen 1 shrunk and over gen 0). A test now applies the deltas as a window

@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""pages.py HEAPPOPOTAMUS PROGRAM: the toy's big buffer, opened, has `pages` (lopan's pager), and its
+pages are its bytes: the first starts with its text, the last is its end, one past it is refused.
+Prints what was wrong; exits 1 if anything was."""
+import subprocess, sys, time
+
+hp, program = sys.argv[1], sys.argv[2]
+p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+T, NL = "\t", "\n"
+
+def ask(word, body=""):
+    b = body.encode()
+    p.stdin.write(f"{word}\t{len(b)}\n".encode() + b)
+    p.stdin.flush()
+    head = p.stdout.readline().decode().rstrip(NL)
+    return head.split(T)[0], p.stdout.read(int(head.split(T)[1])).decode(errors="replace")
+
+def unescape(s):
+    return s.replace("\\n", NL).replace("\\t", T).replace("\\\\", "\\")
+
+ask("open", program + T)
+time.sleep(1.5)
+ask("refresh", T.join(["0", "0", "30000", "30000", "0.05", "", "150"]))
+_, index = ask("index-delta", "0")
+for _ in range(6):  # into the big buffer's group, following it as the map settles
+    boxes = {l.split(T)[1]: l.split(T) for l in index.split(NL) if l.startswith("b" + T)}
+    x, y, w, h = map(float, boxes["mmapped"][2:6])
+    ask("refresh", T.join([str(x), str(y), str(x + w), str(y + h), "20", "", "150"]))
+    time.sleep(0.3)
+    _, index = ask("index-delta", "0")
+wrong = []
+pages = [l.split(T) for l in index.split(NL) if T + "pages" + T in l]
+if [f[3] for f in pages] != ["512"]:
+    wrong.append(f"pages: {pages}")
+else:
+    big = pages[0][1]
+    st, t = ask("page", big + T + "1")
+    text = unescape(t.split(T)[2]) if st == "ok" else t
+    if not text.split(NL)[1:2] or "a big buffer" not in text.split(NL)[1]:
+        wrong.append(f"page 1: {text[:200]!r}")
+    st, t = ask("page", big + T + "512")
+    if st != "ok" or "+1ff000" not in t:
+        wrong.append(f"page 512: {t[:200]!r}")
+    st, t = ask("page", big + T + "513")
+    if st != "no":
+        wrong.append(f"page 513 given: {t[:100]!r}")
+print("; ".join(wrong), end="")
+p.stdin.close()
+sys.exit(1 if wrong else 0)
