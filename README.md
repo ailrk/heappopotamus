@@ -21,27 +21,20 @@ just test
 just compdb            # -> compile_commands.json, for a language server (clangd)
 ```
 
-Tell lopan how to reach it, in `~/.config/lopan/settings`:
-
-```
-remote.heap        env
-remote.heap.lopan  /path/to/heappopotamus/dist/heappopotamus
-```
-
-Then:
+Open a program with lopan, naming heappopotamus as what reads it
+(`--with`: on the `PATH`, or a path to it):
 
 ```sh
-lopan heap:/path/to/program          # start it and show its heap
-lopan heap:/path/to/program -- arg1 "arg two"   # with arguments, after --
-lopan heap:1234                      # attach to process 1234 (just caps, below)
-just run                             # the toy, in a lopan window
+lopan /path/to/program --with heappopotamus                      # start it and show its heap
+lopan /path/to/program --with heappopotamus -- arg1 "arg two"    # with arguments, after --
+lopan 1234 --with heappopotamus                                  # attach to process 1234 (just caps, below)
+lopan host:/path/to/program --with heappopotamus                 # a program on another machine
+just run                                                         # the toy, in a lopan window
 ```
 
-What follows `heap:` is the program to look at, `heap:PROGRAM` or
-`heap:PID`, not heappopotamus itself: lopan finds heappopotamus through
-`remote.heap.lopan`. (`heap` is only the name these settings give it.
-`remote.heap` can be any command that reaches another machine, `ssh
-host` or `tssh host`, to look at programs there.)
+lopan runs `heappopotamus serve` and asks it for the map; no settings are
+needed. (lopan 0.8.0 on: it speaks protocol 3, and asks which one
+heappopotamus speaks before it opens anything.)
 
 The program's output goes to `~/.local/state/heappopotamus/NAME.log`.
 When it ends it waits there (with its memory) until you close the map,
@@ -51,7 +44,7 @@ so what it leaked is still on it. Closing the map ends the program.
 
 ```sh
 just caps                           # once after each build: lets heappopotamus attach (asks for your password)
-lopan heap:1234                     # attach to process 1234
+lopan 1234 --with heappopotamus     # attach to process 1234
 ```
 
 heappopotamus can't load its tap into a program that is already running,
@@ -68,7 +61,7 @@ are in. Measured on a loop that does nothing but `malloc` and `free`:
 to full speed the moment the map is closed. A program that allocates
 now and then hardly notices; one that allocates in a tight loop runs
 hundreds of times slower until the map is closed. Starting a program
-yourself (`heap:./prog`) uses the tap and costs far less.
+yourself (`lopan ./prog --with heappopotamus`) uses the tap and costs far less.
 
 The probes are uprobe multi links, which kernels since 6.6 put in with
 `CAP_BPF` and `CAP_PERFMON`. Kernels without them get perf-event
@@ -454,8 +447,7 @@ tools/embed.c          a file as a C array (the probes, into the binary)
 - The tap can't load into a program that has capabilities or is setuid
   (the loader ignores `LD_PRELOAD` there), nor into a static one; the map
   says so, and such a program can be attached to instead (unless static).
-- `heap:` takes the program to look at, not heappopotamus: lopan finds
-  heappopotamus through `remote.heap.lopan`. A chunk allocated before attaching has no call site, and on a
+- A chunk allocated before attaching has no call site, and on a
   glibc older than 2.43 without its main arena found, its fastbins'
   chunks would count as live.
 - lopan asks whether anything changed about once a second, and is

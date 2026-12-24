@@ -13,7 +13,8 @@
  * grain its arguments, a field each. Its grain picks the view: `file` groups the
  * chunks by call site, anything else by region of memory.
  *
- * Protocol 3. The answer to `open` says `layout-given boxes-relative`:
+ * Protocol 3: said in answer to `hello`, the first question, before
+ * anything is opened. The answer to `open` says `layout-given boxes-relative`:
  * the map comes with its boxes (each from its parent's corner), so lopan
  * lays nothing out. It lists its own grains,
  * `address` and `site`, which the window switches in place (`grain NAME`):
@@ -602,8 +603,15 @@ internal void serve_index_delta(Session *s, String8 have, Out *o) {
 
 internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body, Out *o) {
     String8 f[2];
+    if (Str8Match(word, Str8Lit("hello"))) {
+        /* hello THEIRS: ok PROTOCOL WHO. Asked first, before anything is opened: it starts nothing, and
+         * says only which protocol is spoken here and by whom; whether the numbers agree is the window's
+         * to judge */
+        OutF(o, "%u\theappopotamus " HEAP_VERSION, PROTOCOL);
+        return Str8Lit("ok");
+    }
     if (Str8Match(word, Str8Lit("open"))) {
-        /* open WHAT GRAIN [ARG...]: ok ROOT NAME PROTOCOL FLAGS GRAINS. WHAT is the program (or a pid);
+        /* open WHAT GRAIN [ARG...]: ok ROOT NAME FLAGS GRAINS. WHAT is the program (or a pid);
          * each argument for it a field of its own after the grain, whole */
         String8 rest = body, args[62];
         u32 nargs = 0;
@@ -621,7 +629,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         OutField(o, f[0]);
         OutStr(o, Str8Lit("\t"));
         OutField(o, Str8F(arena, "%.*s (pid %d)", Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc)));
-        OutF(o, "\t%u\tlayout-given boxes-relative in-sight\t" GRAINS, PROTOCOL);
+        OutStr(o, Str8Lit("\tlayout-given boxes-relative in-sight\t" GRAINS));
         return Str8Lit("ok");
     }
     if (!s->proc) {

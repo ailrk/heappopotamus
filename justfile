@@ -156,9 +156,9 @@ fmt-check:
 index *args: build
     ./dist/heappopotamus index {{args}} dist/toy
 
-# the toy in a lopan window (lopan on PATH, or LOPAN=path/to/lopan); the settings it needs are in README.md
+# the toy in a lopan window (lopan on PATH, or LOPAN=path/to/lopan), read with this build
 run prog="dist/toy": build
-    ${LOPAN:-lopan} "heap:$(realpath {{prog}})"
+    ${LOPAN:-lopan} "$(realpath {{prog}})" --with "$(realpath dist/heappopotamus)"
 
 clean:
     rm -rf dist
