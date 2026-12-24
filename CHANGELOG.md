@@ -33,6 +33,10 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - A pointer field's note ending in `->` is finished with what it points to
   for every runtime, not only for debug info.
 - Symbols of no size (marks: Go's `runtime.types`) are found by name.
+- A chunk has a node only once its bucket is shown: a bucket not shown is
+  sized from its chunks' lines, and its changes counted from its chunks,
+  without a node (216 bytes) for each. A look at a million Go objects:
+  0.55 s to 0.31 s; the map as it was, record for record.
 - Faster looks on a big heap of a runtime's own (a million Go objects:
   0.77 s to 0.55 s): a walked chunk's region found once for its kind, not
   said again for each; the walk's chunks merged in by address, sorted only
