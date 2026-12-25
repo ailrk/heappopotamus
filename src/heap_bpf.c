@@ -4,7 +4,7 @@
  * has mapped, for that process only. A thread polls the probes' ring
  * buffer and hands what comes to the model, as the tap's ring would.
  *
- * This is what `heap:PID` uses: nothing has to be loaded into the program
+ * This is what `lopan PID --with heappopotamus` uses: nothing has to be loaded into the program
  * beforehand. It costs the program a trap into the kernel per call (a
  * microsecond or two) while the probes are in; taken out, it runs as
  * before. Putting them in needs CAP_BPF and CAP_PERFMON (`just caps`).

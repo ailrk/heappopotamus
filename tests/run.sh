@@ -639,11 +639,12 @@ kill "$running" 2>/dev/null
 # ---- in a lopan window ----
 if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
     mkdir -p "$t/config/lopan" "$t/state"
-    printf 'remote.heap env\nremote.heap.lopan %s\n' "$(realpath "$hp")" > "$t/config/lopan/settings"
+    trace=
     chunk=$(field n | awk -F"$tab" '$4 == "chunk" && $8 == "list_push"' | sed -n 100p | cut -f2)
     bucket=$(field n | awk -F"$tab" -v id="$chunk" '$2 == id { print $3 }')
     win() {
-        XDG_CONFIG_HOME="$t/config" XDG_STATE_HOME="$t/state" "$LOPAN_APP" "heap:$toy" --size 1200x800 --script "$1" 2>/dev/null || true
+        XDG_CONFIG_HOME="$t/config" XDG_STATE_HOME="$t/state" HEAPPOPOTAMUS_TRACE="$trace" \
+            "$LOPAN_APP" "$toy" --with "$(realpath "$hp")" --size 1200x800 --script "$1" 2>/dev/null || true
     }
     # the window shows the outline first: a bucket as one box, its chunks not yet nodes
     out=$(win "fit; goto $chunk; print")
@@ -660,7 +661,7 @@ if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
     out=$(win "type g; type s; refresh; goto site-list_push; print")
     check "lopan: the grain picker's site groups the chunks by call site" '[ "$(echo "$out" | tail -1)" = "site-list_push" ]'
     # zoomed in to read, the texts come with the delta (t records): the window asks for none
-    printf 'remote.heap env HEAPPOPOTAMUS_TRACE=%s/trace\nremote.heap.lopan %s\n' "$t" "$(realpath "$hp")" > "$t/config/lopan/settings"
+    trace="$t/trace"
     out=$(win "goto $bucket; refresh; goto $chunk; zoom 2; refresh; print")
     asked=$(awk -F"$tab" '$3 == "files"' "$t/trace" | grep -cF "$bucket")
     check "lopan: zoomed in to read, the window asks not for that bucket's text: it came with the delta (asked $asked)" \
@@ -668,11 +669,11 @@ if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
     check "lopan: and texts are asked for together (files), never one by one" \
         '! cut -f3 "$t/trace" | grep -qxE "text|file|paint|hunks|changed|view|news|index"'
     # paused (space), what the view opens is still found: the chunks of a bucket gone to, as they were
-    printf 'remote.heap env HEAPPOPOTAMUS_TRACE=%s/ptrace\nremote.heap.lopan %s\n' "$t" "$(realpath "$hp")" > "$t/config/lopan/settings"
+    trace="$t/ptrace"
     out=$(win "fit; refresh; key space; goto $bucket; refresh; sh sleep 1; refresh; goto $chunk; print; key space; refresh")
     check "lopan: paused, going to a bucket still finds its chunks; told so in refresh's flags" \
         '[ "$(echo "$out" | tail -1)" = "$chunk" ] && grep -q paused "$t/ptrace"'
-    printf 'remote.heap env\nremote.heap.lopan %s\n' "$(realpath "$hp")" > "$t/config/lopan/settings"
+    trace=
     # kinds of change: the program, after a look at it running, is lit with one (its most telling child's)
     out=$(win "fit; refresh; sh sleep 1.5; refresh; goto .; state")
     lit=$(echo "$out" | sed -n "s/^sel_change //p")

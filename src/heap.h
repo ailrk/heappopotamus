@@ -18,7 +18,7 @@
  *               boxes, edges, mentions), each bucket's text, colours and
  *               what changed in it
  *   heap_serve  lopan's remote protocol (lopan docs/remote.md) on stdin
- *               and stdout: `lopan heap:./prog` talks to `heappopotamus serve`
+ *               and stdout: `lopan ./prog --with heappopotamus` talks to `heappopotamus serve`
  */
 
 #include "base_types.h"

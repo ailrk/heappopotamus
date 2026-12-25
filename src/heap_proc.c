@@ -581,7 +581,7 @@ String8 Proc_TapTrouble(Proc *p, Arena *arena) {
     if (setid || caps)
         return Str8F(arena,
                      "the tap did not load in %.*s: it is %s, and the loader ignores LD_PRELOAD in such programs. "
-                     "Start a copy without that, or attach to it running (heap:PID)",
+                     "Start a copy without that, or attach to it running (lopan PID --with heappopotamus)",
                      Str8Expand(p->name), caps ? "given capabilities (setcap)" : "setuid or setgid");
     return Str8F(arena,
                  "the tap did not load in %.*s: it may be linked statically, or not use glibc's malloc in a shared "

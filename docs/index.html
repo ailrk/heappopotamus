@@ -64,12 +64,11 @@ cd heappopotamus
 nix develop          # or: direnv allow
 just build           # dist/heappopotamus, its tap, a toy program
 just caps            # optional: to attach to running programs (eBPF)</code></pre>
-  <p>Tell lopan where it is, in <code>~/.config/lopan/settings</code>:</p>
-<pre><code>remote.heap        env
-remote.heap.lopan  /path/to/heappopotamus/dist/heappopotamus</code></pre>
-  <p>Then open a program, or one already running:</p>
-<pre><code>lopan heap:./dist/toy
-lopan heap:1234</code></pre>
+  <p>Then open a program, or one already running, naming heappopotamus as what reads it
+    (on your <code>PATH</code>, or by its path):</p>
+<pre><code>lopan ./dist/toy --with heappopotamus
+lopan ./dist/toy --with heappopotamus -- its arguments
+lopan 1234 --with heappopotamus</code></pre>
 </section>
 
 <section>

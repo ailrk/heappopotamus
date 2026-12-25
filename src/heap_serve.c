@@ -2,11 +2,8 @@
  * lopan's remote protocol (lopan docs/remote.md), spoken on stdin and
  * stdout, so a lopan window shows the heap of a program:
  *
- *   remote.heap        env
- *   remote.heap.lopan  heappopotamus
- *
- *   lopan heap:./prog          runs `env heappopotamus serve`, which starts ./prog (the tap)
- *   lopan heap:1234            attaches to process 1234 (eBPF; just caps)
+ *   lopan ./prog --with heappopotamus   runs `heappopotamus serve`, which starts ./prog (the tap)
+ *   lopan 1234 --with heappopotamus     attaches to process 1234 (eBPF; just caps)
  *
  * Each message both ways is `WORD \t SIZE \n` and SIZE bytes; the window
  * asks, this answers `ok` or `no`. `open` names the program, and after the
