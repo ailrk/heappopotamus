@@ -195,7 +195,7 @@ for as little as possible:
   lopan asks for none of them; on a slow link, each would be a round
   trip on lopan's window thread
 
-Over a link of 80 ms a round trip (lopan to burrita through tssh, say),
+Over a link of 80 ms a round trip (lopan to another machine through tssh, say),
 zooming in from the whole heap and panning took 30 s when every bucket
 on screen was fetched as text, colours and changes apart, and takes
 3.5 s now.
