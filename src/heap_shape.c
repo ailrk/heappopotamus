@@ -71,8 +71,7 @@ internal String8 offs_text(Arena *arena, u32 const *off, u32 n) {
  * `prev`, a tree's `parent`); the others lead on. One leading on is a chain, more are a tree if nothing
  * is reached twice */
 internal String8 own_shape(Arena *arena, Own const *own, u32 own_count, u32 site, u32 const *site_at, u32 reached,
-                           u32 const *off, u32 noff, u32 const *depth, Own *made,
-                           u32 *made_count, u32 made_cap) {
+                           u32 const *off, u32 noff, u32 const *depth, Own *made, u32 *made_count, u32 made_cap) {
     ArenaTemp t = ScratchGet(&arena, 1);
     u32 *next[SHAPE_OFFS];
     for (u32 k = 0; k < noff; k++)
@@ -287,7 +286,8 @@ internal void shape_order(Arena *arena, Look *look, Look const *of, u32 const *o
     Chunk const *chunks = of->chunks;
     u8 *held = PushArray(t.arena, u8, reached + 1);
     u32 *level = PushArrayNoZero(t.arena, u32, reached + 1);
-    u32 *first = PushArray(t.arena, u32, reached + 1), *next = PushArray(t.arena, u32, reached + 1); /* held: place + 1 */
+    u32 *first = PushArray(t.arena, u32, reached + 1),
+        *next = PushArray(t.arena, u32, reached + 1); /* held: place + 1 */
     for (u32 p = 0; p < reached; p++) {
         u32 by = found[p];
         held[p] = by != ~0u && !points[p] &&
@@ -310,7 +310,8 @@ internal void shape_order(Arena *arena, Look *look, Look const *of, u32 const *o
     /* each site's runs of one level, and how many chunks of its own structure each has */
     u32 *run_of = PushArrayNoZero(t.arena, u32, reached + 1), *run_count = PushArray(t.arena, u32, reached + 1);
     u32 *site_run = PushArrayNoZero(t.arena, u32, of->site_count + 1), runs = 0;
-    u32 *site_level = PushArray(t.arena, u32, of->site_count + 1), *site_row = PushArray(t.arena, u32, of->site_count + 1);
+    u32 *site_level = PushArray(t.arena, u32, of->site_count + 1),
+        *site_row = PushArray(t.arena, u32, of->site_count + 1);
     for (u32 i = 0; i < of->site_count; i++)
         site_run[i] = ~0u;
     for (u32 i = 0; i < reached; i++) {
@@ -378,7 +379,7 @@ Look *Shape_Look(Look *of, Memory *memory, ShapeFrom what) {
             : what.site.size ? Str8F(arena, "%.*s has no chunk now: nothing to reach", Str8Expand(what.site))
             : what.count     ? Str8Lit("the chunks chosen are gone: nothing to reach")
                              : Str8Lit("nothing chosen: select a chunk, a bucket of chunks or a call site, by address "
-                                       "or by site, then choose shape");
+                                           "or by site, then choose shape");
         ScratchRelease(t);
         return look;
     }
@@ -543,8 +544,9 @@ Look *Shape_Look(Look *of, Memory *memory, ShapeFrom what) {
     else
         look->note = Str8F(arena, "reached from %u chunks", chosen_count);
     if (start_count > chosen_count)
-        look->note = Str8F(arena, "%.*s and the %u of %s that lead to %s", Str8Expand(look->note),
-                           start_count - chosen_count, start >= 0 ? "its site" : "their sites", start >= 0 ? "it" : "them");
+        look->note =
+            Str8F(arena, "%.*s and the %u of %s that lead to %s", Str8Expand(look->note), start_count - chosen_count,
+                  start >= 0 ? "its site" : "their sites", start >= 0 ? "it" : "them");
     /* where each structure begins: the chunks the walk began at that none of their site points to (a
      * ring has none: there, the one chosen). A tree's is its root */
     look->head = PushArray(arena, u8, reached + 1);
