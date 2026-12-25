@@ -136,11 +136,32 @@ b32 OS_FileAppend(String8 path, String8 data) {
 
 b32 OS_FileWrite(String8 path, String8 data) {
     ArenaTemp scratch = ScratchGet(0, 0);
+    /* a link is followed: it is the file it names that is replaced, and the
+     * link stays (a file kept elsewhere and linked into place) */
+    struct stat link_st;
+    if (lstat(Str8CStr(scratch.arena, path), &link_st) == 0 && S_ISLNK(link_st.st_mode)) {
+        String8 real = OS_RealPath(scratch.arena, path);
+        if (real.size)
+            path = real;
+    }
     char *tmp = Str8CStr(scratch.arena, Str8F(scratch.arena, "%.*s.tmp%d", Str8Expand(path), (int)getpid()));
     char *dst = Str8CStr(scratch.arena, path);
+
+    /* the file there now: one that may not be written is not replaced
+     * (the rename would do it all the same), and the new one keeps its mode */
+    struct stat old_st;
+    b32 had = stat(dst, &old_st) == 0;
+    if (had && access(dst, W_OK) != 0) {
+        ScratchRelease(scratch);
+        return b_false;
+    }
+    mode_t mode = had ? (old_st.st_mode & 0777) : 0644;
+
     b32 ok = b_false;
-    i32 fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    i32 fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
     if (fd >= 0) {
+        if (had)
+            fchmod(fd, mode); /* whatever the umask says */
         usize done = 0;
         ok = b_true;
         while (done < data.size) {
@@ -296,15 +317,79 @@ internal char **c_argv(Arena *arena, String8 *argv, u32 argc) {
     return v;
 }
 
+/* ---- what a program we start may keep of ours: nothing ----
+ *
+ * A program started keeps every descriptor that is open and not marked
+ * close-on-exec at the moment of its exec. Two things follow, in a program
+ * with more than one thread (the window's worker, a source's):
+ *
+ *   - A pipe to one child must be marked from the moment it exists. Marked
+ *     a moment later, a second child started by another thread in between
+ *     keeps its writing end, and our read from the first never ends.
+ *     Linux makes the pipe marked (pipe2). Elsewhere (macOS has no pipe2) it
+ *     is made and marked under a lock that every fork here takes too, so no
+ *     child of ours is forked between the two.
+ *   - Each child closes all it was given above its three, before its exec:
+ *     for what was opened without the mark, by us or by a library. */
+
+#include <pthread.h>
+
+internal pthread_mutex_t g_start_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* a pipe no program started from here keeps an end of, unless it is given one (dup2 onto 0, 1 or 2) */
+internal b32 pipe_ours(int ends[2]) {
+#if defined(__linux__)
+    return pipe2(ends, O_CLOEXEC) == 0;
+#else
+    pthread_mutex_lock(&g_start_lock);
+    b32 made = pipe(ends) == 0;
+    if (made) {
+        fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+        fcntl(ends[1], F_SETFD, FD_CLOEXEC);
+    }
+    pthread_mutex_unlock(&g_start_lock);
+    return made;
+#endif
+}
+
+/* fork, with no pipe of ours half made (see above) */
+internal pid_t fork_ours(void) {
+    pthread_mutex_lock(&g_start_lock);
+    pid_t pid = fork();
+    if (pid != 0)
+        pthread_mutex_unlock(&g_start_lock); /* (the child never takes it: it execs or exits) */
+    return pid;
+}
+
+/* the highest descriptor there can be, plus one: asked before a fork, as the child may not ask */
+internal int descriptors_end(void) {
+    long most = sysconf(_SC_OPEN_MAX);
+    if (most < 1024)
+        most = 1024;
+    if (most > 1 << 20)
+        most = 1 << 20; /* "unlimited": what follows is a loop */
+    return (int)most;
+}
+
+/* in a child, before its exec: everything above stdin, stdout and stderr is closed */
+internal void close_all_above_2(int end) {
+#if defined(__linux__) && defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
+    if (close_range(3, ~0u, 0) == 0)
+        return; /* (a kernel too old for it: the loop) */
+#endif
+    for (int fd = 3; fd < end; fd++)
+        close(fd);
+}
+
 /* A program started with a pipe to its stdin (*in, ours to write) and one
  * from its stdout (*out, ours to read), its stderr dropped when `quiet`;
  * it keeps none of our other files open. Its pid, or 0 if it could not be
  * started (one that cannot be run exits with 127). */
 internal pid_t child_start(String8 *argv, u32 argc, String8 cwd, b32 quiet, i32 *in, i32 *out) {
     int to[2], from[2];
-    if (pipe(to) != 0)
+    if (!pipe_ours(to))
         return 0;
-    if (pipe(from) != 0) {
+    if (!pipe_ours(from)) {
         close(to[0]);
         close(to[1]);
         return 0;
@@ -313,19 +398,19 @@ internal pid_t child_start(String8 *argv, u32 argc, String8 cwd, b32 quiet, i32 
     char **v = c_argv(scratch.arena, argv, argc);
     char *dir = cwd.size ? Str8CStr(scratch.arena, cwd) : 0;
     signal(SIGPIPE, SIG_IGN);
-    pid_t pid = fork();
+    int end = descriptors_end();
+    pid_t pid = fork_ours();
     if (pid == 0) {
         if (dir && chdir(dir) != 0)
             _exit(127);
-        dup2(to[0], 0);
+        dup2(to[0], 0); /* (the copies at 0 and 1 are not marked: those it keeps) */
         dup2(from[1], 1);
         if (quiet) {
             int nul = open("/dev/null", O_RDWR);
             if (nul >= 0)
                 dup2(nul, 2);
         }
-        for (int fd = 3; fd < 1024; fd++)
-            close(fd);
+        close_all_above_2(end);
         execvp(v[0], v);
         _exit(127);
     }
@@ -337,8 +422,6 @@ internal pid_t child_start(String8 *argv, u32 argc, String8 cwd, b32 quiet, i32 
         close(from[0]);
         return 0;
     }
-    fcntl(to[1], F_SETFD, FD_CLOEXEC);
-    fcntl(from[0], F_SETFD, FD_CLOEXEC);
     *in = to[1];
     *out = from[0];
     return pid;
@@ -477,7 +560,8 @@ b32 OS_Spawn(String8 *argv, u32 argc, String8 cwd) {
     ArenaTemp scratch = ScratchGet(0, 0);
     char **v = c_argv(scratch.arena, argv, argc);
     char *dir = cwd.size ? Str8CStr(scratch.arena, cwd) : 0;
-    pid_t pid = fork();
+    int end = descriptors_end();
+    pid_t pid = fork_ours();
     if (pid == 0) {
         /* twice, so the child is nobody's to wait for */
         if (fork() != 0)
@@ -485,6 +569,7 @@ b32 OS_Spawn(String8 *argv, u32 argc, String8 cwd) {
         if (dir && chdir(dir) != 0)
             _exit(127);
         setsid();
+        close_all_above_2(end); /* an editor has no business with our files, nor with a source's pipe */
         execvp(v[0], v);
         _exit(127);
     }
@@ -633,6 +718,11 @@ void OS_Exec(String8 *argv, u32 argc) {
 u32 OS_CpuCount(void) {
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     return n < 1 ? 1 : (u32)n;
+}
+
+void OS_ProcKill(OS_Proc *proc) {
+    if (proc->pid)
+        kill(proc->pid, SIGTERM);
 }
 
 i32 OS_ProcStop(OS_Proc *proc) {

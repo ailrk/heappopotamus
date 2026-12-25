@@ -64,6 +64,25 @@ struct Proc {
     u32 sym_count;
 };
 
+/* in a child, before its exec: every descriptor above stdin, stdout and stderr closed, but two it is to
+ * keep. `end`: the highest there can be, plus one (asked before the fork: the child may not ask) */
+internal void close_but(int keep, int keep_too, int end) {
+    int lo = Min(keep, keep_too), hi = Max(keep, keep_too);
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
+    b32 done = b_true;
+    if (lo > 3)
+        done = close_range(3, (unsigned)lo - 1, 0) == 0 && done;
+    if (hi > lo + 1)
+        done = close_range((unsigned)lo + 1, (unsigned)hi - 1, 0) == 0 && done;
+    done = close_range((unsigned)hi + 1, ~0u, 0) == 0 && done;
+    if (done)
+        return; /* (a kernel too old for it: the loop) */
+#endif
+    for (int f = 3; f < end; f++)
+        if (f != lo && f != hi)
+            close(f);
+}
+
 /* ---- starting it ---- */
 
 String8 Tap_Path(Arena *arena) {
@@ -137,6 +156,9 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
         return 0;
     }
     pid_t parent = getpid();
+    /* the highest descriptor there can be, plus one: asked here, as the child may not ask */
+    long most = sysconf(_SC_OPEN_MAX);
+    int fds_end = (int)Clamp(1024, most, 1 << 20);
     pid_t pid = fork();
     if (pid == 0) {
         /* it goes when heappopotamus goes, however that happens (lopan may kill it, not ask it to quit) */
@@ -151,6 +173,11 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
         dup2(in, 0);
         dup2(out, 1);
         dup2(out, 2);
+        /* The program keeps nothing of ours but what it is meant to have: its three, the ring (the tap
+         * maps it), and the pipe that says its exec failed (closed by the exec). Whatever else is open
+         * here without close-on-exec (the two just opened; a file a library opened; a pipe to another
+         * program, whose reader would wait for ever while this one has its other end) is closed */
+        close_but(fd, report[1], fds_end);
         if (!probed) {
             setenv("LD_PRELOAD", preload, 1);
             setenv("HEAPPOPOTAMUS_FD", fd_text, 1);

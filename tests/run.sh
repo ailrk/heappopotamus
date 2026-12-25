@@ -465,6 +465,14 @@ cp "$toy" "$t/a toy"
 check "serve: open's arguments are fields, each whole (got $(cat "$t/args" 2>/dev/null))" '[ "$(cat "$t/args" 2>/dev/null)" = "one|two words|--three|" ]'
 check "serve: a program whose path has a space is started, and the root answered is the program alone" \
     'grep -aq "$t/a toy${tab}a toy (pid [0-9]*)${tab}layout-given" "$t/awire" && grep -aq "^$(command -v sh)${tab}sh (pid" "$t/awire"'
+# the program keeps none of our files: one open here without close-on-exec (9) is closed in it
+{
+    msg open "$(command -v sh)$tab$tab-c${tab}if [ -e /proc/\$\$/fd/9 ]; then echo kept; else echo closed; fi > $t/fd9; sleep 2"
+    msg refresh ""
+    sleep 1
+    msg quit ""
+} | "$hp" serve 9< /dev/null > /dev/null 2>&1
+check "serve: the program started keeps none of our files (got $(cat "$t/fd9" 2>/dev/null))" '[ "$(cat "$t/fd9" 2>/dev/null)" = closed ]'
 # hello: the first question, before anything is opened: the protocol spoken here, and by whom; it starts nothing
 {
     msg hello "3"

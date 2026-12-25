@@ -5,6 +5,13 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- A program started keeps none of heappopotamus's files: every
+  descriptor but its three, the ring and the pipe that reports a failed
+  exec is closed before it runs (two it opened for the program's own
+  output were left open in it). And lopan's OS layer as of its e2d7871:
+  a pipe to a helper is close-on-exec from the moment it exists, so no
+  other program started meanwhile keeps an end of it and makes a read
+  wait for ever.
 - `shape` names what it finds more truly (found by QA on trees and rings
   of its own making). A tree whose nodes name their parent is a tree,
   and drawn from its root: the ways back are the fewest links that leave
