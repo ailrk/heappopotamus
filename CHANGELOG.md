@@ -5,6 +5,13 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- The map met first is by call site (who allocated what), not by
+  address: a grid of boxes without names said nothing to someone new.
+  Where the chunks have no site to go by (a program attached to, a
+  runtime's own heap) it is by address, and the log says so. `--grain
+  address`, and `g`, as before; the picker lists `site` first. The
+  commands in the README and on the page name `dist/heappopotamus`, as
+  `just build` leaves it (`--with heappopotamus` needs it on the PATH).
 - A program started keeps none of heappopotamus's files: every
   descriptor but its three, the ring and the pipe that reports a failed
   exec is closed before it runs (two it opened for the program's own

@@ -40,7 +40,7 @@ def write(edit, text):
 
 wrong = []
 argv = program.split()  # the program, then its arguments: each a field after the (empty) grain
-ask("open", T.join([argv[0], ""] + argv[1:]))
+ask("open", T.join([argv[0], "address"] + argv[1:]))
 time.sleep(1.5)
 ask("refresh", NL + T.join(["0", "0", "30000", "30000", "0.05", "", "150"]))
 _, index = ask("index-delta", "0")

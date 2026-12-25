@@ -210,7 +210,7 @@ if [ -x dist/toy-ml ]; then
         'grep -q "tag 0, 3 fields x" "$t/ml" && grep -qF "$person" "$t/ml" && grep -q "Closure camlToy" "$t/ml"'
     # the young keep their pieces from one look to the next (on fixed windows): little changes
     {
-        msg open "$(realpath dist/toy-ml)$tab"
+        msg open "$(realpath dist/toy-ml)${tab}address"
         msg index-delta ""
         sleep 1.2
         msg refresh ""
@@ -232,7 +232,7 @@ if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x 
     jbin=$(dirname "$(readlink -f "$java")")
     mkdir -p "$t/java" && cp toys/java/Toy.java "$t/java/" && "$jbin/javac" -d "$t/java" "$t/java/Toy.java"
     {
-        msg open "$jbin/java$tab$tab-cp$tab$t/java${tab}Toy"
+        msg open "$jbin/java${tab}address${tab}-cp$tab$t/java${tab}Toy"
         msg index-delta ""
         sleep 3
         msg refresh ""
@@ -423,7 +423,7 @@ msg() { # word body
 }
 {
     msg refresh ""
-    msg open "$toy$tab"
+    msg open "$toy${tab}address"
     msg index-delta ""
     sleep 1.2
     msg refresh ""
@@ -437,7 +437,7 @@ check "serve: nothing before open" 'head -2 "$t/wire" | grep -q "no program open
 bad=""
 for size in 99999999999999999999 80000000000 12x; do
     {
-        msg open "$toy$tab"
+        msg open "$toy${tab}address"
         printf 'refresh\t%s\n' "$size"
     } | "$hp" serve > "$t/big" 2> /dev/null
     rc=$?
@@ -446,7 +446,7 @@ for size in 99999999999999999999 80000000000 12x; do
     if [ "$rc" != 0 ] || [ -z "$pid" ] || kill -0 "$pid" 2> /dev/null; then bad="$bad $size(exit $rc)"; fi
 done
 check "serve: a message of an absurd size ends the talk and the program, without a crash ($bad)" '[ -z "$bad" ]'
-check "serve: open answers four fields (root, name, flags, grains), layout-given" 'grep -aq "(pid [0-9]*)${tab}layout-given boxes-relative in-sight${tab}address site" "$t/wire"'
+check "serve: open answers four fields (root, name, flags, grains), layout-given" 'grep -aq "(pid [0-9]*)${tab}layout-given boxes-relative in-sight${tab}site address shape" "$t/wire"'
 check "serve: the root is the program asked for (lopan opens it again with it, at another grain)" 'grep -aqF "$toy${tab}toy (pid" "$t/wire"'
 check "serve: the index comes" 'grep -aq "^lopan${tab}1$" "$t/wire"'
 check "serve: after a while, something changed, and a refresh says so" 'grep -aq "^1${tab}[0-9]*${tab}[0-9]*\(ok\)\?$" "$t/wire"'
@@ -458,7 +458,7 @@ cp "$toy" "$t/a toy"
 {
     msg open "$(command -v sh)$tab$tab-c${tab}printf '%s|' \"\$@\" > $t/args; sleep 2${tab}sh${tab}one${tab}two words${tab}--three"
     sleep 1
-    msg open "$t/a toy$tab"
+    msg open "$t/a toy${tab}address"
     sleep 0.5
     msg quit ""
 } | "$hp" serve > "$t/awire" 2>/dev/null
@@ -488,7 +488,7 @@ check "serve: the program it started is gone after quit (pid $served)" '[ -n "$s
 
 # index-delta: whole the first time, then what changed; applied to the first, it is the second whole
 {
-    msg open "$toy$tab"
+    msg open "$toy${tab}address"
     msg index-delta ""
     sleep 1.2
     msg refresh ""
@@ -551,23 +551,45 @@ fi
 
 # the source describes itself: its grains, switched in place (the same program); news for the log
 {
-    msg open "$toy$tab"
+    msg open "$toy${tab}address"
     msg refresh ""
     msg index-delta ""
     msg grain "site"
     msg index-delta "1"
     msg quit ""
 } | "$hp" serve > "$t/gwire" 2>/dev/null
-check "grains: open lists heappopotamus's own, and says it builds what is in sight" 'grep -aq "boxes-relative in-sight${tab}address site" "$t/gwire"'
+check "grains: open lists heappopotamus's own, and says it builds what is in sight" 'grep -aq "boxes-relative in-sight${tab}site address shape" "$t/gwire"'
 check "news: the window is told the program was started (in refresh's answer)" 'grep -aq "^say${tab}${tab}started toy (pid" "$t/gwire"'
 check "grain: switched in place, the next index is whole and by call site" \
     'grep -aq "^full 1$" "$t/gwire" && grep -aq "^n${tab}site-list_push${tab}" "$t/gwire"'
 pids=$(grep -a "^n$tab.$tab$tab" "$t/gwire" | sed "s/.*(pid \([0-9]*\).*/\1/" | sort -u | wc -l)
 check "grain: the same program before and after (one pid, got $pids)" '[ "$pids" = 1 ]'
 
-# refresh brings the view and answers with the news after its first line
+# no grain asked for: by call site, who allocated what; by address if the chunks have no site to go by
 {
     msg open "$toy$tab"
+    msg refresh ""
+    msg index-delta ""
+    msg quit ""
+} | "$hp" serve > "$t/fwire" 2>/dev/null
+check "first sight: with no grain asked for, the map is by call site" \
+    'grep -aq "^n${tab}site-list_push${tab}" "$t/fwire" && ! grep -aq "by address" "$t/fwire"'
+if [ -x dist/toy-go ]; then
+    {
+        msg open "$(realpath dist/toy-go)$tab"
+        msg refresh ""
+        sleep 1
+        msg refresh ""
+        msg index-delta ""
+        msg quit ""
+    } | "$hp" serve > "$t/fwire" 2>/dev/null
+    check "first sight: a runtime's own heap has no call sites, and is by address, said so" \
+        'grep -aq "^say${tab}\.${tab}shown \*\*by address\*\*" "$t/fwire" && ! grep -aq "^n${tab}site-" "$t/fwire"'
+fi
+
+# refresh brings the view and answers with the news after its first line
+{
+    msg open "$toy${tab}address"
     msg refresh "${nl}0${tab}0${tab}4000${tab}4000${tab}1${tab}${tab}150"
     msg quit ""
 } | "$hp" serve > "$t/owire" 2>/dev/null
@@ -584,7 +606,7 @@ check "stats: refresh's answer has the heap's live bytes, and each big region wi
 # view still followed (shown, hidden: no change); after it, all that changed
 view="0${tab}0${tab}2000${tab}2000${tab}3${tab}${tab}150"
 {
-    msg open "$toy$tab"
+    msg open "$toy${tab}address"
     msg index-delta ""
     sleep 1.2
     msg refresh ""
@@ -621,7 +643,7 @@ check "refresh: a view where its flags go (protocol 2's body) is refused, not ta
 far="0${tab}0${tab}4000${tab}4000${tab}0.3${tab}${tab}150"
 near="0${tab}0${tab}4000${tab}4000${tab}6${tab}${tab}150"
 {
-    msg open "$toy$tab"
+    msg open "$toy${tab}address"
     msg index-delta ""
     msg refresh "paused$nl$far"
     msg refresh "paused$nl$far"
@@ -688,7 +710,7 @@ if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
     bucket=$(field n | awk -F"$tab" -v id="$chunk" '$2 == id { print $3 }')
     win() {
         XDG_CONFIG_HOME="$t/config" HEAPPOPOTAMUS_TRACE="$trace" \
-            "$LOPAN_APP" "$toy" --with "$(realpath "$hp")" --size 1200x800 --script "$1" 2>/dev/null || true
+            "$LOPAN_APP" "$toy" --with "$(realpath "$hp")" --grain address --size 1200x800 --script "$1" 2>/dev/null || true
     }
     # the window shows the outline first: a bucket as one box, its chunks not yet nodes
     out=$(win "fit; goto $chunk; print")

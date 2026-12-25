@@ -22,15 +22,22 @@ just compdb            # -> compile_commands.json, for a language server (clangd
 ```
 
 Open a program with lopan, naming heappopotamus as what reads it
-(`--with`: on the `PATH`, or a path to it):
+(`--with` takes a path to it, as here after `just build`; or its name
+alone, `--with heappopotamus`, once it is on the `PATH`):
 
 ```sh
-lopan /path/to/program --with heappopotamus                      # start it and show its heap
-lopan /path/to/program --with heappopotamus -- arg1 "arg two"    # with arguments, after --
-lopan 1234 --with heappopotamus                                  # attach to process 1234 (just caps, below)
-lopan host:/path/to/program --with heappopotamus                 # a program on another machine
-just run                                                         # the toy, in a lopan window
+lopan /path/to/program --with dist/heappopotamus                      # start it and show its heap
+lopan /path/to/program --with dist/heappopotamus -- arg1 "arg two"    # with arguments, after --
+lopan 1234 --with dist/heappopotamus                                  # attach to process 1234 (just caps, below)
+lopan host:/path/to/program --with heappopotamus                      # a program on another machine (on its PATH there)
+just run                                                              # the toy, in a lopan window
 ```
+
+The map you see first is by call site: who allocated what, each
+function's chunks in a box of its own (`list_push  2000 chunks`). Where
+that cannot be known (a program attached to, whose chunks were there
+before; a runtime's own heap, as Go's or Haskell's) it is by address,
+and the window's log says so. `g` switches (below).
 
 lopan runs `heappopotamus serve` and asks it for the map; no settings are
 needed. (lopan 0.8.0 on: it speaks protocol 3, and asks which one
@@ -44,7 +51,7 @@ so what it leaked is still on it. Closing the map ends the program.
 
 ```sh
 just caps                           # once after each build: lets heappopotamus attach (asks for your password)
-lopan 1234 --with heappopotamus     # attach to process 1234
+lopan 1234 --with dist/heappopotamus     # attach to process 1234
 ```
 
 heappopotamus can't load its tap into a program that is already running,
@@ -102,8 +109,10 @@ the program (pid 1234)  11503 chunks  560 KB
   with `0x` (`0x55555556bfb0`), a bucket its region and range
   (`heap/55555556bc00+400`), a region or call site its name (`heap`,
   `site-list_push`), a mapping `map-` and its first address.
-- **Grains**: lopan's `g` picker offers heappopotamus's own: `address`
-  (regions of memory) and `site` (call sites). Switching keeps the
+- **Grains**: lopan's `g` picker offers heappopotamus's own: `site`
+  (call sites, the first met), `address` (regions of memory) and `shape`
+  (a structure, below); `lopan PROGRAM --with dist/heappopotamus --grain
+  address` starts by address. Switching keeps the
   connection, so an attached program stays attached and nothing learned
   about it is lost.
 - **Messages** in lopan's log (follow mode, `f`): the program started,

@@ -22,7 +22,7 @@ def tops():
 
 far = "\n" + T.join(["0", "0", "30000", "30000", "0.05", "", "150"])  # no flags, then the view
 argv = program.split()  # the program, then its arguments: each a field after the (empty) grain
-ask("open", T.join([argv[0], ""] + argv[1:]))
+ask("open", T.join([argv[0], "address"] + argv[1:]))
 time.sleep(1.5)
 ask("refresh", far)
 time.sleep(0.5)

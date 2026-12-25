@@ -25,7 +25,7 @@ def run(move):
 
     how = "the view moved in the pause" if move else "the view still"
     ask("hello", "3")
-    ask("open", T.join([grow, "", "200", "2"]))
+    ask("open", T.join([grow, "address", "200", "2"]))
     ask("refresh", NL + far)
     before = chunks()
     ask("refresh", "paused" + NL + far)

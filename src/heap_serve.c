@@ -218,6 +218,7 @@ typedef struct {
     Look *shaped_of;
     Map *map;
     ViewKind view;
+    b32 view_unsaid; /* no grain was asked for: by site, unless the first chunks seen have no site to go by */
     u64 built_version, built_ms;
     b32 built;
     /* what the window shows (wants-view): before it says, nothing but the outline */
@@ -237,13 +238,19 @@ typedef struct {
     u64 version; /* 0: nothing sent */
 } Session;
 
-/* the source's own grains (the answer to `open` lists them): `file` too, as a window that does
+/* the source's own grains (the answer to `open` lists them, the one met first before the others): by
+ * call site, as who allocated the memory says most at first sight; `file` too, as a window that does
  * not know them asks for the call sites */
-#define GRAINS "address site shape"
+#define GRAINS "site address shape"
 internal ViewKind view_of(String8 grain) {
-    return Str8Match(grain, Str8Lit("site")) || Str8Match(grain, Str8Lit("file")) || Str8Match(grain, Str8Lit("shape"))
-               ? View_Site
-               : View_Address;
+    return Str8Match(grain, Str8Lit("address")) ? View_Address : View_Site;
+}
+
+/* no grain asked for (lopan's own default, or none): heappopotamus's to choose, at the first look that
+ * has chunks */
+internal b32 grain_unsaid(String8 grain) {
+    return !Str8Match(grain, Str8Lit("address")) && !Str8Match(grain, Str8Lit("site")) &&
+           !Str8Match(grain, Str8Lit("file")) && !Str8Match(grain, Str8Lit("shape"));
 }
 
 /* the grain chosen: `shape` is by site, of what is selected now: a chunk; or a box of the map, its
@@ -380,6 +387,7 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
         s->live = Memory_Live(s->proc);
         Map_SetRelative(s->map, b_true);
         s->view = view_of(grain);
+        s->view_unsaid = grain_unsaid(grain);
         shape_choose(s, grain);
         return b_true;
     }
@@ -438,6 +446,7 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
     if (trouble.size)
         say(s, Str8Lit("."), trouble);
     s->view = view_of(grain);
+    s->view_unsaid = grain_unsaid(grain);
     shape_choose(s, grain);
     return b_true;
 }
@@ -449,6 +458,23 @@ internal b32 session_refresh(Session *s) {
     if (!s->paused || !s->look) {
         Look_Release(s->look);
         s->look = Look_Take(s->watch);
+    }
+    /* By site says most at first sight: who allocated what. But chunks found by walking (a program
+     * attached to, a runtime's own heap) have no site, and by site would be one box of them all: by
+     * address then, and said so. Chosen once, at the first look that has chunks */
+    if (s->view_unsaid && s->look->count) {
+        u32 found = 0;
+        for (u32 i = 0; i < s->look->count; i++)
+            found += Str8Match(s->look->sites[s->look->site[i]].name, Str8Lit("(found)"));
+        s->view_unsaid = b_false;
+        if ((u64)found * 2 > s->look->count) {
+            s->view = View_Address;
+            s->version = 0;
+            say(s, Str8Lit("."),
+                Str8Lit("shown **by address**: most of its chunks were there before heappopotamus "
+                        "looked, or are a runtime's own, so who allocated them is not known (g: by "
+                        "call site, for those that are)"));
+        }
     }
     Memory *memory = s->paused ? s->kept : s->live;
     Look *look = s->look;
@@ -808,6 +834,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         /* grain NAME: in place, the program and all that was learned of it kept; the next index whole */
         fields(arena, body, f, 1);
         s->view = view_of(f[0]);
+        s->view_unsaid = b_false;
         shape_choose(s, f[0]);
         s->built = b_false;
         s->version = 0;
