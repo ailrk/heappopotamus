@@ -222,10 +222,19 @@ list_push  4018 chunks  65 KB   a chain of 2009 by +0; +16 -> others of its site
 
 The map is laid out in the structure's order, not by address. A chain
 reads as text does: its nodes one under another in a box, the boxes left
-to right, line after line, each node followed by what it holds. A tree is
-drawn level by level from its root, each level a row of its own in the
-middle, so it widens downwards as the tree does; a level too long for
-the map goes on in the line under it.
+to right, line after line, each node followed by what it holds. The
+boxes are in cells of one size, filled from the end the chain does not
+grow at, so a list pushed at its head gets its new nodes in the first
+line and nothing else moves. A tree is
+drawn as one: its root at the top, every node over the middle of what
+is under it and a level below what it hangs from, so no two lines cross
+and the levels have room. Its boxes are pieces of the tree (a node and
+all under it if they are few, else the top levels of that): far out the
+map is a tree of boxes, and near it one of chunks. Many small structures
+made at one call site stand in bands, one under another, not in one
+line across the map; and a table's chains each in the cell of the word
+of the table they hang from, so entries put and dropped move no chain
+but their own.
 
 `+8` is where in the chunk the pointer is. Pointers between chunks of one
 site are its own shape. Each is one of three things. It leads on: one

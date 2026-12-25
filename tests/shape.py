@@ -172,8 +172,8 @@ for site, says in [
     expect("the site " + site, sites, site, sites.get(site, "? chunks").split(" chunks")[0].split()[-1], *says)
     if site == "odd_new" and "+16 -> leaf_new (1 of 100)" not in sites.get(site, ""):
         wrong.append(f"a stray word is not said to be one chunk's of a hundred: '{sites[site]}'")
-    if site.startswith("up") and sum("(root)" in line for line in last_index if line.startswith("n" + T)) != 1:
-        wrong.append(f"the site {site}: not one node is said to be the root")
+    if site.startswith("up") and sum("(root)" in line and "/" in line.split(T)[1] for line in last_index if line.startswith("n" + T)) != 1:
+        wrong.append(f"the site {site}: not one box is said to hold the root")
 
 # from a leaf of the tree with parents: the same tree, from its root down (its depth is told from there)
 ask("grain", "site")
@@ -181,9 +181,15 @@ ask("refresh", NL + view(where["up"]))
 ask("grain", "shape")
 root, sites = names()
 expect("a leaf of the tree with parents", sites, "up_new", 1023, "a tree of 1023 by +8, +16, 10 deep, back by +24")
-roots = [line.split(T)[1] for line in last_index if line.startswith("n" + T) and "(root)" in line]
+roots = [line.split(T)[1] for line in last_index if line.startswith("n" + T) and "(root)" in line and "/" in line.split(T)[1]]
 if len(roots) != 1:
-    wrong.append(f"a leaf of the tree with parents: {len(roots)} nodes are said to be the root")
+    wrong.append(f"a leaf of the tree with parents: {len(roots)} boxes are said to hold the root")
+# drawn as a tree: the box with the root is over all the others, and as wide as the tree
+boxes = {f[1]: [float(x) for x in f[2:6]] for f in (line.split(T) for line in last_index) if f[0] == "b" and f[1].startswith("site-up_new/")}
+if roots and boxes:
+    top = boxes[roots[0]]
+    if any(b[1] < top[1] for b in boxes.values()) or top[2] < 0.9 * max(b[0] + b[2] for b in boxes.values()):
+        wrong.append(f"a leaf of the tree with parents: the root's box {top} is not over the others, as wide as all")
 
 # a region's box by address: all the structures in it; the program's box: all there are
 for what, sel in [("a region", "heap"), ("the program", ".")]:

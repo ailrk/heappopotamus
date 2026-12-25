@@ -98,9 +98,12 @@ typedef struct {
     u32 col;            /* which of its parent's columns it is in */
     u64 bytes;          /* a mapping's */
     /* the look's own order (a shape's) */
-    b32 rows;   /* a group: its buckets in rows, as their chunks' rows say */
-    u32 row;    /* a bucket: its row in the group */
-    b32 across; /* a bucket: its chunks side by side */
+    b32 rows;        /* a group: its buckets in rows, as their chunks' rows say */
+    u32 row;         /* a bucket: its row in the group (a tree's piece: its first level) */
+    b32 across;      /* a bucket: a piece of a tree, each chunk where the look says (its slot, its row) */
+    f64 at;          /* a bucket so: its leftmost chunk's slot */
+    f64 pitch;       /* a tree's group and its buckets: from a level to the next */
+    b32 grows_first; /* a chain's group: its first chunk is younger than its last (it is pushed at its head) */
 } TNode;
 
 typedef struct {
@@ -341,10 +344,15 @@ internal void split_order(Arena *arena, Look const *look, Group *g, String8 key,
     Sort(g->chunks, g->n, sizeof(u32), rank_cmp, look->rank);
     for (u32 i = 0; i < g->n;) {
         u32 end = i + 1;
-        for (; end < g->n && end - i < 2 * BUCKET_MAX; end++) {
+        for (; end < g->n && (end - i < 2 * BUCKET_MAX || look->beside[g->chunks[i]]); end++) {
             u32 ci = g->chunks[end];
-            if (look->row[ci] != look->row[g->chunks[i]] ||
-                (end - i >= BUCKET_MAX / 2 && ((look->chunks[ci].addr >> 4) * 0x9E3779B97F4A7C15ull >> 40) % 16 == 0))
+            u32 c0 = g->chunks[i];
+            /* a tree's piece is a bucket, whole; else a run in one row, cut where an address says */
+            if (look->beside[c0] || look->beside[ci]
+                    ? look->piece[ci] != look->piece[c0] || !look->beside[c0] || !look->beside[ci]
+                    : look->row[ci] != look->row[c0] ||
+                          (end - i >= BUCKET_MAX / 2 &&
+                           ((look->chunks[ci].addr >> 4) * 0x9E3779B97F4A7C15ull >> 40) % 16 == 0))
                 break;
         }
         u32 b = s->count++;
@@ -587,7 +595,7 @@ internal f64 sticky(f64 was, f64 now) {
  * The gap between children grows with the container, as lopan's own
  * layout makes it (lopan_layout.c, pack_gap), and the title strip with it:
  * a big region gets a title that can be read from far away. */
-internal void flow_size(TNode *nodes, u32 i, Build *prev, u32 const *lines) {
+internal void flow_size(TNode *nodes, u32 i, Build *prev, u32 const *lines, Look const *look) {
     TNode *p = &nodes[i];
     /* a bucket not shown has no nodes for its chunks (a chunk has one only once shown): they are counted */
     b32 counted = p->kind == N_Bucket && !p->promoted;
@@ -639,49 +647,85 @@ internal void flow_size(TNode *nodes, u32 i, Build *prev, u32 const *lines) {
         f64 column = Max(tallest, sqrt((area + count * gap * gap * 4) / 1.5));
         if (was && was->column >= tallest && column < was->column * 1.25 && column > was->column * 0.8)
             column = was->column;
-        if (p->across)
-            column = tallest; /* one chunk a column: side by side */
         p->gap = gap;
         p->column = column;
         p->head = 2 * gap;
         f64 top = p->head + gap;
-        if (p->rows && count) {
-            /* its buckets in rows, left to right, a row under the one before; a row too long goes on
-             * under itself (a chain's buckets, read as lines are) */
-            f64 widest = 0, x = gap, y = top, tall = 0, right = 0;
-            for (u32 c = 0; c < count; c++)
-                widest = Max(widest, kids[c].slot_w);
-            f64 wide = Max(widest, sqrt(area * 2.5));
+        if (p->across && count) {
+            /* a piece of a tree: each chunk where the look has it, over the middle of what is under it
+             * and a level under what it is under. Its box is from its leftmost chunk to its rightmost,
+             * and as many levels tall as it has */
+            p->gap = gap = GAP;
+            p->head = 2 * gap;
+            top = p->head + gap;
+            f64 right = 0, bottom = 0;
             for (u32 c = 0; c < count; c++) {
                 TNode *k = &kids[c];
-                b32 other = c > 0 && k->row != kids[c - 1].row;
-                if (other || (c > 0 && x + k->slot_w > gap + wide)) {
-                    y += tall + (other ? 3 * gap : gap); /* a row is further from the next than from its own going on */
-                    x = gap;
-                    tall = 0;
-                }
-                k->x = k->rx = x;
-                k->y = k->ry = y;
-                k->col = 0;
-                x += k->slot_w + gap;
-                tall = Max(tall, k->slot_h);
-                right = Max(right, x);
+                u32 ci = p->members[c];
+                k->x = k->rx = gap + (look->slot[ci] - p->at) * TREE_PITCH;
+                k->y = k->ry = top + (look->row[ci] - p->row) * p->pitch;
+                k->col = c;
+                right = Max(right, k->x + k->slot_w);
+                bottom = Max(bottom, k->y + k->slot_h);
             }
-            /* a level's lines in the middle (a tree widens to both sides); a chain's from the left, as read */
-            for (u32 c = 0; c < count;) {
-                u32 end = c + 1;
-                while (end < count && kids[end].y == kids[c].y)
-                    end++;
-                /* and what a tree begins with: its root, alone in its row over the first level */
-                b32 middle = kids[c].across || (end - c == 1 && end < count && kids[end].across);
-                f64 shift = middle ? floor((right - (kids[end - 1].x + kids[end - 1].slot_w + gap)) / 2) : 0;
-                for (; c < end; c++) {
-                    kids[c].x += shift;
-                    kids[c].rx = kids[c].x;
+            p->w = p->slot_w = right + gap;
+            p->h = p->slot_h = bottom + gap;
+            if (scratch.arena)
+                ScratchRelease(scratch);
+            return;
+        }
+        if (p->rows && count) {
+            /* A tree's pieces: each where its chunks' slots and levels put it, so a piece is under the
+             * one it hangs from, and beside those that hang with it */
+            f64 right = 0, low = 0;
+            for (u32 c = 0; c < count && kids[0].across; c++) {
+                TNode *k = &kids[c];
+                k->col = 0;
+                k->x = k->rx = gap + k->at * TREE_PITCH;
+                k->y = k->ry = top + k->row * p->pitch;
+                right = Max(right, k->x + k->slot_w + gap);
+                low = Max(low, k->y + k->slot_h + gap);
+            }
+            /* A chain's buckets: in cells all of one size, left to right and a line under the one
+             * before, read as lines are. So many in a line as make it about as wide as tall, in steps
+             * (2, 4, 8...) that change seldom. Filled from the end the chain does not grow at: a list
+             * pushed at its head has its new nodes in the first line, filling it from the right, and
+             * no bucket moves until a line is full; placed one after another from the head, every
+             * bucket moved at every look */
+            if (!kids[0].across) {
+                f64 cell_w = 0, cell_h = 0;
+                for (u32 c = 0; c < count; c++) {
+                    cell_w = Max(cell_w, kids[c].slot_w);
+                    cell_h = Max(cell_h, kids[c].slot_h);
                 }
+                /* in steps of a half more: the biggest bucket a chunk bigger or smaller moves none */
+                f64 step_w = CHUNK_COLS + 4 + 2 * GAP, step_h = 16;
+                while (step_w < cell_w)
+                    step_w = ceil(step_w * 1.5);
+                while (step_h < cell_h)
+                    step_h = ceil(step_h * 1.5);
+                cell_w = step_w;
+                cell_h = step_h;
+                u32 in_line = 1;
+                while ((f64)in_line * in_line * cell_w < count * cell_h * 1.5 && in_line < count)
+                    in_line *= 2;
+                u32 lines_ = (count + in_line - 1) / in_line;
+                for (u32 c = 0; c < count; c++) {
+                    TNode *k = &kids[c];
+                    u32 from_end = count - 1 - c;
+                    u32 col = p->grows_first ? in_line - 1 - from_end % in_line : c % in_line;
+                    u32 line = p->grows_first ? lines_ - 1 - from_end / in_line : c / in_line;
+                    k->col = 0;
+                    k->x = k->rx = gap + col * (cell_w + gap);
+                    k->y = k->ry = top + line * (cell_h + gap);
+                }
+                right = gap + Min(in_line, count) * (cell_w + gap);
+                low = top + lines_ * (cell_h + gap);
+                if (p->grows_first && count > in_line)
+                    right = gap + in_line * (cell_w + gap);
             }
             p->w = right;
-            p->h = y + tall + gap;
+            p->h = low;
             p->slot_w = was ? sticky(was->slot_w, p->w) : p->w;
             p->slot_h = was ? sticky(was->slot_h, p->h) : p->h;
             return;
@@ -689,7 +733,7 @@ internal void flow_size(TNode *nodes, u32 i, Build *prev, u32 const *lines) {
 
         /* each child in the column it was in (a new one in its neighbour's before it), the
          * columns as tall as they come; laid out afresh only when they grow too uneven */
-        b32 keep = was != 0 && count > 0 && !counted && !p->across;
+        b32 keep = was != 0 && count > 0 && !counted;
         if (keep) {
             u32 col = 0;
             for (u32 c = 0; c < count; c++) {
@@ -1535,6 +1579,26 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                              Str8Expand(look->sites[look->brk_site].name), (unsigned long long)stats.brks);
         gn->parent = 0;
         gn->rows = look->rank != 0 && !gr->mapping;
+        if (gn->rows && gr->n > 1) {
+            Chunk const *head = &chunks[gr->chunks[0]], *tail = &chunks[gr->chunks[gr->n - 1]];
+            gn->grows_first =
+                head->born_ns != BORN_BEFORE && tail->born_ns != BORN_BEFORE && head->born_ns > tail->born_ns;
+        }
+        if (gn->rows) {
+            /* a tree's levels: far enough apart for the tallest chunk it may have and its bucket's frame,
+             * and for the whole to be about twice as wide as it is tall: its lines have room */
+            f64 across = 0, tallest = 0;
+            u32 levels = 0;
+            for (u32 k = 0; k < gr->n; k++) {
+                u32 ci = gr->chunks[k];
+                if (!look->beside[ci])
+                    continue;
+                across = Max(across, (f64)look->slot[ci] + 1);
+                levels = Max(levels, look->row[ci] + 1);
+                tallest = Max(tallest, 2.0 * Max(lines_known(map, look, &chunks[ci]), est_lines(&chunks[ci])) + 2);
+            }
+            gn->pitch = levels ? Max(tallest + 6 * GAP, floor(across * TREE_PITCH / (2.0 * levels))) : 0;
+        }
         gn->first = next_bucket;
         gn->count = splits[g].count;
         for (u32 k = 0; k < splits[g].count; k++) {
@@ -1582,6 +1646,12 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
             if (look->rank && bn->nmembers) {
                 bn->row = look->row[bn->members[0]];
                 bn->across = look->beside[bn->members[0]];
+                bn->pitch = gn->pitch;
+                bn->at = bn->across ? look->slot[bn->members[0]] : 0;
+                for (u32 j = 0; j < bn->nmembers && bn->across; j++) {
+                    bn->at = Min(bn->at, (f64)look->slot[bn->members[j]]);
+                    bn->row = Min(bn->row, look->row[bn->members[j]]);
+                }
             }
             for (u32 j = 0; j < bn->nmembers; j++) {
                 u32 ci = bn->members[j];
@@ -1595,7 +1665,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     /* where the buckets would be, their chunks as they will look (pass 1): which the view shows */
     u32 bucket_first = 1 + group_count;
     for (i64 i = node_count - 1; i >= 0; i--)
-        flow_size(nodes, (u32)i, prev, lines);
+        flow_size(nodes, (u32)i, prev, lines, look);
     nodes[0].x = nodes[0].y = 0;
     flow_place(nodes, 0);
     {
@@ -1754,7 +1824,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     prof("hashes, kinds");
     /* boxes again, the chunks shown as they are (pass 2): sizes from the chunks up, then places from the root down */
     for (i64 i = node_count - 1; i >= 0; i--)
-        flow_size(nodes, (u32)i, prev, lines);
+        flow_size(nodes, (u32)i, prev, lines, look);
     nodes[0].x = 0;
     nodes[0].y = 0;
     flow_place(nodes, 0);

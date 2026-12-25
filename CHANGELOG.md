@@ -5,6 +5,16 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- `shape` draws a tree as a tree: each node over the middle of what is
+  under it, a level below what it hangs from, the levels apart enough
+  for the whole to be about twice as wide as tall; no two lines cross.
+  Its buckets are pieces of the tree, so far out it is a tree of boxes.
+  Before, a level was a row of buckets, packed and wrapped, and the
+  lines between them crossed everywhere. Many small structures of one
+  site stand in bands; a table's chains each in the cell of their word
+  of the table, and a chain's buckets in a grid filled from the end it
+  does not grow at: a program that puts and drops entries, or pushes on
+  a list, no longer moves every box at every look.
 - The map met first is by call site (who allocated what), not by
   address: a grid of boxes without names said nothing to someone new.
   Where the chunks have no site to go by (a program attached to, a

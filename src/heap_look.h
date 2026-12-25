@@ -64,7 +64,10 @@ struct Look {
     /* an order of its own for the map, by chunk (a shape's); 0: none, and the map goes by address */
     u32 *rank;  /* where it comes among the chunks */
     u32 *row;   /* in its site: chunks of one row are together, each row under the one before */
-    u8 *beside; /* its row's chunks stand side by side (a tree's level), not one under another (a chain) */
+    u8 *beside; /* it is placed as a tree's is: in its row at its slot, and a row for each level */
+    f32 *slot;  /* of those: where along its row, in chunks' widths (over the middle of what is under it) */
+    u32 *piece; /* of those: the piece of the tree it is in (a chunk and what is under it, or the top of
+                 * that): the chunks of a piece are next to each other in rank, and are one box of the map */
     u8 *head;   /* where a structure begins: 1 its head, 2 a tree's root; 0 the others */
     /* the links that make its structures (a chain's to the next, a tree's to its children), chunk to chunk:
      * the map says them all, for a window that draws all of a map's links */
