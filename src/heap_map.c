@@ -232,7 +232,14 @@ String8 Map_SizeText(Arena *arena, u64 n) {
     return Str8F(arena, "%llu MB", (unsigned long long)(n / (1024 * 1024)));
 }
 
-/* the chunk holding addr (an interior pointer too); -1 if none */
+/* the addresses a bucket is of, from its id (`…/LO+SPAN`, in hex): LO and the first past them */
+internal void bucket_range(String8 id, u64 *lo, u64 *end) {
+    usize slash = Str8FindByteRev(id, '/');
+    String8 range = slash == STR8_NOT_FOUND ? Str8(0, 0) : Str8Skip(id, slash + 1);
+    *lo = Str8ToU64(Str8Eat(&range, '+'), 16);
+    *end = *lo + Str8ToU64(range, 16);
+}
+
 /* the first chunk at or after addr (n if none): chunks sorted by address */
 internal u32 chunk_from(Chunk const *chunks, u32 n, u64 addr) {
     u32 lo = 0, hi = n;
@@ -246,6 +253,7 @@ internal u32 chunk_from(Chunk const *chunks, u32 n, u64 addr) {
     return lo;
 }
 
+/* the chunk holding addr (an interior pointer too); -1 if none */
 i64 Map_ChunkAt(Chunk *chunks, u32 n, u64 addr) {
     u32 lo = 0, hi = n;
     while (lo < hi) {
@@ -1368,13 +1376,17 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
     Group *groups = PushArray(arena, Group, Max(map->site_count, 1u) + n + maps.count + 1);
     u32 group_count = 0;
     {
-        /* keys to groups: few of them, so a list looked through is enough (sites: by number). A runtime's
-         * chunk's region is by its allocator and kind alone: found once for each, not said again for
-         * every chunk (a million strings, for a million objects) */
+        /* keys to groups: few of them, so a list looked through is enough, once for each thing that has a
+         * key and not for every chunk: a site's group is looked for by name once (two sites may have one
+         * name) and by its number after; a runtime's chunk's region is by its allocator and kind alone
+         * (a million strings else, for a million objects) */
         enum {
             MEMO = 64
         };
         u32 memo_of[MEMO], memo_group[MEMO], memo_count = 0;
+        u32 *site_group = PushArrayNoZero(arena, u32, map->site_count + 1);
+        for (u32 k = 0; k < map->site_count; k++)
+            site_group[k] = ~0u;
         for (u32 i = 0; i < n; i++) {
             String8 name, key;
             u32 g = 0, of = (u32)chunks[i].allocator << 16 | chunks[i].cls, slot = MEMO;
@@ -1390,6 +1402,13 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
                 }
             }
             if (view == View_Site) {
+                if (site_group[site[i]] != ~0u) {
+                    g = site_group[site[i]];
+                    info[i].group = g;
+                    groups[g].count++;
+                    groups[g].bytes += chunks[i].size;
+                    continue;
+                }
                 key = map->sites[site[i]].name;
                 name = key;
             } else {
@@ -1402,6 +1421,8 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
                 memo_of[memo_count] = of;
                 memo_group[memo_count++] = g;
             }
+            if (view == View_Site)
+                site_group[site[i]] = g;
             if (g == group_count) {
                 groups[g].key = key;
                 groups[g].name = name;
@@ -1834,6 +1855,38 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
                 k++;
             was_at[i] = k < nwas && was[k].addr == chunks[i].addr ? k : ~0u;
         }
+        /* by site, how many chunks each bucket had in the build before: sites share their addresses, so
+         * each bucket counting through its own range would pass every site's chunks there. One pass
+         * over the chunks before instead: each to its site's group, and to the bucket there it is in */
+        u32 *before_of = 0;
+        if (compare && view == View_Site) {
+            before_of = PushArray(arena, u32, node_count + 1);
+            u64 *lo_of = PushArray(arena, u64, node_count + 1), *end_of = PushArray(arena, u64, node_count + 1);
+            for (u32 i = 1 + group_count; i < 1 + group_count + bucket_total; i++)
+                bucket_range(nodes[i].id, &lo_of[i], &end_of[i]);
+            u32 *group_of = PushArrayNoZero(arena, u32, map->site_count + 1);
+            for (u32 k = 0; k < map->site_count; k++)
+                group_of[k] = ~0u;
+            for (u32 i = 0; i < n; i++)
+                group_of[site[i]] = info[i].group;
+            for (u32 k = 0; k < nwas; k++) {
+                u32 g = prev->site[k] < map->site_count ? group_of[prev->site[k]] : ~0u;
+                if (g == ~0u)
+                    continue; /* its site has no chunk now: no bucket to be missed from */
+                TNode *gn = &nodes[1 + g];
+                u32 lo = gn->first, hi = gn->first + gn->count;
+                while (lo < hi) {
+                    u32 mid = lo + (hi - lo) / 2;
+                    if (end_of[mid] <= was[k].addr)
+                        lo = mid + 1;
+                    else
+                        hi = mid;
+                }
+                if (lo < gn->first + gn->count && lo_of[lo] <= was[k].addr && nodes[lo].nmembers &&
+                    chunks[nodes[lo].members[0]].allocator == was[k].allocator)
+                    before_of[lo]++;
+            }
+        }
         /* buckets: their chunks born since, filled or emptied, written (a chunk shown has a node, and its
          * own kind); then chunks come or gone (against the build before, in its range of addresses),
          * else as their chunks */
@@ -1868,15 +1921,14 @@ b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis) {
             }
             if (!compare)
                 continue;
-            usize slash = Str8FindByteRev(bn->id, '/');
-            String8 range = slash == STR8_NOT_FOUND ? Str8(0, 0) : Str8Skip(bn->id, slash + 1);
-            u64 lo = Str8ToU64(Str8Eat(&range, '+'), 16), span = Str8ToU64(range, 16);
-            u32 before = 0;
-            u32 site0 = bn->nmembers ? site[bn->members[0]] : 0;
-            u16 alloc0 = bn->nmembers ? chunks[bn->members[0]].allocator : 0;
-            for (u32 k = chunk_from(was, nwas, lo); k < nwas && was[k].addr < lo + span; k++)
-                if (was[k].allocator == alloc0 && (view != View_Site || prev->site[k] == site0))
-                    before++;
+            u32 before = before_of ? before_of[i] : 0;
+            if (!before_of) {
+                u64 lo, end;
+                bucket_range(bn->id, &lo, &end);
+                u16 alloc0 = bn->nmembers ? chunks[bn->members[0]].allocator : 0;
+                for (u32 k = chunk_from(was, nwas, lo); k < nwas && was[k].addr < end; k++)
+                    before += was[k].allocator == alloc0;
+            }
             u32 added = bn->nmembers - kept, gone = before > kept ? before - kept : 0;
             if (added || gone)
                 kind[i] = added >= gone ? Kind_New : Kind_Removed;
