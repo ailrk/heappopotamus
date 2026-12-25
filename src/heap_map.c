@@ -575,9 +575,9 @@ internal f64 sticky(f64 was, f64 now) {
  * a big region gets a title that can be read from far away. */
 internal void flow_size(TNode *nodes, u32 i, Build *prev, u32 const *lines) {
     TNode *p = &nodes[i];
-    /* a chunk not shown (in a summary) is only counted: no place of its own, kept or looked up */
-    b32 counted = (p->kind == N_Chunk || p->kind == N_Bucket) && !p->promoted;
-    Place *was = p->kind == N_Chunk && counted ? 0 : place_find(prev, p->key);
+    /* a bucket not shown has no nodes for its chunks (a chunk has one only once shown): they are counted */
+    b32 counted = p->kind == N_Bucket && !p->promoted;
+    Place *was = place_find(prev, p->key);
     if (p->kind == N_Chunk) {
         p->w = CHUNK_COLS + 4;
         p->h = 2.0 * p->lines + 2;
@@ -806,7 +806,7 @@ internal int key_cmp(void const *a, void const *b, void *ctx) {
     return x < y ? -1 : x > y;
 }
 
-internal Bin *bin_find(Build *b, String8 id);
+internal BuiltBucket *built_find(Build *b, String8 id);
 internal b32 view_reads(Visible const *vis);
 
 /* a bucket this big on screen shows its chunks, when the window does not say how big an open
@@ -985,7 +985,7 @@ b32 Map_ViewChanges(Map *map, Visible const *vis) {
             sel = b->bucket_of[ci];
     }
     for (u32 i = 0; i < b->bucket_count; i++) {
-        Bin *bk = &b->buckets[i];
+        BuiltBucket *bk = &b->buckets[i];
         b32 selected = sel == (i64)i || (vis && Str8Match(bk->id, vis->sel));
         bx[i] = (BucketBox){ bk->x, bk->y, bk->w, bk->h, bk->count, selected, bk->promoted };
     }
@@ -1152,7 +1152,6 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     }
 
     prof("buckets");
-    /* the nodes: the root, the groups, the buckets of each group, the chunks of each bucket */
     /* the root, the groups, the buckets; a chunk has a node only once its bucket is shown (below) */
     u32 node_count = 1 + group_count + bucket_total;
     TNode *nodes = PushArray(arena, TNode, node_count + 1);
@@ -1254,31 +1253,31 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                 if (ci >= 0)
                     sel_bucket = info[ci].bucket;
             }
-            for (u32 k2 = 0; k2 < bucket_total && sel_bucket < 0; k2++)
-                if (Str8Match(nodes[bucket_first + k2].id, vis->sel))
-                    sel_bucket = bucket_first + k2;
+            for (u32 bi = 0; bi < bucket_total && sel_bucket < 0; bi++)
+                if (Str8Match(nodes[bucket_first + bi].id, vis->sel))
+                    sel_bucket = bucket_first + bi;
         }
-        for (u32 k2 = 0; k2 < bucket_total; k2++) {
-            TNode *bn = &nodes[bucket_first + k2];
-            Bin *was = prev->index.size ? bin_find(prev, bn->id) : 0;
-            bx[k2] = (BucketBox){
-                bn->x, bn->y, bn->w, bn->h, bn->nmembers, (i64)(bucket_first + k2) == sel_bucket, was && was->promoted
+        for (u32 bi = 0; bi < bucket_total; bi++) {
+            TNode *bn = &nodes[bucket_first + bi];
+            BuiltBucket *was = prev->index.size ? built_find(prev, bn->id) : 0;
+            bx[bi] = (BucketBox){
+                bn->x, bn->y, bn->w, bn->h, bn->nmembers, (i64)(bucket_first + bi) == sel_bucket, was && was->promoted
             };
         }
         u8 *shown = PushArray(arena, u8, bucket_total + 1);
         decide(arena, bx, bucket_total, vis, shown, &b->pending);
         /* the chunks of the buckets shown: nodes now, after the buckets' (each with an id, its address,
          * and a place it keeps) */
-        for (u32 k2 = 0; k2 < bucket_total; k2++)
-            if (shown[k2])
-                b->promoted += nodes[bucket_first + k2].nmembers;
+        for (u32 bi = 0; bi < bucket_total; bi++)
+            if (shown[bi])
+                b->promoted += nodes[bucket_first + bi].nmembers;
         TNode *all = PushArray(arena, TNode, node_count + b->promoted + 1);
         MemCopy(all, nodes, (usize)node_count * sizeof(TNode));
         nodes = all;
-        for (u32 k2 = 0; k2 < bucket_total; k2++) {
-            TNode *bn = &nodes[bucket_first + k2];
-            bn->promoted = shown[k2];
-            if (!shown[k2])
+        for (u32 bi = 0; bi < bucket_total; bi++) {
+            TNode *bn = &nodes[bucket_first + bi];
+            bn->promoted = shown[bi];
+            if (!shown[bi])
                 continue;
             bn->first = node_count;
             bn->count = bn->nmembers;
@@ -1287,7 +1286,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                 TNode *cn = &nodes[node_count];
                 cn->kind = N_Chunk;
                 cn->name = look->sites[site[ci]].name;
-                cn->parent = bucket_first + k2;
+                cn->parent = bucket_first + bi;
                 cn->chunk = ci;
                 cn->lines = lines[ci];
                 cn->promoted = b_true;
@@ -1309,38 +1308,38 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         u32 *len = PushArrayNoZero(arena, u32, want + 1);
         u32 *got = PushArray(arena, u32, want + 1);
         u32 *which = PushArrayNoZero(arena, u32, want + 1);
-        u32 k2 = 0;
+        u32 reads = 0;
         for (u32 i = 0; i < n; i++) {
-            if (!nodes[info[i].node].promoted || nodes[info[i].node].kind != N_Chunk)
-                continue;
-            which[k2] = i;
-            src[k2] = chunks[i].addr;
+            if (nodes[info[i].node].kind != N_Chunk)
+                continue; /* not shown: its bucket stands for it */
+            which[reads] = i;
+            src[reads] = chunks[i].addr;
             Runtime const *rt = Look_RuntimeOf(look, chunks[i].allocator);
-            len[k2] = (u32)Min(chunks[i].size, (u64)Max((u32)SCAN_MAX, rt ? rt->read_max : 0));
-            dst[k2] = PushArrayNoZero(arena, u8, len[k2] + 8);
-            k2++;
+            len[reads] = (u32)Min(chunks[i].size, (u64)Max((u32)SCAN_MAX, rt ? rt->read_max : 0));
+            dst[reads] = PushArrayNoZero(arena, u8, len[reads] + 8);
+            reads++;
         }
-        b32 *late = PushArrayNoZero(arena, b32, k2 + 1);
-        memory->read(memory, src, dst, len, got, late, k2);
+        b32 *late = PushArrayNoZero(arena, b32, reads + 1);
+        memory->read(memory, src, dst, len, got, late, reads);
         /* kept, for a pause */
         b->read_addr = src;
         b->read_bytes = dst;
         b->read_got = got;
-        b->read_count = k2;
-        for (u32 i = 0; i < k2; i++) {
+        b->read_count = reads;
+        for (u32 i = 0; i < reads; i++) {
             info[which[i]].bytes = dst[i];
             info[which[i]].got = got[i];
             info[which[i]].late = late[i];
         }
         /* what their runtimes say they are: each runtime its chunks, all at once */
-        b32 *done = PushArray(arena, b32, k2 + 1);
-        for (u32 i = 0; i < k2; i++) {
+        b32 *done = PushArray(arena, b32, reads + 1);
+        for (u32 i = 0; i < reads; i++) {
             Runtime const *rt = Look_RuntimeOf(look, chunks[which[i]].allocator);
             if (done[i] || !rt || !rt->describe || !memory->live)
                 continue;
             u32 cnt = 0;
-            u32 *mine = PushArrayNoZero(arena, u32, k2 - i + 1);
-            for (u32 j = i; j < k2; j++)
+            u32 *mine = PushArrayNoZero(arena, u32, reads - i + 1);
+            for (u32 j = i; j < reads; j++)
                 if (!done[j] && Look_RuntimeOf(look, chunks[which[j]].allocator) == rt) {
                     mine[cnt++] = j;
                     done[j] = b_true;
@@ -1371,7 +1370,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     prof("read");
     /* the texts of the buckets, with what they mention and point to */
     u64 now = clock_ms();
-    b->buckets = PushArray(arena, Bin, bucket_total + 1);
+    b->buckets = PushArray(arena, BuiltBucket, bucket_total + 1);
     b->memos = PushArray(arena, Memo, b->promoted + 1);
     Out refs = OutMake(), edges = OutMake();
     for (u32 bi = 1 + group_count; bi < 1 + group_count + bucket_total; bi++) {
@@ -1388,7 +1387,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         }
         if (!bn->promoted) {
             /* a summary: a line per chunk, made when asked for; its hash, of its chunks */
-            Bin *bk = &b->buckets[b->bucket_count++];
+            BuiltBucket *bk = &b->buckets[b->bucket_count++];
             bk->id = bn->id;
             bk->summary = b_true;
             bk->count = bn->nmembers;
@@ -1453,7 +1452,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         bn->lines = t.line;
         if (!b->texts)
             ArenaPopTo(refs.arena, refs_from); /* mentions are of lines, and far there are none */
-        Bin *bk = &b->buckets[b->bucket_count++];
+        BuiltBucket *bk = &b->buckets[b->bucket_count++];
         bk->id = bn->id;
         bk->text = Str8Copy(arena, OutString(&t.text));
         bk->paint = Str8Copy(arena, OutString(&t.paint));
@@ -1640,8 +1639,6 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     char const *kinds[] = { "dir", "dir", "file", "chunk", "file" };
     for (u32 i = 0; i < node_count; i++) {
         TNode *nd = &nodes[i];
-        if (nd->kind == N_Chunk && !nd->promoted)
-            continue;
         OutStr(&o, Str8Lit("n\t"));
         OutField(&o, nd->id);
         OutStr(&o, Str8Lit("\t"));
@@ -1658,8 +1655,6 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     b->span_count = 0;
     for (u32 i = 0; i < node_count; i++) {
         TNode *nd = &nodes[i];
-        if (nd->kind == N_Chunk && !nd->promoted)
-            continue;
         emitted++;
         if (nd->kind == N_Mapping && Str8HasPrefix(nd->id, Str8Lit("map-"))) {
             u64 lo = Str8ToU64(Str8Skip(nd->id, 4), 16);
@@ -1706,8 +1701,8 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
      * had asked, so it asks nothing for them, a round trip each saved. In a delta a bucket's t goes only
      * when the bucket changed (it is one of its records) */
     if (b->texts) {
-        for (u32 k2 = 0; k2 < b->bucket_count; k2++) {
-            Bin *bk = &b->buckets[k2];
+        for (u32 bi = 0; bi < b->bucket_count; bi++) {
+            BuiltBucket *bk = &b->buckets[bi];
             if (bk->summary)
                 continue;
             OutStr(&o, Str8Lit("t\t"));
@@ -1753,9 +1748,9 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
             b->latest_born = Max(b->latest_born, chunks[i].born_ns);
     }
     /* where each bucket ended up, and whether it was shown: for the next view */
-    for (u32 k2 = 0; k2 < b->bucket_count; k2++) {
-        TNode *bn = &nodes[bucket_first + k2];
-        Bin *bk = &b->buckets[k2];
+    for (u32 bi = 0; bi < b->bucket_count; bi++) {
+        TNode *bn = &nodes[bucket_first + bi];
+        BuiltBucket *bk = &b->buckets[bi];
         bk->x = bn->x;
         bk->y = bn->y;
         bk->w = bn->w;
@@ -1785,13 +1780,13 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         u64 *sight = PushArrayNoZero(arena, u64, b->bucket_count + 3 * b->promoted + prev->memo_count + 1);
         u32 ns = 0;
         b32 reading = b->texts != prev->texts; /* zoomed close enough to read, or out again: lines come or go */
-        for (u32 k2 = 0; k2 < b->bucket_count; k2++) {
-            Bin *was = bin_find(prev, b->buckets[k2].id);
-            if (was && (was->promoted != b->buckets[k2].promoted || (reading && was->promoted)))
-                sight[ns++] = Str8Hash(b->buckets[k2].id);
+        for (u32 bi = 0; bi < b->bucket_count; bi++) {
+            BuiltBucket *was = built_find(prev, b->buckets[bi].id);
+            if (was && (was->promoted != b->buckets[bi].promoted || (reading && was->promoted)))
+                sight[ns++] = Str8Hash(b->buckets[bi].id);
         }
         for (u32 i = 0; i < node_count; i++) {
-            if (nodes[i].kind != N_Chunk || !nodes[i].promoted)
+            if (nodes[i].kind != N_Chunk)
                 continue;
             u64 addr = chunks[nodes[i].chunk].addr;
             i64 before = prev->look ? Look_ChunkAt(prev->look->chunks, prev->look->count, addr) : -1;
@@ -1802,7 +1797,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         /* read during the pause, and now again as it is: no change of its own (its note went), unless its
          * kind says (and its bucket's text changed with it) */
         for (u32 i = 0; i < node_count; i++) {
-            if (nodes[i].kind != N_Chunk || !nodes[i].promoted)
+            if (nodes[i].kind != N_Chunk)
                 continue;
             Memo *mw = memo_find(prev, chunks[nodes[i].chunk].addr);
             Mark *mk = mark_find(b->marks, b->mark_count, nodes[i].key);
@@ -1811,8 +1806,8 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                 sight[ns++] = nodes[nodes[i].parent].key;
             }
         }
-        for (u32 k2 = 0; k2 < prev->memo_count; k2++) {
-            u64 addr = prev->memos[k2].addr;
+        for (u32 mi = 0; mi < prev->memo_count; mi++) {
+            u64 addr = prev->memos[mi].addr;
             i64 now_at = Look_ChunkAt(chunks, n, addr);
             if (!memo_find(b, addr) && now_at >= 0 && chunks[now_at].addr == addr)
                 sight[ns++] = Str8Hash(Str8F(t.arena, "0x%llx", (unsigned long long)addr));
@@ -1832,7 +1827,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     return changed;
 }
 
-internal Bin *bin_find(Build *b, String8 id) {
+internal BuiltBucket *built_find(Build *b, String8 id) {
     if (!b->table_cap)
         return 0;
     u32 mask = b->table_cap - 1;
@@ -1842,8 +1837,8 @@ internal Bin *bin_find(Build *b, String8 id) {
     return 0;
 }
 
-internal Bin *bucket_find(Map *map, String8 id) {
-    return bin_find(&map->builds[map->cur], id);
+internal BuiltBucket *bucket_find(Map *map, String8 id) {
+    return built_find(&map->builds[map->cur], id);
 }
 
 /* paused: where addr is (or would be) among the bytes kept */
@@ -1879,7 +1874,7 @@ String8 Map_Index(Map *map) {
     return map->builds[map->cur].index;
 }
 /* a summary's lines, made now that they are asked for: each chunk's first line */
-internal void summary_make(Map *map, Bin *bk) {
+internal void summary_make(Map *map, BuiltBucket *bk) {
     if (!bk->summary || bk->text.size)
         return;
     Build *b = &map->builds[map->cur];
@@ -1899,19 +1894,19 @@ internal void summary_make(Map *map, Bin *bk) {
 }
 
 String8 Map_Text(Map *map, String8 id) {
-    Bin *bk = bucket_find(map, id);
+    BuiltBucket *bk = bucket_find(map, id);
     if (bk)
         summary_make(map, bk);
     return bk ? bk->text : Str8(0, 0);
 }
 String8 Map_Paint(Map *map, String8 id) {
-    Bin *bk = bucket_find(map, id);
+    BuiltBucket *bk = bucket_find(map, id);
     if (bk)
         summary_make(map, bk);
     return bk ? bk->paint : Str8(0, 0);
 }
 String8 Map_Hunks(Map *map, String8 id) {
-    Bin *bk = bucket_find(map, id);
+    BuiltBucket *bk = bucket_find(map, id);
     return bk ? bk->hunks : Str8(0, 0);
 }
 u64 Map_LastMs(Map *map) {

@@ -458,7 +458,7 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, Str
             String8 named = Str8F(arena, "0x%llx", (unsigned long long)base);
             /* a link over the whole pointer, and over its chunk's name after the row: to the chunk (the page
              * of it the pointer is in, if it is a big one), or to its bucket while that shows a summary */
-            Bin *bk = &b->buckets[b->bucket_of[to]];
+            BuiltBucket *bk = &b->buckets[b->bucket_of[to]];
             String8 dst = bk->promoted ? named : bk->id;
             u64 page = bk->promoted && b->look->chunks[to].size > PAGE_BYTES ? (v - base) / PAGE_BYTES + 1 : 0;
             Span *over = span_add(&sp, arena, line_no, hex0 + w * 3 + (w >= 8) + 1, 23, Paint_Type);

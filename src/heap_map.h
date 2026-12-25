@@ -64,7 +64,7 @@ typedef struct {
     u32 count;
     f64 x, y, w, h; /* where it is on the map (absolute), to tell what a view would show */
     b32 promoted;
-} Bin;
+} BuiltBucket;
 
 /* a chunk's text as it was, to show what changed in it */
 typedef struct {
@@ -86,7 +86,7 @@ typedef struct {
     String8 index;
     Place *places; /* by key */
     u32 place_count;
-    Bin *buckets;
+    BuiltBucket *buckets;
     u32 bucket_count;
     u32 *table; /* bucket + 1 by id hash */
     u32 table_cap;
