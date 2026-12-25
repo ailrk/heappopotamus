@@ -36,8 +36,9 @@
             install -Dm755 -t $out/lib/heappopotamus/runtimes dist/runtimes/*.so
             install -Dm644 -t $out/include/heappopotamus src/*.h
           '';
-          # the tap is found beside the program or in ../lib; keep its symbols for the stacks it takes
-          dontStrip = true;
+          # the names stay (the tap's stacks need them); the debugging records go, and with them
+          # their paths into the compiler, which made an install fetch clang and all it needs
+          stripDebugList = [ "bin" "lib" ];
           meta.mainProgram = "heappopotamus";
         };
         default = heappopotamus;
