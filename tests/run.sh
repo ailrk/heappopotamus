@@ -723,13 +723,14 @@ if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
         rows=$(echo "$out" | sed -n "s/^legend \([0-9]*\)$/\1/p")
         check "lopan: a legend of the kinds of change lit ($rows rows)" '[ "$rows" -ge 1 ]'
     fi
-    # the stats panel: rows, a chart filling, and a row that is a way to its region
-    out=$(win "fit; refresh; sh sleep 2; refresh; state")
+    # the stats panel: rows, a chart filling, and a row that is a way to its region (opened: lopan's
+    # card starts folded, and a folded card has no rows to click)
+    out=$(win "set stats open; fit; refresh; sh sleep 2; refresh; state")
     if echo "$out" | grep -q "^stats "; then
         rows=$(echo "$out" | sed -n "s/^stats \([0-9]*\)$/\1/p")
         check "lopan: the stats panel has the heap's rows and the regions' ($rows)" '[ "$rows" -ge 5 ]'
         at=$(echo "$out" | sed -n "s/^stat_row //p")
-        out=$(win "fit; refresh; sh sleep 1; refresh; click $at; print")
+        out=$(win "set stats open; fit; refresh; sh sleep 1; refresh; click $at; print")
         check "lopan: a row is a way to its place (the first: the program)" '[ "$(echo "$out" | tail -1)" = "." ]'
     else
         skip "lopan: this lopan has no stats panel"
