@@ -322,6 +322,8 @@ internal String8 spans_text(Arena *arena, Spans *sp) {
 
 b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans) {
     Build *b = &map->builds[map->cur];
+    if (!b->look)
+        return b_false; /* nothing built (or what was is forgotten: Map_Forget) */
     u64 addr = 0, size = 0;
     String8 where = Str8(0, 0);
     i64 ci = -1;

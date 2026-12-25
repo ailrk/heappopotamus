@@ -15,9 +15,13 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   when it is done (20 MB); a look keeps one list of its chunks, not the
   two or three it was put together from (30 MB of each look); and the
   table of live chunks is filled further before it doubles (100 MB at a
-  million). In all, a million chunks of a running program: 810 MB
-  before, 320 MB now, and a look takes 330 ms where it took 400. The map
-  says the same, to the byte (`just same`).
+  million). And when the map is cut another way (`g`), what the other
+  cut left is let go at once, not held until the build after the next:
+  a program at rest kept it for good. In all, a million chunks of a
+  running program: 810 MB before, 320 MB now; of one at rest, 675 MB
+  before, 205 MB now; and a look takes no longer than it did. The map
+  says the same, to the byte (`just same`); the first look after `g` has
+  no changes to tell, as it has nothing before it.
 - `shape` says so when a site's chunks point to their own in more
   places than it keeps (four a chunk, over all of the site: "too many
   links to follow them all"): what it tells of where a structure begins

@@ -60,6 +60,18 @@ Map *Map_Make(void) {
     return map;
 }
 
+void Map_Forget(Map *map) {
+    for (u32 i = 0; i < 2; i++) {
+        Build *b = &map->builds[i];
+        Arena *arena = b->arena;
+        Look_Release(b->look);
+        ArenaClear(arena);
+        MemZero(b, sizeof(*b));
+        b->arena = arena;
+    }
+    MemZero(&map->last, sizeof(map->last));
+}
+
 void Map_Release(Map *map) {
     ArenaRelease(map->builds[0].arena);
     ArenaRelease(map->builds[1].arena);

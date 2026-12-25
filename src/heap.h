@@ -444,6 +444,11 @@ typedef struct Watch Watch;   /* who looks, and what outlives a look */
 typedef struct Memory Memory; /* the program's bytes, from wherever they come (heap_memory.h) */
 Map *Map_Make(void);
 void Map_Release(Map *map);
+/* What was built is let go, and the looks it was built of: the next build is a first one, with nothing
+ * before it to compare with or to keep places from. For when the map is to be cut another way: what the
+ * other cut left would only be held (a build and its look, some 100 MB of a million chunks) until the
+ * build after the next, which for a program at rest never comes */
+void Map_Forget(Map *map);
 /* What lopan shows (its `view`): the map from x0, y0 to x1, y1 (map units),
  * at `scale` pixels a unit, and the selection's id. The map shows the
  * chunks of the buckets in and around it, open at that scale; the rest

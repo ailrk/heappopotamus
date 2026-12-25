@@ -834,7 +834,8 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         fields(arena, body, f, 1);
         s->view = view_of(f[0]);
         s->view_unsaid = b_false;
-        shape_choose(s, f[0]);
+        shape_choose(s, f[0]); /* (it asks the map as it was cut, for what is under the box selected) */
+        Map_Forget(s->map);
         s->built = b_false;
         s->version = 0;
     } else if (Str8Match(word, Str8Lit("index-delta"))) {
