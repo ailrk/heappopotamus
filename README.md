@@ -92,6 +92,16 @@ the program (pid 1234)  11503 chunks  560 KB
       +010 -> 0x55555556bfd0                           a pointer in it: a link to that chunk
 ```
 
+- **A box's size is what it says, not what it holds**: a chunk is as big
+  as its lines (its header, the 64 bytes shown, its pointers), a bucket as
+  big as its chunks' boxes together. So a thousand chunks of 24 bytes are
+  a far bigger box than one buffer of two megabytes: the map shows where
+  the chunks are, and the stats panel and each name say the bytes
+  (`big_buffer  2048 KB`).
+- **Ids**, for lopan's search, `goto` and trail: a chunk is its address
+  with `0x` (`0x55555556bfb0`), a bucket its region and range
+  (`heap/55555556bc00+400`), a region or call site its name (`heap`,
+  `site-list_push`), a mapping `map-` and its first address.
 - **Grains**: lopan's `g` picker offers heappopotamus's own: `address`
   (regions of memory) and `site` (call sites). Switching keeps the
   connection, so an attached program stays attached and nothing learned
