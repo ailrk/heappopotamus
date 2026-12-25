@@ -43,14 +43,7 @@ typedef struct {
 
 /* the first kept place at or after addr */
 internal u32 kept_at(Kept *k, u64 addr) {
-    u32 lo = 0, hi = k->count;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (k->addr[mid] < addr)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
+    u32 lo = SortedFromKeys(k->addr, k->count, addr);
     return lo;
 }
 

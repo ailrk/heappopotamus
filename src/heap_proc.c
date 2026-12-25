@@ -640,14 +640,7 @@ Mappings Proc_Maps(Proc *p, Arena *arena) {
 }
 
 Mapping *Maps_Find(Mappings m, u64 addr) {
-    u32 lo = 0, hi = m.count;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (m.maps[mid].hi <= addr)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
+    u32 lo = SortedAfter(m.maps, m.count, hi, addr);
     if (lo < m.count && m.maps[lo].lo <= addr && addr < m.maps[lo].hi)
         return &m.maps[lo];
     return 0;
@@ -788,14 +781,7 @@ internal Module *module_of(Proc *p, Mapping const *m) {
 /* the sym of n (sorted by address) that holds vaddr: one with no size, the last before it (functions:
  * some have none), if sized_only is false; 0 if none */
 internal Sym *sym_holding(Sym *syms, u32 n, u64 vaddr, b32 sized_only) {
-    u32 lo = 0, hi = n;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (syms[mid].addr <= vaddr)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
+    u32 lo = SortedAfter(syms, n, addr, vaddr);
     if (lo == 0)
         return 0;
     Sym *best = &syms[lo - 1];

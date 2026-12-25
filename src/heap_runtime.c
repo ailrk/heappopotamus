@@ -329,13 +329,6 @@ void Rt_ChunkAdd(RtChunks *chunks, Arena *arena, Chunk chunk) {
 }
 
 u32 Rt_LowerBound(u64 const *keys, u32 n, u64 key) {
-    u32 lo = 0, hi = n;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (keys[mid] < key)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
+    u32 lo = SortedFromKeys(keys, n, key);
     return lo;
 }

@@ -153,14 +153,7 @@ internal u32 walk_heap(Walk *w, u64 start, u64 end, b32 exact, b32 push, u64 *to
 
 /* the chunk whose header is at addr, among those walked; 0 if none */
 internal Raw *raw_find(Walk *w, u64 addr) {
-    u32 lo = 0, hi = w->raw_count;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (w->raw[mid].addr < addr)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
+    u32 lo = SortedFrom(w->raw, w->raw_count, addr, addr);
     return lo < w->raw_count && w->raw[lo].addr == addr ? &w->raw[lo] : 0;
 }
 

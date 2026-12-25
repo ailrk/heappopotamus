@@ -619,14 +619,7 @@ internal b32 dw_read(Arena *a, String8 path, DwFile *df) {
 /* ---- types ---- */
 
 internal i64 dw_at(DwFile *df, u32 off) {
-    u32 lo = 0, hi = df->count;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (df->dies[mid].off < off)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
+    u32 lo = SortedFrom(df->dies, df->count, off, off);
     return lo < df->count && df->dies[lo].off == off ? (i64)lo : -1;
 }
 
@@ -811,27 +804,13 @@ internal DwFile *dw_file(Proc *p, DwState *s, String8 path) {
 
 /* the chunk starting at addr, if one does: its index */
 internal i64 chunk_starting(Chunk const *chunks, u32 n, u64 addr) {
-    u32 lo = 0, hi = n;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (chunks[mid].addr < addr)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
+    u32 lo = SortedFrom(chunks, n, addr, addr);
     return lo < n && chunks[lo].addr == addr ? (i64)lo : -1;
 }
 
 /* the chunk an address is in, if one holds it: its index */
 internal i64 chunk_holding(Chunk const *chunks, u32 n, u64 addr) {
-    u32 lo = 0, hi = n;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (chunks[mid].addr <= addr)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
+    u32 lo = SortedAfter(chunks, n, addr, addr);
     return lo && addr < chunks[lo - 1].addr + chunks[lo - 1].size ? (i64)lo - 1 : -1;
 }
 

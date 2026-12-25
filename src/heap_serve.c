@@ -547,14 +547,7 @@ internal int u64_cmp(void const *a, void const *b, void *ctx) {
 }
 
 internal b32 u64_find(u64 const *v, u32 n, u64 key) {
-    u32 lo = 0, hi = n;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (v[mid] < key)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
+    u32 lo = SortedFromKeys(v, n, key);
     return lo < n && v[lo] == key;
 }
 

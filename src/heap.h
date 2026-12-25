@@ -53,6 +53,40 @@ void OutF(Out *o, char const *fmt, ...) __attribute__((format(printf, 2, 3)));
 void OutField(Out *o, String8 s); /* escaped as lopan's format escapes a field */
 String8 OutString(Out *o);
 
+/* ---- finding in what is sorted ---- */
+
+/* Of n items sorted by a number each has at the same place (4 or 8 bytes wide, key_at bytes in), the
+ * first whose number is not less than key; or, `after`, the first whose number is more. n if none. The
+ * one binary search: the macros below say the place by the field's name */
+static inline u32 Sorted_Find(void const *items, u32 n, usize size, usize key_at, usize key_size, u64 key, b32 after) {
+    u32 lo = 0, hi = n;
+    while (lo < hi) {
+        u32 mid = lo + (hi - lo) / 2;
+        u8 const *at = (u8 const *)items + (usize)mid * size + key_at;
+        u64 has;
+        if (key_size == 4) {
+            u32 narrow;
+            MemCopy(&narrow, at, 4);
+            has = narrow;
+        } else {
+            MemCopy(&has, at, 8);
+        }
+        if (has < key || (after && has == key))
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+/* in an array of structs sorted by `field`: the first with field >= key (From), with field > key (After) */
+#define SortedFrom(items, n, field, key)                                                                               \
+    Sorted_Find(items, n, sizeof(*(items)), offsetof(__typeof__(*(items)), field), sizeof((items)->field), key, 0)
+#define SortedAfter(items, n, field, key)                                                                              \
+    Sorted_Find(items, n, sizeof(*(items)), offsetof(__typeof__(*(items)), field), sizeof((items)->field), key, 1)
+/* in a sorted array of numbers */
+#define SortedFromKeys(keys, n, key)  Sorted_Find(keys, n, sizeof(*(keys)), 0, sizeof(*(keys)), key, 0)
+#define SortedAfterKeys(keys, n, key) Sorted_Find(keys, n, sizeof(*(keys)), 0, sizeof(*(keys)), key, 1)
+
 /* ---- the program (heap_proc.c) ---- */
 
 typedef struct {

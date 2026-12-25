@@ -47,14 +47,7 @@ internal int mark_key_cmp(void const *a, void const *b, void *ctx) {
 }
 
 internal Mark *mark_find(Mark *marks, u32 n, u64 key) {
-    u32 lo = 0, hi = n;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (marks[mid].key < key)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
+    u32 lo = SortedFrom(marks, n, key, key);
     return lo < n && marks[lo].key == key ? &marks[lo] : 0;
 }
 
@@ -145,14 +138,7 @@ internal void bucket_range(String8 id, u64 *lo, u64 *end) {
 
 /* the first chunk at or after addr (n if none): chunks sorted by address */
 internal u32 chunk_from(Chunk const *chunks, u32 n, u64 addr) {
-    u32 lo = 0, hi = n;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (chunks[mid].addr < addr)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
+    u32 lo = SortedFrom(chunks, n, addr, addr);
     return lo;
 }
 
@@ -550,14 +536,7 @@ internal void chunk_text(Arena *arena, TextOut *t, Chunk const *chunks, u32 n, C
 internal Place *place_find(Build *b, u64 key) {
     if (!key)
         return 0;
-    u32 lo = 0, hi = b->place_count;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (b->places[mid].key < key)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
+    u32 lo = SortedFrom(b->places, b->place_count, key, key);
     return lo < b->place_count && b->places[lo].key == key ? &b->places[lo] : 0;
 }
 
@@ -732,14 +711,7 @@ internal int memo_cmp(void const *a, void const *b, void *ctx) {
 }
 
 internal Memo *memo_find(Build *b, u64 addr) {
-    u32 lo = 0, hi = b->memo_count;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (b->memos[mid].addr < addr)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
+    u32 lo = SortedFrom(b->memos, b->memo_count, addr, addr);
     return lo < b->memo_count && b->memos[lo].addr == addr ? &b->memos[lo] : 0;
 }
 
@@ -1188,14 +1160,7 @@ internal void kinds_mark(Build *b, Build *prev, ViewKind view, TNode *nodes, u32
             if (g == ~0u)
                 continue; /* its site has no chunk now: no bucket to be missed from */
             TNode *gn = &nodes[1 + g];
-            u32 lo = gn->first, hi = gn->first + gn->count;
-            while (lo < hi) {
-                u32 mid = lo + (hi - lo) / 2;
-                if (end_of[mid] <= was[k].addr)
-                    lo = mid + 1;
-                else
-                    hi = mid;
-            }
+            u32 lo = gn->first + SortedAfterKeys(end_of + gn->first, gn->count, was[k].addr);
             if (lo < gn->first + gn->count && lo_of[lo] <= was[k].addr && nodes[lo].nmembers &&
                 chunks[nodes[lo].members[0]].allocator == was[k].allocator)
                 before_of[lo]++;
@@ -1884,14 +1849,7 @@ String8 Map_Kind(Map *map, String8 id) {
 b32 Map_InSight(Map *map, String8 id) {
     Build *b = &map->builds[map->cur];
     u64 key = Str8Hash(id);
-    u32 lo = 0, hi = b->sight_count;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (b->sight[mid] < key)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
+    u32 lo = SortedFromKeys(b->sight, b->sight_count, key);
     return lo < b->sight_count && b->sight[lo] == key;
 }
 

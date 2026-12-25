@@ -152,14 +152,7 @@ internal u32 site_of(Watch *map, Mappings maps, u32 stack) {
 
 /* the chunk holding addr (an interior pointer too); -1 if none */
 i64 Look_ChunkAt(Chunk const *chunks, u32 n, u64 addr) {
-    u32 lo = 0, hi = n;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (chunks[mid].addr <= addr)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
+    u32 lo = SortedAfter(chunks, n, addr, addr);
     if (lo == 0)
         return -1;
     Chunk const *c = &chunks[lo - 1];
@@ -251,14 +244,7 @@ u32 Look_MappingRun(Mappings maps, u32 i, u64 *hi) {
 }
 
 b32 Look_HoldsChunk(Chunk const *chunks, u32 n, u64 lo, u64 hi) {
-    u32 a = 0, z = n;
-    while (a < z) {
-        u32 k = (a + z) / 2;
-        if (chunks[k].addr < lo)
-            a = k + 1;
-        else
-            z = k;
-    }
+    u32 a = SortedFrom(chunks, n, addr, lo);
     return a < n && chunks[a].addr < hi;
 }
 
