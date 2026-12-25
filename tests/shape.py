@@ -226,6 +226,33 @@ if not far or not any(line.startswith("n" + T + far + T) for line in index):
     wrong.append(f"a list past the limit: its last node {far}, selected, is not on the map: '{root}'")
 if "left out" not in root:
     wrong.append(f"a list past the limit: it is not said that what leads to the node is left out: '{root}'")
+
+
+# in and out of `shape` ten times more: what it took is given back each time (resident memory stays near
+# what it was after the first time, when the map had come to keep its two builds of this heap)
+def resident():
+    return int(re.search(r"VmRSS:\s+(\d+)", open(f"/proc/{p.pid}/status").read())[1]) // 1024
+
+
+def in_and_out():
+    ask("grain", "site")
+    ask("refresh", NL + view(far))
+    ask("index-delta", "0")
+    ask("grain", "shape")
+    ask("refresh", NL + view(far))
+    ask("index-delta", "0")
+
+
+in_and_out()
+ask("grain", "site")
+ask("refresh", NL + view(""))
+once = resident()
+for _ in range(10):
+    in_and_out()
+ask("grain", "site")
+ask("refresh", NL + view(""))
+if resident() > once * 1.15 + 8:
+    wrong.append(f"in and out of shape ten times: {resident()} MB resident, {once} MB after the first time")
 p.stdin.close()
 p.wait(20)
 if os.environ.get("SHAPE_SHOW"):
