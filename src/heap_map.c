@@ -1311,8 +1311,10 @@ internal void kinds_mark(Build *b, Build *prev, ViewKind view, TNode *nodes, u32
     u32 nwas = prev->look ? prev->look->count : 0;
     u8 *kind = PushArray(arena, u8, node_count + 1);
     u64 *bytes = PushArray(arena, u64, node_count + 1);
-    /* each chunk in the build before, if it was there (both by address: one pass over the two) */
-    u32 *was_at = PushArrayNoZero(arena, u32, n + 1);
+    /* each chunk in the build before, if it was there (both by address: one pass over the two). For
+     * the time of the marking only: not kept with the build */
+    ArenaTemp aside = ScratchGet(&arena, 1);
+    u32 *was_at = PushArrayNoZero(aside.arena, u32, n + 1);
     for (u32 i = 0, k = 0; compare && i < n; i++) {
         while (k < nwas && was[k].addr < chunks[i].addr)
             k++;
@@ -1425,6 +1427,7 @@ internal void kinds_mark(Build *b, Build *prev, ViewKind view, TNode *nodes, u32
         if (nodes[i].key)
             b->marks[b->mark_count++] = (Mark){ nodes[i].key, bytes[i], kind[i] };
     Sort(b->marks, b->mark_count, sizeof(Mark), mark_key_cmp, 0);
+    ScratchRelease(aside);
 }
 
 b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const *vis) {
@@ -1446,7 +1449,12 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     ModelStats stats = look->stats;
     Mappings maps = look->maps;
     u32 const *site = look->site;
-    ChunkInfo *info = PushArray(arena, ChunkInfo, n + 1);
+    /* What is said of every chunk only while the map is built (where it is on the map, how many lines it
+     * has) is made aside and given back when the build is done: a build is kept until the one after the
+     * next, and a heap of a million chunks kept 20 MB of this for each of the two */
+    ArenaTemp aside = ScratchGet(&arena, 1);
+    ChunkInfo *info = PushArray(aside.arena, ChunkInfo, n + 1);
+    u32 *lines = PushArrayNoZero(aside.arena, u32, n + 1); /* each chunk's, as known */
 
     prof("info");
     /* groups: regions or sites */
@@ -1565,7 +1573,6 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     /* the root, the groups, the buckets; a chunk has a node only once its bucket is shown (below) */
     u32 node_count = 1 + group_count + bucket_total;
     TNode *nodes = PushArray(arena, TNode, node_count + 1);
-    u32 *lines = PushArrayNoZero(arena, u32, n + 1); /* each chunk's, as known */
     nodes[0].kind = N_Root;
     nodes[0].id = Str8Lit(".");
     nodes[0].key = Str8Hash(nodes[0].id);
@@ -2086,6 +2093,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     b32 changed = !MemMatch(h.b, map->last.b, sizeof(h.b));
     map->last = h;
     prof("hash, rest");
+    ScratchRelease(aside);
     map->last_ms = clock_ms() - t0;
     return changed;
 }
