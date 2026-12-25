@@ -583,6 +583,193 @@ internal b32 prop_shape(Rng *r, u32 size, Why *why) {
     return ok;
 }
 
+/* ---- a shape's name ---- */
+
+/* is `part` somewhere in `s`? */
+internal b32 has(String8 s, char const *part) {
+    usize n = strlen(part);
+    for (usize i = 0; i + n <= s.size; i++)
+        if (!memcmp(s.str + i, part, n))
+            return b_true;
+    return b_false;
+}
+
+/* nodes of one size from one site, each six words: a structure whose true shape is known */
+typedef struct {
+    Memory memory;
+    u64 base;
+    u32 n;
+    u64 (*words)[6];
+} Nodes;
+
+#define NODE_STEP 64
+
+internal void nodes_read(Memory *mem, u64 const *addr, u8 *const *dst, u32 const *len, u32 *got, b32 *late, u32 count) {
+    Nodes *nd = (Nodes *)mem;
+    for (u32 i = 0; i < count; i++) {
+        u64 at = (addr[i] - nd->base) / NODE_STEP;
+        MemSet(dst[i], 0, len[i]);
+        if (addr[i] >= nd->base && at < nd->n)
+            MemCopy(dst[i], nd->words[at], Min(len[i], 48u));
+        got[i] = len[i];
+        late[i] = b_false;
+    }
+}
+
+internal u64 node_addr(Nodes const *nd, u32 i) {
+    return nd->base + (u64)i * NODE_STEP;
+}
+
+/* how deep a binary tree is under `i` (its children in the words l and r) */
+internal u32 tree_deep(Nodes const *nd, u32 i, u32 l, u32 r) {
+    u32 deep = 0;
+    for (u32 side = 0; side < 2; side++) {
+        u64 to = nd->words[i][side ? r : l];
+        if (to)
+            deep = Max(deep, tree_deep(nd, (u32)((to - nd->base) / NODE_STEP), l, r));
+    }
+    return deep + 1;
+}
+
+/* A structure made at random, of a shape that is known, and any of its chunks chosen: the shape is
+ * named for what it is. Chains, rings, lists linked both ways, binary trees without and with a parent
+ * (some with a bit set in the parent's address, as a red-black tree keeps its colour), trees of a first
+ * child and siblings with a parent; and a skip list, which is none of the shapes there are words for,
+ * and must be given none */
+internal b32 prop_names(Rng *r, u32 size, Why *why) {
+    Nodes nd = { { nodes_read, given_release, 0 }, HEAP_LO + 64, 0, 0 };
+    u32 n = nd.n = 8 + rng_below(r, 8 + size * 12);
+    nd.words = calloc(n, sizeof(*nd.words));
+    /* which words the links are in: four of the six, in an order of their own */
+    u32 slot[6] = { 0, 1, 2, 3, 4, 5 };
+    for (u32 i = 5; i > 0; i--) {
+        u32 j = rng_below(r, i + 1), swap = slot[i];
+        slot[i] = slot[j];
+        slot[j] = swap;
+    }
+    u32 a = slot[0], b = slot[1], c = slot[2], kind = rng_below(r, 7);
+    u32 *parent = calloc(n, sizeof(u32));
+    char want[160] = "", want_too[64] = "";
+    b32 none = b_false, two_sided = b_false;
+    if (kind <= 2) {
+        /* a chain, a ring, a list linked both ways: in an order of their own in memory */
+        u32 *seq = calloc(n, sizeof(u32));
+        for (u32 i = 0; i < n; i++) {
+            u32 j = rng_below(r, i + 1);
+            seq[i] = seq[j];
+            seq[j] = i;
+        }
+        for (u32 i = 0; i + 1 < n; i++) {
+            nd.words[seq[i]][a] = node_addr(&nd, seq[i + 1]);
+            if (kind == 2)
+                nd.words[seq[i + 1]][b] = node_addr(&nd, seq[i]);
+        }
+        if (kind == 1)
+            nd.words[seq[n - 1]][a] = node_addr(&nd, seq[0]);
+        if (kind == 0)
+            snprintf(want, sizeof(want), "a chain of %u by +%u", n, 8 * a);
+        else if (kind == 1)
+            snprintf(want, sizeof(want), "a ring of %u by +%u", n, 8 * a);
+        else
+            snprintf(want, sizeof(want), "a chain of %u by +%u, back by +%u", n, 8 * Min(a, b), 8 * Max(a, b));
+        free(seq);
+    } else if (kind <= 4) {
+        /* a binary tree: each node under one before it, on a side that is free */
+        for (u32 i = 1; i < n; i++)
+            for (;;) {
+                u32 p = rng_below(r, i), side = rng_below(r, 2) ? b : a;
+                if (nd.words[p][side])
+                    continue;
+                nd.words[p][side] = node_addr(&nd, i);
+                parent[i] = p;
+                break;
+            }
+        for (u32 i = 0; i < n; i++)
+            two_sided = two_sided || (nd.words[i][a] && nd.words[i][b]);
+        for (u32 i = 1; i < n && kind == 4; i++)
+            nd.words[i][c] = node_addr(&nd, parent[i]) | (rng_chance(r, 30) ? 1 : 0);
+        snprintf(want, sizeof(want), "a tree of %u by +%u, +%u, %u deep", n, 8 * Min(a, b), 8 * Max(a, b),
+                 tree_deep(&nd, 0, a, b));
+        if (kind == 4)
+            snprintf(want + strlen(want), sizeof(want) - strlen(want), ", back by +%u", 8 * c);
+    } else if (kind == 5) {
+        /* a tree of any width: a first child, the next sibling, the parent */
+        u32 *last = calloc(n, sizeof(u32)); /* each node's last child + 1 */
+        for (u32 i = 1; i < n; i++) {
+            u32 p = rng_below(r, i);
+            if (last[p]) {
+                nd.words[last[p] - 1][b] = node_addr(&nd, i);
+                two_sided = b_true;
+            } else {
+                nd.words[p][a] = node_addr(&nd, i);
+            }
+            last[p] = i + 1;
+            nd.words[i][c] = node_addr(&nd, p);
+        }
+        for (u32 i = 0; i < n; i++)
+            two_sided = two_sided && b_true;
+        snprintf(want, sizeof(want), "a tree of %u by +%u, +%u, ", n, 8 * Min(a, b), 8 * Max(a, b));
+        snprintf(want_too, sizeof(want_too), ", back by +%u", 8 * c);
+        free(last);
+    } else {
+        /* a skip list: each to the next, every other one also to the one after the next */
+        for (u32 i = 0; i + 1 < n; i++)
+            nd.words[i][a] = node_addr(&nd, i + 1);
+        for (u32 i = 0; i + 2 < n; i += 2)
+            nd.words[i][b] = node_addr(&nd, i + 2);
+        none = b_true;
+    }
+    free(parent);
+
+    Arena *arena = ArenaAlloc(GB(1));
+    Look *look = PushStruct(arena, Look);
+    look->arena = arena;
+    look->refs = 1;
+    look->name = Str8Lit("made-up");
+    look->pid = 1;
+    look->alive = b_true;
+    look->count = n;
+    look->chunks = PushArray(arena, Chunk, n + 1);
+    look->site = PushArray(arena, u32, n + 1);
+    for (u32 i = 0; i < n; i++) {
+        look->chunks[i] = (Chunk){ node_addr(&nd, i), 48, i * 1000, 1, 0, 0, 0 };
+        look->site[i] = 1;
+    }
+    look->site_count = 2;
+    look->sites = PushArray(arena, Site, 2);
+    look->sites[0].name = Str8Lit("main");
+    look->sites[1].name = Str8Lit("node_new");
+    look->maps.count = 1;
+    look->maps.maps = PushArray(arena, Mapping, 2);
+    look->maps.maps[0] =
+        (Mapping){ HEAP_LO, HEAP_LO + AlignUpPow2((u64)n * NODE_STEP + 4096, 4096), 0, Str8Lit("[heap]"), 1, 1, 0, 0 };
+    look->seen = PushArray(arena, MappingSeen, 2);
+
+    Look *shape = Shape_Look(look, &nd.memory, (ShapeFrom){ .chunk = node_addr(&nd, rng_below(r, n)) });
+    String8 says = shape->site_note ? shape->site_note[1] : Str8(0, 0);
+    b32 ok = b_true;
+    if (shape->count != n) {
+        WHY(why, "kind %u of %u chunks: the shape has %u", kind, n, shape->count);
+        ok = b_false;
+    } else if (none) {
+        /* no name it does not have: what is seen, and that some are reached more than once */
+        if (has(says, "a chain") || has(says, "a tree") || !has(says, "more than once")) {
+            WHY(why, "a skip list of %u is said to be: %.*s", n, Str8Expand(says));
+            ok = b_false;
+        }
+    } else if ((kind == 3 || kind == 4 || kind == 5) && !two_sided) {
+        /* no node with both a left and a right (a first child and a sibling): a chain, truly */
+    } else if (!Str8HasPrefix(says, Str8C(want)) || (kind != 5 && says.size != strlen(want)) ||
+               (want_too[0] && !has(says, want_too))) {
+        WHY(why, "kind %u: it is '%s%s', and is said to be '%.*s'", kind, want, want_too, Str8Expand(says));
+        ok = b_false;
+    }
+    Look_Release(shape);
+    Look_Release(look);
+    free(nd.words);
+    return ok;
+}
+
 /* golden: one small made-up world, said whole at each grain, far out and with every chunk shown. Not
  * what is right (the properties say that), but that nothing changed which was not meant to: compared
  * with tests/golden/ by `just test`, written again by `just golden`, and the difference read */
@@ -618,5 +805,6 @@ int main(int argc, char **argv) {
     prop_run("still: the same seen again comes to rest, the same map and no change", 200, 12, prop_still);
     prop_run("pause: the map as it was, its bytes as they were, and the change told after", 200, 10, prop_pause);
     prop_run("shape: what a chunk reaches, those chunks and no other, and their map holds", 300, 12, prop_shape);
+    prop_run("names: a structure of a known shape, from any chunk of it, is named for what it is", 400, 12, prop_names);
     return g_props_failed ? 1 : 0;
 }

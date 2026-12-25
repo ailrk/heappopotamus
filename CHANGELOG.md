@@ -13,7 +13,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   structures made at one call site are each counted (`5 rings of 4`).
   What fits no shape is given no name. A link few chunks have is said
   with how few (`(1 of 100)`). Past the limit of 200,000 chunks the
-  chunk selected stays on the map.
+  chunk selected stays on the map. A property makes structures of known
+  shape at random and asks their names.
 - A third grain, `shape`: the structure one chunk is in. With any chunk
   of it selected (a node of a list, a leaf of a tree), the map is the
   chunks of its site that lead to it, and every chunk found by following
