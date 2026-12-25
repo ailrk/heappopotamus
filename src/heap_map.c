@@ -72,8 +72,6 @@ void Map_Release(Map *map) {
     ArenaRelease(map->builds[1].arena);
     Look_Release(map->builds[0].look);
     Look_Release(map->builds[1].look);
-    if (map->fz_arena)
-        ArenaRelease(map->fz_arena);
     ArenaRelease(map->keep);
 }
 
@@ -1012,9 +1010,6 @@ internal b32 view_reads(Visible const *vis) {
     return vis->scale * 2 >= READ_PX * ui;
 }
 
-internal u32 frozen_at(Map *map, u64 addr);
-internal void frozen_keep(Map *map, u64 const *addr, u8 *const *bytes, u32 const *got, u32 count);
-
 void Map_SetRelative(Map *map, b32 relative) {
     map->relative = relative;
 }
@@ -1033,7 +1028,7 @@ internal void prof(char const *what) {
     last = now;
 }
 
-b32 Map_Build(Map *map, Look *look, Proc *p, ViewKind view, Visible const *vis) {
+b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const *vis) {
     u64 t0 = clock_ms();
     prof(0);
     Build *prev = &map->builds[map->cur];
@@ -1052,7 +1047,6 @@ b32 Map_Build(Map *map, Look *look, Proc *p, ViewKind view, Visible const *vis) 
     ModelStats stats = look->stats;
     Mappings maps = look->maps;
     u32 const *site = look->site;
-    prof("helpers, mappings");
     ChunkInfo *info = PushArray(arena, ChunkInfo, n + 1);
 
     prof("info");
@@ -1326,38 +1320,8 @@ b32 Map_Build(Map *map, Look *look, Proc *p, ViewKind view, Visible const *vis) 
             dst[k2] = PushArrayNoZero(arena, u8, len[k2] + 8);
             k2++;
         }
-        if (!map->frozen) {
-            Proc_ReadMany(p, src, dst, len, got, k2);
-        } else {
-            /* paused: the bytes as they were at the pause where they were read then; the rest now, all
-             * at once, and kept so they stay these until it ends */
-            u32 *miss = PushArrayNoZero(arena, u32, k2 + 1), misses = 0;
-            for (u32 i = 0; i < k2; i++) {
-                u32 lo = frozen_at(map, src[i]);
-                if (lo < map->fz_read && map->fz_addr[lo] == src[i]) {
-                    got[i] = Min(len[i], map->fz_got[lo]);
-                    MemCopy(dst[i], map->fz_bytes[lo], got[i]);
-                    info[which[i]].late = map->fz_late[lo];
-                } else {
-                    info[which[i]].late = b_true;
-                    miss[misses++] = i;
-                }
-            }
-            if (misses) {
-                u64 *msrc = PushArrayNoZero(arena, u64, misses);
-                u8 **mdst = PushArrayNoZero(arena, u8 *, misses);
-                u32 *mlen = PushArrayNoZero(arena, u32, misses), *mgot = PushArrayNoZero(arena, u32, misses);
-                for (u32 j = 0; j < misses; j++) {
-                    msrc[j] = src[miss[j]];
-                    mdst[j] = dst[miss[j]];
-                    mlen[j] = len[miss[j]];
-                }
-                Proc_ReadMany(p, msrc, mdst, mlen, mgot, misses);
-                for (u32 j = 0; j < misses; j++)
-                    got[miss[j]] = mgot[j];
-                frozen_keep(map, msrc, mdst, mgot, misses);
-            }
-        }
+        b32 *late = PushArrayNoZero(arena, b32, k2 + 1);
+        memory->read(memory, src, dst, len, got, late, k2);
         /* kept, for a pause */
         b->read_addr = src;
         b->read_bytes = dst;
@@ -1366,12 +1330,13 @@ b32 Map_Build(Map *map, Look *look, Proc *p, ViewKind view, Visible const *vis) 
         for (u32 i = 0; i < k2; i++) {
             info[which[i]].bytes = dst[i];
             info[which[i]].got = got[i];
+            info[which[i]].late = late[i];
         }
         /* what their runtimes say they are: each runtime its chunks, all at once */
         b32 *done = PushArray(arena, b32, k2 + 1);
         for (u32 i = 0; i < k2; i++) {
             Runtime const *rt = Look_RuntimeOf(look, chunks[which[i]].allocator);
-            if (done[i] || !rt || !rt->describe)
+            if (done[i] || !rt || !rt->describe || !memory->live)
                 continue;
             u32 cnt = 0;
             u32 *mine = PushArrayNoZero(arena, u32, k2 - i + 1);
@@ -1389,7 +1354,7 @@ b32 Map_Build(Map *map, Look *look, Proc *p, ViewKind view, Visible const *vis) 
                 bs[j] = dst[mine[j]];
                 gs[j] = got[mine[j]];
             }
-            rt->describe(p, cs, bs, gs, cnt, arena, ds);
+            rt->describe(memory->live, cs, bs, gs, cnt, arena, ds);
             for (u32 j = 0; j < cnt; j++)
                 info[which[mine[j]]].desc = ds[j];
         }
@@ -1522,11 +1487,12 @@ b32 Map_Build(Map *map, Look *look, Proc *p, ViewKind view, Visible const *vis) 
         pn->hash = pn->kind == N_Mapping ? hash_hex(arena, pn->name) : HashToHex(arena, HashEnd(&ctx));
     }
 
-    /* what kind of change each node had since the build before (none while frozen: the view only) */
+    /* what kind of change each node had since the build before (none of one look built again: the view
+     * only moved, as in a pause) */
     {
         b->marks = PushArray(arena, Mark, node_count + 1);
         b->mark_count = node_count;
-        b32 compare = prev->index.size && !map->frozen;
+        b32 compare = prev->index.size && prev->look != look;
         Chunk const *was = prev->look ? prev->look->chunks : 0;
         u32 nwas = prev->look ? prev->look->count : 0;
         u8 *kind = PushArray(arena, u8, node_count + 1);
@@ -1881,89 +1847,12 @@ internal Bin *bucket_find(Map *map, String8 id) {
 }
 
 /* paused: where addr is (or would be) among the bytes kept */
-internal u32 frozen_at(Map *map, u64 addr) {
-    u32 lo = 0, hi = map->fz_read;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (map->fz_addr[mid] < addr)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-    return lo;
-}
-
-/* paused: bytes read now (chunks not read before the pause, by address) kept, so they are these until it
- * ends: merged in with the rest in one pass */
-internal void frozen_keep(Map *map, u64 const *addr, u8 *const *bytes, u32 const *got, u32 count) {
-    Arena *a = map->fz_arena;
-    u32 n = map->fz_read, total = n + count;
-    u64 *addrs = PushArrayNoZero(a, u64, total + 1);
-    u8 **bs = PushArrayNoZero(a, u8 *, total + 1);
-    u32 *gots = PushArrayNoZero(a, u32, total + 1);
-    u8 *lates = PushArrayNoZero(a, u8, total + 1);
-    for (u32 i = 0, j = 0, k = 0; k < total; k++) {
-        if (j < count && (i >= n || addr[j] < map->fz_addr[i])) {
-            addrs[k] = addr[j];
-            bs[k] = PushArrayNoZero(a, u8, got[j] + 8);
-            MemCopy(bs[k], bytes[j], got[j]);
-            gots[k] = got[j];
-            lates[k] = 1; /* read after the pause began: said so, each look */
-            j++;
-        } else {
-            addrs[k] = map->fz_addr[i];
-            bs[k] = map->fz_bytes[i];
-            gots[k] = map->fz_got[i];
-            lates[k] = map->fz_late[i];
-            i++;
-        }
-    }
-    map->fz_addr = addrs;
-    map->fz_bytes = bs;
-    map->fz_got = gots;
-    map->fz_late = lates;
-    map->fz_read = total;
-}
-
-internal int read_order_cmp(void const *a, void const *b, void *ctx) {
-    u64 const *addr = ctx;
-    u64 x = addr[*(u32 const *)a], y = addr[*(u32 const *)b];
-    return x < y ? -1 : x > y;
-}
-
-void Map_Freeze(Map *map, b32 on) {
-    if (map->fz_arena) {
-        ArenaRelease(map->fz_arena);
-        map->fz_arena = 0;
-    }
-    map->frozen = b_false;
+u32 Map_Reads(Map *map, u64 const **addr, u8 *const **bytes, u32 const **got) {
     Build *b = &map->builds[map->cur];
-    if (!on || !b->index.size)
-        return;
-    Arena *a = map->fz_arena = ArenaAlloc(GB(16));
-    /* the bytes read for the chunks shown, sorted by address */
-    u32 k = b->read_count;
-    u32 *order = PushArrayNoZero(a, u32, k + 1);
-    for (u32 i = 0; i < k; i++)
-        order[i] = i;
-    Sort(order, k, sizeof(u32), read_order_cmp, b->read_addr);
-    map->fz_addr = PushArrayNoZero(a, u64, k + 1);
-    map->fz_bytes = PushArrayNoZero(a, u8 *, k + 1);
-    map->fz_got = PushArrayNoZero(a, u32, k + 1);
-    map->fz_late = PushArray(a, u8, k + 1);
-    for (u32 i = 0; i < k; i++) {
-        u32 o = order[i];
-        map->fz_addr[i] = b->read_addr[o];
-        map->fz_got[i] = b->read_got[o];
-        map->fz_bytes[i] = PushArrayNoZero(a, u8, b->read_got[o] + 8);
-        MemCopy(map->fz_bytes[i], b->read_bytes[o], b->read_got[o]);
-    }
-    map->fz_read = k;
-    map->frozen = b_true;
-}
-
-b32 Map_Frozen(Map *map) {
-    return map->frozen;
+    *addr = b->read_addr;
+    *bytes = b->read_bytes;
+    *got = b->read_got;
+    return b->read_count;
 }
 
 String8 Map_Kind(Map *map, String8 id) {

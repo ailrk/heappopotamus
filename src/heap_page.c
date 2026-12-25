@@ -320,7 +320,7 @@ internal String8 spans_text(Arena *arena, Spans *sp) {
     return text;
 }
 
-b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans) {
+b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans) {
     Build *b = &map->builds[map->cur];
     u64 addr = 0, size = 0;
     String8 where = Str8(0, 0);
@@ -392,7 +392,7 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
     String8 head = Str8F(arena, "page %llu of %llu  +%llx..+%llx  of 0x%llx  %.*s  %.*s%.*s%s", (unsigned long long)k,
                          (unsigned long long)pages, (unsigned long long)off0, (unsigned long long)(off0 + len),
                          (unsigned long long)addr, Str8Expand(where), Str8Expand(Map_SizeText(arena, size)),
-                         Str8Expand(malloc_head), map->frozen ? "  (read now, not at the pause)" : "");
+                         Str8Expand(malloc_head), paused ? "  (read now, not at the pause)" : "");
     line_no++;
     OutStr(&out, head);
     OutStr(&out, Str8Lit("\n"));

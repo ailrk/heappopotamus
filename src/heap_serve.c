@@ -29,6 +29,7 @@
 
 #define _GNU_SOURCE
 #include "heap_look.h"
+#include "heap_memory.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -202,6 +203,8 @@ typedef struct {
     Model *model;
     Bpf *bpf;     /* attached (heap:PID): the probes */
     Watch *watch; /* who looks at the program */
+    Memory *live; /* the program's memory as it is */
+    Memory *kept; /* while paused: what was read of it before, as it was */
     Look *look;   /* what the map was last built of: the last look, or while paused the one at the pause */
     Map *map;
     ViewKind view;
@@ -248,8 +251,11 @@ internal void session_close(Session *s) {
     if (s->map)
         Map_Release(s->map);
     Look_Release(s->look);
+    Memory_Release(s->kept);
+    Memory_Release(s->live);
     if (s->watch)
         Watch_Release(s->watch);
+    s->kept = s->live = 0;
     s->look = 0;
     s->watch = 0;
     if (s->owners_arena)
@@ -312,6 +318,7 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
         ScratchRelease(t);
         s->map = Map_Make();
         s->watch = Watch_Make(s->proc, s->model);
+        s->live = Memory_Live(s->proc);
         Map_SetRelative(s->map, b_true);
         s->view = view_of(grain);
         return b_true;
@@ -356,6 +363,7 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
     }
     s->map = Map_Make();
     s->watch = Watch_Make(s->proc, s->model);
+    s->live = Memory_Live(s->proc);
     Map_SetRelative(s->map, b_true);
     /* let it get going, so the first map is not empty: until its allocations pause, a second at most */
     u64 last = ~0ull;
@@ -381,7 +389,7 @@ internal b32 session_refresh(Session *s) {
         Look_Release(s->look);
         s->look = Look_Take(s->watch);
     }
-    b32 changed = Map_Build(s->map, s->look, s->proc, s->view, &s->vis);
+    b32 changed = Map_Build(s->map, s->look, s->paused ? s->kept : s->live, s->view, &s->vis);
     s->view_new = b_false;
     ArenaTemp t = ScratchGet(0, 0);
     if (s->bpf) {
@@ -405,7 +413,7 @@ internal b32 session_refresh(Session *s) {
     ScratchRelease(t);
     s->built = b_true;
     /* paused, it was built of the pause's copy: the model's events since are still to be shown */
-    if (!Map_Frozen(s->map))
+    if (!s->paused)
         s->built_version = st.version;
     s->built_ms = OS_NowMs();
     return changed;
@@ -685,11 +693,16 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             /* the map stays as it is now; events go on being taken (nothing queues up) */
             if (!s->built)
                 session_refresh(s);
-            Map_Freeze(s->map, b_true);
+            const u64 *addr;
+            u8 *const *bytes;
+            const u32 *got;
+            u32 count = Map_Reads(s->map, &addr, &bytes, &got);
+            s->kept = Memory_Kept(s->live, addr, bytes, got, count);
         } else if (!paused && s->paused) {
             /* the program as it is now: this refresh builds it whatever came meanwhile (a program that
              * ended in the pause sends nothing more), says CHANGED 1, and the delta brings all that changed */
-            Map_Freeze(s->map, b_false);
+            Memory_Release(s->kept);
+            s->kept = 0;
             s->built_ms = 0;
             resumed = b_true;
         }
@@ -745,7 +758,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             OutField(o, id);
             OutStr(o, Str8Lit("\t"));
             if (line.size) {
-                if (!Map_Page(s->map, s->proc, arena, id, k, &text, &spans))
+                if (!Map_Page(s->map, s->proc, s->paused, arena, id, k, &text, &spans))
                     text = spans = Str8(0, 0);
                 OutField(o, text);
                 OutStr(o, Str8Lit("\t"));

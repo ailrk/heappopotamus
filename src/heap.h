@@ -395,8 +395,9 @@ typedef enum {
 } ViewKind;
 
 typedef struct Map Map;
-typedef struct Look Look;   /* what was there at one look at the program (heap_look.h) */
-typedef struct Watch Watch; /* who looks, and what outlives a look */
+typedef struct Look Look;     /* what was there at one look at the program (heap_look.h) */
+typedef struct Watch Watch;   /* who looks, and what outlives a look */
+typedef struct Memory Memory; /* the program's bytes, from wherever they come (heap_memory.h) */
 Map *Map_Make(void);
 void Map_Release(Map *map);
 /* What lopan shows (its `view`): the map from x0, y0 to x1, y1 (map units),
@@ -409,8 +410,9 @@ typedef struct {
     String8 sel;
 } Visible;
 /* the map of what a look found (kept by the map while it is built of it): true if the map is not what
- * it was. `p`: where the bytes of the chunks shown are read. `vis` 0: every chunk shown */
-b32 Map_Build(Map *map, Look *look, Proc *p, ViewKind view, Visible const *vis);
+ * it was. `memory`: where the bytes of the chunks shown are read (heap_memory.h). `vis` 0: every chunk
+ * shown. A look built again (a pause, the view moved in it) has no changes to tell */
+b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const *vis);
 /* would `vis` show other chunks than the last build did? */
 b32 Map_ViewChanges(Map *map, Visible const *vis);
 void Map_SetRelative(Map *map, b32 relative); /* boxes from their parent's corner (lopan's boxes-relative) */
@@ -421,10 +423,8 @@ b32 Map_InSight(Map *map, String8 id);
 /* what kind of change the node had in the last build: "new", "removed", "written", "busy", "grew",
  * "shrank" (lopan's delta kinds); empty if none */
 String8 Map_Kind(Map *map, String8 id);
-/* paused: builds from now on have the bytes the last one read, as they were then (the caller builds
- * them of the Look it had then); only the view changes what they show. Off: memory as it is */
-void Map_Freeze(Map *map, b32 on);
-b32 Map_Frozen(Map *map);
+/* the places the last build read, and what it had of each: to keep, for a pause (Memory_Kept) */
+u32 Map_Reads(Map *map, u64 const **addr, u8 *const **bytes, u32 const **got);
 String8 Map_Index(Map *map);             /* lopan's format: nodes, boxes, attributes, edges, mentions */
 String8 Map_Text(Map *map, String8 id);  /* a bucket's text; empty if no such */
 String8 Map_Paint(Map *map, String8 id); /* LINE COL LEN CLASS, a line each */
@@ -432,7 +432,7 @@ String8 Map_Hunks(Map *map, String8 id); /* LINE0 LINE1 ONLY_REMOVED OLD, a line
 /* page K (from 1) of a chunk's bytes, PAGE_BYTES each, read now: its text, and its spans (what is said
  * of each piece of it, a line each: LINE COL LEN CLASS [KEY [NOTE [DST [EDIT [PAGE]]]]], its bytes' cells
  * and its pointers' links among them: lines from 1 at the page's top); false if no such */
-b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
+b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
 /* a write asked from a page (lopan's `edit`, `write EDIT TEXT`): edit is an id a page's span gave (which
  * bytes, and what they were then), text what to make of them (a byte: its hex digits; a field: a number,
  * or `x:` and its bytes in hex). Done only if the bytes are still what the page showed and their mapping

@@ -5,6 +5,7 @@
  */
 #pragma once
 #include "heap_look.h"
+#include "heap_memory.h"
 
 #define BUCKET_MAX  32   /* chunks in a bucket at most (unless they sit closer than 16 bytes, which they cannot) */
 #define SCAN_MAX    1024 /* bytes of a chunk read for pointers */
@@ -119,15 +120,9 @@ struct Map {
     Hash last;
     u64 last_ms;
     b32 relative;   /* boxes from their parent's corner (lopan's boxes-relative) */
-    b32 frozen;     /* paused (Map_Freeze): the bytes read are those read before it, as they were */
     u64 *seen_addr; /* each chunk's lines the last time its text was made, by address (open addressing) */
     u32 *seen_lines;
     u32 seen_cap, seen_count;
-    Arena *fz_arena; /* what was kept at the pause */
-    u64 *fz_addr;    /* the bytes read of the chunks shown then, by address (sorted) */
-    u8 **fz_bytes;
-    u32 *fz_got, fz_read;
-    u8 *fz_late; /* each: read during the pause, not before it */
 };
 
 /* "12 KB", "3 MB": a size as people read it */

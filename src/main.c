@@ -28,6 +28,7 @@
 
 #define _GNU_SOURCE
 #include "heap_look.h"
+#include "heap_memory.h"
 
 #include <time.h>
 
@@ -56,7 +57,7 @@ internal void index_fields(Map *map, Proc *p, Arena *arena, String8 index, Strin
         OutF(&o, "# fields %.*s %.*s\n", Str8Expand(f[1]), Str8Expand(f[7]));
         for (u64 k = 1; k <= 4; k++) {
             String8 text, spans;
-            if (!Map_Page(map, p, arena, Str8Unescape(arena, f[1]), k, &text, &spans))
+            if (!Map_Page(map, p, b_false, arena, Str8Unescape(arena, f[1]), k, &text, &spans))
                 break;
             /* its spans: LINE COL LEN CLASS KEY NOTE..., a key's note on its first */
             while (spans.size) {
@@ -154,7 +155,8 @@ internal int cmd_index(int argc, char **argv) {
     Map *map = Map_Make();
     Watch *watch = Watch_Make(p, m);
     Look *look = Look_Take(watch);
-    Map_Build(map, look, p, view, 0);
+    Memory *memory = Memory_Live(p);
+    Map_Build(map, look, memory, view, 0);
     String8 trouble = Proc_TapTrouble(p, arena);
     if (trouble.size)
         OS_EPrintF("heappopotamus: %.*s\n", Str8Expand(trouble));
@@ -192,6 +194,7 @@ internal int cmd_index(int argc, char **argv) {
     Proc_Stop(p);
     Map_Release(map);
     Look_Release(look);
+    Memory_Release(memory);
     Watch_Release(watch);
     return 0;
 }
