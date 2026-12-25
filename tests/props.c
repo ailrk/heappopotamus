@@ -759,7 +759,7 @@ internal b32 prop_names(Rng *r, u32 size, Why *why) {
         ok = b_false;
     } else if (dense) {
         /* said, not passed over: what is told of where it begins may be wrong */
-        if (!has(shape->note, "more places than are kept")) {
+        if (!has(shape->note, "too many links to follow")) {
             WHY(why, "%u chunks each pointing to six of their own: the map says only '%.*s'", n,
                 Str8Expand(shape->note));
             ok = b_false;

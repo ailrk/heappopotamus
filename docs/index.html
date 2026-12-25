@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>heappopotamus: a program's heap as a map</title>
-<meta name="description" content="heappopotamus shows a running program's heap as a map you can pan and zoom, live: regions, chunks, their bytes, and the pointers between them.">
+<meta name="description" content="heappopotamus shows a running program's heap as a map you can pan and zoom: which functions allocated, their chunks, their bytes, and the pointers between them.">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -15,15 +15,15 @@
   <img class="hippo" src="img/hippo.png" alt="" width="256" height="256">
   <div>
     <h1>heappopotamus</h1>
-    <p class="tag">A program's heap as a map you can pan and zoom, live.</p>
+    <p class="tag">A running program's heap as a map you can pan and zoom.</p>
     <p class="lead">See every chunk a running program has, what's in it, and what points to it.
       Watch it change as the program runs.</p>
     <p class="links">
       <a class="button" href="#try">Try it</a>
       <a class="button quiet" href="https://github.com/ailrk/heappopotamus">Source on GitHub</a>
-      <a class="button quiet" href="https://github.com/ailrk/lopan/">Made for lopan</a>
+      <a class="button quiet" href="https://github.com/ailrk/lopan/">What is lopan?</a>
     </p>
-    <p class="note">Linux only · a plugin of lopan</p>
+    <p class="note">Linux only. Needs lopan, which draws the map.</p>
   </div>
 </header>
 
@@ -64,8 +64,7 @@ cd heappopotamus
 nix develop          # or: direnv allow
 just build           # dist/heappopotamus, its tap, a toy program
 just caps            # optional: to attach to running programs (eBPF)</code></pre>
-  <p>Then open a program, or one already running, naming heappopotamus as what reads it
-    (on your <code>PATH</code>, or by its path):</p>
+  <p>Then open a program, or attach to one by its process number:</p>
 <pre><code>lopan ./dist/toy --with dist/heappopotamus
 lopan ./dist/toy --with dist/heappopotamus -- its arguments
 lopan 1234 --with dist/heappopotamus</code></pre>
@@ -88,11 +87,11 @@ lopan 1234 --with dist/heappopotamus</code></pre>
     <div class="card">
       <h3>From the inside</h3>
       <p>Runtimes are read the way they lay out their memory: GHC's blocks and closures, Python's
-        objects, Go's named mappings.</p>
+        objects, Go's objects.</p>
     </div>
   </div>
-  <p>Only what is on screen is read: the map builds the chunks in sight and reads their bytes, so a
-    heap of millions of chunks costs what a screenful does.</p>
+  <p>Only the chunks on screen are read, so big heaps stay quick to look at: with 100,000 chunks, a
+    refresh takes about 33 ms.</p>
 </section>
 
 <section>
@@ -104,8 +103,12 @@ lopan 1234 --with dist/heappopotamus</code></pre>
     <tr><th>GHC</th><td>its heap walked each look, by generation; closures by constructor</td></tr>
     <tr><th>OCaml 5</th><td>its heap walked: the young and the major heap, blocks by tag, strings with their text, closures by their code</td></tr>
     <tr><th>JVM</th><td>the Java heap and code heaps named, the classes that take the most of it, from the JVM itself</td></tr>
-    <tr><th>Go</th><td>its mappings, as Go names them</td></tr>
-    <tr><th>tcmalloc, TBB, musl, PHP, Rust, GLib</th><td>probes on their functions, their own call sites</td></tr>
+    <tr><th>Go</th><td>its heap walked at each refresh: every object a chunk, named by its type where that is known</td></tr>
+    <tr><th>.NET</th><td>its GC heap read from the inside: each object by its type, its fields by name</td></tr>
+    <tr><th>Node.js</th><td>V8's heap walked: each object by its constructor's name, its properties by name</td></tr>
+    <tr><th>Erlang, Elixir</th><td>each process's heap, by its pid and name; its terms as Erlang prints them</td></tr>
+    <tr><th>PHP</th><td>Zend's heap walked: objects by their class, arrays with their keys</td></tr>
+    <tr><th>tcmalloc, TBB, musl, Rust, GLib</th><td>probes on their functions, their own call sites</td></tr>
     <tr><th>yours</th><td>a spec file of a few lines: which functions give out and take back
       memory, and where their sizes and addresses are
       (<a href="https://github.com/ailrk/heappopotamus/tree/master/allocators">the format</a>)</td></tr>

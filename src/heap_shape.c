@@ -999,10 +999,8 @@ walk:
             look->head[sub[order[p]]] = levels[of->site[order[p]]] ? 2 : 1;
     if (stopped)
         look->note = Str8F(arena, "%.*s (stopped at %u chunks: there are more)", Str8Expand(look->note), cap);
-    if (short_of)
-        look->note = Str8F(arena,
-                           "%.*s (its chunks point to their own in more places than are kept, four a chunk over "
-                           "all: where it begins may be told wrong)",
+    if (short_of) /* (four a chunk are kept, over all of a site) */
+        look->note = Str8F(arena, "%.*s (too many links to follow them all: where it begins may be wrong)",
                            Str8Expand(look->note));
     ScratchRelease(t);
     return look;
