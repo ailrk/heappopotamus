@@ -420,6 +420,20 @@ msg() { # word body
     msg quit ""
 } | "$hp" serve > "$t/wire" 2>/dev/null
 check "serve: nothing before open" 'head -2 "$t/wire" | grep -q "no program open"'
+# a size no message has (too big for a number, bigger than any message, not a number): the talk ends as at
+# `quit`, the program it started ended with it, and no room is asked for what will not come
+bad=""
+for size in 99999999999999999999 80000000000 12x; do
+    {
+        msg open "$toy$tab"
+        printf 'refresh\t%s\n' "$size"
+    } | "$hp" serve > "$t/big" 2> /dev/null
+    rc=$?
+    pid=$(sed -n 's/.*(pid \([0-9]*\)).*/\1/p' "$t/big" | head -1)
+    sleep 0.2
+    if [ "$rc" != 0 ] || [ -z "$pid" ] || kill -0 "$pid" 2> /dev/null; then bad="$bad $size(exit $rc)"; fi
+done
+check "serve: a message of an absurd size ends the talk and the program, without a crash ($bad)" '[ -z "$bad" ]'
 check "serve: open answers four fields (root, name, flags, grains), layout-given" 'grep -aq "(pid [0-9]*)${tab}layout-given boxes-relative in-sight${tab}address site" "$t/wire"'
 check "serve: the root is the program asked for (lopan opens it again with it, at another grain)" 'grep -aqF "$toy${tab}toy (pid" "$t/wire"'
 check "serve: the index comes" 'grep -aq "^lopan${tab}1$" "$t/wire"'

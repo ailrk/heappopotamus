@@ -55,6 +55,8 @@ internal b32 wire_fill(Wire *w) {
     return b_true;
 }
 
+#define WIRE_MAX_MESSAGE GB(1) /* as lopan has it: no message is longer */
+
 internal b32 wire_read(Wire *w, Arena *arena, String8 *word, String8 *body) {
     char head[256];
     usize n = 0;
@@ -70,7 +72,20 @@ internal b32 wire_read(Wire *w, Arena *arena, String8 *word, String8 *body) {
     }
     String8 line = Str8(head, n);
     String8 got_word = Str8Eat(&line, '\t');
-    u64 size = Str8ToU64(line, 10);
+    /* a size that is no number, or more than any message is (a peer gone wrong, or not lopan at all): the
+     * talk is over, as at the end of input, and no room is asked for it */
+    u64 size = 0;
+    for (usize i = 0; i < line.size; i++) {
+        if (line.str[i] < '0' || line.str[i] > '9')
+            return b_false;
+        if (size <= WIRE_MAX_MESSAGE) /* past it, it stays past it: a longer number is not counted on */
+            size = size * 10 + (u64)(line.str[i] - '0');
+    }
+    if (size > WIRE_MAX_MESSAGE) {
+        OS_EPrintF("heappopotamus: a message of %llu bytes is more than is taken (%llu): the talk ends\n",
+                   (unsigned long long)size, (unsigned long long)WIRE_MAX_MESSAGE);
+        return b_false;
+    }
     u8 *bytes = PushArrayNoZero(arena, u8, size + 1);
     u64 have = 0;
     while (have < size) {

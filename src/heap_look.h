@@ -43,7 +43,7 @@ struct Look {
     /* its chunks, by address: what events said, what helpers found, what runtimes walked */
     Chunk *chunks;
     u32 count;
-    u32 *site;       /* each one's site */
+    u32 *site;        /* each one's site */
     ModelStats stats; /* live_bytes with the helpers' and the walks' chunks in it */
     u32 brk_site;     /* who moved the heap's end last (if stats.brks) */
 

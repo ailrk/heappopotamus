@@ -217,7 +217,6 @@ internal Chunk *walked_in(Watch *map, Mappings maps, Chunk *chunks, u32 *n, u64 
     return chunks;
 }
 
-
 /* ---- mappings ---- */
 
 u32 Look_MappingRun(Mappings maps, u32 i, u64 *hi) {
@@ -320,7 +319,7 @@ Look *Look_Take(Watch *w) {
     Chunk *chunks = Model_Snapshot(m, arena, &n, &stats);
     Mappings maps = Proc_Maps(p, arena);
     if (!w->detected) {
-                /* which of the specs' allocators it has: looked for in its files, once */
+        /* which of the specs' allocators it has: looked for in its files, once */
         u32 nfiles = 0;
         String8 *files = Proc_MappedFiles(p, arena, &nfiles);
         w->runtimes = Alloc_Detect(files, nfiles);
