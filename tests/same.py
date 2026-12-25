@@ -24,6 +24,7 @@ for name, hp in (("old", sys.argv[1]), ("new", sys.argv[2])):
                     ignore=shutil.ignore_patterns("toy*", "hs", "ml", "erlang", "*.o"))
     builds.append(os.path.join(aside, name, os.path.basename(hp)))
 old, new = builds
+os.environ["XDG_STATE_HOME"] = aside  # the programs' logs: with the rest, not among the user's own
 T, NL = "\t", "\n"
 
 def talk(hp, grain):

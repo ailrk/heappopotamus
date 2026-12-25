@@ -11,6 +11,10 @@ hp=$dist/heappopotamus
 toy=$(realpath "$dist/toy")
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
+# what heappopotamus keeps between runs (the log of what each program printed) goes with the test, not
+# among the user's own
+mkdir -p "$t/state"
+export XDG_STATE_HOME="$t/state"
 tab=$(printf '\t')
 nl='
 '
@@ -657,12 +661,12 @@ kill "$running" 2>/dev/null
 
 # ---- in a lopan window ----
 if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
-    mkdir -p "$t/config/lopan" "$t/state"
+    mkdir -p "$t/config/lopan"
     trace=
     chunk=$(field n | awk -F"$tab" '$4 == "chunk" && $8 == "list_push"' | sed -n 100p | cut -f2)
     bucket=$(field n | awk -F"$tab" -v id="$chunk" '$2 == id { print $3 }')
     win() {
-        XDG_CONFIG_HOME="$t/config" XDG_STATE_HOME="$t/state" HEAPPOPOTAMUS_TRACE="$trace" \
+        XDG_CONFIG_HOME="$t/config" HEAPPOPOTAMUS_TRACE="$trace" \
             "$LOPAN_APP" "$toy" --with "$(realpath "$hp")" --size 1200x800 --script "$1" 2>/dev/null || true
     }
     # the window shows the outline first: a bucket as one box, its chunks not yet nodes
