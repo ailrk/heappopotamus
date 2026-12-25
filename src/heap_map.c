@@ -1028,6 +1028,262 @@ internal void prof(char const *what) {
     last = now;
 }
 
+/* The texts of the buckets (nodes[first...first + count)), with what they mention (*refs) and point to
+ * (*edges): a bucket shown, its chunks' texts one after another, each chunk's lines and hash set, and what
+ * changed in it since the build before marked for a while; a bucket not shown, a summary made when asked
+ * for. Left in the build: its buckets and each shown chunk's text (memos). */
+internal void texts_make(Map *map, Build *b, Build *prev, TNode *nodes, u32 first, u32 count, ChunkInfo *info,
+                         Out *refs_out, Out *edges_out) {
+    Arena *arena = b->arena;
+    Look const *look = b->look;
+    Chunk const *chunks = look->chunks;
+    u32 n = look->count;
+    u32 const *site = look->site;
+    u64 now = clock_ms();
+    b->buckets = PushArray(arena, BuiltBucket, count + 1);
+    b->memos = PushArray(arena, Memo, b->promoted + 1);
+    Out refs = OutMake(), edges = OutMake();
+    for (u32 bi = first; bi < first + count; bi++) {
+        TNode *bn = &nodes[bi];
+        {
+            HashCtx ctx;
+            HashBegin(&ctx);
+            for (u32 j = 0; j < bn->nmembers; j++) {
+                u32 ci = bn->members[j];
+                HashUpdate(&ctx, Str8((u8 *)&chunks[ci], sizeof(Chunk)));
+                HashUpdate(&ctx, look->sites[site[ci]].name);
+            }
+            bn->set = HashToHex(arena, HashEnd(&ctx));
+        }
+        if (!bn->promoted) {
+            /* a summary: a line per chunk, made when asked for; its hash, of its chunks */
+            BuiltBucket *bk = &b->buckets[b->bucket_count++];
+            bk->id = bn->id;
+            bk->summary = b_true;
+            bk->count = bn->nmembers;
+            bk->chunk_of = bn->members;
+            bn->hash = bn->set;
+            /* no lines: lopan draws it as a box with its name and asks nothing for it. With lines
+             * it would draw them as grey bars, and to know their lengths fetch its text: three round
+             * trips for every summary on screen, which over a slow link is what makes zooming lag */
+            bn->line0 = 0;
+            bn->line1 = 0;
+            bn->lines = 0;
+            continue;
+        }
+        TextOut t = { 0 };
+        t.text = OutMake();
+        t.paint = OutMake();
+        t.refs = refs;
+        t.edges = edges;
+        Out hunks = OutMake();
+        usize refs_from = ArenaPos(refs.arena);
+        for (u32 c = bn->first; c < bn->first + bn->count; c++) {
+            TNode *cn = &nodes[c];
+            usize text_from = OutString(&t.text).size;
+            cn->line0 = t.line + 1;
+            chunk_text(arena, &t, chunks, n, info, nodes, cn->chunk, cn->name, lines_most(look, &chunks[cn->chunk]));
+            if (info[cn->chunk].desc.kind.size)
+                cn->name = info[cn->chunk].desc.kind; /* what it is, more than where it was made */
+            cn->line1 = t.line;
+            cn->lines = cn->line1 - cn->line0 + 1;
+            lines_keep(map, chunks[cn->chunk].addr, cn->lines);
+            cn->lines = Max(cn->lines, lines_most(look, &chunks[cn->chunk]));
+            if (!b->texts)
+                cn->line0 = cn->line1 = 0; /* far: a box with its name; its size as if it had its lines */
+            String8 text = Str8Skip(OutString(&t.text), text_from);
+            cn->hash = hash_hex(arena, text);
+
+            /* what it was: kept, and what changed shown for a while */
+            Memo *memo = &b->memos[b->memo_count++];
+            memo->addr = chunks[cn->chunk].addr;
+            memo->text = Str8Copy(arena, text);
+            memo->late = info[cn->chunk].late;
+            Memo *was = memo_find(prev, memo->addr);
+            if (was && was->late)
+                was = 0; /* read during a pause: nothing to compare with */
+            if (was && !Str8Match(was->text, memo->text)) {
+                memo->prev = Str8Copy(arena, was->text);
+                memo->changed_ms = now;
+            } else if (was) {
+                memo->prev = Str8Copy(arena, was->prev);
+                memo->changed_ms = was->changed_ms;
+            } else if (prev->index.size && chunks[cn->chunk].born_ns != BORN_BEFORE &&
+                       chunks[cn->chunk].born_ns > prev->latest_born) {
+                memo->changed_ms = now; /* new since the last look (not one shown again) */
+            }
+            if (memo->changed_ms)
+                chunk_hunks(&hunks, memo, cn->line0, now);
+        }
+        refs = t.refs;
+        edges = t.edges;
+        bn->line0 = b->texts ? 1 : 0;
+        bn->line1 = b->texts ? t.line : 0;
+        bn->lines = t.line;
+        if (!b->texts)
+            ArenaPopTo(refs.arena, refs_from); /* mentions are of lines, and far there are none */
+        BuiltBucket *bk = &b->buckets[b->bucket_count++];
+        bk->id = bn->id;
+        bk->text = Str8Copy(arena, OutString(&t.text));
+        bk->paint = Str8Copy(arena, OutString(&t.paint));
+        bk->hunks = Str8Copy(arena, OutString(&hunks));
+        /* of its text and of what is shown as changed in it: lopan keeps both until the hash
+         * changes, so marks that have had their time go when they do */
+        {
+            HashCtx ctx;
+            HashBegin(&ctx);
+            HashUpdate(&ctx, bk->text);
+            HashUpdate(&ctx, bk->hunks);
+            bn->hash = HashToHex(arena, HashEnd(&ctx));
+        }
+        OutRelease(&t.text);
+        OutRelease(&t.paint);
+        OutRelease(&hunks);
+    }
+    Sort(b->memos, b->memo_count, sizeof(Memo), memo_cmp, 0);
+    *refs_out = refs;
+    *edges_out = edges;
+}
+
+/* What kind of change each node had since the build before (none of one look built again: the view only
+ * moved, as in a pause), from the two looks and the texts of the chunks shown: left in the build's marks,
+ * with each node's bytes */
+internal void kinds_mark(Build *b, Build *prev, ViewKind view, TNode *nodes, u32 node_count, u32 group_count,
+                         u32 bucket_total, ChunkInfo const *info) {
+    Arena *arena = b->arena;
+    Look const *look = b->look;
+    Chunk const *chunks = look->chunks;
+    u32 n = look->count;
+    u32 const *site = look->site;
+    b->marks = PushArray(arena, Mark, node_count + 1);
+    b->mark_count = node_count;
+    b32 compare = prev->index.size && prev->look != look;
+    Chunk const *was = prev->look ? prev->look->chunks : 0;
+    u32 nwas = prev->look ? prev->look->count : 0;
+    u8 *kind = PushArray(arena, u8, node_count + 1);
+    u64 *bytes = PushArray(arena, u64, node_count + 1);
+    /* each chunk in the build before, if it was there (both by address: one pass over the two) */
+    u32 *was_at = PushArrayNoZero(arena, u32, n + 1);
+    for (u32 i = 0, k = 0; compare && i < n; i++) {
+        while (k < nwas && was[k].addr < chunks[i].addr)
+            k++;
+        was_at[i] = k < nwas && was[k].addr == chunks[i].addr ? k : ~0u;
+    }
+    /* by site, how many chunks each bucket had in the build before: sites share their addresses, so
+     * each bucket counting through its own range would pass every site's chunks there. One pass
+     * over the chunks before instead: each to its site's group, and to the bucket there it is in */
+    u32 *before_of = 0;
+    if (compare && view == View_Site) {
+        before_of = PushArray(arena, u32, node_count + 1);
+        u64 *lo_of = PushArray(arena, u64, node_count + 1), *end_of = PushArray(arena, u64, node_count + 1);
+        for (u32 i = 1 + group_count; i < 1 + group_count + bucket_total; i++)
+            bucket_range(nodes[i].id, &lo_of[i], &end_of[i]);
+        u32 *group_of = PushArrayNoZero(arena, u32, look->site_count + 1);
+        for (u32 k = 0; k < look->site_count; k++)
+            group_of[k] = ~0u;
+        for (u32 i = 0; i < n; i++)
+            group_of[site[i]] = info[i].group;
+        for (u32 k = 0; k < nwas; k++) {
+            u32 g = prev->look->site[k] < look->site_count ? group_of[prev->look->site[k]] : ~0u;
+            if (g == ~0u)
+                continue; /* its site has no chunk now: no bucket to be missed from */
+            TNode *gn = &nodes[1 + g];
+            u32 lo = gn->first, hi = gn->first + gn->count;
+            while (lo < hi) {
+                u32 mid = lo + (hi - lo) / 2;
+                if (end_of[mid] <= was[k].addr)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            if (lo < gn->first + gn->count && lo_of[lo] <= was[k].addr && nodes[lo].nmembers &&
+                chunks[nodes[lo].members[0]].allocator == was[k].allocator)
+                before_of[lo]++;
+        }
+    }
+    /* buckets: their chunks born since, filled or emptied, written (a chunk shown has a node, and its
+     * own kind); then chunks come or gone (against the build before, in its range of addresses),
+     * else as their chunks */
+    for (u32 i = 1 + group_count; i < 1 + group_count + bucket_total; i++) {
+        TNode *bn = &nodes[i];
+        u32 kept = 0, busy = 0, written = 0;
+        for (u32 j = 0; j < bn->nmembers; j++) {
+            u32 ci = bn->members[j];
+            Chunk const *c = &chunks[ci];
+            u8 k = Kind_None;
+            bytes[i] += c->size;
+            if (compare) {
+                Chunk const *w = was_at[ci] != ~0u ? &was[was_at[ci]] : 0;
+                /* freed and given out again at the same address since: a chunk of its own, as new */
+                if (!w || w->size != c->size || w->allocator != c->allocator || w->born_ns != c->born_ns)
+                    k = Kind_New;
+                else if (w->used != c->used)
+                    k = Kind_Busy;
+                else if (bn->promoted) {
+                    Memo *mw = memo_find(prev, c->addr), *mn = memo_find(b, c->addr);
+                    if (mw && mn && !mw->late && !Str8Match(mw->text, mn->text))
+                        k = Kind_Written;
+                }
+            }
+            if (bn->promoted) {
+                kind[bn->first + j] = k;
+                bytes[bn->first + j] = c->size;
+            }
+            kept += k != Kind_New;
+            busy += k == Kind_Busy;
+            written += k == Kind_Written;
+        }
+        if (!compare)
+            continue;
+        u32 before = before_of ? before_of[i] : 0;
+        if (!before_of) {
+            u64 lo, end;
+            bucket_range(bn->id, &lo, &end);
+            u16 alloc0 = bn->nmembers ? chunks[bn->members[0]].allocator : 0;
+            for (u32 k = chunk_from(was, nwas, lo); k < nwas && was[k].addr < end; k++)
+                before += was[k].allocator == alloc0;
+        }
+        u32 added = bn->nmembers - kept, gone = before > kept ? before - kept : 0;
+        if (added || gone)
+            kind[i] = added >= gone ? Kind_New : Kind_Removed;
+        else if (written)
+            kind[i] = Kind_Written;
+        else if (busy)
+            kind[i] = Kind_Busy;
+    }
+    /* regions and the program: grew or shrank by a step (5%), else their most telling child's */
+    for (i64 i = 1 + group_count - 1; i >= 0; i--) {
+        TNode *pn = &nodes[i];
+        if (pn->kind == N_Mapping)
+            bytes[i] = pn->bytes;
+        u8 best = Kind_None;
+        for (u32 c = pn->first; c < pn->first + pn->count; c++) {
+            if (pn->kind != N_Mapping)
+                bytes[i] += bytes[c];
+            if (kind[c] && (!best || kind[c] < best) && kind[c] != Kind_Grew && kind[c] != Kind_Shrank)
+                best = kind[c];
+            else if ((kind[c] == Kind_Grew || kind[c] == Kind_Shrank) && (!best || best == Kind_Busy))
+                best = Kind_Written; /* a region inside that grew: here, something changed */
+        }
+        if (!compare)
+            continue;
+        Mark *mw = mark_find(prev->marks, prev->mark_count, pn->key);
+        u64 then = mw ? mw->bytes : 0, now_b = bytes[i];
+        if (then && now_b * 20 >= then * 21)
+            kind[i] = Kind_Grew;
+        else if (then && now_b * 20 <= then * 19)
+            kind[i] = Kind_Shrank;
+        else
+            kind[i] = best;
+    }
+    /* kept for the nodes that can be asked for (those with a key: a chunk has one once it is shown) */
+    b->mark_count = 0;
+    for (u32 i = 0; i < node_count; i++)
+        if (nodes[i].key)
+            b->marks[b->mark_count++] = (Mark){ nodes[i].key, bytes[i], kind[i] };
+    Sort(b->marks, b->mark_count, sizeof(Mark), mark_key_cmp, 0);
+}
+
 b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const *vis) {
     u64 t0 = clock_ms();
     prof(0);
@@ -1368,109 +1624,8 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     }
 
     prof("read");
-    /* the texts of the buckets, with what they mention and point to */
-    u64 now = clock_ms();
-    b->buckets = PushArray(arena, BuiltBucket, bucket_total + 1);
-    b->memos = PushArray(arena, Memo, b->promoted + 1);
-    Out refs = OutMake(), edges = OutMake();
-    for (u32 bi = 1 + group_count; bi < 1 + group_count + bucket_total; bi++) {
-        TNode *bn = &nodes[bi];
-        {
-            HashCtx ctx;
-            HashBegin(&ctx);
-            for (u32 j = 0; j < bn->nmembers; j++) {
-                u32 ci = bn->members[j];
-                HashUpdate(&ctx, Str8((u8 *)&chunks[ci], sizeof(Chunk)));
-                HashUpdate(&ctx, look->sites[site[ci]].name);
-            }
-            bn->set = HashToHex(arena, HashEnd(&ctx));
-        }
-        if (!bn->promoted) {
-            /* a summary: a line per chunk, made when asked for; its hash, of its chunks */
-            BuiltBucket *bk = &b->buckets[b->bucket_count++];
-            bk->id = bn->id;
-            bk->summary = b_true;
-            bk->count = bn->nmembers;
-            bk->chunk_of = bn->members;
-            bn->hash = bn->set;
-            /* no lines: lopan draws it as a box with its name and asks nothing for it. With lines
-             * it would draw them as grey bars, and to know their lengths fetch its text: three round
-             * trips for every summary on screen, which over a slow link is what makes zooming lag */
-            bn->line0 = 0;
-            bn->line1 = 0;
-            bn->lines = 0;
-            continue;
-        }
-        TextOut t = { 0 };
-        t.text = OutMake();
-        t.paint = OutMake();
-        t.refs = refs;
-        t.edges = edges;
-        Out hunks = OutMake();
-        usize refs_from = ArenaPos(refs.arena);
-        for (u32 c = bn->first; c < bn->first + bn->count; c++) {
-            TNode *cn = &nodes[c];
-            usize text_from = OutString(&t.text).size;
-            cn->line0 = t.line + 1;
-            chunk_text(arena, &t, chunks, n, info, nodes, cn->chunk, cn->name, lines_most(look, &chunks[cn->chunk]));
-            if (info[cn->chunk].desc.kind.size)
-                cn->name = info[cn->chunk].desc.kind; /* what it is, more than where it was made */
-            cn->line1 = t.line;
-            cn->lines = cn->line1 - cn->line0 + 1;
-            lines_keep(map, chunks[cn->chunk].addr, cn->lines);
-            cn->lines = Max(cn->lines, lines_most(look, &chunks[cn->chunk]));
-            if (!b->texts)
-                cn->line0 = cn->line1 = 0; /* far: a box with its name; its size as if it had its lines */
-            String8 text = Str8Skip(OutString(&t.text), text_from);
-            cn->hash = hash_hex(arena, text);
-
-            /* what it was: kept, and what changed shown for a while */
-            Memo *memo = &b->memos[b->memo_count++];
-            memo->addr = chunks[cn->chunk].addr;
-            memo->text = Str8Copy(arena, text);
-            memo->late = info[cn->chunk].late;
-            Memo *was = memo_find(prev, memo->addr);
-            if (was && was->late)
-                was = 0; /* read during a pause: nothing to compare with */
-            if (was && !Str8Match(was->text, memo->text)) {
-                memo->prev = Str8Copy(arena, was->text);
-                memo->changed_ms = now;
-            } else if (was) {
-                memo->prev = Str8Copy(arena, was->prev);
-                memo->changed_ms = was->changed_ms;
-            } else if (prev->index.size && chunks[cn->chunk].born_ns != BORN_BEFORE &&
-                       chunks[cn->chunk].born_ns > prev->latest_born) {
-                memo->changed_ms = now; /* new since the last look (not one shown again) */
-            }
-            if (memo->changed_ms)
-                chunk_hunks(&hunks, memo, cn->line0, now);
-        }
-        refs = t.refs;
-        edges = t.edges;
-        bn->line0 = b->texts ? 1 : 0;
-        bn->line1 = b->texts ? t.line : 0;
-        bn->lines = t.line;
-        if (!b->texts)
-            ArenaPopTo(refs.arena, refs_from); /* mentions are of lines, and far there are none */
-        BuiltBucket *bk = &b->buckets[b->bucket_count++];
-        bk->id = bn->id;
-        bk->text = Str8Copy(arena, OutString(&t.text));
-        bk->paint = Str8Copy(arena, OutString(&t.paint));
-        bk->hunks = Str8Copy(arena, OutString(&hunks));
-        /* of its text and of what is shown as changed in it: lopan keeps both until the hash
-         * changes, so marks that have had their time go when they do */
-        {
-            HashCtx ctx;
-            HashBegin(&ctx);
-            HashUpdate(&ctx, bk->text);
-            HashUpdate(&ctx, bk->hunks);
-            bn->hash = HashToHex(arena, HashEnd(&ctx));
-        }
-        OutRelease(&t.text);
-        OutRelease(&t.paint);
-        OutRelease(&hunks);
-    }
-    Sort(b->memos, b->memo_count, sizeof(Memo), memo_cmp, 0);
+    Out refs, edges;
+    texts_make(map, b, prev, nodes, 1 + group_count, bucket_total, info, &refs, &edges);
 
     prof("texts");
     /* hashes of the groups and the root: of their children's (a bucket's of its chunks, open or not:
@@ -1486,137 +1641,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         pn->hash = pn->kind == N_Mapping ? hash_hex(arena, pn->name) : HashToHex(arena, HashEnd(&ctx));
     }
 
-    /* what kind of change each node had since the build before (none of one look built again: the view
-     * only moved, as in a pause) */
-    {
-        b->marks = PushArray(arena, Mark, node_count + 1);
-        b->mark_count = node_count;
-        b32 compare = prev->index.size && prev->look != look;
-        Chunk const *was = prev->look ? prev->look->chunks : 0;
-        u32 nwas = prev->look ? prev->look->count : 0;
-        u8 *kind = PushArray(arena, u8, node_count + 1);
-        u64 *bytes = PushArray(arena, u64, node_count + 1);
-        /* each chunk in the build before, if it was there (both by address: one pass over the two) */
-        u32 *was_at = PushArrayNoZero(arena, u32, n + 1);
-        for (u32 i = 0, k = 0; compare && i < n; i++) {
-            while (k < nwas && was[k].addr < chunks[i].addr)
-                k++;
-            was_at[i] = k < nwas && was[k].addr == chunks[i].addr ? k : ~0u;
-        }
-        /* by site, how many chunks each bucket had in the build before: sites share their addresses, so
-         * each bucket counting through its own range would pass every site's chunks there. One pass
-         * over the chunks before instead: each to its site's group, and to the bucket there it is in */
-        u32 *before_of = 0;
-        if (compare && view == View_Site) {
-            before_of = PushArray(arena, u32, node_count + 1);
-            u64 *lo_of = PushArray(arena, u64, node_count + 1), *end_of = PushArray(arena, u64, node_count + 1);
-            for (u32 i = 1 + group_count; i < 1 + group_count + bucket_total; i++)
-                bucket_range(nodes[i].id, &lo_of[i], &end_of[i]);
-            u32 *group_of = PushArrayNoZero(arena, u32, look->site_count + 1);
-            for (u32 k = 0; k < look->site_count; k++)
-                group_of[k] = ~0u;
-            for (u32 i = 0; i < n; i++)
-                group_of[site[i]] = info[i].group;
-            for (u32 k = 0; k < nwas; k++) {
-                u32 g = prev->look->site[k] < look->site_count ? group_of[prev->look->site[k]] : ~0u;
-                if (g == ~0u)
-                    continue; /* its site has no chunk now: no bucket to be missed from */
-                TNode *gn = &nodes[1 + g];
-                u32 lo = gn->first, hi = gn->first + gn->count;
-                while (lo < hi) {
-                    u32 mid = lo + (hi - lo) / 2;
-                    if (end_of[mid] <= was[k].addr)
-                        lo = mid + 1;
-                    else
-                        hi = mid;
-                }
-                if (lo < gn->first + gn->count && lo_of[lo] <= was[k].addr && nodes[lo].nmembers &&
-                    chunks[nodes[lo].members[0]].allocator == was[k].allocator)
-                    before_of[lo]++;
-            }
-        }
-        /* buckets: their chunks born since, filled or emptied, written (a chunk shown has a node, and its
-         * own kind); then chunks come or gone (against the build before, in its range of addresses),
-         * else as their chunks */
-        for (u32 i = 1 + group_count; i < 1 + group_count + bucket_total; i++) {
-            TNode *bn = &nodes[i];
-            u32 kept = 0, busy = 0, written = 0;
-            for (u32 j = 0; j < bn->nmembers; j++) {
-                u32 ci = bn->members[j];
-                Chunk const *c = &chunks[ci];
-                u8 k = Kind_None;
-                bytes[i] += c->size;
-                if (compare) {
-                    Chunk const *w = was_at[ci] != ~0u ? &was[was_at[ci]] : 0;
-                    /* freed and given out again at the same address since: a chunk of its own, as new */
-                    if (!w || w->size != c->size || w->allocator != c->allocator || w->born_ns != c->born_ns)
-                        k = Kind_New;
-                    else if (w->used != c->used)
-                        k = Kind_Busy;
-                    else if (bn->promoted) {
-                        Memo *mw = memo_find(prev, c->addr), *mn = memo_find(b, c->addr);
-                        if (mw && mn && !mw->late && !Str8Match(mw->text, mn->text))
-                            k = Kind_Written;
-                    }
-                }
-                if (bn->promoted) {
-                    kind[bn->first + j] = k;
-                    bytes[bn->first + j] = c->size;
-                }
-                kept += k != Kind_New;
-                busy += k == Kind_Busy;
-                written += k == Kind_Written;
-            }
-            if (!compare)
-                continue;
-            u32 before = before_of ? before_of[i] : 0;
-            if (!before_of) {
-                u64 lo, end;
-                bucket_range(bn->id, &lo, &end);
-                u16 alloc0 = bn->nmembers ? chunks[bn->members[0]].allocator : 0;
-                for (u32 k = chunk_from(was, nwas, lo); k < nwas && was[k].addr < end; k++)
-                    before += was[k].allocator == alloc0;
-            }
-            u32 added = bn->nmembers - kept, gone = before > kept ? before - kept : 0;
-            if (added || gone)
-                kind[i] = added >= gone ? Kind_New : Kind_Removed;
-            else if (written)
-                kind[i] = Kind_Written;
-            else if (busy)
-                kind[i] = Kind_Busy;
-        }
-        /* regions and the program: grew or shrank by a step (5%), else their most telling child's */
-        for (i64 i = 1 + group_count - 1; i >= 0; i--) {
-            TNode *pn = &nodes[i];
-            if (pn->kind == N_Mapping)
-                bytes[i] = pn->bytes;
-            u8 best = Kind_None;
-            for (u32 c = pn->first; c < pn->first + pn->count; c++) {
-                if (pn->kind != N_Mapping)
-                    bytes[i] += bytes[c];
-                if (kind[c] && (!best || kind[c] < best) && kind[c] != Kind_Grew && kind[c] != Kind_Shrank)
-                    best = kind[c];
-                else if ((kind[c] == Kind_Grew || kind[c] == Kind_Shrank) && (!best || best == Kind_Busy))
-                    best = Kind_Written; /* a region inside that grew: here, something changed */
-            }
-            if (!compare)
-                continue;
-            Mark *mw = mark_find(prev->marks, prev->mark_count, pn->key);
-            u64 then = mw ? mw->bytes : 0, now_b = bytes[i];
-            if (then && now_b * 20 >= then * 21)
-                kind[i] = Kind_Grew;
-            else if (then && now_b * 20 <= then * 19)
-                kind[i] = Kind_Shrank;
-            else
-                kind[i] = best;
-        }
-        /* kept for the nodes that can be asked for (those with a key: a chunk has one once it is shown) */
-        b->mark_count = 0;
-        for (u32 i = 0; i < node_count; i++)
-            if (nodes[i].key)
-                b->marks[b->mark_count++] = (Mark){ nodes[i].key, bytes[i], kind[i] };
-        Sort(b->marks, b->mark_count, sizeof(Mark), mark_key_cmp, 0);
-    }
+    kinds_mark(b, prev, view, nodes, node_count, group_count, bucket_total, info);
 
     prof("hashes, kinds");
     /* boxes again, the chunks shown as they are (pass 2): sizes from the chunks up, then places from the root down */
