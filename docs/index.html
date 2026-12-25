@@ -33,24 +33,31 @@
   <h2>What you see</h2>
   <figure class="shot">
     <video src="img/live.mp4" poster="img/live-poster.png" width="1120" height="688" autoplay muted loop playsinline
-      aria-label="lopan's window on a running program's heap: buckets of chunks, the new ones outlined green as they come and fading, with the legend, the stats panel and the minimap around them"></video>
-    <figcaption><b>Live, in lopan.</b> A running program's main heap in buckets of chunks: each chunk it
-      allocates comes in green and fades, freed ones go. Around it, the legend of the colours, the
-      heap's figures charted, and the minimap.</figcaption>
+      aria-label="lopan's window on a running program's heap: a box for each function that allocated, named with how many chunks it has, the new chunks outlined green as they come and fading, with the legend, the stats panel and the minimap around them"></video>
+    <figcaption>Each box is a function, with the memory it allocated inside. New chunks are green; freed ones disappear.</figcaption>
   </figure>
   <figure class="shot">
     <img src="img/c-chunk.png" width="1400" height="860" alt="Chunks of a linked list, each with its call site, size, first bytes, and a pointer line that links to the next chunk" loading="lazy">
-    <figcaption><b>Chunks, up close.</b> Where each was allocated, how big, its first bytes, and the
-      pointers in it: each one a link to the chunk it points to.</figcaption>
+    <figcaption>The chunks of a linked list. Each shows where it was allocated, its size, its first bytes and its pointers. Click a pointer to go to the chunk it points to.</figcaption>
   </figure>
   <div class="pair">
     <figure class="shot">
-      <img src="img/hs-block.png" width="650" height="400" alt="A GHC heap block opened: its closures by constructor, such as Data.Map.Internal.Bin and Main.Person" loading="lazy">
-      <figcaption><b>Haskell.</b> GHC's heap by generation, each block's closures by constructor.</figcaption>
+      <img src="img/shape.png" width="650" height="400" alt="A tree of 127 nodes drawn as one: the piece with its root on top, the pieces that hang from it under it, lines from one to the next" loading="lazy">
+      <figcaption>A tree, drawn as one. Select a chunk, press g and choose shape to see the structure it belongs to.</figcaption>
     </figure>
     <figure class="shot">
-      <img src="img/py-objects.png" width="650" height="400" alt="Python objects on the map, each box named by its type: Person, str" loading="lazy">
-      <figcaption><b>Python.</b> Each object named by its type, your classes too.</figcaption>
+      <img src="img/growing.png" width="650" height="400" alt="The map by call site with the layer growing on: list_push and table_put coloured, the others plain" loading="lazy">
+      <figcaption>The functions that gained the most memory in the last minute are coloured. Other layers show size and age. A function's name also says how many of its chunks nothing was found to point to.</figcaption>
+    </figure>
+  </div>
+  <div class="pair">
+    <figure class="shot">
+      <img src="img/hs-block.png" width="650" height="400" alt="A block of GHC's heap selected: its closures by constructor, Main.Node, each with its pointers and words" loading="lazy">
+      <figcaption>A Haskell program. Each closure is named by its constructor.</figcaption>
+    </figure>
+    <figure class="shot">
+      <img src="img/py-objects.png" width="650" height="400" alt="Python objects on the map, each named by its type: a Person selected, with lines to the objects it points to" loading="lazy">
+      <figcaption>A Python program. Each object is named by its type, your own classes too.</figcaption>
     </figure>
   </div>
 </section>
@@ -71,7 +78,7 @@ lopan 1234 --with dist/heappopotamus</code></pre>
 </section>
 
 <section>
-  <h2>How it sees memory</h2>
+  <h2>How it works</h2>
   <div class="cards">
     <div class="card">
       <h3>The tap</h3>
@@ -82,10 +89,10 @@ lopan 1234 --with dist/heappopotamus</code></pre>
     <div class="card">
       <h3>Probes</h3>
       <p>A program already running is probed with eBPF, and its heap walked for what it had
-        before. No restart, nothing loaded into it.</p>
+        before. It needs no restart, and nothing is loaded into it.</p>
     </div>
     <div class="card">
-      <h3>From the inside</h3>
+      <h3>Runtimes</h3>
       <p>Runtimes are read the way they lay out their memory: GHC's blocks and closures, and
         the objects of Python, Go, the JVM, .NET, Node.js, Erlang and PHP.</p>
     </div>

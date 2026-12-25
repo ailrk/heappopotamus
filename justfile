@@ -185,6 +185,10 @@ compdb: bpf
     } > compile_commands.json
     echo "compile_commands.json: $(grep -c '"file"' compile_commands.json) files"
 
+# the web page (docs/) on http://localhost:8010, for this machine only
+serve port="8010":
+    python3 -m http.server {{port}} --bind 127.0.0.1 --directory docs
+
 # the C code formatted as .clang-format says
 fmt:
     git ls-files '*.c' '*.h' | xargs clang-format -i

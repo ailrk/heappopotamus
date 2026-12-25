@@ -90,7 +90,7 @@ h3 { font-size: 19px; margin: 0 0 8px; }
 .hero a.button.quiet { background: #f4f6ea; color: var(--ink); } /* the hero is light either way */
 .button.quiet:hover, .hero a.button.quiet:hover { background: #fff; color: var(--ink); }
 
-/* screenshots: in a band of the hippo's green, so the app's warm beige sits on purpose */
+/* screenshots: in a band of the hippo's green */
 .shot { margin: 0 0 28px; }
 .shot img, .shot video {
   display: block;
