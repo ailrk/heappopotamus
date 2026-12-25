@@ -318,6 +318,9 @@ internal void session_close(Session *s) {
         Map_Release(s->map);
     Look_Release(s->shaped);
     s->shaped = s->shaped_of = 0;
+    free(s->shape_addrs); /* the chunks a shape was chosen of: the last choice's, kept until the next */
+    s->shape_addrs = 0;
+    s->shape_addr_count = 0;
     Look_Release(s->look);
     Memory_Release(s->kept);
     Memory_Release(s->live);

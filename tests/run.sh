@@ -587,6 +587,11 @@ if [ -x dist/toy-go ]; then
         'grep -aq "^say${tab}\.${tab}shown \*\*by address\*\*" "$t/fwire" && ! grep -aq "^n${tab}site-" "$t/fwire"'
 fi
 
+# the grain and the selection changed a hundred times at random: every answer comes, and it ends with 0
+# (under the sanitizers: nothing made for a grain or a selection leaks, or is used after the next)
+out=$(python3 tests/grains.py "$hp" "$toy" 100 2 2>&1)
+check "grains: changed with the selection a hundred times at random, it ends well ($out)" '[ -z "$out" ]'
+
 # refresh brings the view and answers with the news after its first line
 {
     msg open "$toy${tab}address"

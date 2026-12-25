@@ -1866,10 +1866,6 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
             usize cut = Str8FindSubstr(nd->name, Str8Lit("  ")); /* its name, less its size and permissions */
             b->span_name[b->span_count++] = cut == STR8_NOT_FOUND ? nd->name : Str8Prefix(nd->name, cut);
         }
-        /* a look with links of its own (a shape): all of them are to be drawn, not the selection's alone
-         * (lopan's all-links: an attribute of the root, so it comes and goes with the grain) */
-        if (i == 0 && look->link_count)
-            OutStr(&o, Str8Lit("a\t.\tall-links:shape\t1\n"));
         if (nd->kind == N_Chunk) {
             OutStr(&o, Str8Lit("a\t"));
             OutField(&o, nd->id);
@@ -1914,6 +1910,10 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                 pair[pairs++] = (u64)from << 32 | to;
         }
         Sort(pair, pairs, sizeof(u64), key_cmp, 0);
+        /* and all of them are to be drawn, not the selection's alone (lopan's all-links: an attribute of
+         * the root, so it comes and goes with the grain; not said when there is no such link to draw) */
+        if (pairs)
+            OutStr(&o, Str8Lit("a\t.\tall-links:shape\t1\n"));
         for (u32 i = 0; i < pairs;) {
             u32 same = i;
             while (same < pairs && pair[same] == pair[i])

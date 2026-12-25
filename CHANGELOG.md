@@ -17,7 +17,10 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   a list, no longer moves every box at every look.
 - `shape` with nothing selected (or the program) is every structure
   there is, not an empty map; a click in it no longer changes what the
-  shape is of.
+  shape is of. The chunks a shape was last chosen of are freed
+  when the program is closed (a few hundred bytes were left at `quit`,
+  found by the sanitizers under QA's checker); a test changes grain and
+  selection a hundred times at random.
 - The map met first is by call site (who allocated what), not by
   address: a grid of boxes without names said nothing to someone new.
   Where the chunks have no site to go by (a program attached to, a
