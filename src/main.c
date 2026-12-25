@@ -27,7 +27,7 @@
  */
 
 #define _GNU_SOURCE
-#include "heap.h"
+#include "heap_look.h"
 
 #include <time.h>
 
@@ -152,7 +152,9 @@ internal int cmd_index(int argc, char **argv) {
     struct timespec ts = { (time_t)(after / 1000), (long)(after % 1000) * 1000000 };
     nanosleep(&ts, 0);
     Map *map = Map_Make();
-    Map_Build(map, p, m, view, 0);
+    Watch *watch = Watch_Make(p, m);
+    Look *look = Look_Take(watch);
+    Map_Build(map, look, p, view, 0);
     String8 trouble = Proc_TapTrouble(p, arena);
     if (trouble.size)
         OS_EPrintF("heappopotamus: %.*s\n", Str8Expand(trouble));
@@ -189,6 +191,8 @@ internal int cmd_index(int argc, char **argv) {
     Model_Stop(m);
     Proc_Stop(p);
     Map_Release(map);
+    Look_Release(look);
+    Watch_Release(watch);
     return 0;
 }
 

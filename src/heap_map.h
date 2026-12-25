@@ -4,7 +4,7 @@
  * the map does for others.
  */
 #pragma once
-#include "heap.h"
+#include "heap_look.h"
 
 #define BUCKET_MAX  32   /* chunks in a bucket at most (unless they sit closer than 16 bytes, which they cannot) */
 #define SCAN_MAX    1024 /* bytes of a chunk read for pointers */
@@ -91,18 +91,15 @@ typedef struct {
     u32 table_cap;
     Memo *memos; /* by address */
     u32 memo_count;
-    u32 chunks, nodes, promoted; /* promoted: chunks shown as nodes */
-    Chunk *snapshot;             /* the chunks of this build, by address */
-    u32 *site;                   /* each one's site */
-    u32 *bucket_of;              /* each one's bucket */
-    u64 latest_born;             /* the youngest chunk's birth: younger ones next time are new */
-    b32 pending;                 /* buckets the view would show are still to come (a few a build) */
-    b32 texts;                   /* chunks shown have their text (the view is close enough to read it) */
-    u64 *sight;                  /* ids (Str8Hash) of nodes that only came into or went out of sight, sorted */
-    Mark *marks;                 /* each node's bytes, and what kind of change it had since the build before */
-    Mappings maps;               /* the program's mappings, and its figures, when it was built */
-    ModelStats stats;
-    u64 *read_addr; /* the chunks whose bytes were read, by address, and what was read */
+    Look *look;          /* what it was built of: the chunks by address, their sites, the mappings */
+    u32 nodes, promoted; /* promoted: chunks shown as nodes */
+    u32 *bucket_of;      /* each chunk's bucket */
+    u64 latest_born;     /* the youngest chunk's birth: younger ones next time are new */
+    b32 pending;         /* buckets the view would show are still to come (a few a build) */
+    b32 texts;           /* chunks shown have their text (the view is close enough to read it) */
+    u64 *sight;          /* ids (Str8Hash) of nodes that only came into or went out of sight, sorted */
+    Mark *marks;         /* each node's bytes, and what kind of change it had since the build before */
+    u64 *read_addr;      /* the chunks whose bytes were read, by address, and what was read */
     u8 **read_bytes;
     u32 *read_got, read_count;
     u32 mark_count;
@@ -115,49 +112,23 @@ typedef struct {
     u32 span_count;
 } Build;
 
-/* a call site: the first function of the program's own on a stack */
-typedef struct {
-    String8 name;
-    u64 pc; /* a return address in it, the first seen (for its debug info) */
-} Site;
-
 struct Map {
-    Arena *keep;     /* sites, and the site of each stack */
+    Arena *keep;
     Build builds[2]; /* the last one and the one before */
     u32 cur;
-    u32 *site_of_stack; /* site + 1 by stack id: 0 not known yet */
-    u32 stack_cap;
-    Site *sites;
-    u32 site_count, site_cap;
     Hash last;
     u64 last_ms;
     b32 relative;   /* boxes from their parent's corner (lopan's boxes-relative) */
-    b32 frozen;     /* paused (Map_Freeze): built from the chunks of the build before, as they were */
+    b32 frozen;     /* paused (Map_Freeze): the bytes read are those read before it, as they were */
     u64 *seen_addr; /* each chunk's lines the last time its text was made, by address (open addressing) */
     u32 *seen_lines;
     u32 seen_cap, seen_count;
-    u64 stack_seen[2 * 256]; /* mappings once seen with a thread's stack pointer in them: lo, hi */
-    u32 stacks_seen;
     Arena *fz_arena; /* what was kept at the pause */
-    Chunk *fz_chunks;
-    u32 fz_n;
-    ModelStats fz_stats;
-    Mappings fz_maps;
-    u64 *fz_addr; /* the bytes read of the chunks shown then, by address (sorted) */
+    u64 *fz_addr;    /* the bytes read of the chunks shown then, by address (sorted) */
     u8 **fz_bytes;
     u32 *fz_got, fz_read;
-    u8 *fz_late;  /* each: read during the pause, not before it */
-    u64 runtimes; /* the specs' allocators the program has (bit i: allocator i), looked for once */
-    b32 detected;
-    Helper *helpers[64]; /* by allocator: their specs' helper programs, running */
-    HelperSays says;     /* what they said, for this build */
-    u32 *said_by;        /* each of says.chunks's allocator */
+    u8 *fz_late; /* each: read during the pause, not before it */
 };
 
 /* "12 KB", "3 MB": a size as people read it */
 String8 Map_SizeText(Arena *arena, u64 n);
-/* the chunk holding addr (chunks by address): its index, -1 if none */
-i64 Map_ChunkAt(Chunk *chunks, u32 n, u64 addr);
-/* the runtime that describes a chunk: its allocator's, or for one of malloc's, a runtime of the
- * program's that describes those too (Python's big objects) */
-Runtime const *Map_RuntimeOf(Map *map, u32 allocator);

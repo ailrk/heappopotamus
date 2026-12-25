@@ -28,7 +28,7 @@
  */
 
 #define _GNU_SOURCE
-#include "heap.h"
+#include "heap_look.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -185,7 +185,9 @@ typedef struct {
     Arena *arena;
     Proc *proc;
     Model *model;
-    Bpf *bpf; /* attached (heap:PID): the probes */
+    Bpf *bpf;     /* attached (heap:PID): the probes */
+    Watch *watch; /* who looks at the program */
+    Look *look;   /* what the map was last built of: the last look, or while paused the one at the pause */
     Map *map;
     ViewKind view;
     u64 built_version, built_ms;
@@ -230,6 +232,11 @@ internal void session_close(Session *s) {
     Proc_Stop(s->proc);
     if (s->map)
         Map_Release(s->map);
+    Look_Release(s->look);
+    if (s->watch)
+        Watch_Release(s->watch);
+    s->look = 0;
+    s->watch = 0;
     if (s->owners_arena)
         ArenaRelease(s->owners_arena);
     s->owners_arena = 0;
@@ -289,6 +296,7 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
                 walked.mmapped));
         ScratchRelease(t);
         s->map = Map_Make();
+        s->watch = Watch_Make(s->proc, s->model);
         Map_SetRelative(s->map, b_true);
         s->view = view_of(grain);
         return b_true;
@@ -332,6 +340,7 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
         s->model = Model_Start(s->proc);
     }
     s->map = Map_Make();
+    s->watch = Watch_Make(s->proc, s->model);
     Map_SetRelative(s->map, b_true);
     /* let it get going, so the first map is not empty: until its allocations pause, a second at most */
     u64 last = ~0ull;
@@ -352,7 +361,12 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
 /* rebuilt if anything could have changed; true if the map did */
 internal b32 session_refresh(Session *s) {
     ModelStats st = Model_Stats(s->model);
-    b32 changed = Map_Build(s->map, s->proc, s->model, s->view, &s->vis);
+    /* a look at the program as it is; paused, the look the pause began at, whatever the view shows of it */
+    if (!s->paused || !s->look) {
+        Look_Release(s->look);
+        s->look = Look_Take(s->watch);
+    }
+    b32 changed = Map_Build(s->map, s->look, s->proc, s->view, &s->vis);
     s->view_new = b_false;
     ArenaTemp t = ScratchGet(0, 0);
     if (s->bpf) {

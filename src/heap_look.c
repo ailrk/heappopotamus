@@ -1,0 +1,439 @@
+/*
+ * Looking at the program (heap_look.h): the one place that asks it, its model and its helpers what is
+ * there, and makes a Look of the answers.
+ */
+#include "heap_look.h"
+
+struct Watch {
+    Arena *keep; /* the sites' names */
+    Proc *proc;
+    Model *model;
+    u64 serial;
+    /* sites, and the site of each stack */
+    Site *sites;
+    u32 site_count, site_cap;
+    u32 *site_of_stack; /* site + 1 by stack id: 0 not known yet */
+    u32 stack_cap;
+    /* the program's allocators, looked for once, and their specs' helper programs, running */
+    u64 runtimes; /* bit i: allocator i */
+    b32 detected;
+    Helper *helpers[64]; /* by allocator */
+    /* mappings once seen with a thread's stack pointer in them: lo, hi */
+    u64 stack_seen[2 * 256];
+    u32 stacks_seen;
+};
+
+Watch *Watch_Make(Proc *p, Model *m) {
+    Arena *keep = ArenaAlloc(GB(4));
+    Watch *w = PushStruct(keep, Watch);
+    w->keep = keep;
+    w->proc = p;
+    w->model = m;
+    return w;
+}
+
+void Watch_Release(Watch *w) {
+    if (w->site_of_stack)
+        OS_MemRelease(w->site_of_stack, (usize)w->stack_cap * sizeof(u32));
+    if (w->sites)
+        OS_MemRelease(w->sites, (usize)w->site_cap * sizeof(Site));
+    for (u32 i = 0; i < ArrayCount(w->helpers); i++)
+        Helper_Stop(w->helpers[i]);
+    ArenaRelease(w->keep);
+}
+
+/* ---- sites ---- */
+
+internal u32 site_named(Watch *map, String8 name) {
+    for (u32 i = 0; i < map->site_count; i++)
+        if (Str8Match(map->sites[i].name, name))
+            return i;
+    if (map->site_count == map->site_cap) {
+        u32 cap = map->site_cap ? map->site_cap * 2 : 256;
+        Site *grown = (Site *)OS_MemReserve((usize)cap * sizeof(Site));
+        OS_MemCommit(grown, (usize)cap * sizeof(Site));
+        if (map->sites) {
+            MemCopy(grown, map->sites, (usize)map->site_count * sizeof(Site));
+            OS_MemRelease(map->sites, (usize)map->site_cap * sizeof(Site));
+        }
+        map->sites = grown;
+        map->site_cap = cap;
+    }
+    map->sites[map->site_count].name = Str8Copy(map->keep, name);
+    map->sites[map->site_count].pc = 0;
+    return map->site_count++;
+}
+
+/* malloc's family and its insides, as a C library names them */
+internal b32 is_allocator_name(String8 name) {
+    char const *own[] = {
+        "malloc",        "calloc",         "realloc", "reallocarray", "free",     "memalign",
+        "aligned_alloc", "posix_memalign", "valloc",  "pvalloc",      "__libc_",  "_int_",
+        "tcache_",       "sysmalloc",      "_dl_",    "__GI_",        "__malloc", "__posix_memalign"
+    };
+    for (u32 k = 0; k < ArrayCount(own); k++)
+        if (Str8HasPrefix(name, Str8C(own[k])))
+            return b_true;
+    return b_false;
+}
+
+/* the site of a stack: its first frame outside the C library, the C++ one and the tap */
+internal u32 site_of(Watch *map, Mappings maps, u32 stack) {
+    Proc *p = map->proc;
+    Model *m = map->model;
+    if (stack >= map->stack_cap) {
+        u32 cap = map->stack_cap ? map->stack_cap : 1024;
+        while (cap <= stack)
+            cap *= 2;
+        u32 *grown = (u32 *)OS_MemReserve((usize)cap * sizeof(u32));
+        OS_MemCommit(grown, (usize)cap * sizeof(u32));
+        MemZero(grown, (usize)cap * sizeof(u32));
+        if (map->site_of_stack) {
+            MemCopy(grown, map->site_of_stack, (usize)map->stack_cap * sizeof(u32));
+            OS_MemRelease(map->site_of_stack, (usize)map->stack_cap * sizeof(u32));
+        }
+        map->site_of_stack = grown;
+        map->stack_cap = cap;
+    }
+    if (map->site_of_stack[stack])
+        return map->site_of_stack[stack] - 1;
+
+    ArenaTemp t = ScratchGet(0, 0);
+    Stack s = Model_Stack(m, stack);
+    /* no frames: a chunk found by walking the heap, there before heappopotamus came */
+    String8 name = s.nframes ? Str8Lit("?") : Str8Lit("(found)"); /* walked: there before, or kept by a runtime */
+    b32 found = b_false;
+    u64 pc = 0;
+    for (u32 i = 0; i < s.nframes && !found; i++) {
+        Symbol sym = Proc_Symbol(p, maps, s.frames[i], t.arena);
+        if (sym.runtime || !sym.module.size)
+            continue;
+        name = sym.name.size ? sym.name
+                             : Str8F(t.arena, "%.*s+%llx", Str8Expand(sym.module), (unsigned long long)s.frames[i]);
+        pc = s.frames[i];
+        found = b_true;
+    }
+    /* all of it in the runtime (the C library's own allocations; its frames, built without frame
+     * pointers, are where a stack stops being followed truly): the innermost function that is not an
+     * allocator's or a wrapper's, the one that called malloc, which is sure. The outermost was most
+     * often a frame the walk made up */
+    for (u32 pass = 0; pass < 2 && !found; pass++) /* a wrapper's name only if all of them are */
+        for (u32 i = 0; i < s.nframes && !found; i++) {
+            Symbol sym = Proc_Symbol(p, maps, s.frames[i], t.arena);
+            if (!sym.name.size || (pass == 0 && Alloc_RuntimeFunction(sym.name)) || is_allocator_name(sym.name) ||
+                Str8HasPrefix(sym.module, Str8Lit("libheappopotamus")))
+                continue;
+            name = sym.name;
+            pc = s.frames[i];
+            found = b_true;
+        }
+    u32 site = site_named(map, name);
+    if (!map->sites[site].pc)
+        map->sites[site].pc = pc;
+    ScratchRelease(t);
+    map->site_of_stack[stack] = site + 1;
+    return site;
+}
+
+/* ---- chunks ---- */
+
+/* the chunk holding addr (an interior pointer too); -1 if none */
+i64 Look_ChunkAt(Chunk const *chunks, u32 n, u64 addr) {
+    u32 lo = 0, hi = n;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (chunks[mid].addr <= addr)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo == 0)
+        return -1;
+    Chunk const *c = &chunks[lo - 1];
+    if (addr < c->addr + Max(c->size, 1ull))
+        return lo - 1;
+    return -1;
+}
+
+internal int chunk_addr_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = ((Chunk const *)a)->addr, y = ((Chunk const *)b)->addr;
+    return x < y ? -1 : x > y;
+}
+
+/* the chunks of runtimes that walk their own (GHC's), as they are now, in place of what events
+ * said of them (a chunk the events knew keeps its stack and its birth). Sorted by address */
+internal Chunk *walked_in(Watch *map, Mappings maps, Chunk *chunks, u32 *n, u64 *live_bytes, Arena *arena) {
+    Proc *p = map->proc;
+    Model *m = map->model;
+    u32 none = Model_NoStack(m);
+    for (u32 id = 1; id < Alloc_Count(); id++) {
+        if (!(map->runtimes >> id & 1))
+            continue;
+        Runtime const *rt = Runtime_Of(id);
+        if (!rt || !rt->walk)
+            continue;
+        u32 got = 0;
+        Chunk *walked = rt->walk(p, maps, id, arena, &got);
+        Chunk *all = PushArrayNoZero(arena, Chunk, *n + got + 1);
+        /* the walk's with what the events knew of each (its stack, its birth); by address, as the rest
+         * are: sorted only if its runtime did not give them so, then the two merged */
+        b32 sorted = b_true;
+        for (u32 i = 0; i < got; i++) {
+            walked[i].stack = none;
+            i64 was = Look_ChunkAt(chunks, *n, walked[i].addr);
+            if (was >= 0 && chunks[was].addr == walked[i].addr && chunks[was].allocator == id) {
+                walked[i].stack = chunks[was].stack;
+                walked[i].born_ns = chunks[was].born_ns;
+            }
+            *live_bytes += walked[i].size;
+            sorted = sorted && (!i || walked[i - 1].addr <= walked[i].addr);
+        }
+        if (!sorted)
+            Sort(walked, got, sizeof(Chunk), chunk_addr_cmp, 0);
+        u32 k = 0, wi = 0;
+        for (u32 i = 0; i < *n; i++) {
+            if (chunks[i].allocator == id)
+                continue; /* a walked chunk the events had as its allocator's: the walk's */
+            while (wi < got && walked[wi].addr < chunks[i].addr)
+                all[k++] = walked[wi++];
+            all[k++] = chunks[i];
+        }
+        while (wi < got)
+            all[k++] = walked[wi++];
+        /* where the two overlap (the walk is of now, events of a moment ago), the walk's */
+        u32 w = 0;
+        for (u32 i = 0; i < k; i++) {
+            if (w && all[i].addr < all[w - 1].addr + all[w - 1].size) {
+                if (all[i].allocator == id && all[w - 1].allocator != id)
+                    all[w - 1] = all[i];
+                continue;
+            }
+            all[w++] = all[i];
+        }
+        chunks = all;
+        *n = w;
+    }
+    return chunks;
+}
+
+
+/* ---- mappings ---- */
+
+u32 Look_MappingRun(Mappings maps, u32 i, u64 *hi) {
+    Mapping *mp = &maps.maps[i];
+    u32 j = i + 1;
+    *hi = mp->hi;
+    if (mp->path.size && mp->path.str[0] != '[') {
+        for (; j < maps.count; j++) {
+            Mapping *q = &maps.maps[j];
+            b32 none = !q->readable && !q->writable && !q->executable;
+            if (!Str8Match(q->path, mp->path) &&
+                !(none && !q->path.size && j + 1 < maps.count && Str8Match(maps.maps[j + 1].path, mp->path)))
+                break;
+            if (!none)
+                *hi = q->hi;
+        }
+    }
+    return j;
+}
+
+b32 Look_HoldsChunk(Chunk const *chunks, u32 n, u64 lo, u64 hi) {
+    u32 a = 0, z = n;
+    while (a < z) {
+        u32 k = (a + z) / 2;
+        if (chunks[k].addr < lo)
+            a = k + 1;
+        else
+            z = k;
+    }
+    return a < n && chunks[a].addr < hi;
+}
+
+/* What is known of each mapping the map shows by itself (a run with no chunk in it, and some access):
+ * a runtime's name for it; else, of an anonymous one, whether it is a thread's stack and who mapped it */
+internal MappingSeen *mappings_seen(Watch *w, Look *look, Arena *arena) {
+    Proc *p = w->proc;
+    Mappings maps = look->maps;
+    MappingSeen *seen = PushArray(arena, MappingSeen, maps.count + 1);
+    u32 nmapped = 0, nsp = 0;
+    Chunk *mapped = Model_Mapped(w->model, arena, &nmapped);
+    u64 *sp = Proc_StackPointers(p, arena, &nsp);
+    for (u32 i = 0; i < maps.count;) {
+        Mapping *mp = &maps.maps[i];
+        if (!mp->readable && !mp->writable && !mp->executable) {
+            i++;
+            continue;
+        }
+        u64 lo = mp->lo, hi;
+        u32 j = Look_MappingRun(maps, i, &hi);
+        MappingSeen *s = &seen[i];
+        i = j;
+        if (Look_HoldsChunk(look->chunks, look->count, lo, hi))
+            continue;
+        b32 named = b_false; /* by a helper: said in look->says, and nothing more is asked */
+        for (u32 k = 0; k < look->says.region_count && !named; k++)
+            named = lo >= look->says.regions[k].lo && lo < look->says.regions[k].hi;
+        for (u32 id = 1; id < Alloc_Count() && !named && !s->runtime_name.size; id++) {
+            Runtime const *rt = (w->runtimes >> id & 1) ? Runtime_Of(id) : 0;
+            if (rt && rt->mapping)
+                s->runtime_name = rt->mapping(p, mp, arena);
+        }
+        if (named || s->runtime_name.size || mp->path.size)
+            continue;
+        /* anonymous: who mapped it, if the program was seen doing it */
+        for (u32 k = 0; k < nmapped; k++) {
+            if (mapped[k].addr < lo || mapped[k].addr >= hi)
+                continue;
+            if (!s->mmaps++)
+                s->mmap_site = site_of(w, maps, mapped[k].stack);
+        }
+        /* a thread's stack: a thread's stack pointer is in it (the main thread's is [stack]) */
+        for (u32 k = 0; k < w->stacks_seen && !s->stack; k++)
+            s->stack = w->stack_seen[2 * k] == lo && w->stack_seen[2 * k + 1] == hi;
+        b32 known = s->stack;
+        for (u32 k = 0; k < nsp && !s->stack; k++)
+            s->stack = sp[k] >= lo && sp[k] < hi;
+        /* known while its thread waits in a system call only: remembered, so it stays named so */
+        if (s->stack && !known && w->stacks_seen < 256) {
+            w->stack_seen[2 * w->stacks_seen] = lo;
+            w->stack_seen[2 * w->stacks_seen + 1] = hi;
+            w->stacks_seen++;
+        }
+    }
+    return seen;
+}
+
+/* ---- a look ---- */
+
+Look *Look_Take(Watch *w) {
+    Arena *arena = ArenaAlloc(GB(16));
+    Look *look = PushStruct(arena, Look);
+    look->arena = arena;
+    look->refs = 1;
+    look->serial = ++w->serial;
+    Proc *p = w->proc;
+    Model *m = w->model;
+
+    ModelStats stats;
+    u32 n = 0;
+    Chunk *chunks = Model_Snapshot(m, arena, &n, &stats);
+    Mappings maps = Proc_Maps(p, arena);
+    if (!w->detected) {
+                /* which of the specs' allocators it has: looked for in its files, once */
+        u32 nfiles = 0;
+        String8 *files = Proc_MappedFiles(p, arena, &nfiles);
+        w->runtimes = Alloc_Detect(files, nfiles);
+        w->detected = nfiles > 0;
+        for (u32 id = 1; id < Alloc_Count() && id < ArrayCount(w->helpers); id++)
+            if (w->runtimes >> id & 1)
+                w->helpers[id] = Helper_Start(Alloc_Get(id), Proc_Pid(p));
+        /* the first map with what they have to say: their first run waited for, a moment */
+        for (u32 id = 1; id < ArrayCount(w->helpers); id++)
+            Helper_WaitFirst(w->helpers[id], 2000);
+    }
+    /* what the helpers said last: their chunks among the rest, their regions' names */
+    {
+        HelperSays all = { 0 };
+        all.regions = PushArrayNoZero(arena, HelperRegion, 1);
+        all.chunks = PushArrayNoZero(arena, HelperChunk, 1);
+        all.stats = PushArrayNoZero(arena, String8, 1);
+        u32 *by = PushArrayNoZero(arena, u32, 1);
+        for (u32 id = 1; id < ArrayCount(w->helpers); id++) {
+            if (!w->helpers[id])
+                continue;
+            HelperSays one = Helper_Says(w->helpers[id], arena);
+            HelperRegion *rg = PushArrayNoZero(arena, HelperRegion, all.region_count + one.region_count + 1);
+            MemCopy(rg, all.regions, all.region_count * sizeof(HelperRegion));
+            MemCopy(rg + all.region_count, one.regions, one.region_count * sizeof(HelperRegion));
+            all.regions = rg;
+            all.region_count += one.region_count;
+            HelperChunk *ch = PushArrayNoZero(arena, HelperChunk, all.chunk_count + one.chunk_count + 1);
+            u32 *by2 = PushArrayNoZero(arena, u32, all.chunk_count + one.chunk_count + 1);
+            MemCopy(ch, all.chunks, all.chunk_count * sizeof(HelperChunk));
+            MemCopy(by2, by, all.chunk_count * sizeof(u32));
+            for (u32 k = 0; k < one.chunk_count; k++) {
+                ch[all.chunk_count + k] = one.chunks[k];
+                by2[all.chunk_count + k] = id;
+            }
+            all.chunks = ch;
+            by = by2;
+            all.chunk_count += one.chunk_count;
+            /* their stats, for the window's panel */
+            String8 *st = PushArrayNoZero(arena, String8, all.stat_count + one.stat_count + 1);
+            MemCopy(st, all.stats, all.stat_count * sizeof(String8));
+            for (u32 k = 0; k < one.stat_count; k++)
+                st[all.stat_count + k] = one.stats[k];
+            all.stats = st;
+            all.stat_count += one.stat_count;
+        }
+        look->says = all;
+        look->said_by = by;
+        if (all.chunk_count) {
+            /* a chunk not on the map yet (one the events did not see): added, as found */
+            Chunk *more = PushArrayNoZero(arena, Chunk, n + all.chunk_count + 1);
+            MemCopy(more, chunks, (usize)n * sizeof(Chunk));
+            u32 k = n, none = Model_NoStack(m);
+            for (u32 i = 0; i < all.chunk_count; i++) {
+                HelperChunk *hc = &all.chunks[i];
+                i64 at = Look_ChunkAt(chunks, n, hc->addr);
+                if (at >= 0 || !hc->size)
+                    continue;
+                more[k++] = (Chunk){ hc->addr, hc->size, BORN_BEFORE, none, (u16)by[i], 0, 0 };
+                stats.live_bytes += hc->size;
+            }
+            if (k > n) {
+                Sort(more, k, sizeof(Chunk), chunk_addr_cmp, 0);
+                chunks = more;
+                n = k;
+            }
+        }
+    }
+    chunks = walked_in(w, maps, chunks, &n, &stats.live_bytes, arena);
+    look->chunks = chunks;
+    look->count = n;
+    look->stats = stats;
+    look->maps = maps;
+    look->runtimes = w->runtimes;
+
+    look->site = PushArrayNoZero(arena, u32, n + 1);
+    for (u32 i = 0; i < n; i++)
+        look->site[i] = site_of(w, maps, chunks[i].stack);
+    look->seen = mappings_seen(w, look, arena);
+    if (stats.brks)
+        look->brk_site = site_of(w, maps, stats.brk_stack);
+    /* the sites as they are now: a copy, since the Watch's own list moves when it grows */
+    look->site_count = w->site_count;
+    look->sites = PushArrayNoZero(arena, Site, w->site_count + 1);
+    MemCopy(look->sites, w->sites, (usize)w->site_count * sizeof(Site));
+
+    look->name = Str8Copy(arena, Proc_Name(p));
+    look->pid = Proc_Pid(p);
+    look->held = Proc_Held(p);
+    look->alive = Proc_Alive(p);
+    look->tap_trouble = Proc_TapTrouble(p, arena).size > 0;
+    return look;
+}
+
+Look *Look_Keep(Look *look) {
+    look->refs++;
+    return look;
+}
+
+void Look_Release(Look *look) {
+    if (look && !--look->refs)
+        ArenaRelease(look->arena);
+}
+
+Runtime const *Look_RuntimeOf(Look const *look, u32 allocator) {
+    if (allocator)
+        return Runtime_Of(allocator);
+    for (u32 id = 1; id < Alloc_Count(); id++) {
+        if (!(look->runtimes >> id & 1))
+            continue;
+        Runtime const *rt = Runtime_Of(id);
+        if (rt && rt->also_malloc)
+            return rt;
+    }
+    return 0;
+}

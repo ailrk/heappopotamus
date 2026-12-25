@@ -395,6 +395,8 @@ typedef enum {
 } ViewKind;
 
 typedef struct Map Map;
+typedef struct Look Look;   /* what was there at one look at the program (heap_look.h) */
+typedef struct Watch Watch; /* who looks, and what outlives a look */
 Map *Map_Make(void);
 void Map_Release(Map *map);
 /* What lopan shows (its `view`): the map from x0, y0 to x1, y1 (map units),
@@ -406,8 +408,9 @@ typedef struct {
     f64 open; /* a box is open (its children shown) when sqrt(w*h)*scale >= open; 0: not said */
     String8 sel;
 } Visible;
-/* look at the program again: true if the map is not what it was. `vis` 0: every chunk shown */
-b32 Map_Build(Map *map, Proc *p, Model *m, ViewKind view, Visible const *vis);
+/* the map of what a look found (kept by the map while it is built of it): true if the map is not what
+ * it was. `p`: where the bytes of the chunks shown are read. `vis` 0: every chunk shown */
+b32 Map_Build(Map *map, Look *look, Proc *p, ViewKind view, Visible const *vis);
 /* would `vis` show other chunks than the last build did? */
 b32 Map_ViewChanges(Map *map, Visible const *vis);
 void Map_SetRelative(Map *map, b32 relative); /* boxes from their parent's corner (lopan's boxes-relative) */
@@ -418,8 +421,8 @@ b32 Map_InSight(Map *map, String8 id);
 /* what kind of change the node had in the last build: "new", "removed", "written", "busy", "grew",
  * "shrank" (lopan's delta kinds); empty if none */
 String8 Map_Kind(Map *map, String8 id);
-/* paused: builds from now on are of the chunks, mappings and figures of the last one (and the bytes it
- * read), however the program goes on; only the view changes what they show. Off: the program as it is */
+/* paused: builds from now on have the bytes the last one read, as they were then (the caller builds
+ * them of the Look it had then); only the view changes what they show. Off: memory as it is */
 void Map_Freeze(Map *map, b32 on);
 b32 Map_Frozen(Map *map);
 String8 Map_Index(Map *map);             /* lopan's format: nodes, boxes, attributes, edges, mentions */

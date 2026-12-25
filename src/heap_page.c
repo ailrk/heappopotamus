@@ -18,13 +18,13 @@ internal String8 word_says(Map *map, Proc *p, Arena *arena, u64 v) {
     Build *b = &map->builds[map->cur];
     if (v < 4096)
         return Str8(0, 0);
-    i64 to = b->chunks && v >= b->snapshot[0].addr ? Map_ChunkAt(b->snapshot, b->chunks, v) : -1;
+    i64 to = b->look->count && v >= b->look->chunks[0].addr ? Look_ChunkAt(b->look->chunks, b->look->count, v) : -1;
     if (to >= 0) {
-        Chunk *c = &b->snapshot[to];
-        String8 site = map->sites[b->site[to]].name;
+        Chunk *c = &b->look->chunks[to];
+        String8 site = b->look->sites[b->look->site[to]].name;
         if (Str8Match(site, Str8Lit("(found)"))) {
             /* no call site (found walking a runtime's heap): where it is, as its runtime names its regions */
-            Runtime const *rt = c->allocator ? Map_RuntimeOf(map, c->allocator) : 0;
+            Runtime const *rt = c->allocator ? Look_RuntimeOf(b->look, c->allocator) : 0;
             site = Str8Lit("walked");
             if (rt && rt->region && c->cls)
                 rt->region(c->cls, arena, &site);
@@ -33,7 +33,7 @@ internal String8 word_says(Map *map, Proc *p, Arena *arena, u64 v) {
         return Str8F(arena, "pointer to 0x%llx%.*s (%.*s, %.*s)", (unsigned long long)c->addr, Str8Expand(at),
                      Str8Expand(Map_SizeText(arena, c->size)), Str8Expand(site));
     }
-    Mapping *m = Maps_Find(b->maps, v);
+    Mapping *m = Maps_Find(b->look->maps, v);
     if (!m)
         return Str8(0, 0);
     if (!m->executable)
@@ -43,7 +43,7 @@ internal String8 word_says(Map *map, Proc *p, Arena *arena, u64 v) {
                 if (Str8HasPrefix(name, Str8Lit("[stack]")))
                     name = Str8Lit("the main thread's stack");
                 /* a library's data: the variable it is in, if its symbols say */
-                Symbol sym = Proc_DataSymbol(p, b->maps, v, arena);
+                Symbol sym = Proc_DataSymbol(p, b->look->maps, v, arena);
                 if (sym.name.size)
                     return Str8F(arena, "pointer to %.*s (in %.*s)", Str8Expand(Sym_Readable(arena, sym.name)),
                                  Str8Expand(name));
@@ -51,12 +51,12 @@ internal String8 word_says(Map *map, Proc *p, Arena *arena, u64 v) {
                              (unsigned long long)(v - b->span_lo[i]));
             }
     if (m->executable) {
-        Symbol sym = Proc_Symbol(p, b->maps, v + 1, arena);
+        Symbol sym = Proc_Symbol(p, b->look->maps, v + 1, arena);
         if (sym.name.size)
             return Str8F(arena, "code: %.*s (%.*s)", Str8Expand(Sym_Readable(arena, sym.name)), Str8Expand(sym.module));
         return Str8F(arena, "code in %.*s", Str8Expand(m->path.size ? m->path : Str8Lit("an anonymous mapping")));
     }
-    Symbol var = Proc_DataSymbol(p, b->maps, v, arena);
+    Symbol var = Proc_DataSymbol(p, b->look->maps, v, arena);
     if (var.name.size)
         return Str8F(arena, "pointer to %.*s (in %.*s)", Str8Expand(var.name), Str8Expand(var.module));
     usize slash = Str8FindByteRev(m->path, '/');
@@ -69,18 +69,19 @@ internal String8 word_says(Map *map, Proc *p, Arena *arena, u64 v) {
  * word that points somewhere the others leave */
 internal ChunkField *page_fields(Map *map, Proc *p, Arena *arena, Chunk const *c, u64 site_pc, u64 lo, u64 hi, u64 off0,
                                  u8 const *bytes, u32 got, u32 *count, String8 *what) {
+    Build *b = &map->builds[map->cur];
     ChunkField *rt_fields = 0;
     u32 n = 0;
     PageView asked = { bytes, got, off0, off0, off0 + got }; /* the page as it was read */
     if (!c && lo) {
         /* a mapping's page: a runtime's own heap, if one of the program's says it is */
         for (u32 id = 1; id < Alloc_Count() && id < 64 && !n; id++) {
-            Runtime const *mr = map->runtimes >> id & 1 ? Runtime_Of(id) : 0;
+            Runtime const *mr = b->look->runtimes >> id & 1 ? Runtime_Of(id) : 0;
             if (mr && mr->mapping_fields)
                 n = mr->mapping_fields(p, lo, hi, &asked, arena, &rt_fields);
         }
     }
-    Runtime const *rt = c && c->allocator ? Map_RuntimeOf(map, c->allocator) : c ? Map_RuntimeOf(map, 0) : 0;
+    Runtime const *rt = c && c->allocator ? Look_RuntimeOf(b->look, c->allocator) : c ? Look_RuntimeOf(b->look, 0) : 0;
     if (rt && rt->fields) {
         /* from the chunk's start, if the page is in what its runtime reads: a walk can start there */
         u8 const *from = bytes;
@@ -102,8 +103,8 @@ internal ChunkField *page_fields(Map *map, Proc *p, Arena *arena, Chunk const *c
     }
     /* none: what its debug info says of it (C, C++, Rust...); a pointer's, what it points to after */
     if (c && !n) {
-        Build *b = &map->builds[map->cur];
-        n = Dwarf_ChunkFields(p, b->maps, c, site_pc, b->snapshot, b->chunks, &asked, arena, &rt_fields, what);
+        n = Dwarf_ChunkFields(p, b->look->maps, c, site_pc, b->look->chunks, b->look->count, &asked, arena, &rt_fields,
+                              what);
     }
     /* a field that is a pointer, its note ending in "->": what it points to after (a runtime's, debug info's) */
     {
@@ -324,13 +325,13 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
     u64 addr = 0, size = 0;
     String8 where = Str8(0, 0);
     i64 ci = -1;
-    if (id.size > 2 && Str8Match(Str8Prefix(id, 2), Str8Lit("0x")) && b->chunks) {
+    if (id.size > 2 && Str8Match(Str8Prefix(id, 2), Str8Lit("0x")) && b->look->count) {
         addr = Str8ToU64(Str8Skip(id, 2), 16);
-        ci = Map_ChunkAt(b->snapshot, b->chunks, addr);
-        if (ci < 0 || b->snapshot[ci].addr != addr)
+        ci = Look_ChunkAt(b->look->chunks, b->look->count, addr);
+        if (ci < 0 || b->look->chunks[ci].addr != addr)
             return b_false;
-        size = b->snapshot[ci].size;
-        where = map->sites[b->site[ci]].name;
+        size = b->look->chunks[ci].size;
+        where = b->look->sites[b->look->site[ci]].name;
         if (Str8Match(where, Str8Lit("(found)")))
             where = Str8Lit("walked"); /* no call site: found walking a runtime's heap */
     } else if (Str8HasPrefix(id, Str8Lit("map-"))) {
@@ -357,9 +358,9 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
     /* what its bytes are, field by field: its runtime's say, then pointers and code anyone's are */
     u32 nfield = 0;
     String8 typed = Str8(0, 0);
-    ChunkField *fields =
-        page_fields(map, p, arena, ci >= 0 ? &b->snapshot[ci] : 0, ci >= 0 ? map->sites[b->site[ci]].pc : 0, addr,
-                    addr + size, off0, bytes, got, &nfield, &typed);
+    ChunkField *fields = page_fields(map, p, arena, ci >= 0 ? &b->look->chunks[ci] : 0,
+                                     ci >= 0 ? b->look->sites[b->look->site[ci]].pc : 0, addr, addr + size, off0, bytes,
+                                     got, &nfield, &typed);
     u32 *field_of = PushArray(arena, u32, got + 1); /* each byte's field + 1; 0: none */
     u8 *noted = PushArray(arena, u8, nfield + 1);   /* a field's note sent (on its first cell) */
     for (u32 f = 0; f < nfield; f++)
@@ -370,11 +371,11 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
     Out out = OutMake();
     Spans sp = { 0 };
     u32 line_no = 0;
-    Mapping *in = Maps_Find(b->maps, addr + off0);
+    Mapping *in = Maps_Find(b->look->maps, addr + off0);
     b32 writable = in && in->writable && got == len;
     /* glibc's header, the word before the chunk: its size with the header, and its flags */
     String8 malloc_head = Str8(0, 0);
-    if (ci >= 0 && !b->snapshot[ci].allocator && addr >= 8) {
+    if (ci >= 0 && !b->look->chunks[ci].allocator && addr >= 8) {
         u8 word[8], *dst = word;
         u64 at = addr - 8;
         u32 want = 8, had = 0;
@@ -445,21 +446,21 @@ b32 Map_Page(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, 
         String8 in_ptr[2] = { 0 }; /* what each word points to, if a chunk: said with each of its bytes */
         for (u32 w = 0; w + 8 <= row; w += 8) {
             u64 v = GetLE(bytes + off + w, 8);
-            i64 to = v >= b->snapshot[0].addr ? Map_ChunkAt(b->snapshot, b->chunks, v) : -1;
+            i64 to = v >= b->look->chunks[0].addr ? Look_ChunkAt(b->look->chunks, b->look->count, v) : -1;
             if (to < 0)
                 continue;
-            in_ptr[w / 8] =
-                v == b->snapshot[to].addr
-                    ? Str8F(arena, "  in a pointer to 0x%llx", (unsigned long long)v)
-                    : Str8F(arena, "  in a pointer to 0x%llx (0x%llx +%llu)", (unsigned long long)v,
-                            (unsigned long long)b->snapshot[to].addr, (unsigned long long)(v - b->snapshot[to].addr));
-            u64 base = b->snapshot[to].addr;
+            in_ptr[w / 8] = v == b->look->chunks[to].addr
+                                ? Str8F(arena, "  in a pointer to 0x%llx", (unsigned long long)v)
+                                : Str8F(arena, "  in a pointer to 0x%llx (0x%llx +%llu)", (unsigned long long)v,
+                                        (unsigned long long)b->look->chunks[to].addr,
+                                        (unsigned long long)(v - b->look->chunks[to].addr));
+            u64 base = b->look->chunks[to].addr;
             String8 named = Str8F(arena, "0x%llx", (unsigned long long)base);
             /* a link over the whole pointer, and over its chunk's name after the row: to the chunk (the page
              * of it the pointer is in, if it is a big one), or to its bucket while that shows a summary */
             Bin *bk = &b->buckets[b->bucket_of[to]];
             String8 dst = bk->promoted ? named : bk->id;
-            u64 page = bk->promoted && b->snapshot[to].size > PAGE_BYTES ? (v - base) / PAGE_BYTES + 1 : 0;
+            u64 page = bk->promoted && b->look->chunks[to].size > PAGE_BYTES ? (v - base) / PAGE_BYTES + 1 : 0;
             Span *over = span_add(&sp, arena, line_no, hex0 + w * 3 + (w >= 8) + 1, 23, Paint_Type);
             over->dst = dst;
             over->page = page;
