@@ -374,7 +374,7 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
         quiet = v == last ? quiet + 1 : 0;
         last = v;
     }
-    String8 trouble = Proc_TapTrouble(s->proc, arena);
+    String8 trouble = Runtime_TapTrouble(s->proc, arena);
     if (trouble.size)
         say(s, Str8Lit("."), trouble);
     s->view = view_of(grain);

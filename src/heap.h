@@ -98,9 +98,11 @@ TapRing *Proc_Ring(Proc *p); /* 0 when attached */
 b32 Proc_Alive(Proc *p);     /* not exited (held at its end still counts: its memory is there) */
 b32 Proc_Held(Proc *p);      /* it ended and waits (HEAPPOPOTAMUS_HOLD) */
 /* Started: did the tap load in it (its ring says so)? When not, why that
- * is likely, in a sentence (empty if loaded or attached). */
+ * is likely, in a sentence (empty if loaded or attached). What the program is made with is not looked
+ * at: a runtime with no malloc to tap says so itself (Runtime_TapTrouble) */
 String8 Proc_TapTrouble(Proc *p, Arena *arena);
 String8 Proc_Name(Proc *p);
+String8 Proc_Program(Proc *p); /* its file */
 /* where its threads' stacks are now: the stack pointer of each thread waiting in a system call
  * (/proc/PID/task/TID/syscall; needs the right to ptrace it); those running are not known */
 u64 *Proc_StackPointers(Proc *p, Arena *arena, u32 *count);
@@ -121,13 +123,12 @@ void Proc_ReadMany(Proc *p, u64 const *src, u8 **dst, u32 const *len, u32 *got, 
 /* len bytes written to its memory at addr, all at once, with the access it is read by (its parent's, or
  * the capabilities' when attached); false if not all were (not mapped, not writable, gone) */
 b32 Proc_Write(Proc *p, u64 addr, u8 const *bytes, u32 len);
-/* the function a return address is in, as "name" (0 if not known), and
- * whether it is in a library the map leaves out of call sites: the C
- * library, the C++ one, the tap */
+/* the function a return address is in (its name empty if no symbol covers it). Whose it is, the
+ * program's own or an allocator's, is not the process's to say: heap_look.c asks the specs */
 typedef struct {
-    String8 name;   /* the function; empty if no symbol covers it */
-    String8 module; /* the file's base name */
-    b32 runtime;
+    String8 name;    /* as people read it (demangled) */
+    String8 written; /* as the file has it */
+    String8 module;  /* the file's base name */
 } Symbol;
 Symbol Proc_Symbol(Proc *p, Mappings maps, u64 addr, Arena *arena);
 /* where an address of the program's is in its file: the file's path and the address the file gives it
@@ -308,6 +309,9 @@ String8 Runtime_Dirs(Arena *arena); /* those directories, a line each */
 String8 Runtime_Problems(void);     /* the plugins that would not load and why, a line each */
 /* of the allocators in bits (as Alloc_Detect gives them), one whose runtime has no malloc to tap; 0 if none */
 Runtime const *Runtime_NoMalloc(u64 bits);
+/* why the tap is not in a started program, in a sentence (empty if it is, or attached): that its runtime
+ * has no malloc to tap, which is no trouble, else what the process says is likely (Proc_TapTrouble) */
+String8 Runtime_TapTrouble(Proc *p, Arena *arena);
 
 /* ---- debug info (heap_dwarf.c) ---- */
 

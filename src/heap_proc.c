@@ -36,7 +36,6 @@ typedef struct Module Module;
 struct Module {
     Module *next;
     String8 path, base;
-    b32 runtime;
     Sym *syms; /* its functions, by address */
     u32 sym_count;
     Sym *objs; /* its variables, by address */
@@ -546,6 +545,10 @@ String8 Proc_Name(Proc *p) {
     return p->name;
 }
 
+String8 Proc_Program(Proc *p) {
+    return p->program;
+}
+
 b32 Proc_Alive(Proc *p) {
     if (p->dead)
         return b_false;
@@ -569,10 +572,6 @@ b32 Proc_Alive(Proc *p) {
 String8 Proc_TapTrouble(Proc *p, Arena *arena) {
     if (!p->ring || __atomic_load_n(&p->ring->pid, __ATOMIC_ACQUIRE))
         return Str8(0, 0);
-    /* a program of a runtime with no malloc to tap: nothing went wrong, it is so */
-    Runtime const *rt = Runtime_NoMalloc(Alloc_Detect(&p->program, 1));
-    if (rt)
-        return Str8F(arena, "%.*s is a %s program: %s", Str8Expand(p->name), rt->language, rt->no_malloc);
     /* the loader ignores LD_PRELOAD in a program that runs with more rights than its user's */
     char *path = Str8CStr(arena, p->program);
     struct stat st;
@@ -709,14 +708,6 @@ internal int sym_cmp(void const *a, void const *b, void *ctx) {
     return x < y ? -1 : x > y;
 }
 
-internal b32 module_is_runtime(String8 base) {
-    char const *runtime[] = { "libc.so", "libc-", "libstdc++", "libgcc_s", "ld-linux", "libheappopotamus" };
-    for (u32 i = 0; i < ArrayCount(runtime); i++)
-        if (Str8HasPrefix(base, Str8C(runtime[i])))
-            return b_true;
-    return Alloc_RuntimeModule(base);
-}
-
 /* the functions of an ELF file, from .symtab, else .dynsym; its PT_LOAD segments */
 internal void module_read(Arena *a, Module *mod, String8 file);
 
@@ -725,7 +716,6 @@ internal Module *module_load(Proc *p, String8 path) {
     Module *mod = PushStruct(a, Module);
     mod->path = Str8Copy(a, path);
     mod->base = Str8PathBase(mod->path);
-    mod->runtime = module_is_runtime(mod->base);
     mod->next = p->modules;
     p->modules = mod;
 
@@ -885,7 +875,6 @@ Symbol Proc_Symbol(Proc *p, Mappings maps, u64 addr, Arena *arena) {
         return s;
     Module *mod = module_of(p, m);
     s.module = Str8Copy(arena, mod->base);
-    s.runtime = mod->runtime;
 
     /* the address in the file, then where the file puts it: the segment that holds it */
     u64 at = addr - 1 - m->lo + m->offset;
@@ -902,8 +891,6 @@ Symbol Proc_Symbol(Proc *p, Mappings maps, u64 addr, Arena *arena) {
     if (!best)
         return s;
     s.name = Sym_Readable(arena, best->name);
-    /* an allocator's own, its spec says: by the name as written or as read (`alloc::*`: a mangled name
-     * has hashes in it a glob cannot step over) */
-    s.runtime = s.runtime || Alloc_RuntimeFunction(best->name) || Alloc_RuntimeFunction(s.name);
+    s.written = Str8Copy(arena, best->name);
     return s;
 }

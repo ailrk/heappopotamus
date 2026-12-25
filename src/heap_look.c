@@ -77,6 +77,19 @@ internal b32 is_allocator_name(String8 name) {
     return b_false;
 }
 
+/* a frame that is no call site of the program's: in the C library, the C++ one or the tap, or an
+ * allocator's own by its spec (a file of its, or a function: by the name as written or as read, since a
+ * mangled name has hashes in it a glob cannot step over) */
+internal b32 frame_is_runtime(Symbol const *sym) {
+    char const *runtime[] = { "libc.so", "libc-", "libstdc++", "libgcc_s", "ld-linux", "libheappopotamus" };
+    for (u32 i = 0; i < ArrayCount(runtime); i++)
+        if (Str8HasPrefix(sym->module, Str8C(runtime[i])))
+            return b_true;
+    if (Alloc_RuntimeModule(sym->module))
+        return b_true;
+    return sym->name.size && (Alloc_RuntimeFunction(sym->written) || Alloc_RuntimeFunction(sym->name));
+}
+
 /* the site of a stack: its first frame outside the C library, the C++ one and the tap */
 internal u32 site_of(Watch *map, Mappings maps, u32 stack) {
     Proc *p = map->proc;
@@ -106,7 +119,7 @@ internal u32 site_of(Watch *map, Mappings maps, u32 stack) {
     u64 pc = 0;
     for (u32 i = 0; i < s.nframes && !found; i++) {
         Symbol sym = Proc_Symbol(p, maps, s.frames[i], t.arena);
-        if (sym.runtime || !sym.module.size)
+        if (!sym.module.size || frame_is_runtime(&sym))
             continue;
         name = sym.name.size ? sym.name
                              : Str8F(t.arena, "%.*s+%llx", Str8Expand(sym.module), (unsigned long long)s.frames[i]);
@@ -410,7 +423,7 @@ Look *Look_Take(Watch *w) {
     look->pid = Proc_Pid(p);
     look->held = Proc_Held(p);
     look->alive = Proc_Alive(p);
-    look->tap_trouble = Proc_TapTrouble(p, arena).size > 0;
+    look->tap_trouble = Runtime_TapTrouble(p, arena).size > 0;
     return look;
 }
 

@@ -13,6 +13,12 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   the mappings, the stacks and whether the program still ran were asked
   again while paused). What a runtime says a chunk is, it still reads as
   things are now.
+- The process (`heap_proc.c`) no longer asks the allocators' specs or
+  the runtimes anything: whether a frame is an allocator's own is said
+  where call sites are found, and that a runtime has no malloc to tap by
+  the runtimes. A symbol comes with its name as written too, and no
+  longer with whose it is, so the plugin interface is 3
+  (`HEAP_RUNTIME_ABI`): build your own plugins again (`just runtime FILE`).
 - Fixed: a program that ended during a pause, the view moved in it, was
   shown as at the pause for good after resuming. Resuming always builds,
   and says so.

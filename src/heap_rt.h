@@ -16,7 +16,7 @@
 
 /* what a plugin exports, by the name heappopotamus_runtime. The ABI is raised whenever what a runtime
  * sees changes (the Runtime, Chunk, Proc's functions, these): a plugin of another is not loaded */
-#define HEAP_RUNTIME_ABI 2
+#define HEAP_RUNTIME_ABI 3
 typedef struct {
     u32 abi;
     u32 size; /* sizeof(Runtime) as it was built */

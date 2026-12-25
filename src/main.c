@@ -157,7 +157,7 @@ internal int cmd_index(int argc, char **argv) {
     Look *look = Look_Take(watch);
     Memory *memory = Memory_Live(p);
     Map_Build(map, look, memory, view, 0);
-    String8 trouble = Proc_TapTrouble(p, arena);
+    String8 trouble = Runtime_TapTrouble(p, arena);
     if (trouble.size)
         OS_EPrintF("heappopotamus: %.*s\n", Str8Expand(trouble));
     ModelStats st = Model_Stats(m);

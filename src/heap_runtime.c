@@ -159,6 +159,18 @@ Runtime const *Runtime_NoMalloc(u64 bits) {
     return 0;
 }
 
+String8 Runtime_TapTrouble(Proc *p, Arena *arena) {
+    String8 trouble = Proc_TapTrouble(p, arena);
+    if (!trouble.size)
+        return trouble;
+    /* a program of a runtime with no malloc to tap: nothing went wrong, it is so */
+    String8 program = Proc_Program(p);
+    Runtime const *rt = Runtime_NoMalloc(Alloc_Detect(&program, 1));
+    if (rt)
+        return Str8F(arena, "%.*s is a %s program: %s", Str8Expand(Proc_Name(p)), rt->language, rt->no_malloc);
+    return trouble;
+}
+
 /* ---- what they share ---- */
 
 u64 Rt_WordAt(u8 const *bytes, u32 got, u32 off) {
