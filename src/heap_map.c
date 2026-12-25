@@ -294,21 +294,38 @@ internal void mapping_groups(Arena *arena, Look const *look, Group *groups, u32 
 /* ---- buckets: a group's chunks halved by address until each is small ---- */
 
 typedef struct {
-    u32 *bucket_of; /* by position in the group */
     String8 *ids;
-    u32 count;
+    u32 count, cap;
     u32 *first, *n; /* per bucket: position of its first chunk in the group, how many */
 } Split;
+
+/* room for one more bucket: a group has far fewer buckets than chunks, so their lists grow as they come
+ * and are not made for a bucket a chunk (a million chunks, some thirty thousand buckets) */
+internal u32 split_add(Arena *arena, Split *s) {
+    if (s->count == s->cap) {
+        u32 cap = s->cap ? s->cap * 2 : 16;
+        String8 *ids = PushArrayNoZero(arena, String8, cap);
+        u32 *first = PushArrayNoZero(arena, u32, cap), *n = PushArrayNoZero(arena, u32, cap);
+        if (s->count) {
+            MemCopy(ids, s->ids, (usize)s->count * sizeof(String8));
+            MemCopy(first, s->first, (usize)s->count * sizeof(u32));
+            MemCopy(n, s->n, (usize)s->count * sizeof(u32));
+        }
+        s->ids = ids;
+        s->first = first;
+        s->n = n;
+        s->cap = cap;
+    }
+    return s->count++;
+}
 
 internal void split_range(Arena *arena, Chunk const *chunks, Group *g, u32 i0, u32 i1, u64 lo, u64 span, String8 key,
                           Split *s) {
     if (i1 - i0 <= BUCKET_MAX || span <= 16) {
-        u32 b = s->count++;
+        u32 b = split_add(arena, s);
         s->ids[b] = Str8F(arena, "%.*s/%llx+%llx", Str8Expand(key), (unsigned long long)lo, (unsigned long long)span);
         s->first[b] = i0;
         s->n[b] = i1 - i0;
-        for (u32 i = i0; i < i1; i++)
-            s->bucket_of[i] = b;
         return;
     }
     u64 mid = lo + span / 2;
@@ -355,12 +372,10 @@ internal void split_order(Arena *arena, Look const *look, Group *g, String8 key,
                            ((look->chunks[ci].addr >> 4) * 0x9E3779B97F4A7C15ull >> 40) % 16 == 0))
                 break;
         }
-        u32 b = s->count++;
+        u32 b = split_add(arena, s);
         s->ids[b] = Str8F(arena, "%.*s/%llx+0", Str8Expand(key), (unsigned long long)look->chunks[g->chunks[i]].addr);
         s->first[b] = i;
         s->n[b] = end - i;
-        for (u32 k = i; k < end; k++)
-            s->bucket_of[k] = b;
         i = end;
     }
 }
@@ -1426,7 +1441,10 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
 
     prof("info");
     /* groups: regions or sites */
-    Group *groups = PushArray(arena, Group, Max(look->site_count, 1u) + n + maps.count + 1);
+    /* (room for those there may be at first, doubled when it is not enough: there are few, though each
+     * chunk could be one of its own) */
+    u32 group_cap = Max(look->site_count, 1u) + maps.count + 64;
+    Group *groups = PushArray(arena, Group, group_cap);
     u32 group_count = 0;
     {
         /* keys to groups: few of them, so a list looked through is enough, once for each thing that has a
@@ -1477,6 +1495,12 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
             if (view == View_Site)
                 site_group[site[i]] = g;
             if (g == group_count) {
+                if (group_count + maps.count + 1 >= group_cap) { /* (and the mappings', added after) */
+                    Group *more = PushArray(arena, Group, (usize)group_cap * 2);
+                    MemCopy(more, groups, (usize)group_count * sizeof(Group));
+                    groups = more;
+                    group_cap *= 2;
+                }
                 groups[g].site = view == View_Site ? site[i] : ~0u;
                 groups[g].key = key;
                 groups[g].name = name;
@@ -1510,10 +1534,6 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     for (u32 g = 0; g < group_count; g++) {
         Group *gr = &groups[g];
         Split *s = &splits[g];
-        s->bucket_of = PushArrayNoZero(arena, u32, gr->n + 1);
-        s->ids = PushArrayNoZero(arena, String8, gr->n + 1);
-        s->first = PushArrayNoZero(arena, u32, gr->n + 1);
-        s->n = PushArrayNoZero(arena, u32, gr->n + 1);
         if (!gr->n)
             continue; /* a mapping: no buckets */
         if (look->rank) {
