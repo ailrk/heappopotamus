@@ -253,6 +253,18 @@ ask("grain", "site")
 ask("refresh", NL + view(""))
 if resident() > once * 1.15 + 8:
     wrong.append(f"in and out of shape ten times: {resident()} MB resident, {once} MB after the first time")
+
+# and what a heap of this size takes at all: 300,000 chunks, the map cut by address and by site again
+# (so it has been built more than once). 82 MB as this was written, 240 MB before the map was made to
+# keep of every chunk only what it needs; the limit has room for another kernel and allocator
+ask("grain", "address")
+ask("refresh", NL + view(""))
+ask("index-delta", "0")
+ask("grain", "site")
+ask("refresh", NL + view(""))
+ask("index-delta", "0")
+if resident() > 130:
+    wrong.append(f"a heap of 300,000 chunks: {resident()} MB resident, where 82 did (the limit is 130)")
 p.stdin.close()
 p.wait(20)
 if os.environ.get("SHAPE_SHOW"):
