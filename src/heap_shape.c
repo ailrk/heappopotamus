@@ -319,7 +319,7 @@ internal String8 own_shape(Arena *arena, Own const *own, u32 own_count, u32 site
  * every child names it as its parent). *part: by chunk, it is in a link that leads on (a chunk of some
  * structure, not only held by one) */
 internal u32 *shape_starts(Arena *arena, Look const *of, Memory *memory, u8 const *chosen, u32 *count, u32 *heads,
-                           u8 **part_out) {
+                           u8 **part_out, b32 *short_of) {
     ArenaTemp t = ScratchGet(&arena, 1);
     u32 n = of->count, edge_count = 0;
     Chunk const *chunks = of->chunks;
@@ -379,6 +379,7 @@ internal u32 *shape_starts(Arena *arena, Look const *of, Memory *memory, u8 cons
                     from[edge_count] = member[done + i];
                     to[edge_count] = (u32)at;
                     where[edge_count++] = off;
+                    *short_of = edge_count == edge_cap; /* the rest are not kept: said on the map */
                 }
             done += k;
         }
@@ -802,7 +803,8 @@ Look *Shape_Look(Look *of, Memory *memory, ShapeFrom what) {
 
     u32 start_count = 0, started = 0, head_count = 0;
     u8 *part = 0;
-    u32 *starts = shape_starts(t.arena, of, memory, chosen, &start_count, &head_count, &part);
+    b32 short_of = b_false; /* the sites chosen link their own in more places than are kept */
+    u32 *starts = shape_starts(t.arena, of, memory, chosen, &start_count, &head_count, &part, &short_of);
     Arena *batch = ArenaAlloc(GB(1));
     b32 near = b_false; /* the limit cut the chunks chosen off: walked again from them alone */
 walk:
@@ -997,6 +999,11 @@ walk:
             look->head[sub[order[p]]] = levels[of->site[order[p]]] ? 2 : 1;
     if (stopped)
         look->note = Str8F(arena, "%.*s (stopped at %u chunks: there are more)", Str8Expand(look->note), cap);
+    if (short_of)
+        look->note = Str8F(arena,
+                           "%.*s (its chunks point to their own in more places than are kept, four a chunk over "
+                           "all: where it begins may be told wrong)",
+                           Str8Expand(look->note));
     ScratchRelease(t);
     return look;
 }

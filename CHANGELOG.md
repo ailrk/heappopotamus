@@ -5,6 +5,10 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- `shape` says so when a site's chunks point to their own in more
+  places than it keeps (four a chunk, over all of the site): what it
+  tells of where a structure begins may then be wrong. It was passed
+  over in silence; only a dense graph meets it.
 - `shape` draws a tree as a tree: each node over the middle of what is
   under it, a level below what it hangs from, the levels apart enough
   for the whole to be about twice as wide as tall; no two lines cross.

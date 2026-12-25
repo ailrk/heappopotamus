@@ -647,10 +647,10 @@ internal b32 prop_names(Rng *r, u32 size, Why *why) {
         slot[i] = slot[j];
         slot[j] = swap;
     }
-    u32 a = slot[0], b = slot[1], c = slot[2], kind = rng_below(r, 7);
+    u32 a = slot[0], b = slot[1], c = slot[2], kind = rng_below(r, 8);
     u32 *parent = calloc(n, sizeof(u32));
     char want[160] = "", want_too[64] = "";
-    b32 none = b_false, two_sided = b_false;
+    b32 none = b_false, two_sided = b_false, dense = b_false;
     if (kind <= 2) {
         /* a chain, a ring, a list linked both ways: in an order of their own in memory */
         u32 *seq = calloc(n, sizeof(u32));
@@ -711,6 +711,12 @@ internal b32 prop_names(Rng *r, u32 size, Why *why) {
         snprintf(want, sizeof(want), "a tree of %u by +%u, +%u, ", n, 8 * Min(a, b), 8 * Max(a, b));
         snprintf(want_too, sizeof(want_too), ", back by +%u", 8 * c);
         free(last);
+    } else if (kind == 7) {
+        /* every word of every node an address of another: more links than are kept of a site */
+        for (u32 i = 0; i < n; i++)
+            for (u32 k = 0; k < 6; k++)
+                nd.words[i][k] = node_addr(&nd, (i + 1 + k) % n);
+        dense = b_true;
     } else {
         /* a skip list: each to the next, every other one also to the one after the next */
         for (u32 i = 0; i + 1 < n; i++)
@@ -751,6 +757,13 @@ internal b32 prop_names(Rng *r, u32 size, Why *why) {
     if (shape->count != n) {
         WHY(why, "kind %u of %u chunks: the shape has %u", kind, n, shape->count);
         ok = b_false;
+    } else if (dense) {
+        /* said, not passed over: what is told of where it begins may be wrong */
+        if (!has(shape->note, "more places than are kept")) {
+            WHY(why, "%u chunks each pointing to six of their own: the map says only '%.*s'", n,
+                Str8Expand(shape->note));
+            ok = b_false;
+        }
     } else if (none) {
         /* no name it does not have: what is seen, and that some are reached more than once */
         if (has(says, "a chain") || has(says, "a tree") || !has(says, "more than once")) {
