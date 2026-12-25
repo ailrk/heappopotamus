@@ -11,7 +11,13 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   a million chunks 110 MB of each build were never used. And what was
   read of a chunk, and what its runtime says it is, were kept for every
   chunk though only those shown have them: 55 MB more of each build.
-  The map says the same, to the byte (`just same`).
+  What a build needs of every chunk only while it is made is given back
+  when it is done (20 MB); a look keeps one list of its chunks, not the
+  two or three it was put together from (30 MB of each look); and the
+  table of live chunks is filled further before it doubles (100 MB at a
+  million). In all, a million chunks of a running program: 810 MB
+  before, 320 MB now, and a look takes 330 ms where it took 400. The map
+  says the same, to the byte (`just same`).
 - `shape` says so when a site's chunks point to their own in more
   places than it keeps (four a chunk, over all of the site: "too many
   links to follow them all"): what it tells of where a structure begins
