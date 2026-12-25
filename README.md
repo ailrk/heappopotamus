@@ -434,9 +434,10 @@ tools/embed.c          a file as a C array (the probes, into the binary)
   overwritten thunk left behind (slop, unmarked in an optimized runtime)
   is skipped by looking for the next closure. Profiled programs (`-prof`)
   have bigger headers and are not walked right.
-- Go: only its mappings; its objects are not on the map (a probe on
-  return can't be used in Go, which moves stacks, and it frees by
-  collecting).
+- Go: its objects are on the map by walking its heap, not by the tap or
+  the probes (a probe on return can't be used in Go, which moves stacks,
+  and it frees by collecting): so they have no call site, and are not
+  followed between looks as malloc's chunks are.
 - The C library's allocations for itself (`fopen`'s buffer, `strdup`)
   call its own malloc directly and escape the tap; attached, the probes
   see them.
