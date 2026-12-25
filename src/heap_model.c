@@ -89,7 +89,9 @@ internal void chunks_grow(ChunkTable *t) {
 
 /* in, or in place of the one at its address */
 internal void chunks_put(ChunkTable *t, Chunk c) {
-    if ((t->count + 1) * 2 > t->cap)
+    /* seven slots in ten filled before it is doubled: at half, a table for a million chunks was of four
+     * million slots, 200 MB, where two million do (a look-up passes two or three slots at most times) */
+    if ((t->count + 1) * 10 > t->cap * 7)
         chunks_grow(t);
     Chunk *s = chunks_slot(t, c.addr);
     if (!s->addr)
