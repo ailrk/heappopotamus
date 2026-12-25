@@ -197,6 +197,29 @@ for what, sel in [("a region", "heap"), ("the program", ".")]:
 p.stdin.close()
 p.wait(20)
 
+# a list longer than a map takes (200,000 chunks), its last node selected: that node is on the map
+p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+ask("hello", "3")
+ask("open", T.join([toy, "site", "150000"]))
+far = ""
+for _ in range(200):
+    time.sleep(0.1)
+    m = re.search(r"long first (\S+) last (\S+)", open(log).read() if os.path.exists(log) else "")
+    if m:
+        far = m[2]
+        break
+time.sleep(0.5)
+ask("refresh", NL + view(far))
+ask("grain", "shape")
+ask("refresh", NL + T.join(["0", "0", "1e7", "1e7", "9", far, "150"]))
+index = ask("index-delta", "0").split(NL)
+root = next((x for line in index for x in line.split(T)[2:] if line.startswith("n" + T + "." + T) and "chunks" in x), "")
+if not far or not any(line.startswith("n" + T + far + T) for line in index):
+    wrong.append(f"a list past the limit: its last node {far}, selected, is not on the map: '{root}'")
+if "left out" not in root:
+    wrong.append(f"a list past the limit: it is not said that what leads to the node is left out: '{root}'")
+p.stdin.close()
+p.wait(20)
 if os.environ.get("SHAPE_SHOW"):
     print(NL.join(f"{k}: {v}" for k, v in sorted(shown.items())))
 print("; ".join(wrong), end="")

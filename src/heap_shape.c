@@ -583,6 +583,8 @@ Look *Shape_Look(Look *of, Memory *memory, ShapeFrom what) {
     u8 *part = 0;
     u32 *starts = shape_starts(t.arena, of, memory, chosen, &start_count, &head_count, &part);
     Arena *batch = ArenaAlloc(GB(1));
+    b32 near = b_false; /* the limit cut the chunks chosen off: walked again from them alone */
+walk:
     for (u32 done = 0;;) {
         /* nothing left to follow: on from the next start not yet reached (the first: a head) */
         for (; done == reached && started < start_count && reached < cap; started++)
@@ -645,6 +647,22 @@ Look *Shape_Look(Look *of, Memory *memory, ShapeFrom what) {
         }
         done += count;
     }
+    /* The limit reached before the chunks chosen were: they must be on the map, whatever else is. Again
+     * from them alone and on, without what leads to them */
+    for (u32 i = 0; i < n && stopped && !near; i++)
+        if (chosen[i] && !place[i]) {
+            near = b_true;
+            starts = PushArrayNoZero(t.arena, u32, chosen_count + 1);
+            start_count = 0;
+            for (u32 k = 0; k < n; k++)
+                if (chosen[k])
+                    starts[start_count++] = k;
+            MemZero(place, (usize)(n + 1) * sizeof(u32));
+            MemZero(points, (usize)(cap + 1) * sizeof(u32));
+            reached = own_count = link_count = last = started = 0;
+            stopped = b_false;
+            goto walk;
+        }
     ArenaRelease(batch);
 
     /* the chunks reached, by address as a Look has them */
@@ -737,7 +755,10 @@ Look *Shape_Look(Look *of, Memory *memory, ShapeFrom what) {
         look->note = Str8F(arena, "reached from the %u chunks of %.*s", chosen_count, Str8Expand(what.site));
     else
         look->note = Str8F(arena, "reached from %u chunks", chosen_count);
-    if (start_count > chosen_count)
+    if (near)
+        look->note = Str8F(arena, "%.*s on: what leads to %s is left out", Str8Expand(look->note),
+                           chosen_count == 1 ? "it" : "them");
+    else if (start_count > chosen_count)
         look->note =
             Str8F(arena, "%.*s and the %u of %s that lead to %s", Str8Expand(look->note), start_count - chosen_count,
                   start >= 0 ? "its site" : "their sites", start >= 0 ? "it" : "them");
@@ -748,7 +769,7 @@ Look *Shape_Look(Look *of, Memory *memory, ShapeFrom what) {
     for (u32 j = 0; j < look->count; j++)
         levels[look->site[j]] |= look->beside[j];
     for (u32 p = 0; p < reached; p++)
-        if (found[p] == ~0u && part[order[p]])
+        if (found[p] == ~0u && part[order[p]] && !near)
             look->head[sub[order[p]]] = levels[of->site[order[p]]] ? 2 : 1;
     if (stopped)
         look->note = Str8F(arena, "%.*s (stopped at %u chunks: there are more)", Str8Expand(look->note), cap);

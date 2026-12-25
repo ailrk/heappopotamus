@@ -248,7 +248,9 @@ program. What it cannot see: structures inside one chunk (a vector of
 structs), links that are not plain addresses (indexes, tagged pointers),
 and a number that happens to be an address is taken for a link. Chunks
 found without a call site (a program attached to) are all one kind. It
-reads 64 KB of each chunk, and stops at 200,000 chunks, saying so.
+reads 64 KB of each chunk, and stops at 200,000 chunks, saying so; if
+that would leave the chunk selected off the map, the map is that chunk
+and what follows it, and says that what leads to it is left out.
 
 ### Only what is in sight
 

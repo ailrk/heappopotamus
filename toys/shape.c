@@ -163,7 +163,20 @@ NOINLINE static struct odd *odd_new(struct odd *next, long n) {
     return o;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    /* shape N: nothing but a list of N, to see what a list longer than the map takes does */
+    if (argc > 1) {
+        struct item *first = 0, *last = 0;
+        for (long i = 0; i < atol(argv[1]); i++) {
+            first = item_new(first, i);
+            if (!last)
+                last = first;
+        }
+        printf("long first %p last %p\n", (void *)first, (void *)last);
+        fflush(stdout);
+        for (;;)
+            pause();
+    }
     struct world *w = world_new();
     kept[0] = up_new(1, 1023, 0);
     kept[1] = up_first_new(1, 127, 0);
