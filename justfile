@@ -87,9 +87,14 @@ toy-erl:
 debug: (tap "-O0 -g") toy bpf (runtimes "-g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer")
     {{cc}} {{warn}} -g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer {{srcs}} {{plugins}} {{libs}} -o dist/heappopotamus
 
-# end to end: the toy's map, and the protocol as lopan speaks it
+# end to end: the toy's map, and the protocol as lopan speaks it. dist/ is left as `just build` makes
+# it, passed or failed: what is looked at from there is never the sanitizers' build
 test: debug props
+    #!/bin/sh
     sh tests/run.sh dist
+    status=$?
+    just build > /dev/null 2>&1 || echo "dist/ is still the sanitizers' build: just build failed"
+    exit $status
 
 # what must hold of the map whatever was seen, on many made-up worlds (tests/props.c): no program is
 # run. A failure says how to see it again. PROP_SCALE=20 just props: a deeper search
