@@ -106,15 +106,22 @@ typedef struct {
     b32 grows_first; /* a chain's group: its first chunk is younger than its last (it is pushed at its head) */
 } TNode;
 
+/* of every chunk: where it is on the map. Small, as there is one for each chunk of the heap */
 typedef struct {
     u32 group; /* its region or site */
     u32 bucket;
     u32 node;
+    u32 shown; /* its Shown + 1; 0 while its bucket stands for it */
+} ChunkInfo;
+
+/* of a chunk shown (a node of its own): what was read of it, and what it is. Only those in sight are
+ * shown, some thousands of a heap of any size, so this is not kept for every chunk */
+typedef struct {
     u32 got; /* bytes read */
     u8 *bytes;
     b32 late;       /* paused, and read after the pause began (not kept from before it) */
     Described desc; /* what its runtime says it is (heap_runtime.c) */
-} ChunkInfo;
+} Shown;
 
 typedef struct {
     String8 key, name;
@@ -412,11 +419,11 @@ internal void head_line(Arena *arena, TextOut *t, Chunk const *c, String8 site) 
 /* The chunk's lines into t (t->line moves on), its mentions and edges; its node's id is `id`. A box
  * sized for more lines than it has (`fill`: its runtime's most) is filled: more of its bytes, then more
  * of its pointers, as much as was read and fits */
-internal void chunk_text(Arena *arena, TextOut *t, Chunk const *chunks, u32 n, ChunkInfo *info, TNode *nodes, u32 ci,
-                         String8 site, u32 fill) {
+internal void chunk_text(Arena *arena, TextOut *t, Chunk const *chunks, u32 n, ChunkInfo *info, Shown *shown_of,
+                         TNode *nodes, u32 ci, String8 site, u32 fill) {
     Chunk const *c = &chunks[ci];
-    ChunkInfo *in = &info[ci];
-    String8 id = nodes[in->node].id;
+    Shown *in = &shown_of[info[ci].shown - 1];
+    String8 id = nodes[info[ci].node].id;
     ArenaTemp tmp = ScratchGet(&arena, 1);
 
     /* the header: site, size, when, where (what it is first, if its runtime says) */
@@ -1173,7 +1180,7 @@ internal void prof(char const *what) {
  * changed in it since the build before marked for a while; a bucket not shown, a summary made when asked
  * for. Left in the build: its buckets and each shown chunk's text (memos). */
 internal void texts_make(Map *map, Build *b, Build *prev, TNode *nodes, u32 first, u32 count, ChunkInfo *info,
-                         Out *refs_out, Out *edges_out) {
+                         Shown *shown_of, Out *refs_out, Out *edges_out) {
     Arena *arena = b->arena;
     Look const *look = b->look;
     Chunk const *chunks = look->chunks;
@@ -1222,9 +1229,11 @@ internal void texts_make(Map *map, Build *b, Build *prev, TNode *nodes, u32 firs
             TNode *cn = &nodes[c];
             usize text_from = OutString(&t.text).size;
             cn->line0 = t.line + 1;
-            chunk_text(arena, &t, chunks, n, info, nodes, cn->chunk, cn->name, lines_most(look, &chunks[cn->chunk]));
-            if (info[cn->chunk].desc.kind.size)
-                cn->name = info[cn->chunk].desc.kind; /* what it is, more than where it was made */
+            Shown *sh = &shown_of[info[cn->chunk].shown - 1];
+            chunk_text(arena, &t, chunks, n, info, shown_of, nodes, cn->chunk, cn->name,
+                       lines_most(look, &chunks[cn->chunk]));
+            if (sh->desc.kind.size)
+                cn->name = sh->desc.kind; /* what it is, more than where it was made */
             cn->line1 = t.line;
             cn->lines = cn->line1 - cn->line0 + 1;
             lines_keep(map, chunks[cn->chunk].addr, cn->lines);
@@ -1238,7 +1247,7 @@ internal void texts_make(Map *map, Build *b, Build *prev, TNode *nodes, u32 firs
             Memo *memo = &b->memos[b->memo_count++];
             memo->addr = chunks[cn->chunk].addr;
             memo->text = Str8Copy(arena, text);
-            memo->late = info[cn->chunk].late;
+            memo->late = sh->late;
             Memo *was = memo_find(prev, memo->addr);
             if (was && was->late)
                 was = 0; /* read during a pause: nothing to compare with */
@@ -1683,7 +1692,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
 
     prof("nodes");
     /* where the buckets would be, their chunks as they will look (pass 1): which the view shows */
-    u32 bucket_first = 1 + group_count;
+    u32 bucket_first = 1 + group_count, shown_count = 0;
     for (i64 i = node_count - 1; i >= 0; i--)
         flow_size(nodes, (u32)i, prev, lines, look);
     nodes[0].x = nodes[0].y = 0;
@@ -1747,9 +1756,11 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                 cn->id = Str8F(arena, "0x%llx", (unsigned long long)chunks[ci].addr);
                 cn->key = Str8Hash(cn->id);
                 info[ci].node = node_count++;
+                info[ci].shown = ++shown_count;
             }
         }
     }
+    Shown *shown_of = PushArray(arena, Shown, shown_count + 1);
 
     b->texts = view_reads(vis);
 
@@ -1781,9 +1792,10 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         b->read_got = got;
         b->read_count = reads;
         for (u32 i = 0; i < reads; i++) {
-            info[which[i]].bytes = dst[i];
-            info[which[i]].got = got[i];
-            info[which[i]].late = late[i];
+            Shown *sh = &shown_of[info[which[i]].shown - 1];
+            sh->bytes = dst[i];
+            sh->got = got[i];
+            sh->late = late[i];
         }
         /* what their runtimes say they are: each runtime its chunks, all at once */
         b32 *done = PushArray(arena, b32, reads + 1);
@@ -1809,21 +1821,22 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
             }
             rt->describe(memory->live, cs, bs, gs, cnt, arena, ds);
             for (u32 j = 0; j < cnt; j++)
-                info[which[mine[j]]].desc = ds[j];
+                shown_of[info[which[mine[j]]].shown - 1].desc = ds[j];
         }
         /* what helpers call a chunk, where its runtime said nothing */
         for (u32 h = 0; h < look->says.chunk_count; h++) {
             HelperChunk *hc = &look->says.chunks[h];
             i64 at = Look_ChunkAt(chunks, n, hc->addr);
-            if (at < 0 || chunks[at].addr != hc->addr || !hc->name.size || info[at].desc.kind.size)
-                continue;
-            info[at].desc.kind = hc->name;
+            if (at < 0 || chunks[at].addr != hc->addr || !hc->name.size || !info[at].shown ||
+                shown_of[info[at].shown - 1].desc.kind.size)
+                continue; /* (a chunk not shown has no name to be called by) */
+            shown_of[info[at].shown - 1].desc.kind = hc->name;
         }
     }
 
     prof("read");
     Out refs, edges;
-    texts_make(map, b, prev, nodes, 1 + group_count, bucket_total, info, &refs, &edges);
+    texts_make(map, b, prev, nodes, 1 + group_count, bucket_total, info, shown_of, &refs, &edges);
 
     prof("texts");
     /* hashes of the groups and the root: of their children's (a bucket's of its chunks, open or not:

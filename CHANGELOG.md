@@ -8,8 +8,10 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - Less memory for a big heap. A build of the map made a group for every
   chunk there might be and a bucket's lists for every chunk, where a
   heap has a few dozen groups and one bucket for some thirty chunks: at
-  a million chunks 110 MB of each build were never used. The map says
-  the same, to the byte (`just same`).
+  a million chunks 110 MB of each build were never used. And what was
+  read of a chunk, and what its runtime says it is, were kept for every
+  chunk though only those shown have them: 55 MB more of each build.
+  The map says the same, to the byte (`just same`).
 - `shape` says so when a site's chunks point to their own in more
   places than it keeps (four a chunk, over all of the site: "too many
   links to follow them all"): what it tells of where a structure begins
