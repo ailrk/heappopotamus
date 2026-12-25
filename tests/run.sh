@@ -465,6 +465,9 @@ cp "$toy" "$t/a toy"
 check "serve: open's arguments are fields, each whole (got $(cat "$t/args" 2>/dev/null))" '[ "$(cat "$t/args" 2>/dev/null)" = "one|two words|--three|" ]'
 check "serve: a program whose path has a space is started, and the root answered is the program alone" \
     'grep -aq "$t/a toy${tab}a toy (pid [0-9]*)${tab}layout-given" "$t/awire" && grep -aq "^$(command -v sh)${tab}sh (pid" "$t/awire"'
+# the toy takes what a newcomer tries on it: arguments that are no number, or a small one, and goes on
+(cd "$t" && timeout 2 "$toy" a "b c" > /dev/null 2>&1; echo $? > "$t/toyargs")
+check "toy: with arguments that are no number it runs on (got $(cat "$t/toyargs"), 124 is still running)" '[ "$(cat "$t/toyargs")" = 124 ]'
 # the program keeps none of our files: one open here without close-on-exec (9) is closed in it
 {
     msg open "$(command -v sh)$tab$tab-c${tab}if [ -e /proc/\$\$/fd/9 ]; then echo kept; else echo closed; fi > $t/fd9; sleep 2"

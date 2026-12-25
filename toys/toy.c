@@ -120,7 +120,8 @@ static void *worker(void *arg) {
     }
     for (;;) {
         sleep(1);
-        mine->value++;
+        if (mine) /* (none, of a toy asked for fewer than four) */
+            mine->value++;
     }
     return 0;
 }
@@ -163,7 +164,7 @@ int main(int argc, char **argv) {
         table_put(i);
     leak_some((int)(n / 2));
     /* some freed for good: malloc keeps a few aside for reuse (its tcache) */
-    for (long i = n - 20; i < n; i++)
+    for (long i = n > 20 ? n - 20 : 0; i < n; i++) /* (fewer than twenty: all there are, none before the first) */
         table_drop(i);
     big_buffer();
     make_pool();
