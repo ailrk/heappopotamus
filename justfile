@@ -60,6 +60,7 @@ tap flags="-O2 -g":
 toy:
     mkdir -p dist
     {{cc}} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer toys/toy.c -lpthread -o dist/toy
+    {{cc}} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer toys/still.c -o dist/toy-still
 
 # a Haskell program to look at, if GHC is there (the tests use it when it is built) -> dist/toy-hs
 toy-hs ghc="ghc":
@@ -89,6 +90,23 @@ debug: (tap "-O0 -g") toy bpf (runtimes "-g -O0 -fsanitize=address,undefined -fn
 # end to end: the toy's map, and the protocol as lopan speaks it
 test: debug
     sh tests/run.sh dist
+
+# does this tree say what REV says, byte for byte? For a change that moves code and should change nothing:
+# REV is built aside (optimized, as this tree is), and both are asked the same of the toys (tests/same.py)
+same rev="HEAD": build
+    #!/usr/bin/env sh
+    set -eu
+    old=$(mktemp -d)
+    trap 'rm -rf "$old"' EXIT
+    git archive {{rev}} | tar -x -C "$old"
+    (cd "$old" && just cc={{cc}} build > /dev/null 2>&1) || { echo "{{rev}} does not build"; exit 1; }
+    bad=0
+    for toy in toy-still toy toy-hs toy-ml toy-go; do
+        [ -x dist/$toy ] || continue
+        echo "$toy:"
+        python3 tests/same.py "$old/dist/heappopotamus" dist/heappopotamus "$(realpath dist/$toy)" | sed 's/^/  /' || bad=1
+    done
+    exit $bad
 
 # a release's tarball for this machine, built without nix as CI's ubuntu job and releases do
 # (Ubuntu 24.04: tools/ubuntu-deps.sh), libbpf linked in -> dist/heappopotamus-VERSION-ARCH-linux.tar.gz
