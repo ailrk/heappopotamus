@@ -951,14 +951,22 @@ b32 Map_ViewChanges(Map *map, Visible const *vis) {
     ArenaTemp t = ScratchGet(0, 0);
     BucketBox *bx = PushArrayNoZero(t.arena, BucketBox, b->bucket_count);
     i64 sel = -1;
+    u64 sel_addr = 0;
     if (vis && vis->sel.size && Str8HasPrefix(vis->sel, Str8Lit("0x"))) {
         i64 ci = Look_ChunkAt(b->look->chunks, b->look->count, Str8ToU64(Str8Skip(vis->sel, 2), 16));
-        if (ci >= 0)
+        if (ci >= 0) {
             sel = b->bucket_of[ci];
+            sel_addr = b->look->chunks[ci].addr;
+        }
+    }
+    if (sel_addr != b->sel_addr) {
+        /* another chunk selected: what it points to is to be shown, and that is known by reading it */
+        ScratchRelease(t);
+        return b_true;
     }
     for (u32 i = 0; i < b->bucket_count; i++) {
         BuiltBucket *bk = &b->buckets[i];
-        b32 selected = sel == (i64)i || (vis && Str8Match(bk->id, vis->sel));
+        b32 selected = sel == (i64)i || (vis && Str8Match(bk->id, vis->sel)) || b->linked[i];
         bx[i] = (BucketBox){ bk->x, bk->y, bk->w, bk->h, bk->count, selected, bk->promoted };
     }
     u8 *shown = PushArray(t.arena, u8, b->bucket_count);
@@ -984,6 +992,29 @@ internal b32 view_reads(Visible const *vis) {
 
 void Map_SetRelative(Map *map, b32 relative) {
     map->relative = relative;
+}
+
+/* The buckets the chunk `ci` points into, marked in `linked` (by bucket, from `first`), LINKS_MAX at
+ * most and those of its first words first: the selected chunk's. They are shown with it, so that its
+ * links are to chunks and can be followed one after another, however far apart memory has them; a link
+ * into a bucket not shown is to the bucket, and the chain is lost there. Its bytes are read for this
+ * (the same the map reads of a chunk shown: its first kilobyte) */
+internal void links_of(Memory *memory, Chunk const *chunks, u32 n, ChunkInfo const *info, u32 ci, u32 first,
+                       u8 *linked) {
+    ArenaTemp t = ScratchGet(0, 0);
+    u64 addr = chunks[ci].addr;
+    u32 len = (u32)Min(chunks[ci].size, (u64)SCAN_MAX), got = 0, links = 0;
+    u8 *bytes = PushArrayNoZero(t.arena, u8, len + 8);
+    b32 late = b_false;
+    memory->read(memory, &addr, &bytes, &len, &got, &late, 1);
+    for (u32 off = 0; off + 8 <= got && links < LINKS_MAX; off += 8) {
+        i64 to = Look_ChunkAt(chunks, n, GetLE(bytes + off, 8));
+        if (to < 0 || info[to].bucket == info[ci].bucket || linked[info[to].bucket - first])
+            continue;
+        linked[info[to].bucket - first] = 1;
+        links++;
+    }
+    ScratchRelease(t);
 }
 
 /* where a build's time goes, on stderr, if HEAPPOPOTAMUS_PROF is set: the ms since the mark before */
@@ -1468,11 +1499,15 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     {
         BucketBox *bx = PushArray(arena, BucketBox, bucket_total + 1);
         i64 sel_bucket = -1;
+        b->linked = PushArray(arena, u8, bucket_total + 1);
         if (vis && vis->sel.size) {
             if (Str8HasPrefix(vis->sel, Str8Lit("0x"))) {
                 i64 ci = Look_ChunkAt(chunks, n, Str8ToU64(Str8Skip(vis->sel, 2), 16));
-                if (ci >= 0)
+                if (ci >= 0) {
                     sel_bucket = info[ci].bucket;
+                    b->sel_addr = chunks[ci].addr;
+                    links_of(memory, chunks, n, info, (u32)ci, bucket_first, b->linked);
+                }
             }
             for (u32 bi = 0; bi < bucket_total && sel_bucket < 0; bi++)
                 if (Str8Match(nodes[bucket_first + bi].id, vis->sel))
@@ -1481,9 +1516,13 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         for (u32 bi = 0; bi < bucket_total; bi++) {
             TNode *bn = &nodes[bucket_first + bi];
             BuiltBucket *was = prev->index.size ? built_find(prev, bn->id) : 0;
-            bx[bi] = (BucketBox){
-                bn->x, bn->y, bn->w, bn->h, bn->nmembers, (i64)(bucket_first + bi) == sel_bucket, was && was->promoted
-            };
+            bx[bi] = (BucketBox){ bn->x,
+                                  bn->y,
+                                  bn->w,
+                                  bn->h,
+                                  bn->nmembers,
+                                  (i64)(bucket_first + bi) == sel_bucket || b->linked[bi],
+                                  was && was->promoted };
         }
         u8 *shown = PushArray(arena, u8, bucket_total + 1);
         decide(arena, bx, bucket_total, vis, shown, &b->pending);

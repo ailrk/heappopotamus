@@ -14,6 +14,7 @@
 #define CHUNK_COLS  72
 #define PAGE_BYTES  4096 /* a page of a chunk unfolded (lopan's pager): 256 rows of 16 */
 #define GAP         2
+#define LINKS_MAX   16    /* buckets shown because the selected chunk points into them, at most */
 #define CHANGE_KEEP 10000 /* ms a change is shown as one (lopan's change marks) */
 
 /* lopan's paint classes */
@@ -97,6 +98,8 @@ typedef struct {
     u32 *bucket_of;      /* each chunk's bucket */
     u64 latest_born;     /* the youngest chunk's birth: younger ones next time are new */
     b32 pending;         /* buckets the view would show are still to come (a few a build) */
+    u64 sel_addr;        /* the chunk selected when it was built (0: none, or no chunk) */
+    u8 *linked;          /* by bucket: shown because the selected chunk points into it */
     b32 texts;           /* chunks shown have their text (the view is close enough to read it) */
     u64 *sight;          /* ids (Str8Hash) of nodes that only came into or went out of sight, sorted */
     Mark *marks;         /* each node's bytes, and what kind of change it had since the build before */

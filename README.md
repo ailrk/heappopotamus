@@ -169,9 +169,13 @@ lopan tells heappopotamus what part of the map it shows (`view`), and
 heappopotamus builds only that. The map always has its outline: the
 program, its regions or call sites, and their buckets. A bucket's chunks
 become nodes only while the bucket is in sight (or a screen around it)
-and big enough there to be open, or holds the selection; any other bucket
-is a single box whose text, a line per chunk, is made only if lopan asks
-for it. Memory is read for the chunks shown, and for no others.
+and big enough there to be open, or holds the selection, or a chunk the
+selected chunk points to (its first sixteen pointers' buckets: so its
+links are to chunks, and a chain of pointers can be followed step by step
+with lopan's trail, however far apart memory has the links); any other
+bucket is a single box whose text, a line per chunk, is made only if
+lopan asks for it. Memory is read for the chunks shown, and for no
+others.
 
 Boxes are placed as if every chunk were shown, from what is known of
 them without reading their memory, and keep their size after, so a bucket

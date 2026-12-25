@@ -103,7 +103,8 @@ internal Look *world_look(World const *w) {
     return look;
 }
 
-/* the world's memory: each chunk's bytes are its address and how often it was written, again and again */
+/* the world's memory: each chunk's bytes are its address and how often it was written, again and again;
+ * but its first words point to other chunks (to their starts, and into one), as a list's or a tree's do */
 typedef struct {
     Memory memory;
     World const *world;
@@ -116,6 +117,11 @@ internal void given_read(Memory *mem, u64 const *addr, u8 *const *dst, u32 const
         u64 word = addr[i] ^ ((u64)(at >= 0 ? w->written[at] : 0) << 40);
         for (u32 k = 0; k < len[i]; k++)
             dst[i][k] = (u8)(word >> (8 * (k % 8)));
+        for (u32 p = 0; at >= 0 && w->count > 1 && p < 3 && 8 * (p + 1) <= len[i]; p++) {
+            Chunk const *to = &w->chunks[((u64)at * 7 + 3 + p * 11) % w->count];
+            u64 points = to->addr + (p == 2 ? Min(to->size - 1, (u64)8) : 0);
+            MemCopy(dst[i] + 8 * p, &points, 8);
+        }
         got[i] = len[i];
         late[i] = b_false;
     }
@@ -230,10 +236,15 @@ internal b32 boxes_hold(Index const *ix, Why *why) {
 
 /* ---- the properties ---- */
 
-internal Visible view_random(Rng *r) {
+/* a view, and often a chunk selected in it (its id in `sel`, which is the caller's to keep): what the
+ * selected chunk points to is then shown too, wherever it is */
+internal Visible view_random(Rng *r, World const *w, char sel[32]) {
     f64 x = rng_below(r, 3000), y = rng_below(r, 3000), span = 200 + rng_below(r, 20000);
     f64 scales[] = { 0.02, 0.2, 1, 2, 8 };
-    return (Visible){ x, y, x + span, y + span, scales[rng_below(r, ArrayCount(scales))], 150, Str8(0, 0) };
+    sel[0] = 0;
+    if (w->count && rng_chance(r, 60))
+        snprintf(sel, 32, "0x%llx", (unsigned long long)w->chunks[rng_below(r, w->count)].addr);
+    return (Visible){ x, y, x + span, y + span, scales[rng_below(r, ArrayCount(scales))], 150, Str8C(sel) };
 }
 
 internal ViewKind grain_random(Rng *r) {
@@ -252,7 +263,8 @@ internal b32 prop_boxes(Rng *r, u32 size, Why *why) {
         b32 added;
         world_step(w, r, size, &added);
         Look *look = world_look(w);
-        Visible vis = view_random(r);
+        char sel[32];
+        Visible vis = view_random(r, w, sel);
         Map_Build(map, look, &given.memory, grain, rng_chance(r, 20) ? 0 : &vis);
         ArenaTemp t = ScratchGet(0, 0);
         Index ix;
@@ -260,6 +272,17 @@ internal b32 prop_boxes(Rng *r, u32 size, Why *why) {
         if (ok && Map_Chunks(map) != w->count) {
             WHY(why, "the map has %u chunks, the world %u", Map_Chunks(map), w->count);
             ok = b_false;
+        }
+        /* a chunk selected: it is a node, and so is every chunk it points to, to be gone to in one step */
+        i64 at = sel[0] ? Look_ChunkAt(w->chunks, w->count, strtoull(sel + 2, 0, 16)) : -1;
+        for (u32 p = 0; ok && at >= 0 && w->count > 1 && p < 3 && 8 * (p + 1) <= w->chunks[at].size; p++) {
+            Chunk const *to = &w->chunks[((u64)at * 7 + 3 + p * 11) % w->count]; /* as given_read has it */
+            String8 id = Str8F(t.arena, "0x%llx", (unsigned long long)to->addr);
+            if (index_find(&ix, id) < 0 || index_find(&ix, Str8C(sel)) < 0) {
+                WHY(why, "%s is selected and points to %.*s, which is no node (or it is none itself)", sel,
+                    Str8Expand(id));
+                ok = b_false;
+            }
         }
         ScratchRelease(t);
         Look_Release(look);
@@ -280,7 +303,8 @@ internal b32 prop_still(Rng *r, u32 size, Why *why) {
     b32 added, ok = b_true;
     for (u32 i = 0; i < 1 + size; i++)
         world_step(w, r, size, &added);
-    Visible vis = view_random(r);
+    char sel[32];
+    Visible vis = view_random(r, w, sel);
     Look *first = world_look(w), *again = world_look(w), *third = world_look(w);
     Map_Build(map, first, &given.memory, grain, &vis);
     /* buckets open a few a build, and one opening may push another out of sight, which then closes:
@@ -341,7 +365,8 @@ internal b32 prop_pause(Rng *r, u32 size, Why *why) {
     b32 added, born = b_false, ok = b_true;
     for (u32 i = 0; i < 1 + size; i++)
         world_step(w, r, size, &added);
-    Visible vis = view_random(r);
+    char sel[32];
+    Visible vis = view_random(r, w, sel);
     Look *paused = world_look(w);
     Map_Build(map, paused, &given.memory, grain, &vis);
     u32 at_pause = w->count;
@@ -364,7 +389,7 @@ internal b32 prop_pause(Rng *r, u32 size, Why *why) {
     for (u32 step = 0; step < 1 + size && ok; step++) {
         world_step(w, r, size, &added); /* the program goes on */
         born = born || added;
-        vis = view_random(r);
+        vis = view_random(r, w, sel);
         Map_Build(map, paused, kept, grain, &vis);
         if (Map_Chunks(map) != at_pause) {
             WHY(why, "paused with %u chunks, the map has %u", at_pause, Map_Chunks(map));

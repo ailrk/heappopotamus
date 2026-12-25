@@ -5,6 +5,13 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- A chunk selected has what it points to shown as chunks too, wherever
+  memory has them (the buckets of its first sixteen pointers' targets
+  open with it, and close when another is selected): its links are then
+  to chunks, and a chain of pointers can be followed one step after
+  another in lopan (its trail), where a link into a bucket not open led
+  to the bucket and the chain was lost. Selecting another chunk is a
+  look again (what it points to is known by reading it).
 - The map is made of a look, and no longer asks the program anything:
   what was there (chunks, sites, mappings, figures, how the program is)
   is gathered in one place (`heap_look.c`) as plain values, and the bytes
