@@ -400,7 +400,37 @@ internal b32 prop_pause(Rng *r, u32 size, Why *why) {
     return ok;
 }
 
-int main(void) {
+/* golden: one small made-up world, said whole at each grain, far out and with every chunk shown. Not
+ * what is right (the properties say that), but that nothing changed which was not meant to: compared
+ * with tests/golden/ by `just test`, written again by `just golden`, and the difference read */
+internal void golden(void) {
+    World *w = (World *)calloc(1, sizeof(World));
+    Given given = { { given_read, given_release, 0 }, w };
+    Rng r = { 2026 };
+    b32 added;
+    for (u32 i = 0; i < 6; i++)
+        world_step(w, &r, 1, &added);
+    char const *names[] = { "address", "site" };
+    for (u32 g = 0; g < 2; g++) {
+        Map *map = Map_Make();
+        Map_SetRelative(map, b_true);
+        Look *look = world_look(w);
+        Visible far = { 0, 0, 1e6, 1e6, 0.02, 150, Str8(0, 0) };
+        Map_Build(map, look, &given.memory, g ? View_Site : View_Address, &far);
+        printf("==== by %s, far out\n%.*s", names[g], Str8Expand(Map_Index(map)));
+        Map_Build(map, look, &given.memory, g ? View_Site : View_Address, 0);
+        printf("==== by %s, every chunk shown\n%.*s", names[g], Str8Expand(Map_Index(map)));
+        Look_Release(look);
+        Map_Release(map);
+    }
+    free(w);
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "golden")) {
+        golden();
+        return 0;
+    }
     prop_run("boxes: every node one box, inside its parent's, none over another", 300, 12, prop_boxes);
     prop_run("still: the same seen again comes to rest, the same map and no change", 200, 12, prop_still);
     prop_run("pause: the map as it was, its bytes as they were, and the change told after", 200, 10, prop_pause);

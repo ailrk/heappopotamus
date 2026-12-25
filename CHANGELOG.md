@@ -23,7 +23,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - Tests: `just props` checks what must hold of the map on made-up worlds,
   no program run (every node one box inside its parent's and over no
   other; the same seen again comes to rest and is no change; a pause),
-  each from a seed that plays a failure again. `just same REV` asks two
+  each from a seed that plays a failure again; one such world's index is
+  kept as it is (`tests/golden/index.txt`, written again by `just golden`)
+  so a change to the map that was not meant shows as a diff. `just same REV` asks two
   builds the same of the toys and compares the answers byte for byte.
   Tests keep the programs' logs with them, not in your own state folder.
 - The Nix package no longer brings the compiler along (2 GB to 81 MB).

@@ -97,6 +97,13 @@ props flags="-g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer":
     mkdir -p dist
     {{cc}} {{warn}} -Itests {{flags}} tests/props.c $(echo "{{srcs}}" | sed 's| src/main.c||') {{plugins}} {{libs}} -o dist/props
     ./dist/props
+    ./dist/props golden | diff -u tests/golden/index.txt - && echo "ok    golden: a made-up world's index is as it was (tests/golden/index.txt)"
+
+# the golden file written again, from this tree: read `git diff tests/golden` before committing it
+golden:
+    mkdir -p dist tests/golden
+    {{cc}} {{warn}} -Itests -g -O1 tests/props.c $(echo "{{srcs}}" | sed 's| src/main.c||') {{plugins}} {{libs}} -o dist/props
+    ./dist/props golden > tests/golden/index.txt
 
 # does this tree say what REV says, byte for byte? For a change that moves code and should change nothing:
 # REV is built aside (optimized, as this tree is), and both are asked the same of the toys (tests/same.py)
