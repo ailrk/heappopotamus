@@ -48,9 +48,9 @@ where = {}
 log = os.path.join(state, "heappopotamus", os.path.basename(toy) + ".log")
 for _ in range(100):
     time.sleep(0.1)
-    m = re.search(r"world (\S+) items (\S+) tree (\S+) ring (\S+) table (\S+) last (\S+) leaf (\S+) mid (\S+)", open(log).read() if os.path.exists(log) else "")
+    m = re.search(r"world (\S+) items (\S+) tree (\S+) ring (\S+) table (\S+) last (\S+) leaf (\S+) mid (\S+) up (\S+)", open(log).read() if os.path.exists(log) else "")
     if m:
-        where = dict(zip(["world", "items", "tree", "ring", "table", "last", "leaf", "mid"], m.groups()))
+        where = dict(zip(["world", "items", "tree", "ring", "table", "last", "leaf", "mid", "up"], m.groups()))
         break
 if not where:
     print("the toy never said where its world is", end="")
@@ -156,17 +156,47 @@ ask("grain", "shape")
 root, sites = names()
 expect(f"a bucket by address ({sel})", sites, "leaf_new", 1023)
 
+# what took a finer look: a tree whose nodes name their parent is a tree, drawn from its root; several
+# structures made at one place are each counted; one stray word is no field
+for site, says in [
+    ("up_new", ["a tree of 1023 by +8, +16, 10 deep, back by +24"]),
+    ("up_first_new", ["a tree of 127 by +8, +16, 7 deep, back by +0"]),
+    ("loop_new", ["5 rings of 4 by +0"]),
+    ("loop_too_new", ["a chain of 3 and a ring of 6 by +0"]),
+    ("odd_new", ["a chain of 100 by +0"]),
+]:
+    ask("grain", "site")
+    ask("refresh", NL + view("site-" + site))
+    ask("grain", "shape")
+    root, sites = names()
+    expect("the site " + site, sites, site, sites.get(site, "? chunks").split(" chunks")[0].split()[-1], *says)
+    if site == "odd_new" and "+16 -> leaf_new (1 of 100)" not in sites.get(site, ""):
+        wrong.append(f"a stray word is not said to be one chunk's of a hundred: '{sites[site]}'")
+    if site.startswith("up") and sum("(root)" in line for line in last_index if line.startswith("n" + T)) != 1:
+        wrong.append(f"the site {site}: not one node is said to be the root")
+
+# from a leaf of the tree with parents: the same tree, from its root down (its depth is told from there)
+ask("grain", "site")
+ask("refresh", NL + view(where["up"]))
+ask("grain", "shape")
+root, sites = names()
+expect("a leaf of the tree with parents", sites, "up_new", 1023, "a tree of 1023 by +8, +16, 10 deep, back by +24")
+roots = [line.split(T)[1] for line in last_index if line.startswith("n" + T) and "(root)" in line]
+if len(roots) != 1:
+    wrong.append(f"a leaf of the tree with parents: {len(roots)} nodes are said to be the root")
+
 # a region's box by address: all the structures in it; the program's box: all there are
 for what, sel in [("a region", "heap"), ("the program", ".")]:
     ask("grain", "address")
     ask("refresh", NL + view(sel))
     ask("grain", "shape")
     root, sites = names()
-    for site, count in {"leaf_new": 1023, "item_new": 5000, "both_new": 100, "main": 3000}.items():
+    for site, count in {"leaf_new": 1023, "item_new": 5000, "both_new": 100, "main": 3000, "up_new": 1023}.items():
         expect(what, sites, site, count)
 
 p.stdin.close()
 p.wait(20)
+
 if os.environ.get("SHAPE_SHOW"):
     print(NL.join(f"{k}: {v}" for k, v in sorted(shown.items())))
 print("; ".join(wrong), end="")

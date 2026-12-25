@@ -1,9 +1,10 @@
 /*
- * A shape: the structure one chunk is in (or those some chunks are in: a call site's, a box's of the map). First back, among the chunks of its own site, to those that
- * lead to it (the list's nodes before it, the tree's above it); then from all of them, every word that is
- * an address in another chunk is followed, and so on from each chunk reached, until nothing new is found:
- * a list whole from any node of it, a tree from any leaf, a table and all it holds. What comes back is a Look of those chunks alone, so the
- * map shows the structure and nothing else, by call site as it shows a whole heap.
+ * A shape: the structure one chunk is in (or those some chunks are in: a call site's, a box's of the
+ * map). First back, among the chunks of its own site, to those that lead to it (the list's nodes before
+ * it, the tree's above it); then from all of them, every word that is an address in another chunk is
+ * followed, and so on from each chunk reached, until nothing new is found: a list whole from any node of
+ * it, a tree from any leaf, a table and all it holds. What comes back is a Look of those chunks alone, so
+ * the map shows the structure and nothing else, by call site as it shows a whole heap.
  *
  * Nothing is known of types. A chunk's kind is its call site, and a link is "a chunk of this site, at
  * this offset, points to one of that site": a heap has few of those however many chunks it has. What a
@@ -13,8 +14,8 @@
  *
  * What it cannot see: structures inside one chunk (a vector of structs), links that are not plain
  * addresses (indexes, tagged or packed pointers), and a number that happens to be an address is taken
- * for a link. A link seen from fewer than one in a hundred of a site's chunks is left out of what is
- * said, though what it reaches is still shown.
+ * for a link. A link seen from fewer than one in a hundred of a site's chunks, or from one alone among
+ * more than three, is left out of what is said, though what it reaches is still shown.
  */
 #include "heap_look.h"
 #include "heap_memory.h"
@@ -66,10 +67,140 @@ internal String8 offs_text(Arena *arena, u32 const *off, u32 n) {
     return s;
 }
 
+/* how many chunks of `count` must have a link for it to be said: fewer are chance, or one chunk's oddity
+ * (one stray word in a list of a hundred is no field) */
+internal u32 shape_least(u32 count) {
+    return Max((count + 99) / 100, count > 3 ? 2u : 1u);
+}
+
+enum {
+    Role_On,   /* leads on: the structure's own shape */
+    Role_Back, /* the way back: a list's `prev`, a tree's `parent` */
+    Role_Held  /* to what the structure holds, of its own site: a node's name */
+};
+
+/* Do the links fit, some of them (bit k of `back`) taken as ways back? What leads on without those
+ * must be chains and trees, each chunk led to once and all of them under a head, or rings; and a way
+ * back must point to a chunk above its own (in a ring: to the one before it). next[k][x]: the chunk
+ * (its number + 1, of `count`) chunk x points to by link k; `held` are not looked at */
+internal b32 roles_fit(Arena *scratch, u32 *const *next, u32 noff, u32 count, u32 held, u32 back) {
+    ArenaTemp t = { scratch, ArenaPos(scratch) };
+    u32 on = ((1u << noff) - 1) & ~held & ~back;
+    b32 fit = on != 0;
+    u8 *into = PushArray(scratch, u8, count + 1), *part = PushArray(scratch, u8, count + 1);
+    for (u32 k = 0; k < noff && fit; k++) {
+        if (!(on >> k & 1))
+            continue;
+        for (u32 x = 0; x < count && fit; x++)
+            if (next[k][x]) {
+                part[x] = part[next[k][x] - 1] = 1;
+                fit = ++into[next[k][x] - 1] < 2;
+            }
+    }
+    /* where each chunk's own are, as a walk down from the heads comes to them: in .. out */
+    u32 *in = PushArray(scratch, u32, count + 1), *out = PushArray(scratch, u32, count + 1);
+    u32 *stack = PushArrayNoZero(scratch, u32, count + 1), clock = 0;
+    for (u32 h = 0; h < count && fit; h++) {
+        if (!part[h] || into[h])
+            continue;
+        u32 top = 0;
+        stack[top++] = h;
+        in[h] = ++clock;
+        while (top) {
+            u32 x = stack[top - 1];
+            b32 down = b_false;
+            for (u32 k = 0; k < noff && !down; k++) {
+                u32 y = (on >> k & 1) && next[k][x] ? next[k][x] - 1 : ~0u;
+                if (y != ~0u && !in[y]) {
+                    in[y] = ++clock;
+                    stack[top++] = y;
+                    down = b_true;
+                }
+            }
+            if (!down) {
+                out[x] = clock;
+                top--;
+            }
+        }
+    }
+    /* what no head leads to is rings (each led to once): there no chunk is above another */
+    for (u32 k = 0; k < noff && fit; k++) {
+        if (!(back >> k & 1))
+            continue;
+        u32 set = 0, above = 0;
+        for (u32 x = 0; x < count; x++) {
+            if (!next[k][x])
+                continue;
+            u32 y = next[k][x] - 1;
+            set++;
+            if (in[x] && in[y])
+                above += in[y] < in[x] && in[x] <= out[y];
+            else if (!in[x] && !in[y])
+                for (u32 j = 0; j < noff; j++)
+                    if ((on >> j & 1) && next[j][y] == x + 1) {
+                        above++;
+                        break;
+                    }
+        }
+        fit = set && above * 10 >= set * 8;
+    }
+    ArenaPopTo(t.arena, t.pos);
+    return fit;
+}
+
+/* What each of a site's links to itself is, from where they point (next[k][x] as roles_fit has it).
+ * Held: its chunks all point no further (a node's name, got at the same call site).
+ * Back: taken as ways back, the fewest links that leave the rest chains, trees or rings (roles_fit); of
+ * two choices as good, the earlier link leads on (next, not prev). So a tree's parent is told whatever
+ * its children are (left and right; a first child and its siblings), and a list's prev.
+ * If no choice fits, all lead on, and the chunks are said to be linked as they are seen to be (some
+ * reached more than once): no shape is named that they may not have */
+internal void own_roles(Arena *scratch, u32 *const *next, u32 noff, u32 count, u8 *role) {
+    u8 *leads = PushArray(scratch, u8, count + 1);
+    for (u32 k = 0; k < noff; k++)
+        for (u32 x = 0; x < count; x++)
+            leads[x] = leads[x] || next[k][x];
+    u32 held = 0;
+    for (u32 k = 0; k < noff; k++) {
+        b32 any = b_false, further = b_false;
+        for (u32 x = 0; x < count && !further; x++) {
+            any = any || next[k][x];
+            further = next[k][x] && leads[next[k][x] - 1];
+        }
+        if (any && !further)
+            held |= 1u << k;
+    }
+    if (held == (1u << noff) - 1)
+        held = 0; /* all of it: two chunks, or a struct and what it holds */
+    u32 back = 0;
+    b32 found = b_false;
+    for (u32 size = 0; size < noff && !found; size++)
+        for (u32 mask = 1u << noff; mask-- > 0 && !found;) {
+            u32 bits = 0;
+            for (u32 k = 0; k < noff; k++)
+                bits += mask >> k & 1;
+            if (bits != size || (mask & held))
+                continue;
+            if (roles_fit(scratch, next, noff, count, held, mask)) {
+                back = mask;
+                found = b_true;
+            }
+        }
+    for (u32 k = 0; k < noff; k++)
+        role[k] = (held >> k & 1) ? Role_Held : (back >> k & 1) ? Role_Back : Role_On;
+}
+
+/* "a chain of 9", "5 rings", "5 rings of 4": so many structures of a kind, with their size if they have one */
+internal String8 kind_text(Arena *arena, char const *one, char const *many, u32 count, u32 size, b32 same) {
+    if (count == 1)
+        return Str8F(arena, "a %s of %u", one, size);
+    return same ? Str8F(arena, "%u %s of %u", count, many, size) : Str8F(arena, "%u %s", count, many);
+}
+
 /* What a site's chunks make among themselves, from the pointers between them (`own`, those of this site
- * at the offsets `off`): a link is one back if what it points to points here again by another (a list's
- * `prev`, a tree's `parent`); the others lead on. One leading on is a chain, more are a tree if nothing
- * is reached twice */
+ * at the offsets `off`): each structure by itself (the chunks joined by the links that lead on), so
+ * five rings are five and a ring beside a chain is both. One link leading on makes chains and rings, more
+ * make trees if nothing is reached twice */
 internal String8 own_shape(Arena *arena, Own const *own, u32 own_count, u32 site, u32 const *site_at, u32 reached,
                            u32 const *off, u32 noff, u32 const *depth, Own *made, u32 *made_count, u32 made_cap) {
     ArenaTemp t = ScratchGet(&arena, 1);
@@ -83,98 +214,92 @@ internal String8 own_shape(Arena *arena, Own const *own, u32 own_count, u32 site
             if (off[k] == own[i].off)
                 next[k][own[i].from] = own[i].to + 1;
     }
-    /* a link whose chunks all point no further is to what the structure holds (a node's name, got at
-     * the same call site), not part of its shape */
-    u8 *leads = PushArray(t.arena, u8, reached + 1);
-    for (u32 k = 0; k < noff; k++)
-        for (u32 x = 0; x < reached; x++)
-            leads[x] = leads[x] || next[k][x];
-    b32 held[SHAPE_OFFS] = { 0 }, back[SHAPE_OFFS] = { 0 };
-    u32 helds = 0, backs = 0;
-    for (u32 k = 0; k < noff; k++) {
-        b32 any = b_false, further = b_false;
-        for (u32 x = 0; x < reached && !further; x++) {
-            any = any || next[k][x];
-            further = next[k][x] && leads[next[k][x] - 1];
-        }
-        held[k] = any && !further;
-        helds += held[k];
-    }
-    if (helds == noff)
-        MemZero(held, sizeof(held)), helds = 0; /* all of it: two chunks, or a struct and what it holds */
-    for (u32 k = 0; k < noff; k++) {
-        u32 set = 0, returned = 0;
-        for (u32 x = 0; x < reached && !held[k]; x++) {
-            if (!next[k][x])
-                continue;
-            set++;
-            for (u32 j = 0; j < noff; j++)
-                if (j != k && !held[j] && next[j][next[k][x] - 1] == x + 1) {
-                    returned++;
-                    break;
-                }
-        }
-        back[k] = set && returned * 10 >= set * 8;
-        backs += back[k];
-    }
-    /* each the other's way back (next and prev): the first leads on */
-    if (backs && backs == noff - helds)
-        for (u32 k = 0; k < noff; k++)
-            if (back[k]) {
-                back[k] = b_false;
-                break;
-            }
+    u8 role[SHAPE_OFFS];
+    own_roles(t.arena, next, noff, reached, role);
     u32 on[SHAPE_OFFS], non = 0, bk[SHAPE_OFFS], nbk = 0, hd[SHAPE_OFFS], nhd = 0;
     for (u32 k = 0; k < noff; k++) {
-        if (held[k])
+        if (role[k] == Role_Held)
             hd[nhd++] = off[k];
-        else if (back[k])
+        else if (role[k] == Role_Back)
             bk[nbk++] = off[k];
         else
             on[non++] = off[k];
     }
-    u8 *into = PushArray(t.arena, u8, reached + 1); /* how many lead on to it: 2 for more */
-    u8 *part = PushArray(t.arena, u8, reached + 1); /* it is of the structure, not held by it */
+    u8 *into = PushArray(t.arena, u8, reached + 1);         /* how many lead on to it: 2 for more */
+    u8 *part = PushArray(t.arena, u8, reached + 1);         /* it is of the structure, not held by it */
+    u32 *root = PushArrayNoZero(t.arena, u32, reached + 1); /* the structure it is in, by one of its chunks */
+    for (u32 x = 0; x < reached; x++)
+        root[x] = x;
     for (u32 k = 0; k < noff; k++) {
-        if (back[k] || held[k])
+        if (role[k] != Role_On)
             continue;
-        for (u32 x = 0; x < reached; x++)
-            if (next[k][x]) {
-                part[x] = part[next[k][x] - 1] = 1;
-                if (into[next[k][x] - 1] < 2)
-                    into[next[k][x] - 1]++;
-            }
+        for (u32 x = 0; x < reached; x++) {
+            if (!next[k][x])
+                continue;
+            u32 y = next[k][x] - 1, a = x, b = y;
+            part[x] = part[y] = 1;
+            if (into[y] < 2)
+                into[y]++;
+            while (root[a] != a)
+                a = root[a] = root[root[a]];
+            while (root[b] != b)
+                b = root[b] = root[root[b]];
+            root[a] = b;
+            /* the links that make it, for the map to draw */
+            if (*made_count < made_cap)
+                made[(*made_count)++] = (Own){ x, y, off[k] };
+        }
     }
-    /* the links that make it, for the map to draw: those that lead on */
-    for (u32 k = 0; k < noff; k++)
-        for (u32 x = 0; x < reached && !back[k] && !held[k]; x++)
-            if (next[k][x] && *made_count < made_cap)
-                made[(*made_count)++] = (Own){ x, next[k][x] - 1, off[k] };
-    u32 heads = 0, shared = 0, parts = 0, deep_lo = ~0u, deep_hi = 0;
+    /* each structure: how many chunks, how many of them nothing leads to, whether any is reached twice */
+    u32 *size = PushArray(t.arena, u32, reached + 1), *heads = PushArray(t.arena, u32, reached + 1);
+    u8 *twice = PushArray(t.arena, u8, reached + 1);
+    u32 deep_lo = ~0u, deep_hi = 0;
     for (u32 x = 0; x < reached; x++) {
         if (!part[x])
             continue;
-        parts++;
-        heads += into[x] == 0;
-        shared += into[x] > 1;
+        u32 r = x;
+        while (root[r] != r)
+            r = root[r];
+        size[r]++;
+        heads[r] += into[x] == 0;
+        twice[r] = twice[r] || into[x] > 1;
         deep_lo = Min(deep_lo, depth[x]);
         deep_hi = Max(deep_hi, depth[x]);
     }
-    String8 by = offs_text(arena, on, non), s;
-    if (non == 1 && !shared && heads == 0)
-        s = Str8F(arena, "a ring of %u by %.*s", parts, Str8Expand(by));
-    else if (non == 1 && !shared && heads == 1)
-        s = Str8F(arena, "a chain of %u by %.*s", parts, Str8Expand(by));
-    else if (non == 1 && !shared)
-        s = Str8F(arena, "%u chains by %.*s", heads, Str8Expand(by));
-    else if (non == 1)
-        s = Str8F(arena, "chains by %.*s that join", Str8Expand(by));
-    else if (!shared && heads == 1)
-        s = Str8F(arena, "a tree of %u by %.*s, %u deep", parts, Str8Expand(by), deep_hi - deep_lo + 1);
-    else if (!shared)
-        s = Str8F(arena, "%u trees by %.*s", heads, Str8Expand(by));
-    else
-        s = Str8F(arena, "linked to itself by %.*s, some reached twice", Str8Expand(by));
+    /* by kind: chains or trees (one head, nothing reached twice), rings (no head), the rest */
+    enum {
+        Open,
+        Ring,
+        Other,
+        KINDS
+    };
+    u32 count[KINDS] = { 0 }, chunks_of[KINDS] = { 0 };
+    b32 same[KINDS] = { b_true, b_true, b_true };
+    for (u32 x = 0; x < reached; x++) {
+        if (!part[x] || root[x] != x)
+            continue;
+        u32 kind = twice[x] || heads[x] > 1 ? Other : heads[x] == 0 ? Ring : Open;
+        same[kind] = same[kind] && (!count[kind] || chunks_of[kind] == size[x]);
+        chunks_of[kind] = size[x];
+        count[kind]++;
+    }
+    String8 by = offs_text(arena, on, non), s = Str8(0, 0);
+    char const *one = non == 1 ? "chain" : "tree", *many = non == 1 ? "chains" : "trees";
+    if (count[Open])
+        s = kind_text(arena, one, many, count[Open], chunks_of[Open], same[Open]);
+    if (count[Ring])
+        s = Str8F(arena, "%.*s%s%.*s", Str8Expand(s), s.size ? " and " : "",
+                  Str8Expand(kind_text(arena, "ring", "rings", count[Ring], chunks_of[Ring], same[Ring])));
+    /* what is neither is said as it is seen, and given no name */
+    if (count[Other] == 1)
+        s = Str8F(arena, "%.*s%s%u chunks linked, some reached more than once,", Str8Expand(s), s.size ? " and " : "",
+                  chunks_of[Other]);
+    else if (count[Other])
+        s = Str8F(arena, "%.*s%s%u groups linked, some chunks reached more than once,", Str8Expand(s),
+                  s.size ? " and " : "", count[Other]);
+    s = Str8F(arena, "%.*s by %.*s", Str8Expand(s), Str8Expand(by));
+    if (non > 1 && count[Open] == 1 && !count[Ring] && !count[Other])
+        s = Str8F(arena, "%.*s, %u deep", Str8Expand(s), deep_hi - deep_lo + 1);
     if (nbk)
         s = Str8F(arena, "%.*s, back by %.*s", Str8Expand(s), Str8Expand(offs_text(arena, bk, nbk)));
     if (nhd)
@@ -183,77 +308,135 @@ internal String8 own_shape(Arena *arena, Own const *own, u32 own_count, u32 site
     return s;
 }
 
-/* Where the walk begins: not at the chunks chosen alone (one; a site's; a bucket's), but at those of
- * each one's site that lead to it (a
- * list's nodes before it, a tree's above it), so that any chunk of a structure gives the whole of it and
- * not only what lies past that chunk. Its site's chunks are read for this, and no others: who else holds
- * the structure (a variable, a struct with its head) is not looked for, or one chunk would give all the
- * heap. Those nothing of the site points to come first (the heads); if there is none (a ring), the chunk
- * chosen does */
-internal u32 *shape_starts(Arena *arena, Look const *of, Memory *memory, u8 const *chosen, u32 *count, u32 *heads) {
+/* Where the walk begins: not at the chunks chosen alone (one; a site's; a box's), but at those of each
+ * one's site that lead to it (a list's nodes before it, a tree's above it), so that any chunk of a
+ * structure gives the whole of it and not only what lies past that chunk. Their sites' chunks are read
+ * for this, and no others: who else holds the structure (a variable, a struct with its head) is not
+ * looked for, or one chunk would give all the heap.
+ * The heads come first: the chunks no link that leads on points to (own_roles: a tree's root, though
+ * every child names it as its parent). *part: by chunk, it is in a link that leads on (a chunk of some
+ * structure, not only held by one) */
+internal u32 *shape_starts(Arena *arena, Look const *of, Memory *memory, u8 const *chosen, u32 *count, u32 *heads,
+                           u8 **part_out) {
     ArenaTemp t = ScratchGet(&arena, 1);
-    u32 n = of->count, members = 0, edge_count = 0, edge_cap = 0;
-    /* the sites of the chunks chosen: their chunks are read */
+    u32 n = of->count, edge_count = 0;
+    Chunk const *chunks = of->chunks;
+    u64 lo = chunks[0].addr, hi = chunks[n - 1].addr + Max(chunks[n - 1].size, 1ull);
+    /* the sites of the chunks chosen, and each one's chunks together */
     u8 *among = PushArray(t.arena, u8, of->site_count + 1);
+    u32 *first = PushArray(t.arena, u32, of->site_count + 2), members = 0;
     for (u32 i = 0; i < n; i++)
         if (chosen[i])
             among[of->site[i]] = 1;
-    Chunk const *chunks = of->chunks;
-    u64 lo = chunks[0].addr, hi = chunks[n - 1].addr + Max(chunks[n - 1].size, 1ull);
-    u32 *member = PushArrayNoZero(t.arena, u32, n + 1);
     for (u32 i = 0; i < n; i++)
-        if (among[of->site[i]])
-            member[members++] = i;
-    edge_cap = members * 4 + 16;
-    u32 *from = PushArrayNoZero(t.arena, u32, edge_cap), *to = PushArrayNoZero(t.arena, u32, edge_cap);
-    u32 *into = PushArray(t.arena, u32, n + 2); /* by chunk: pointers to it from its site, then where they begin */
-    Arena *batch = ArenaAlloc(GB(1));
-    for (u32 done = 0; done < members;) {
-        ArenaClear(batch);
-        u32 k = Min(members - done, (u32)SHAPE_BATCH);
-        u64 *addr = PushArrayNoZero(batch, u64, k);
-        u8 **dst = PushArrayNoZero(batch, u8 *, k);
-        u32 *len = PushArrayNoZero(batch, u32, k), *got = PushArray(batch, u32, k);
-        b32 *late = PushArray(batch, b32, k);
-        for (u32 i = 0; i < k; i++) {
-            Chunk const *c = &chunks[member[done + i]];
-            addr[i] = c->addr;
-            len[i] = (u32)Min(c->size, (u64)SHAPE_SCAN);
-            dst[i] = PushArrayNoZero(batch, u8, len[i] + 8);
+        if (among[of->site[i]]) {
+            first[of->site[i] + 1]++;
+            members++;
         }
-        memory->read(memory, addr, dst, len, got, late, k);
-        for (u32 i = 0; i < k; i++)
-            for (u32 off = 0; off + 8 <= got[i] && edge_count < edge_cap; off += 8) {
-                u64 word = GetLE(dst[i] + off, 8);
-                if (word < lo || word >= hi)
-                    continue;
-                i64 at = Look_ChunkAt(chunks, n, word);
-                if (at < 0 || (u32)at == member[done + i] || of->site[at] != of->site[member[done + i]])
-                    continue;
-                from[edge_count] = member[done + i];
-                to[edge_count++] = (u32)at;
-                into[at + 1]++;
+    for (u32 k = 0; k < of->site_count; k++)
+        first[k + 1] += first[k];
+    u32 *member = PushArrayNoZero(t.arena, u32, members + 1), *fill = PushArrayNoZero(t.arena, u32, of->site_count + 1);
+    u32 *at_of = PushArrayNoZero(t.arena, u32, n + 1); /* by chunk: which of its site's it is */
+    MemCopy(fill, first, (usize)of->site_count * sizeof(u32));
+    for (u32 i = 0; i < n; i++)
+        if (among[of->site[i]]) {
+            at_of[i] = fill[of->site[i]] - first[of->site[i]];
+            member[fill[of->site[i]]++] = i;
+        }
+    u32 edge_cap = members * 4 + 16; /* a chunk full of pointers to its own site has its first ones kept */
+    u32 *from = PushArrayNoZero(t.arena, u32, edge_cap), *to = PushArrayNoZero(t.arena, u32, edge_cap);
+    u32 *where = PushArrayNoZero(t.arena, u32, edge_cap);
+    u8 *part = PushArray(arena, u8, n + 1), *led = PushArray(t.arena, u8, n + 1);
+    Arena *batch = ArenaAlloc(GB(1)), *work = ArenaAlloc(GB(8));
+    for (u32 site = 0; site < of->site_count; site++) {
+        u32 m0 = first[site], m1 = first[site + 1], e0 = edge_count;
+        if (!among[site] || m0 == m1)
+            continue;
+        for (u32 done = m0; done < m1;) {
+            ArenaClear(batch);
+            u32 k = Min(m1 - done, (u32)SHAPE_BATCH);
+            u64 *addr = PushArrayNoZero(batch, u64, k);
+            u8 **dst = PushArrayNoZero(batch, u8 *, k);
+            u32 *len = PushArrayNoZero(batch, u32, k), *got = PushArray(batch, u32, k);
+            b32 *late = PushArray(batch, b32, k);
+            for (u32 i = 0; i < k; i++) {
+                Chunk const *c = &chunks[member[done + i]];
+                addr[i] = c->addr;
+                len[i] = (u32)Min(c->size, (u64)SHAPE_SCAN);
+                dst[i] = PushArrayNoZero(batch, u8, len[i] + 8);
             }
-        done += k;
+            memory->read(memory, addr, dst, len, got, late, k);
+            for (u32 i = 0; i < k; i++)
+                for (u32 off = 0; off + 8 <= got[i] && edge_count < edge_cap; off += 8) {
+                    u64 word = GetLE(dst[i] + off, 8);
+                    if (word < lo || word >= hi)
+                        continue;
+                    i64 at = Look_ChunkAt(chunks, n, word);
+                    if (at < 0 || (u32)at == member[done + i] || of->site[at] != site)
+                        continue;
+                    from[edge_count] = member[done + i];
+                    to[edge_count] = (u32)at;
+                    where[edge_count++] = off;
+                }
+            done += k;
+        }
+        /* its links: the offsets enough of its chunks have, and what each is */
+        ArenaClear(work);
+        u32 off[SHAPE_OFFS], seen[SHAPE_OFFS], offs = 0, least = shape_least(m1 - m0);
+        b32 more = b_false;
+        for (u32 e = e0; e < edge_count; e++) {
+            u32 k = 0;
+            for (; k < offs && off[k] != where[e]; k++) {
+            }
+            if (k == offs && offs < SHAPE_OFFS) {
+                off[offs] = where[e];
+                seen[offs++] = 0;
+            }
+            if (k < offs)
+                seen[k]++;
+            else
+                more = b_true;
+        }
+        if (more)
+            continue; /* pointers all over: a table, no fields to tell apart */
+        u32 *next[SHAPE_OFFS], noff = 0, kept[SHAPE_OFFS];
+        for (u32 k = 0; k < offs; k++)
+            if (seen[k] >= least) {
+                kept[noff] = off[k];
+                next[noff++] = PushArray(work, u32, m1 - m0 + 1);
+            }
+        for (u32 e = e0; e < edge_count; e++)
+            for (u32 k = 0; k < noff; k++)
+                if (kept[k] == where[e])
+                    next[k][at_of[from[e]]] = at_of[to[e]] + 1;
+        u8 role[SHAPE_OFFS];
+        own_roles(work, next, noff, m1 - m0, role);
+        for (u32 k = 0; k < noff; k++)
+            for (u32 x = 0; x < m1 - m0 && role[k] == Role_On; x++)
+                if (next[k][x]) {
+                    part[member[m0 + x]] = part[member[m0 + next[k][x] - 1]] = 1;
+                    led[member[m0 + next[k][x] - 1]] = 1;
+                }
     }
     ArenaRelease(batch);
+    ArenaRelease(work);
     /* who points to each, together: into[i] .. into[i + 1] of `who` */
-    u8 *pointed = PushArray(t.arena, u8, n + 1);
-    for (u32 i = 0; i < n; i++) {
-        pointed[i] = into[i + 1] > 0;
-        into[i + 1] += into[i];
-    }
-    u32 *who = PushArrayNoZero(t.arena, u32, edge_count + 1), *fill = PushArrayNoZero(t.arena, u32, n + 1);
-    MemCopy(fill, into, (usize)n * sizeof(u32));
+    u32 *into = PushArray(t.arena, u32, n + 2);
     for (u32 e = 0; e < edge_count; e++)
-        who[fill[to[e]]++] = from[e];
-    /* back from the chunk chosen */
+        into[to[e] + 1]++;
+    for (u32 i = 0; i < n; i++)
+        into[i + 1] += into[i];
+    u32 *who = PushArrayNoZero(t.arena, u32, edge_count + 1), *put = PushArrayNoZero(t.arena, u32, n + 1);
+    MemCopy(put, into, (usize)n * sizeof(u32));
+    for (u32 e = 0; e < edge_count; e++)
+        who[put[to[e]]++] = from[e];
+    /* back from the chunks chosen */
     u32 *lead = PushArrayNoZero(t.arena, u32, members + 1), leads = 0;
     u8 *is = PushArray(t.arena, u8, n + 1);
-    for (u32 i = 0; i < members; i++)
-        if (chosen[member[i]]) {
-            lead[leads++] = member[i];
-            is[member[i]] = 1;
+    for (u32 i = 0; i < n; i++)
+        if (chosen[i]) {
+            lead[leads++] = i;
+            is[i] = 1;
         }
     for (u32 done = 0; done < leads; done++)
         for (u32 e = into[lead[done]]; e < into[lead[done] + 1]; e++)
@@ -264,12 +447,13 @@ internal u32 *shape_starts(Arena *arena, Look const *of, Memory *memory, u8 cons
     u32 *starts = PushArrayNoZero(arena, u32, leads + 1), k = 0;
     for (u32 pass = 0; pass < 2; pass++) {
         for (u32 i = 0; i < leads; i++)
-            if ((pointed[lead[i]] != 0) == (pass == 1))
+            if ((part[lead[i]] && !led[lead[i]]) == (pass == 0))
                 starts[k++] = lead[i];
         if (pass == 0)
             *heads = k;
     }
     *count = leads;
+    *part_out = part;
     ScratchRelease(t);
     return starts;
 }
@@ -396,7 +580,8 @@ Look *Shape_Look(Look *of, Memory *memory, ShapeFrom what) {
     u64 lo = chunks[0].addr, hi = chunks[n - 1].addr + Max(chunks[n - 1].size, 1ull);
 
     u32 start_count = 0, started = 0, head_count = 0;
-    u32 *starts = shape_starts(t.arena, of, memory, chosen, &start_count, &head_count);
+    u8 *part = 0;
+    u32 *starts = shape_starts(t.arena, of, memory, chosen, &start_count, &head_count, &part);
     Arena *batch = ArenaAlloc(GB(1));
     for (u32 done = 0;;) {
         /* nothing left to follow: on from the next start not yet reached (the first: a head) */
@@ -493,11 +678,17 @@ Look *Shape_Look(Look *of, Memory *memory, ShapeFrom what) {
             Link *l = &links[i];
             if ((l->from == l->to) != (pass == 0))
                 continue;
-            u32 least = (kinds[l->from].count + 99) / 100; /* fewer are chance, or one chunk's oddity */
+            u32 least = shape_least(kinds[l->from].count);
             u32 off[SHAPE_OFFS], noff = 0;
-            for (u32 k = 0; k < l->offs; k++)
+            String8 few = Str8(0, 0); /* links too few of its chunks have to be a field: said so, with how few */
+            for (u32 k = 0; k < l->offs; k++) {
                 if (l->n[k] >= least)
                     off[noff++] = l->off[k];
+                else if (!l->more)
+                    few = Str8F(arena, "%.*s; +%u -> %.*s (%u of %u)", Str8Expand(few), l->off[k],
+                                Str8Expand(l->from == l->to ? Str8Lit("its own") : of->sites[l->to].name), l->n[k],
+                                kinds[l->from].count);
+            }
             /* by offset, as a struct's fields are */
             for (u32 a = 1; a < noff; a++)
                 for (u32 b = a; b > 0 && off[b - 1] > off[b]; b--) {
@@ -515,13 +706,16 @@ Look *Shape_Look(Look *of, Memory *memory, ShapeFrom what) {
                 says = l->from == l->to ? Str8F(arena, "%llu words to its own", (unsigned long long)words)
                                         : Str8F(arena, "%llu words -> %.*s", (unsigned long long)words, Str8Expand(to));
             } else if (!noff) {
-                continue;
+                says = Str8(0, 0);
             } else if (l->from == l->to) {
                 says = own_shape(arena, own, own_count, l->from, site_at, reached, off, noff, depth, made, &made_count,
                                  own_cap);
             } else {
                 says = Str8F(arena, "%.*s -> %.*s", Str8Expand(offs_text(arena, off, noff)), Str8Expand(to));
             }
+            says = says.size ? Str8Cat2(arena, says, few) : Str8Skip(few, 2);
+            if (!says.size)
+                continue;
             String8 *note = &look->site_note[l->from];
             *note = note->size ? Str8F(arena, "%.*s; %.*s", Str8Expand(*note), Str8Expand(says)) : says;
         }
@@ -547,15 +741,15 @@ Look *Shape_Look(Look *of, Memory *memory, ShapeFrom what) {
         look->note =
             Str8F(arena, "%.*s and the %u of %s that lead to %s", Str8Expand(look->note), start_count - chosen_count,
                   start >= 0 ? "its site" : "their sites", start >= 0 ? "it" : "them");
-    /* where each structure begins: the chunks the walk began at that none of their site points to (a
-     * ring has none: there, the one chosen). A tree's is its root */
+    /* where each structure begins: the chunks the walk began at that are of a structure (its head, a
+     * tree's root; a ring has none, and begins where the walk came to it first) */
     look->head = PushArray(arena, u8, reached + 1);
     u8 *levels = PushArray(t.arena, u8, of->site_count + 1);
     for (u32 j = 0; j < look->count; j++)
         levels[look->site[j]] |= look->beside[j];
-    for (u32 i = 0; i < Max(head_count, 1u) && i < start_count; i++)
-        if (place[starts[i]])
-            look->head[sub[starts[i]]] = levels[of->site[starts[i]]] ? 2 : 1;
+    for (u32 p = 0; p < reached; p++)
+        if (found[p] == ~0u && part[order[p]])
+            look->head[sub[order[p]]] = levels[of->site[order[p]]] ? 2 : 1;
     if (stopped)
         look->note = Str8F(arena, "%.*s (stopped at %u chunks: there are more)", Str8Expand(look->note), cap);
     ScratchRelease(t);

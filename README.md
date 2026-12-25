@@ -219,13 +219,21 @@ middle, so it widens downwards as the tree does; a level too long for
 the map goes on in the line under it.
 
 `+8` is where in the chunk the pointer is. Pointers between chunks of one
-site are its own shape: one that leads on is a chain, several are a tree
-if no chunk is reached twice, and one that points back to where it was
-reached from (`prev`, `parent`) is said so. A pointer to chunks that
-point no further is to what the structure holds (a node's name, got by
-`strdup` in the same function), and is not counted in the shape. Many
-pointers at many places are a table. What fits none of these is said by
-its offsets alone.
+site are its own shape. Each is one of three things. It leads on: one
+such makes chains and rings, several make trees. Or it is a way back (a
+list's `prev`, a tree's `parent`): the fewest links are taken as ways
+back that leave the rest chains, trees or rings, each pointing to a
+chunk above its own; so a tree is a tree whether or not its nodes name
+their parent, and whatever its children are (left and right, or a first
+child and its siblings). Or it is to what the structure holds: chunks
+that point no further (a node's name, got by `strdup` in the same
+function), not counted in the shape. Each structure is counted by
+itself: `5 rings of 4`, `a chain of 3 and a ring of 6`. Many pointers at
+many places are a table. If no choice of ways back fits (a skip list),
+no shape is named: the chunks are said to be linked by their offsets,
+some reached more than once. A link only a few of a site's chunks have
+is said with how few, `+16 -> leaf_new (1 of 100)`, and is no part of
+the shape.
 
 The links that make the structures (a chain's to the next node, a
 tree's to its children) are in the index as edges of type `shape`,
@@ -238,8 +246,7 @@ another, go back to `address` or `site`, select it, and choose `shape`
 again. It is traced anew at every look, so it grows and shrinks with the
 program. What it cannot see: structures inside one chunk (a vector of
 structs), links that are not plain addresses (indexes, tagged pointers),
-and a number that happens to be an address is taken for a link. A link
-from fewer than one in a hundred of a site's chunks is not named. Chunks
+and a number that happens to be an address is taken for a link. Chunks
 found without a call site (a program attached to) are all one kind. It
 reads 64 KB of each chunk, and stops at 200,000 chunks, saying so.
 

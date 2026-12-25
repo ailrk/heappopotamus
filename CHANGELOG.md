@@ -5,6 +5,14 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- `shape` names what it finds more truly (found by QA on trees and rings
+  of its own making). A tree whose nodes name their parent is a tree,
+  and drawn from its root: the ways back are the fewest links that leave
+  the rest chains, trees or rings, where before a child's parent pointer
+  made its left and right look like ways back ("256 chains"). Several
+  structures made at one call site are each counted (`5 rings of 4`).
+  What fits no shape is given no name. A link few chunks have is said
+  with how few (`(1 of 100)`).
 - A third grain, `shape`: the structure one chunk is in. With any chunk
   of it selected (a node of a list, a leaf of a tree), the map is the
   chunks of its site that lead to it, and every chunk found by following
