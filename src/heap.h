@@ -482,6 +482,9 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, Str
  * or `x:` and its bytes in hex). Done only if the bytes are still what the page showed and their mapping
  * may be written. *undo: the `write` that puts them back; *message: why not, when not */
 b32 Map_PageWrite(Proc *p, Arena *arena, String8 edit, String8 text, String8 *undo, String8 *message);
+/* the chunks under a node of the last build (a bucket's, a region's or call site's, the program's: all),
+ * by address; none if no such node or it holds no chunk */
+u64 *Map_Under(Map *map, Arena *arena, String8 id, u32 *count);
 u64 Map_LastMs(Map *map);
 u32 Map_Chunks(Map *map); /* chunks on the map */
 u32 Map_Nodes(Map *map);

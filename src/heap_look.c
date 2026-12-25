@@ -419,8 +419,11 @@ Look *Look_Keep(Look *look) {
 }
 
 void Look_Release(Look *look) {
-    if (look && !--look->refs)
+    if (look && !--look->refs) {
+        Look *of = look->of;
         ArenaRelease(look->arena);
+        Look_Release(of);
+    }
 }
 
 Runtime const *Look_RuntimeOf(Look const *look, u32 allocator) {

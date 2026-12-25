@@ -14,8 +14,9 @@
  * anything is opened. The answer to `open` says `layout-given boxes-relative`:
  * the map comes with its boxes (each from its parent's corner), so lopan
  * lays nothing out. It lists its own grains,
- * `address` and `site`, which the window switches in place (`grain NAME`):
- * an attached program stays attached.
+ * `address`, `site` and `shape`, which the window switches in place (`grain NAME`):
+ * an attached program stays attached. `shape` is what the chunk selected when it was
+ * chosen reaches (heap_shape.c), by call site.
  *
  * The window asks `refresh` every look, with its flags (`paused`: the map
  * stays as it was when the word first came, until a refresh without it)
@@ -205,7 +206,16 @@ typedef struct {
     Watch *watch; /* who looks at the program */
     Memory *live; /* the program's memory as it is */
     Memory *kept; /* while paused: what was read of it before, as it was */
-    Look *look;   /* what the map was last built of: the last look, or while paused the one at the pause */
+    Look *look;   /* the last look at the program, or while paused the one at the pause */
+    /* the grain `shape`: the map is built of what one chunk reaches in the look, not of all of it */
+    b32 shape;
+    u64 shape_root;      /* the chunk selected when the grain was chosen; 0: none was */
+    u8 shape_sel[1024];  /* else the box selected then, by its id */
+    usize shape_sel_len; /* 0: none was */
+    u64 *shape_addrs;    /* and the chunks that were under it, by address */
+    u32 shape_addr_count;
+    Look *shaped; /* what it reaches in `shaped_of` (kept by it), found once for each look */
+    Look *shaped_of;
     Map *map;
     ViewKind view;
     u64 built_version, built_ms;
@@ -229,9 +239,56 @@ typedef struct {
 
 /* the source's own grains (the answer to `open` lists them): `file` too, as a window that does
  * not know them asks for the call sites */
-#define GRAINS "address site"
+#define GRAINS "address site shape"
 internal ViewKind view_of(String8 grain) {
-    return Str8Match(grain, Str8Lit("site")) || Str8Match(grain, Str8Lit("file")) ? View_Site : View_Address;
+    return Str8Match(grain, Str8Lit("site")) || Str8Match(grain, Str8Lit("file")) || Str8Match(grain, Str8Lit("shape"))
+               ? View_Site
+               : View_Address;
+}
+
+/* the grain chosen: `shape` is by site, of what is selected now: a chunk; or a box of the map, its
+ * chunks as the map has them now (a call site's box is that site, whatever chunks it comes to have) */
+internal void shape_choose(Session *s, String8 grain) {
+    Look_Release(s->shaped);
+    s->shaped = s->shaped_of = 0;
+    s->shape = Str8Match(grain, Str8Lit("shape"));
+    s->shape_root = s->shape && Str8HasPrefix(s->vis.sel, Str8Lit("0x")) ? Str8ToU64(Str8Skip(s->vis.sel, 2), 16) : 0;
+    s->shape_sel_len = 0;
+    free(s->shape_addrs);
+    s->shape_addrs = 0;
+    s->shape_addr_count = 0;
+    if (s->shape && !s->shape_root && s->vis.sel.size) {
+        s->shape_sel_len = s->vis.sel.size;
+        MemCopy(s->shape_sel, s->vis.sel.str, s->shape_sel_len);
+        if (s->map && s->built) {
+            ArenaTemp t = ScratchGet(0, 0);
+            u32 count = 0;
+            u64 *addrs = Map_Under(s->map, t.arena, s->vis.sel, &count);
+            if (count) {
+                s->shape_addrs = (u64 *)malloc((usize)count * sizeof(u64));
+                MemCopy(s->shape_addrs, addrs, (usize)count * sizeof(u64));
+                s->shape_addr_count = count;
+            }
+            ScratchRelease(t);
+        }
+    }
+}
+
+/* what the shape is of, in the look as it is: the chunk selected then; else the call site whose box
+ * was; else the chunks that were under the box selected (a bucket, a region, the program) */
+internal ShapeFrom shape_from(Session *s) {
+    ShapeFrom from = { .chunk = s->shape_root };
+    String8 sel = Str8(s->shape_sel, s->shape_sel_len);
+    if (from.chunk)
+        return from;
+    for (u32 i = 0; i < s->look->site_count && Str8HasPrefix(sel, Str8Lit("site-")); i++)
+        if (Str8Match(s->look->sites[i].name, Str8Skip(sel, 5))) {
+            from.site = s->look->sites[i].name;
+            return from;
+        }
+    from.addrs = s->shape_addrs;
+    from.count = s->shape_addr_count;
+    return from;
 }
 
 /* a line for the window's log: news */
@@ -250,6 +307,8 @@ internal void session_close(Session *s) {
     Proc_Stop(s->proc);
     if (s->map)
         Map_Release(s->map);
+    Look_Release(s->shaped);
+    s->shaped = s->shaped_of = 0;
     Look_Release(s->look);
     Memory_Release(s->kept);
     Memory_Release(s->live);
@@ -321,6 +380,7 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
         s->live = Memory_Live(s->proc);
         Map_SetRelative(s->map, b_true);
         s->view = view_of(grain);
+        shape_choose(s, grain);
         return b_true;
     }
     /* the program, whole (a path may have spaces), and its arguments as they came, each whole */
@@ -378,6 +438,7 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
     if (trouble.size)
         say(s, Str8Lit("."), trouble);
     s->view = view_of(grain);
+    shape_choose(s, grain);
     return b_true;
 }
 
@@ -389,7 +450,17 @@ internal b32 session_refresh(Session *s) {
         Look_Release(s->look);
         s->look = Look_Take(s->watch);
     }
-    b32 changed = Map_Build(s->map, s->look, s->paused ? s->kept : s->live, s->view, &s->vis);
+    Memory *memory = s->paused ? s->kept : s->live;
+    Look *look = s->look;
+    if (s->shape) {
+        if (s->shaped_of != s->look) {
+            Look_Release(s->shaped);
+            s->shaped = Shape_Look(s->look, memory, shape_from(s));
+            s->shaped_of = s->look;
+        }
+        look = s->shaped;
+    }
+    b32 changed = Map_Build(s->map, look, memory, s->view, &s->vis);
     s->view_new = b_false;
     ArenaTemp t = ScratchGet(0, 0);
     if (s->bpf) {
@@ -443,6 +514,12 @@ internal b32 take_view(Session *s, Arena *arena, String8 body) {
     usize n = Min(v[5].size, sizeof(s->sel));
     MemCopy(s->sel, v[5].str, n);
     s->vis.sel = Str8(s->sel, n);
+    /* the shape chosen before the window had said what is selected: that chunk's, now that it has */
+    if (s->shape && !s->shape_root && !s->shape_sel_len &&
+        (Str8HasPrefix(s->vis.sel, Str8Lit("0x")) || Str8HasPrefix(s->vis.sel, Str8Lit("site-")))) {
+        shape_choose(s, Str8Lit("shape"));
+        s->built = b_false;
+    }
     b32 other = !s->built || Map_ViewChanges(s->map, &s->vis);
     s->view_new = s->view_new || other;
     return other;
@@ -731,6 +808,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         /* grain NAME: in place, the program and all that was learned of it kept; the next index whole */
         fields(arena, body, f, 1);
         s->view = view_of(f[0]);
+        shape_choose(s, f[0]);
         s->built = b_false;
         s->version = 0;
     } else if (Str8Match(word, Str8Lit("index-delta"))) {

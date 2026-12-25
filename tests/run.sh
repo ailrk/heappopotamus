@@ -520,6 +520,11 @@ if command -v python3 > /dev/null; then
         out=$(python3 tests/pause.py "$hp" "$t/grow" 2>&1)
         check "pause: the map as it was, then the program as it is, the view moved or not ($out)" '[ -z "$out" ]'
     fi
+    # a shape: what one chunk reaches, and what each site's chunks make (a chain, a tree, a table)
+    if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer -o "$t/toy-shape" toys/shape.c 2> /dev/null; then
+        out=$(python3 tests/shape.py "$hp" "$t/toy-shape" 2>&1)
+        check "shape: from a chunk, all it reaches and no other, each site named for what its chunks make ($out)" '[ -z "$out" ]'
+    fi
     # a big chunk's bytes a page at a time (lopan's pager: `a ID pages N`, each asked through `files`, `ID K`)
     out=$(python3 tests/pages.py "$hp" "$toy" 2>&1)
     check "pages: the big buffer has 512, each its bytes, none past them; a mapping has them too ($out)" '[ -z "$out" ]'

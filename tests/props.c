@@ -435,6 +435,154 @@ internal b32 prop_pause(Rng *r, u32 size, Why *why) {
     return ok;
 }
 
+/* ---- a shape ---- */
+
+/* memory in which few chunks point anywhere: one in three points to none, the others to one or two, at
+ * a word of their own choosing (links_to says which, for the memory and for the test alike) */
+internal u32 links_to(World const *w, u32 at, u32 *to, u32 *word) {
+    u32 n = 0;
+    Chunk const *c = &w->chunks[at];
+    u32 seed = (u32)(c->addr >> 4) * 2654435761u;
+    for (u32 p = 0; p < 2 && w->count > 1; p++) {
+        if (seed % 3 <= p) /* 0: none; 1: one; 2: two */
+            break;
+        u32 t = (seed >> (8 + 4 * p)) % w->count, k = (seed >> (4 + 9 * p)) % (u32)(Min(c->size, 4096ull) / 8);
+        if (t == at || (n && word[0] == k))
+            continue;
+        to[n] = t;
+        word[n++] = k;
+    }
+    return n;
+}
+
+internal void sparse_read(Memory *mem, u64 const *addr, u8 *const *dst, u32 const *len, u32 *got, b32 *late,
+                          u32 count) {
+    World const *w = ((Given *)mem)->world;
+    for (u32 i = 0; i < count; i++) {
+        MemSet(dst[i], 0x11, len[i]);
+        i64 at = Look_ChunkAt(w->chunks, w->count, addr[i]);
+        u32 to[2], word[2], n = at >= 0 && addr[i] == w->chunks[at].addr ? links_to(w, (u32)at, to, word) : 0;
+        for (u32 p = 0; p < n; p++) {
+            /* to its start, or into it */
+            u64 points = w->chunks[to[p]].addr + (p ? Min(w->chunks[to[p]].size - 1, (u64)8) : 0);
+            if (8 * (word[p] + 1) <= len[i])
+                MemCopy(dst[i] + 8 * word[p], &points, 8);
+        }
+        got[i] = len[i];
+        late[i] = b_false;
+    }
+}
+
+/* what a chunk reaches is the chunks to be had by following its links and theirs, those and no other,
+ * by address, each with its own site; and the map of them holds as any map does */
+internal b32 prop_shape(Rng *r, u32 size, Why *why) {
+    World *w = (World *)calloc(1, sizeof(World));
+    Given given = { { sparse_read, given_release, 0 }, w };
+    b32 ok = b_true, added;
+    for (u32 step = 0; step < 2 + size; step++)
+        world_step(w, r, size, &added);
+    if (!w->count) {
+        free(w);
+        return b_true;
+    }
+    u32 root = rng_below(r, w->count);
+    /* worked out from the links themselves, again and again until nothing more is found */
+    u8 *in = (u8 *)calloc(w->count, 1);
+    in[root] = 1;
+    /* first back: those of its site that lead to it */
+    for (b32 more = b_true; more;) {
+        more = b_false;
+        for (u32 i = 0; i < w->count; i++) {
+            u32 to[2], word[2],
+                n = !in[i] && w->chunks[i].stack == w->chunks[root].stack ? links_to(w, i, to, word) : 0;
+            for (u32 p = 0; p < n; p++)
+                if (in[to[p]] && w->chunks[to[p]].stack == w->chunks[root].stack)
+                    in[i] = 1, more = b_true;
+        }
+    }
+    for (b32 more = b_true; more;) {
+        more = b_false;
+        for (u32 i = 0; i < w->count; i++) {
+            u32 to[2], word[2], n = in[i] ? links_to(w, i, to, word) : 0;
+            for (u32 p = 0; p < n; p++)
+                if (!in[to[p]])
+                    in[to[p]] = 1, more = b_true;
+        }
+    }
+    Look *look = world_look(w);
+    /* asked by an address inside it, as a pointer may be */
+    Look *shape =
+        Shape_Look(look, &given.memory, (ShapeFrom){ .chunk = w->chunks[root].addr + (rng_chance(r, 30) ? 8 : 0) });
+    u32 k = 0;
+    u64 bytes = 0;
+    for (u32 i = 0; i < w->count && ok; i++) {
+        if (!in[i])
+            continue;
+        if (k >= shape->count || shape->chunks[k].addr != w->chunks[i].addr) {
+            WHY(why, "%llx is reached from %llx and is not in its shape (%u chunks)",
+                (unsigned long long)w->chunks[i].addr, (unsigned long long)w->chunks[root].addr, shape->count);
+            ok = b_false;
+        } else if (shape->site[k] != look->site[i]) {
+            WHY(why, "%llx has site %u in the shape, %u in the look", (unsigned long long)w->chunks[i].addr,
+                shape->site[k], look->site[i]);
+            ok = b_false;
+        }
+        bytes += w->chunks[i].size;
+        k++;
+    }
+    if (ok && (k != shape->count || bytes != shape->stats.live_bytes)) {
+        WHY(why, "%u chunks of %llu bytes are reached, the shape has %u of %llu", k, (unsigned long long)bytes,
+            shape->count, (unsigned long long)shape->stats.live_bytes);
+        ok = b_false;
+    }
+    if (ok) {
+        Map *map = Map_Make();
+        Map_SetRelative(map, b_true);
+        char sel[32];
+        Visible vis = view_random(r, w, sel);
+        b32 whole = rng_chance(r, 30);
+        Map_Build(map, shape, &given.memory, View_Site, whole ? 0 : &vis);
+        ArenaTemp t = ScratchGet(0, 0);
+        Index ix;
+        ok = index_read(t.arena, Map_Index(map), &ix, why) && boxes_hold(&ix, why);
+        /* its links are said between nodes of the map, never from one to itself; with every chunk shown,
+         * chunk to chunk, as many as the shape has (those between the same two counted once) */
+        u32 said = 0, has = 0;
+        for (String8 rest = Map_Index(map); rest.size && ok;) {
+            String8 line = Str8Eat(&rest, '\n');
+            if (!Str8HasPrefix(line, Str8Lit("e\tshape\t")))
+                continue;
+            String8 f = Str8Skip(line, 8), from = Str8Eat(&f, '\t'), to = Str8Eat(&f, '\t');
+            said++;
+            if (Str8Match(from, to) || index_find(&ix, from) < 0 || index_find(&ix, to) < 0) {
+                WHY(why, "a link of the shape is said from %.*s to %.*s", Str8Expand(from), Str8Expand(to));
+                ok = b_false;
+            }
+        }
+        for (u32 i = 0; i < shape->link_count; i++) {
+            b32 again = shape->link_from[i] == shape->link_to[i];
+            for (u32 j = 0; j < i && !again; j++)
+                again = shape->link_from[j] == shape->link_from[i] && shape->link_to[j] == shape->link_to[i];
+            has += !again;
+        }
+        if (ok && whole && said != has) {
+            WHY(why, "the shape has %u links, the map of all its chunks says %u", has, said);
+            ok = b_false;
+        }
+        if (ok && Map_Chunks(map) != shape->count) {
+            WHY(why, "the shape has %u chunks, its map %u", shape->count, Map_Chunks(map));
+            ok = b_false;
+        }
+        ScratchRelease(t);
+        Map_Release(map);
+    }
+    Look_Release(shape);
+    Look_Release(look);
+    free(in);
+    free(w);
+    return ok;
+}
+
 /* golden: one small made-up world, said whole at each grain, far out and with every chunk shown. Not
  * what is right (the properties say that), but that nothing changed which was not meant to: compared
  * with tests/golden/ by `just test`, written again by `just golden`, and the difference read */
@@ -469,5 +617,6 @@ int main(int argc, char **argv) {
     prop_run("boxes: every node one box, inside its parent's, none over another", 300, 12, prop_boxes);
     prop_run("still: the same seen again comes to rest, the same map and no change", 200, 12, prop_still);
     prop_run("pause: the map as it was, its bytes as they were, and the change told after", 200, 10, prop_pause);
+    prop_run("shape: what a chunk reaches, those chunks and no other, and their map holds", 300, 12, prop_shape);
     return g_props_failed ? 1 : 0;
 }

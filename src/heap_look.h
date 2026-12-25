@@ -56,6 +56,20 @@ struct Look {
 
     HelperSays says; /* what the helpers said last */
     u32 *said_by;    /* each of says.chunks's allocator */
+
+    /* a look made of another (a shape): some of its chunks, and what is said of them */
+    Look *of;           /* the other, kept for as long as this is: its sites, mappings and the rest are shared */
+    String8 note;       /* of the whole: after the program's name on the map */
+    String8 *site_note; /* of each site: after its name; 0 if nothing is said of any */
+    /* an order of its own for the map, by chunk (a shape's); 0: none, and the map goes by address */
+    u32 *rank;  /* where it comes among the chunks */
+    u32 *row;   /* in its site: chunks of one row are together, each row under the one before */
+    u8 *beside; /* its row's chunks stand side by side (a tree's level), not one under another (a chain) */
+    u8 *head;   /* where a structure begins: 1 its head, 2 a tree's root; 0 the others */
+    /* the links that make its structures (a chain's to the next, a tree's to its children), chunk to chunk:
+     * the map says them all, for a window that draws all of a map's links */
+    u32 *link_from, *link_to;
+    u32 link_count;
 };
 
 Watch *Watch_Make(Proc *p, Model *m);
@@ -64,6 +78,20 @@ void Watch_Release(Watch *w);
 Look *Look_Take(Watch *w);
 Look *Look_Keep(Look *look); /* one more holder */
 void Look_Release(Look *look);
+
+/* what a shape is of: the chunk at an address (or holding it); else all the chunks of the call sites of
+ * a name; else the chunks at `count` addresses (those under a box of the map when it was chosen) */
+typedef struct {
+    u64 chunk;
+    String8 site;
+    u64 const *addrs; /* by address */
+    u32 count;
+} ShapeFrom;
+/* The structures some chunks are in (heap_shape.c): a Look of the chunks found by going back from them
+ * to those of their sites that lead to them, and on from all of those by every word that is an address
+ * in another chunk, read from `memory`; each site's note says what its chunks make (a chain, a tree) and
+ * what they point to. No such chunks: a Look of none, its note saying so. The caller's, to release */
+Look *Shape_Look(Look *of, Memory *memory, ShapeFrom from);
 
 /* mappings i to the one returned (not included) are one to the map: a file's mappings together, the
  * gaps without access between them skipped; any other mapping alone. *hi: where the run ends */

@@ -97,6 +97,10 @@ typedef struct {
     f64 column, gap;    /* a container's: how tall its columns may be, and the space between children */
     u32 col;            /* which of its parent's columns it is in */
     u64 bytes;          /* a mapping's */
+    /* the look's own order (a shape's) */
+    b32 rows;   /* a group: its buckets in rows, as their chunks' rows say */
+    u32 row;    /* a bucket: its row in the group */
+    b32 across; /* a bucket: its chunks side by side */
 } TNode;
 
 typedef struct {
@@ -116,6 +120,7 @@ typedef struct {
     u64 first_addr;
     u32 *chunks; /* in address order */
     u32 n;
+    u32 site;    /* by site: its site (the first found, if two have its name); else ~0 */
     b32 mapping; /* no chunks: a mapping of the program's other memory (N_Mapping) */
     b32 front;   /* before the others, whatever its address (its runtime says so: the stacks) */
 } Group;
@@ -320,6 +325,36 @@ internal void split_range(Arena *arena, Chunk const *chunks, Group *g, u32 i0, u
         split_range(arena, chunks, g, i0, at, lo, span / 2, key, s);
     if (i1 > at)
         split_range(arena, chunks, g, at, i1, mid, span / 2, key, s);
+}
+
+/* A group's buckets when the look has an order of its own (a shape's): its chunks in that order, a
+ * bucket a run of them in one row. Where a run is cut is the chunks' own to say (by their addresses, one
+ * in sixteen may begin a bucket, once the one before has sixteen), not their count from the first: a list that grows at its head would
+ * else have other chunks in every bucket at every look. A bucket is named by its first chunk */
+internal int rank_cmp(void const *a, void const *b, void *ctx) {
+    u32 const *rank = (u32 const *)ctx;
+    u32 x = rank[*(u32 const *)a], y = rank[*(u32 const *)b];
+    return x < y ? -1 : x > y;
+}
+
+internal void split_order(Arena *arena, Look const *look, Group *g, String8 key, Split *s) {
+    Sort(g->chunks, g->n, sizeof(u32), rank_cmp, look->rank);
+    for (u32 i = 0; i < g->n;) {
+        u32 end = i + 1;
+        for (; end < g->n && end - i < 2 * BUCKET_MAX; end++) {
+            u32 ci = g->chunks[end];
+            if (look->row[ci] != look->row[g->chunks[i]] ||
+                (end - i >= BUCKET_MAX / 2 && ((look->chunks[ci].addr >> 4) * 0x9E3779B97F4A7C15ull >> 40) % 16 == 0))
+                break;
+        }
+        u32 b = s->count++;
+        s->ids[b] = Str8F(arena, "%.*s/%llx+0", Str8Expand(key), (unsigned long long)look->chunks[g->chunks[i]].addr);
+        s->first[b] = i;
+        s->n[b] = end - i;
+        for (u32 k = i; k < end; k++)
+            s->bucket_of[k] = b;
+        i = end;
+    }
 }
 
 /* ---- the text of a chunk ---- */
@@ -604,14 +639,57 @@ internal void flow_size(TNode *nodes, u32 i, Build *prev, u32 const *lines) {
         f64 column = Max(tallest, sqrt((area + count * gap * gap * 4) / 1.5));
         if (was && was->column >= tallest && column < was->column * 1.25 && column > was->column * 0.8)
             column = was->column;
+        if (p->across)
+            column = tallest; /* one chunk a column: side by side */
         p->gap = gap;
         p->column = column;
         p->head = 2 * gap;
         f64 top = p->head + gap;
+        if (p->rows && count) {
+            /* its buckets in rows, left to right, a row under the one before; a row too long goes on
+             * under itself (a chain's buckets, read as lines are) */
+            f64 widest = 0, x = gap, y = top, tall = 0, right = 0;
+            for (u32 c = 0; c < count; c++)
+                widest = Max(widest, kids[c].slot_w);
+            f64 wide = Max(widest, sqrt(area * 2.5));
+            for (u32 c = 0; c < count; c++) {
+                TNode *k = &kids[c];
+                b32 other = c > 0 && k->row != kids[c - 1].row;
+                if (other || (c > 0 && x + k->slot_w > gap + wide)) {
+                    y += tall + (other ? 3 * gap : gap); /* a row is further from the next than from its own going on */
+                    x = gap;
+                    tall = 0;
+                }
+                k->x = k->rx = x;
+                k->y = k->ry = y;
+                k->col = 0;
+                x += k->slot_w + gap;
+                tall = Max(tall, k->slot_h);
+                right = Max(right, x);
+            }
+            /* a level's lines in the middle (a tree widens to both sides); a chain's from the left, as read */
+            for (u32 c = 0; c < count;) {
+                u32 end = c + 1;
+                while (end < count && kids[end].y == kids[c].y)
+                    end++;
+                /* and what a tree begins with: its root, alone in its row over the first level */
+                b32 middle = kids[c].across || (end - c == 1 && end < count && kids[end].across);
+                f64 shift = middle ? floor((right - (kids[end - 1].x + kids[end - 1].slot_w + gap)) / 2) : 0;
+                for (; c < end; c++) {
+                    kids[c].x += shift;
+                    kids[c].rx = kids[c].x;
+                }
+            }
+            p->w = right;
+            p->h = y + tall + gap;
+            p->slot_w = was ? sticky(was->slot_w, p->w) : p->w;
+            p->slot_h = was ? sticky(was->slot_h, p->h) : p->h;
+            return;
+        }
 
         /* each child in the column it was in (a new one in its neighbour's before it), the
          * columns as tall as they come; laid out afresh only when they grow too uneven */
-        b32 keep = was != 0 && count > 0 && !counted;
+        b32 keep = was != 0 && count > 0 && !counted && !p->across;
         if (keep) {
             u32 col = 0;
             for (u32 c = 0; c < count; c++) {
@@ -1186,7 +1264,8 @@ internal void kinds_mark(Build *b, Build *prev, ViewKind view, TNode *nodes, u32
             group_of[k] = ~0u;
         for (u32 i = 0; i < n; i++)
             group_of[site[i]] = info[i].group;
-        for (u32 k = 0; k < nwas; k++) {
+        /* in the look's own order a bucket is no range of addresses: none is told to have lost chunks */
+        for (u32 k = 0; k < nwas && !look->rank; k++) {
             u32 g = prev->look->site[k] < look->site_count ? group_of[prev->look->site[k]] : ~0u;
             if (g == ~0u)
                 continue; /* its site has no chunk now: no bucket to be missed from */
@@ -1354,6 +1433,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
             if (view == View_Site)
                 site_group[site[i]] = g;
             if (g == group_count) {
+                groups[g].site = view == View_Site ? site[i] : ~0u;
                 groups[g].key = key;
                 groups[g].name = name;
                 groups[g].first_addr = chunks[i].addr;
@@ -1392,6 +1472,11 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         s->n = PushArrayNoZero(arena, u32, gr->n + 1);
         if (!gr->n)
             continue; /* a mapping: no buckets */
+        if (look->rank) {
+            split_order(arena, look, gr, Str8F(arena, "site-%.*s", Str8Expand(gr->key)), s);
+            bucket_total += s->count;
+            continue;
+        }
         u64 first = chunks[gr->chunks[0]].addr, last = chunks[gr->chunks[gr->n - 1]].addr;
         u64 span = 16;
         while (span && (first ^ last) >= span)
@@ -1427,6 +1512,8 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                             Str8Expand(Alloc_Get(id)->describe));
         nodes[0].name = Str8F(arena, "%.*s (pid %d%.*s)  %u chunks  %.*s", Str8Expand(look->name), look->pid,
                               Str8Expand(how), n, Str8Expand(Map_SizeText(arena, stats.live_bytes)));
+        if (look->note.size)
+            nodes[0].name = Str8F(arena, "%.*s  %.*s", Str8Expand(nodes[0].name), Str8Expand(look->note));
     }
     nodes[0].first = 1;
     nodes[0].count = group_count;
@@ -1441,10 +1528,13 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         gn->name = gr->mapping ? gr->name
                                : Str8F(arena, "%.*s  %u chunks  %.*s", Str8Expand(gr->name), gr->count,
                                        Str8Expand(Map_SizeText(arena, gr->bytes)));
+        if (look->site_note && !gr->mapping && gr->site != ~0u && look->site_note[gr->site].size)
+            gn->name = Str8F(arena, "%.*s  %.*s", Str8Expand(gn->name), Str8Expand(look->site_note[gr->site]));
         if (Str8Match(gr->key, Str8Lit("heap")) && stats.brks)
             gn->name = Str8F(arena, "%.*s  (its end moved by %.*s too, %llu times)", Str8Expand(gn->name),
                              Str8Expand(look->sites[look->brk_site].name), (unsigned long long)stats.brks);
         gn->parent = 0;
+        gn->rows = look->rank != 0 && !gr->mapping;
         gn->first = next_bucket;
         gn->count = splits[g].count;
         for (u32 k = 0; k < splits[g].count; k++) {
@@ -1478,9 +1568,21 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                            ? Str8F(arena, "%.*s x%u  %llx", Str8Expand(most), best_n, (unsigned long long)lo)
                            : Str8F(arena, "%.*s x%u +%u  %llx", Str8Expand(most), best_n, splits[g].n[k] - best_n,
                                    (unsigned long long)lo);
+            /* where a structure begins is said from far too */
+            for (u32 j = 0; look->head && j < splits[g].n[k]; j++) {
+                u8 head = look->head[gr->chunks[splits[g].first[k] + j]];
+                if (head) {
+                    bn->name = Str8F(arena, "%.*s  (%s)", Str8Expand(bn->name), head == 2 ? "root" : "head");
+                    break;
+                }
+            }
             bn->parent = 1 + g;
             bn->members = &gr->chunks[splits[g].first[k]];
             bn->nmembers = splits[g].n[k];
+            if (look->rank && bn->nmembers) {
+                bn->row = look->row[bn->members[0]];
+                bn->across = look->beside[bn->members[0]];
+            }
             for (u32 j = 0; j < bn->nmembers; j++) {
                 u32 ci = bn->members[j];
                 lines[ci] = lines_known(map, look, &chunks[ci]);
@@ -1546,6 +1648,8 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                 TNode *cn = &nodes[node_count];
                 cn->kind = N_Chunk;
                 cn->name = look->sites[site[ci]].name;
+                if (look->head && look->head[ci])
+                    cn->name = Str8F(arena, "%.*s  (%s)", Str8Expand(cn->name), look->head[ci] == 2 ? "root" : "head");
                 cn->parent = bucket_first + bi;
                 cn->chunk = ci;
                 cn->lines = lines[ci];
@@ -1692,6 +1796,10 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
             usize cut = Str8FindSubstr(nd->name, Str8Lit("  ")); /* its name, less its size and permissions */
             b->span_name[b->span_count++] = cut == STR8_NOT_FOUND ? nd->name : Str8Prefix(nd->name, cut);
         }
+        /* a look with links of its own (a shape): all of them are to be drawn, not the selection's alone
+         * (lopan's all-links: an attribute of the root, so it comes and goes with the grain) */
+        if (i == 0 && look->link_count)
+            OutStr(&o, Str8Lit("a\t.\tall-links:shape\t1\n"));
         if (nd->kind == N_Chunk) {
             OutStr(&o, Str8Lit("a\t"));
             OutField(&o, nd->id);
@@ -1725,6 +1833,29 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
              text ? CHUNK_COLS : 0);
     }
     OutStr(&o, OutString(&edges));
+    /* the look's own links (a shape's), between the nodes that stand for their chunks now: the chunk if
+     * shown, else its bucket; those between the same two nodes are one, none from a node to itself */
+    if (look->link_count) {
+        u64 *pair = PushArrayNoZero(arena, u64, look->link_count + 1);
+        u32 pairs = 0;
+        for (u32 i = 0; i < look->link_count; i++) {
+            u32 from = info[look->link_from[i]].node, to = info[look->link_to[i]].node;
+            if (from != to)
+                pair[pairs++] = (u64)from << 32 | to;
+        }
+        Sort(pair, pairs, sizeof(u64), key_cmp, 0);
+        for (u32 i = 0; i < pairs;) {
+            u32 same = i;
+            while (same < pairs && pair[same] == pair[i])
+                same++;
+            OutStr(&o, Str8Lit("e\tshape\t"));
+            OutField(&o, nodes[pair[i] >> 32].id);
+            OutStr(&o, Str8Lit("\t"));
+            OutField(&o, nodes[(u32)pair[i]].id);
+            OutF(&o, "\t%u\tscan\n", same - i);
+            i = same;
+        }
+    }
     OutStr(&o, OutString(&refs));
     /* the texts of the buckets whose chunks can be read, sent along (t records): lopan keeps them as if it
      * had asked, so it asks nothing for them, a round trip each saved. In a delta a bucket's t goes only
@@ -1931,6 +2062,22 @@ String8 Map_Hunks(Map *map, String8 id) {
     BuiltBucket *bk = bucket_find(map, id);
     return bk ? bk->hunks : Str8(0, 0);
 }
+u64 *Map_Under(Map *map, Arena *arena, String8 id, u32 *count) {
+    Build *b = &map->builds[map->cur];
+    *count = 0;
+    if (!b->look || !b->bucket_of)
+        return 0;
+    u64 *addrs = PushArrayNoZero(arena, u64, b->look->count + 1);
+    b32 all = Str8Match(id, Str8Lit("."));
+    for (u32 i = 0; i < b->look->count; i++) {
+        /* a bucket's id is its group's, `/`, and where it is */
+        String8 in = b->buckets[b->bucket_of[i]].id;
+        if (all || Str8Match(in, id) || (in.size > id.size && Str8HasPrefix(in, id) && in.str[id.size] == '/'))
+            addrs[(*count)++] = b->look->chunks[i].addr;
+    }
+    return addrs;
+}
+
 u64 Map_LastMs(Map *map) {
     return map->last_ms;
 }

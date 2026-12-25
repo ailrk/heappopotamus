@@ -173,6 +173,76 @@ walks its heap, and compares. On the toy, every one of the tap's 11,477
 chunks is found, and the walk finds 7 more: what was allocated before
 the tap was loaded.
 
+### A structure's shape
+
+A list, a tree or a table is many chunks holding each other's addresses.
+Select any chunk of one (a node in the middle of a list, a leaf of a
+tree) and choose the grain `shape` (`g`, then `3`): the map is then the
+structure that chunk is in, by call site, and nothing else.
+
+A call site will do in place of a chunk: select its box by site (or
+any bucket in it) and choose `shape`, and the map is every structure
+that site's chunks make, and what they hold. So will any other box of
+the map: a bucket, a region, or the program itself give the structures
+their chunks are in (the program's: every structure there is). With
+nothing selected the map is empty, and says so. The window tells
+heappopotamus what is selected with its next look, up to a second after
+the click: choose the grain sooner and the map is empty too. Where each structure begins
+is said in the name of its first chunk, and of the bucket it is in so it
+can be found from far: `(head)`, or `(root)` for a tree.
+
+It is found in two steps. First back, among the chunks of the same call
+site: those that lead to the chunk selected (the list's nodes before it,
+the tree's above it). Then on from all of those: every word that is an
+address in another chunk is followed, and so on from each chunk found,
+until nothing new turns up. So a node gives its whole list and what the
+list holds; but not the variable or the struct that holds the list's
+head, or one chunk would give the whole heap. Select that struct itself
+to see all it holds.
+
+No types are needed. A chunk's kind is its call site, and each site says
+what its chunks make among themselves and what they point to:
+
+```
+item_new   5000 chunks  117 KB  a chain of 5000 by +0; +8 -> name_new
+leaf_new   1023 chunks  23 KB   a tree of 1023 by +8, +16, 10 deep
+both_new   100 chunks   2400 B  a chain of 100 by +0, back by +8
+table_new  1 chunks     2048 B  200 words -> cell_new
+list_push  4018 chunks  65 KB   a chain of 2009 by +0; +16 -> others of its site
+```
+
+The map is laid out in the structure's order, not by address. A chain
+reads as text does: its nodes one under another in a box, the boxes left
+to right, line after line, each node followed by what it holds. A tree is
+drawn level by level from its root, each level a row of its own in the
+middle, so it widens downwards as the tree does; a level too long for
+the map goes on in the line under it.
+
+`+8` is where in the chunk the pointer is. Pointers between chunks of one
+site are its own shape: one that leads on is a chain, several are a tree
+if no chunk is reached twice, and one that points back to where it was
+reached from (`prev`, `parent`) is said so. A pointer to chunks that
+point no further is to what the structure holds (a node's name, got by
+`strdup` in the same function), and is not counted in the shape. Many
+pointers at many places are a table. What fits none of these is said by
+its offsets alone.
+
+The links that make the structures (a chain's to the next node, a
+tree's to its children) are in the index as edges of type `shape`,
+between the chunks where they are shown and between their buckets where
+not, and the map asks the window to draw them all (lopan's `all-links`:
+an attribute of the root, so it holds at this grain only).
+
+The shape is of the chunk or call site selected when the grain was chosen; for
+another, go back to `address` or `site`, select it, and choose `shape`
+again. It is traced anew at every look, so it grows and shrinks with the
+program. What it cannot see: structures inside one chunk (a vector of
+structs), links that are not plain addresses (indexes, tagged pointers),
+and a number that happens to be an address is taken for a link. A link
+from fewer than one in a hundred of a site's chunks is not named. Chunks
+found without a call site (a program attached to) are all one kind. It
+reads 64 KB of each chunk, and stops at 200,000 chunks, saying so.
+
 ### Only what is in sight
 
 lopan tells heappopotamus what part of the map it shows (`view`), and

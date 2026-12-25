@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""shape.py HEAPPOPOTAMUS TOY-SHAPE: the grain `shape` on a program whose structures are known
+(toys/shape.c). From its world: every chunk the world reaches and no other, each site's chunks named
+for what they make. From the tree's root: the tree alone. With no chunk selected: nothing, and why.
+Prints what is wrong; exits 1 if anything is."""
+import os, re, subprocess, sys, tempfile, time
+
+hp, toy = sys.argv[1], sys.argv[2]
+T, NL = "\t", "\n"
+wrong = []
+shown = {}  # the world's sites as named, for SHAPE_SHOW=1
+state = tempfile.mkdtemp()
+env = dict(os.environ, XDG_STATE_HOME=state)
+p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+
+def ask(word, body=""):
+    b = body.encode()
+    p.stdin.write(f"{word}\t{len(b)}\n".encode() + b)
+    p.stdin.flush()
+    head = p.stdout.readline().decode().rstrip(NL)
+    return p.stdout.read(int(head.split(T)[1])).decode(errors="replace")
+
+def view(sel):
+    return T.join(["0", "0", "30000", "30000", "0.05", sel, "150"])
+
+last_index = []
+links = []  # the shape's links in the index names() read last: (from, to, both nodes of it)
+
+def names():
+    """the root's name, and each site's by its function"""
+    ask("refresh", NL + view(""))
+    root, sites = "", {}
+    index = ask("index-delta", "0").split(NL)
+    last_index[:] = index
+    ids = {line.split(T)[1] for line in index if line.startswith("n" + T)}
+    links[:] = [(f[2], f[3], f[2] in ids and f[3] in ids) for f in (line.split(T) for line in index) if f[:2] == ["e", "shape"]]
+    for line in index:
+        f = line.split(T)
+        if len(f) > 3 and f[0] == "n" and f[1] == ".":
+            root = next(x for x in f[2:] if "chunks" in x)
+        elif len(f) > 3 and f[0] == "n" and f[1].startswith("site-") and "/" not in f[1]:
+            sites[f[1][5:]] = next((x for x in f[2:] if "chunks" in x), "")
+    return root, sites
+
+ask("hello", "3")
+ask("open", T.join([toy, "site"]))
+where = {}
+log = os.path.join(state, "heappopotamus", os.path.basename(toy) + ".log")
+for _ in range(100):
+    time.sleep(0.1)
+    m = re.search(r"world (\S+) items (\S+) tree (\S+) ring (\S+) table (\S+) last (\S+) leaf (\S+) mid (\S+)", open(log).read() if os.path.exists(log) else "")
+    if m:
+        where = dict(zip(["world", "items", "tree", "ring", "table", "last", "leaf", "mid"], m.groups()))
+        break
+if not where:
+    print("the toy never said where its world is", end="")
+    sys.exit(1)
+time.sleep(0.3)
+ask("refresh", NL + view(""))
+
+def expect(what, sites, site, count, *says):
+    name = sites.get(site, "")
+    if not re.search(rf"\b{count} chunks\b", name):
+        wrong.append(f"{what}: {site} is '{name}', not {count} chunks")
+    for s in says:
+        if s not in name:
+            wrong.append(f"{what}: {site} is '{name}', without '{s}'")
+
+if any("all-links" in line for line in ask("index-delta", "0").split(NL)):
+    wrong.append("by site: the window is asked to draw all links")
+
+# no chunk selected: nothing, and the reason
+ask("grain", "shape")
+root, sites = names()
+if sites or "nothing chosen" not in root:
+    wrong.append(f"nothing selected: '{root}' with {len(sites)} sites")
+
+# the world: all it holds, and nothing of the 3000 it does not reach
+ask("grain", "site")
+ask("refresh", NL + view(where["world"]))
+ask("grain", "shape")
+root, sites = names()
+if not re.search(r"\b11325 chunks\b", root) or "reached from " + where["world"] not in root:
+    wrong.append(f"the world: the map is '{root}'")
+shown = dict(sites, **{".": root})
+expect("the world", sites, "world_new", 1)
+expect("the world", sites, "item_new", 5000, "a chain of 5000 by +0", "+8 -> name_new")
+expect("the world", sites, "name_new", 5000)
+expect("the world", sites, "leaf_new", 1023, "a tree of 1023 by +8, +16, 10 deep")
+expect("the world", sites, "both_new", 100, "a chain of 100 by +0, back by +8")
+expect("the world", sites, "table_new", 1, "200 words -> cell_new")
+expect("the world", sites, "cell_new", 200)
+if "main" in sites:
+    wrong.append("the world: main's chunks are on the map, which it does not reach")
+
+# the tree's root: the tree alone
+ask("grain", "site")
+ask("refresh", NL + view(where["tree"]))
+ask("grain", "shape")
+root, sites = names()
+if list(sites) != ["leaf_new"] or not re.search(r"\b1023 chunks\b", root):
+    wrong.append(f"the tree: '{root}' with sites {sorted(sites)}")
+
+# where it begins is said: the root's bucket, from far
+if not any(f[0] == "n" and "(root)" in line for line in last_index for f in [line.split(T)]):
+    wrong.append("the tree: no node is said to be its root")
+
+# its links are said for a window that draws them all: between nodes of the map, none to itself
+if ("a" + T + "." + T + "all-links:shape" + T + "1") not in last_index:
+    wrong.append("the tree: the window is not asked to draw all its links")
+if not links or any(a == b or not known for a, b, known in links):
+    wrong.append(f"the tree: its links as said are {links[:3]} ({len(links)})")
+
+# any chunk of a structure gives the whole of it: a leaf the tree, the list's last node the list (and its
+# names), the middle of the list linked both ways all of that; and never the world that holds them
+for what, sel, want in [
+    ("a leaf", "leaf", {"leaf_new": 1023}),
+    ("the list's last", "last", {"item_new": 5000, "name_new": 5000}),
+    ("the middle of the list both ways", "mid", {"both_new": 100}),
+]:
+    ask("grain", "site")
+    ask("refresh", NL + view(where[sel]))
+    ask("grain", "shape")
+    root, sites = names()
+    if sorted(sites) != sorted(want):
+        wrong.append(f"{what}: its shape has the sites {sorted(sites)}")
+    for site, count in want.items():
+        expect(what, sites, site, count)
+
+# a call site selected, not a chunk (its box, or a bucket of it): every structure it makes
+for what, sel in [("a site", "site-leaf_new"), ("a site's bucket", None)]:
+    ask("grain", "site")
+    ask("refresh", NL + view(""))
+    if sel is None:
+        sel = next(f[1] for f in (l.split(T) for l in ask("index-delta", "0").split(NL)) if f[0] == "n" and f[1].startswith("site-item_new/"))
+    ask("refresh", NL + view(sel))
+    ask("grain", "shape")
+    root, sites = names()
+    want = {"leaf_new": 1023} if what == "a site" else {"item_new": 5000, "name_new": 5000}  # its chunks' list
+    if sorted(sites) != sorted(want):
+        wrong.append(f"{what} ({sel}): its shape has the sites {sorted(sites)}: '{root}'")
+    for site, count in want.items():
+        expect(what, sites, site, count)
+
+# a bucket by address selected: the structures its chunks are in (here the tree, whose root it holds)
+ask("grain", "address")
+ask("refresh", NL + view(""))
+at = int(where["tree"], 16)
+sel = ""
+for f in (l.split(T) for l in ask("index-delta", "0").split(NL)):
+    m = re.fullmatch(r".*/([0-9a-f]+)\+([0-9a-f]+)", f[1]) if f[0] == "n" else None
+    if m and int(m[1], 16) <= at < int(m[1], 16) + int(m[2], 16):
+        sel = f[1]
+ask("refresh", NL + view(sel))
+ask("grain", "shape")
+root, sites = names()
+expect(f"a bucket by address ({sel})", sites, "leaf_new", 1023)
+
+# a region's box by address: all the structures in it; the program's box: all there are
+for what, sel in [("a region", "heap"), ("the program", ".")]:
+    ask("grain", "address")
+    ask("refresh", NL + view(sel))
+    ask("grain", "shape")
+    root, sites = names()
+    for site, count in {"leaf_new": 1023, "item_new": 5000, "both_new": 100, "main": 3000}.items():
+        expect(what, sites, site, count)
+
+p.stdin.close()
+p.wait(20)
+if os.environ.get("SHAPE_SHOW"):
+    print(NL.join(f"{k}: {v}" for k, v in sorted(shown.items())))
+print("; ".join(wrong), end="")
+sys.exit(1 if wrong else 0)

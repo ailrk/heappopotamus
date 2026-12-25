@@ -5,6 +5,19 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- A third grain, `shape`: the structure one chunk is in. With any chunk
+  of it selected (a node of a list, a leaf of a tree), the map is the
+  chunks of its site that lead to it, and every chunk found by following
+  their pointers, by call site;
+  each site says what its chunks make (a chain, a tree and how deep, a
+  list with a way back, a table) and which sites they point to, from the
+  offsets of the pointers alone: no types, and no list of structures
+  (`heap_shape.c`, `toys/shape.c`, `tests/shape.py`, and a property).
+  The map is laid out in the structure's order: a chain as text reads,
+  a tree level by level from its root, widening downwards.
+  A call site selected in place of a chunk gives every structure it
+  makes. Where each begins is named (`(head)`, `(root)`), and the links
+  that make them are edges of type `shape` in the index.
 - A chunk selected has what it points to shown as chunks too, wherever
   memory has them (the buckets of its first sixteen pointers' targets
   open with it, and close when another is selected): its links are then
