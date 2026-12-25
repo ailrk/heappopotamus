@@ -313,9 +313,13 @@ Look *Look_Take(Watch *w) {
     Proc *p = w->proc;
     Model *m = w->model;
 
+    /* The chunks are put together in steps (what events said, what helpers found, what runtimes walked),
+     * each step a list of them all: those lists are made aside and only the last is the look's, or a
+     * look of a million chunks held two or three of them for as long as it was kept */
+    ArenaTemp aside = ScratchGet(0, 0);
     ModelStats stats;
     u32 n = 0;
-    Chunk *chunks = Model_Snapshot(m, arena, &n, &stats);
+    Chunk *chunks = Model_Snapshot(m, aside.arena, &n, &stats);
     Mappings maps = Proc_Maps(p, arena);
     if (!w->detected) {
         /* which of the specs' allocators it has: looked for in its files, once */
@@ -369,7 +373,7 @@ Look *Look_Take(Watch *w) {
         look->said_by = by;
         if (all.chunk_count) {
             /* a chunk not on the map yet (one the events did not see): added, as found */
-            Chunk *more = PushArrayNoZero(arena, Chunk, n + all.chunk_count + 1);
+            Chunk *more = PushArrayNoZero(aside.arena, Chunk, n + all.chunk_count + 1);
             MemCopy(more, chunks, (usize)n * sizeof(Chunk));
             u32 k = n, none = Model_NoStack(m);
             for (u32 i = 0; i < all.chunk_count; i++) {
@@ -387,8 +391,11 @@ Look *Look_Take(Watch *w) {
             }
         }
     }
-    chunks = walked_in(w, maps, chunks, &n, &stats.live_bytes, arena);
-    look->chunks = chunks;
+    chunks = walked_in(w, maps, chunks, &n, &stats.live_bytes, aside.arena);
+    look->chunks = PushArrayNoZero(arena, Chunk, n + 1);
+    MemCopy(look->chunks, chunks, (usize)n * sizeof(Chunk));
+    chunks = look->chunks;
+    ScratchRelease(aside);
     look->count = n;
     look->stats = stats;
     look->maps = maps;
