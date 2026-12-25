@@ -14,6 +14,7 @@
 #include "prop.h"
 
 #define HEAP_LO 0x555555500000ull
+#define SITES   9 /* world_look names them */
 
 /* ---- a made-up world ---- */
 
@@ -39,7 +40,7 @@ internal void world_add(World *w, Rng *r) {
     u32 to = w->count ? at + 1 : 0;
     MemMove(&w->chunks[to + 1], &w->chunks[to], (usize)(w->count - to) * sizeof(Chunk));
     MemMove(&w->written[to + 1], &w->written[to], (usize)(w->count - to));
-    w->chunks[to] = (Chunk){ addr, size, w->clock++ * 1000, rng_below(r, 5), 0, 0, 0 };
+    w->chunks[to] = (Chunk){ addr, size, w->clock++ * 1000, rng_below(r, SITES), 0, 0, 0 };
     w->written[to] = 0;
     w->count++;
 }
@@ -86,7 +87,9 @@ internal Look *world_look(World const *w) {
         look->stats.live_bytes += w->chunks[i].size;
     }
     look->stats.live = w->count;
-    char const *names[] = { "main", "list_push", "tree_insert", "a name with\ttab", "read_file" };
+    /* some of them with what a record must not be broken by: lopan's own separators, and text past ASCII */
+    char const *names[] = { "main",      "list_push",   "tree_insert", "a name with\ttab", "read_file",
+                            "new\nline", "back\\slash", "sl/ash#one",  "na\xc3\xafve" };
     look->site_count = ArrayCount(names);
     look->sites = PushArray(arena, Site, look->site_count);
     for (u32 i = 0; i < look->site_count; i++)
@@ -158,10 +161,17 @@ internal b32 index_read(Arena *arena, String8 text, Index *ix, Why *why) {
     ix->nodes = PushArray(arena, Seen, lines);
     ix->count = 0;
     for (String8 rest = text, line = Str8Eat(&rest, '\n'); line.size || rest.size; line = Str8Eat(&rest, '\n')) {
-        String8 f[8];
+        String8 f[16];
         u32 nf = 0;
-        for (String8 l = line; nf < 8 && (l.size || nf == 0); nf++)
+        for (String8 l = line; nf < 16 && (l.size || nf == 0); nf++)
             f[nf] = Str8Eat(&l, '\t');
+        /* a name with a tab or a newline in it, not escaped, would be a field or a line too many */
+        u32 want = Str8Match(f[0], Str8Lit("n")) ? 8 : Str8Match(f[0], Str8Lit("b")) ? 9 : nf;
+        b32 known = f[0].size == 1 || Str8Match(f[0], Str8Lit("lopan"));
+        if (nf != want || !known) {
+            WHY(why, "a record that is none (%u fields): `%.*s`", nf, (int)Min(line.size, (usize)160), line.str);
+            return b_false;
+        }
         if (nf >= 3 && Str8Match(f[0], Str8Lit("n"))) {
             ix->nodes[ix->count++] = (Seen){ .id = f[1], .parent = f[2] };
         } else if (nf >= 6 && Str8Match(f[0], Str8Lit("b"))) {
