@@ -5,6 +5,29 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- The map is made of a look, and no longer asks the program anything:
+  what was there (chunks, sites, mappings, figures, how the program is)
+  is gathered in one place (`heap_look.c`) as plain values, and the bytes
+  are read through one small interface (`heap_memory.c`). A pause is a
+  look and its bytes kept, so all of the map is as it was then (before,
+  the mappings, the stacks and whether the program still ran were asked
+  again while paused). What a runtime says a chunk is, it still reads as
+  things are now.
+- Fixed: a program that ended during a pause, the view moved in it, was
+  shown as at the pause for good after resuming. Resuming always builds,
+  and says so.
+- By site, a refresh is as fast as by address (it was five times slower:
+  28 ms for 100,000 chunks, from 140).
+- Fixed: `serve` asked a message of an absurd size ended with "arena out
+  of reserve"; it ends the talk, and the program it started, as at `quit`.
+- Tests: `just props` checks what must hold of the map on made-up worlds,
+  no program run (every node one box inside its parent's and over no
+  other; the same seen again comes to rest and is no change; a pause),
+  each from a seed that plays a failure again. `just same REV` asks two
+  builds the same of the toys and compares the answers byte for byte.
+  Tests keep the programs' logs with them, not in your own state folder.
+- The Nix package no longer brings the compiler along (2 GB to 81 MB).
+- AGPL 3 (`LICENSE`).
 - Protocol 3: `hello` is the first question (answered with the protocol
   spoken here and by whom: `3`, `heappopotamus VERSION`; it starts
   nothing), and `open` answers four fields, without the number. lopan

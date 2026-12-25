@@ -14,9 +14,15 @@
  *               malloc and free (eBPF uprobes), for `heap:PID`
  *   heap_walk   the chunks a running program had before it was attached
  *               to, read from glibc's own headers in its heap
- *   heap_map    the map: what is live now, as lopan's index format (nodes,
- *               boxes, edges, mentions), each bucket's text, colours and
- *               what changed in it
+ *   heap_look   a look at the program (heap_look.h): what was there, as
+ *               plain values. The only place that asks the program, its
+ *               model and its helpers
+ *   heap_memory the program's bytes (heap_memory.h), from wherever they
+ *               come: the program as it runs, or what was read before a
+ *               pause, kept
+ *   heap_map    the map of a look, as lopan's index format (nodes, boxes,
+ *               edges, mentions), each bucket's text, colours and what
+ *               changed in it since the look before
  *   heap_serve  lopan's remote protocol (lopan docs/remote.md) on stdin
  *               and stdout: `lopan ./prog --with heappopotamus` talks to `heappopotamus serve`
  */

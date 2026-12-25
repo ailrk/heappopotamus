@@ -17,7 +17,7 @@ nothing about heaps.
 ```sh
 nix develop            # or: direnv allow
 just build             # -> dist/heappopotamus, dist/libheappopotamus.so, dist/toy
-just test
+just test              # the properties (just props), then end to end, under the sanitizers
 just compdb            # -> compile_commands.json, for a language server (clangd)
 ```
 
@@ -136,8 +136,12 @@ the program (pid 1234)  11503 chunks  560 KB
 - **Pause** (Space in the window): the map stays as it was, and the view
   is still followed: zoom in and the chunks there are shown, as they were
   (their bytes as read before the pause; a chunk first read during it
-  says so). The program goes on and its events are taken all the while;
-  Space again, and all that changed comes at once.
+  says so). Everything else is as it was too: the mappings, the threads'
+  stacks, whether the program still ran. One thing is read as it is now:
+  what a runtime says a chunk is (`a Person`, a string's text), since a
+  runtime reads on from the chunk as it likes. The program goes on and
+  its events are taken all the while; Space again, and all that changed
+  comes at once.
 - **Addresses** are the same on every run: the program is started without
   address randomization, as gdb does (`HEAPPOPOTAMUS_ASLR=1` keeps it).
   So a chunk's id, its place on the map and your pins hold across runs.
@@ -403,7 +407,9 @@ src/
   heap.h               an overview of the rest
   heap_proc.c          the program: starting it, its mappings, its memory, its symbols
   heap_model.c         the live chunks
-  heap_map.c           the map, in lopan's format (heap_map.h: what its files share)
+  heap_look.c          a look at the program: what was there, as plain values (the only place that asks it)
+  heap_memory.c        the program's bytes, from wherever they come: as it runs, or kept for a pause
+  heap_map.c           the map of a look, in lopan's format (heap_map.h: what its files share)
   heap_page.c          a chunk's pages: its bytes, and what each field is
   heap_out.c           the output buffer all of it is written through
   heap_names.c         a function's name as people read it: C++ and Rust demangled
@@ -421,6 +427,8 @@ allocators/            the allocators' specs
 toys/                  programs with a heap worth looking at: toy.c, toy.cpp, toy.py, stack.c, hs/, ml/, java/, dotnet/, go/, node/, erlang/, php/
 tests/run.sh           end to end; LOPAN_APP=path/to/lopan-app also opens the map in lopan;
                        after `just caps`, attaching too
+tests/props.c          what must hold of the map whatever was seen, on made-up worlds (`just props`)
+tests/same.py          two builds asked the same say the same (`just same REV`: for code moved, not changed)
 tools/embed.c          a file as a C array (the probes, into the binary)
 ```
 
