@@ -88,8 +88,15 @@ debug: (tap "-O0 -g") toy bpf (runtimes "-g -O0 -fsanitize=address,undefined -fn
     {{cc}} {{warn}} -g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer {{srcs}} {{plugins}} {{libs}} -o dist/heappopotamus
 
 # end to end: the toy's map, and the protocol as lopan speaks it
-test: debug
+test: debug props
     sh tests/run.sh dist
+
+# what must hold of the map whatever was seen, on many made-up worlds (tests/props.c): no program is
+# run. A failure says how to see it again. PROP_SCALE=20 just props: a deeper search
+props flags="-g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer":
+    mkdir -p dist
+    {{cc}} {{warn}} -Itests {{flags}} tests/props.c $(echo "{{srcs}}" | sed 's| src/main.c||') {{plugins}} {{libs}} -o dist/props
+    ./dist/props
 
 # does this tree say what REV says, byte for byte? For a change that moves code and should change nothing:
 # REV is built aside (optimized, as this tree is), and both are asked the same of the toys (tests/same.py)

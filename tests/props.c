@@ -1,0 +1,408 @@
+/*
+ * props.c: what must hold of the map whatever was seen (tests/prop.h runs each with many seeds).
+ *
+ * No program is looked at: a Look is made up (chunks in a heap, a few sites, two mappings), its memory is
+ * bytes worked out from the address, and the map is built of them as it is of the real thing. A world is
+ * a series of such Looks, chunks born and freed between them, the view moved at random.
+ *
+ *   just props                      all of them
+ *   PROP_SEED=7 PROP_SIZE=3 dist/props   one case again
+ */
+#include "heap_look.h"
+#include "heap_memory.h"
+
+#include "prop.h"
+
+#define HEAP_LO 0x555555500000ull
+
+/* ---- a made-up world ---- */
+
+typedef struct {
+    Chunk chunks[4096]; /* by address */
+    u32 count;
+    u64 clock;        /* born_ns of the next one */
+    u8 written[4096]; /* a number in each chunk's bytes: changed, the chunk was written */
+} World;
+
+internal void world_add(World *w, Rng *r) {
+    if (w->count >= ArrayCount(w->chunks))
+        return;
+    u64 size = 16 + 16 * rng_below(r, 12) + (rng_chance(r, 5) ? 4096 * rng_between(r, 1, 40) : 0);
+    /* after a chunk picked at random, if it fits before the next; else at the end */
+    u32 at = w->count ? rng_below(r, w->count) : 0;
+    u64 addr =
+        w->count ? w->chunks[at].addr + AlignUpPow2(w->chunks[at].size, 16) + 16 * rng_below(r, 4) : HEAP_LO + 16;
+    if (w->count && at + 1 < w->count && addr + size > w->chunks[at + 1].addr) {
+        at = w->count - 1;
+        addr = w->chunks[at].addr + AlignUpPow2(w->chunks[at].size, 16) + 16 * rng_below(r, 4);
+    }
+    u32 to = w->count ? at + 1 : 0;
+    MemMove(&w->chunks[to + 1], &w->chunks[to], (usize)(w->count - to) * sizeof(Chunk));
+    MemMove(&w->written[to + 1], &w->written[to], (usize)(w->count - to));
+    w->chunks[to] = (Chunk){ addr, size, w->clock++ * 1000, rng_below(r, 5), 0, 0, 0 };
+    w->written[to] = 0;
+    w->count++;
+}
+
+internal void world_free(World *w, Rng *r) {
+    if (!w->count)
+        return;
+    u32 at = rng_below(r, w->count);
+    MemMove(&w->chunks[at], &w->chunks[at + 1], (usize)(w->count - at - 1) * sizeof(Chunk));
+    MemMove(&w->written[at], &w->written[at + 1], (usize)(w->count - at - 1));
+    w->count--;
+}
+
+/* some born, some freed, some written: `added` if any was born */
+internal void world_step(World *w, Rng *r, u32 size, b32 *added) {
+    u32 births = rng_below(r, 2 + size * 4), frees = rng_below(r, 1 + size * 2), writes = rng_below(r, 3);
+    *added = b_false;
+    for (u32 i = 0; i < frees; i++)
+        world_free(w, r);
+    for (u32 i = 0; i < births; i++) {
+        u32 before = w->count;
+        world_add(w, r);
+        *added = *added || w->count > before;
+    }
+    for (u32 i = 0; i < writes && w->count; i++)
+        w->written[rng_below(r, w->count)]++;
+}
+
+/* the world as a Look: the caller's, to release */
+internal Look *world_look(World const *w) {
+    Arena *arena = ArenaAlloc(GB(1));
+    Look *look = PushStruct(arena, Look);
+    look->arena = arena;
+    look->refs = 1;
+    look->name = Str8Lit("made-up");
+    look->pid = 1;
+    look->alive = b_true;
+    look->count = w->count;
+    look->chunks = PushArrayNoZero(arena, Chunk, w->count + 1);
+    MemCopy(look->chunks, w->chunks, (usize)w->count * sizeof(Chunk));
+    look->site = PushArrayNoZero(arena, u32, w->count + 1);
+    for (u32 i = 0; i < w->count; i++) {
+        look->site[i] = w->chunks[i].stack;
+        look->stats.live_bytes += w->chunks[i].size;
+    }
+    look->stats.live = w->count;
+    char const *names[] = { "main", "list_push", "tree_insert", "a name with\ttab", "read_file" };
+    look->site_count = ArrayCount(names);
+    look->sites = PushArray(arena, Site, look->site_count);
+    for (u32 i = 0; i < look->site_count; i++)
+        look->sites[i].name = Str8C(names[i]);
+    u64 end = w->count ? w->chunks[w->count - 1].addr + w->chunks[w->count - 1].size : HEAP_LO + 4096;
+    look->maps.count = 2;
+    look->maps.maps = PushArray(arena, Mapping, 3);
+    look->maps.maps[0] = (Mapping){ HEAP_LO, AlignUpPow2(end, 4096), 0, Str8Lit("[heap]"), 1, 1, 0, 0 };
+    look->maps.maps[1] = (Mapping){ 0x7ffff7000000ull, 0x7ffff7100000ull, 0, Str8Lit("/lib/libc.so.6"), 1, 0, 1, 0 };
+    look->seen = PushArray(arena, MappingSeen, 3);
+    return look;
+}
+
+/* the world's memory: each chunk's bytes are its address and how often it was written, again and again */
+typedef struct {
+    Memory memory;
+    World const *world;
+} Given;
+
+internal void given_read(Memory *mem, u64 const *addr, u8 *const *dst, u32 const *len, u32 *got, b32 *late, u32 count) {
+    World const *w = ((Given *)mem)->world;
+    for (u32 i = 0; i < count; i++) {
+        i64 at = Look_ChunkAt(w->chunks, w->count, addr[i]);
+        u64 word = addr[i] ^ ((u64)(at >= 0 ? w->written[at] : 0) << 40);
+        for (u32 k = 0; k < len[i]; k++)
+            dst[i][k] = (u8)(word >> (8 * (k % 8)));
+        got[i] = len[i];
+        late[i] = b_false;
+    }
+}
+
+internal void given_release(Memory *mem) {
+    Unused(mem);
+}
+
+/* ---- the index, read back ---- */
+
+typedef struct {
+    String8 id, parent;
+    f64 x, y, w, h;
+    u32 boxes; /* how many `b` records it has */
+} Seen;
+
+typedef struct {
+    Seen *nodes;
+    u32 count;
+} Index;
+
+internal f64 number(String8 s) {
+    char buf[64];
+    usize n = Min(s.size, sizeof(buf) - 1);
+    MemCopy(buf, s.str, n);
+    buf[n] = 0;
+    return atof(buf);
+}
+
+internal i64 index_find(Index const *ix, String8 id) {
+    for (u32 i = 0; i < ix->count; i++)
+        if (Str8Match(ix->nodes[i].id, id))
+            return i;
+    return -1;
+}
+
+/* the nodes and their boxes; false (and why) if a box is of no node, or a line cannot be read */
+internal b32 index_read(Arena *arena, String8 text, Index *ix, Why *why) {
+    u32 lines = 1;
+    for (usize i = 0; i < text.size; i++)
+        lines += text.str[i] == '\n';
+    ix->nodes = PushArray(arena, Seen, lines);
+    ix->count = 0;
+    for (String8 rest = text, line = Str8Eat(&rest, '\n'); line.size || rest.size; line = Str8Eat(&rest, '\n')) {
+        String8 f[8];
+        u32 nf = 0;
+        for (String8 l = line; nf < 8 && (l.size || nf == 0); nf++)
+            f[nf] = Str8Eat(&l, '\t');
+        if (nf >= 3 && Str8Match(f[0], Str8Lit("n"))) {
+            ix->nodes[ix->count++] = (Seen){ .id = f[1], .parent = f[2] };
+        } else if (nf >= 6 && Str8Match(f[0], Str8Lit("b"))) {
+            i64 at = index_find(ix, f[1]);
+            if (at < 0) {
+                WHY(why, "a box of no node: %.*s", Str8Expand(f[1]));
+                return b_false;
+            }
+            Seen *s = &ix->nodes[at];
+            s->x = number(f[2]), s->y = number(f[3]), s->w = number(f[4]), s->h = number(f[5]);
+            s->boxes++;
+        }
+    }
+    return b_true;
+}
+
+/* every node one box, inside its parent's, and no two of a parent's over each other */
+internal b32 boxes_hold(Index const *ix, Why *why) {
+    for (u32 i = 0; i < ix->count; i++) {
+        Seen const *s = &ix->nodes[i];
+        if (s->boxes != 1) {
+            WHY(why, "%.*s has %u boxes", Str8Expand(s->id), s->boxes);
+            return b_false;
+        }
+        if (s->w <= 0 || s->h <= 0) {
+            WHY(why, "%.*s is %.2f by %.2f", Str8Expand(s->id), s->w, s->h);
+            return b_false;
+        }
+        i64 pi = s->parent.size ? index_find(ix, s->parent) : -1;
+        if (s->parent.size && pi < 0) {
+            WHY(why, "%.*s has a parent that is no node: %.*s", Str8Expand(s->id), Str8Expand(s->parent));
+            return b_false;
+        }
+        if (pi < 0)
+            continue;
+        Seen const *p = &ix->nodes[pi]; /* boxes are from their parent's corner */
+        if (s->x < -0.01 || s->y < -0.01 || s->x + s->w > p->w + 0.01 || s->y + s->h > p->h + 0.01) {
+            WHY(why, "%.*s (%.2f %.2f, %.2f by %.2f) is not inside %.*s (%.2f by %.2f)", Str8Expand(s->id), s->x, s->y,
+                s->w, s->h, Str8Expand(p->id), p->w, p->h);
+            return b_false;
+        }
+        for (u32 j = i + 1; j < ix->count; j++) {
+            Seen const *o = &ix->nodes[j];
+            if (!Str8Match(o->parent, s->parent))
+                continue;
+            if (s->x < o->x + o->w - 0.01 && o->x < s->x + s->w - 0.01 && s->y < o->y + o->h - 0.01 &&
+                o->y < s->y + s->h - 0.01) {
+                WHY(why, "%.*s and %.*s are over each other in %.*s", Str8Expand(s->id), Str8Expand(o->id),
+                    Str8Expand(p->id));
+                return b_false;
+            }
+        }
+    }
+    return b_true;
+}
+
+/* ---- the properties ---- */
+
+internal Visible view_random(Rng *r) {
+    f64 x = rng_below(r, 3000), y = rng_below(r, 3000), span = 200 + rng_below(r, 20000);
+    f64 scales[] = { 0.02, 0.2, 1, 2, 8 };
+    return (Visible){ x, y, x + span, y + span, scales[rng_below(r, ArrayCount(scales))], 150, Str8(0, 0) };
+}
+
+internal ViewKind grain_random(Rng *r) {
+    return rng_chance(r, 50) ? View_Site : View_Address;
+}
+
+/* a world of some looks, the map built of each at a random view: the boxes always hold */
+internal b32 prop_boxes(Rng *r, u32 size, Why *why) {
+    World *w = (World *)calloc(1, sizeof(World));
+    Given given = { { given_read, given_release, 0 }, w };
+    Map *map = Map_Make();
+    Map_SetRelative(map, b_true);
+    ViewKind grain = grain_random(r);
+    b32 ok = b_true;
+    for (u32 step = 0; step < 2 + size && ok; step++) {
+        b32 added;
+        world_step(w, r, size, &added);
+        Look *look = world_look(w);
+        Visible vis = view_random(r);
+        Map_Build(map, look, &given.memory, grain, rng_chance(r, 20) ? 0 : &vis);
+        ArenaTemp t = ScratchGet(0, 0);
+        Index ix;
+        ok = index_read(t.arena, Map_Index(map), &ix, why) && boxes_hold(&ix, why);
+        if (ok && Map_Chunks(map) != w->count) {
+            WHY(why, "the map has %u chunks, the world %u", Map_Chunks(map), w->count);
+            ok = b_false;
+        }
+        ScratchRelease(t);
+        Look_Release(look);
+    }
+    Map_Release(map);
+    free(w);
+    return ok;
+}
+
+/* the same things seen again and again, at the same view: the map comes to rest, and from then on it is
+ * the same to the byte, with nothing in it called a change */
+internal b32 prop_still(Rng *r, u32 size, Why *why) {
+    World *w = (World *)calloc(1, sizeof(World));
+    Given given = { { given_read, given_release, 0 }, w };
+    Map *map = Map_Make();
+    Map_SetRelative(map, b_true);
+    ViewKind grain = grain_random(r);
+    b32 added, ok = b_true;
+    for (u32 i = 0; i < 1 + size; i++)
+        world_step(w, r, size, &added);
+    Visible vis = view_random(r);
+    Look *first = world_look(w), *again = world_look(w), *third = world_look(w);
+    Map_Build(map, first, &given.memory, grain, &vis);
+    /* buckets open a few a build, and one opening may push another out of sight, which then closes:
+     * the map comes to rest in a few builds, and must (one that never does flickers before the reader) */
+    u32 settling = 0;
+    while (settling < 32 && (Map_Build(map, again, &given.memory, grain, &vis) || Map_Pending(map)))
+        settling++;
+    if (settling == 32) {
+        WHY(why, "nothing changes and the map is another at every one of %u builds", settling);
+        Look_Release(first), Look_Release(again), Look_Release(third);
+        Map_Release(map);
+        free(w);
+        return b_false;
+    }
+    ArenaTemp t = ScratchGet(0, 0);
+    String8 before = Str8Copy(t.arena, Map_Index(map));
+    Map_Build(map, third, &given.memory, grain, &vis);
+    String8 after = Map_Index(map);
+    if (!Str8Match(before, after)) {
+        usize at = 0;
+        while (at < before.size && at < after.size && before.str[at] == after.str[at])
+            at++;
+        usize from = at;
+        while (from && before.str[from - 1] != '\n')
+            from--;
+        String8 was = Str8Skip(before, from), is = Str8Skip(after, from);
+        was = Str8Eat(&was, '\n'), is = Str8Eat(&is, '\n');
+        WHY(why, "nothing changed and the map did: `%.*s` is now `%.*s`", (int)Min(was.size, (usize)200), was.str,
+            (int)Min(is.size, (usize)200), is.str);
+        ok = b_false;
+    }
+    Index ix;
+    if (ok && index_read(t.arena, after, &ix, why))
+        for (u32 i = 0; i < ix.count && ok; i++)
+            if (Map_Kind(map, ix.nodes[i].id).size) {
+                WHY(why, "nothing changed and %.*s is called %.*s", Str8Expand(ix.nodes[i].id),
+                    Str8Expand(Map_Kind(map, ix.nodes[i].id)));
+                ok = b_false;
+            }
+    ScratchRelease(t);
+    Look_Release(first);
+    Look_Release(again);
+    Look_Release(third);
+    Map_Release(map);
+    free(w);
+    return ok;
+}
+
+/* a pause: the look of before it built again and again, the view moving, while the world goes on. No
+ * node is called a change, the chunks are those of the pause, and their bytes are as they were then
+ * where they were read then. The pause over, chunks born meanwhile are told as a change */
+internal b32 prop_pause(Rng *r, u32 size, Why *why) {
+    World *w = (World *)calloc(1, sizeof(World));
+    Given given = { { given_read, given_release, 0 }, w };
+    Map *map = Map_Make();
+    Map_SetRelative(map, b_true);
+    ViewKind grain = grain_random(r);
+    b32 added, born = b_false, ok = b_true;
+    for (u32 i = 0; i < 1 + size; i++)
+        world_step(w, r, size, &added);
+    Visible vis = view_random(r);
+    Look *paused = world_look(w);
+    Map_Build(map, paused, &given.memory, grain, &vis);
+    u32 at_pause = w->count;
+    const u64 *addr;
+    u8 *const *bytes;
+    const u32 *got;
+    u32 reads = Map_Reads(map, &addr, &bytes, &got);
+    Memory *kept = Memory_Kept(&given.memory, addr, bytes, got, reads);
+    /* what was read then, to compare with what the kept memory says later */
+    ArenaTemp t = ScratchGet(0, 0);
+    u64 *then_addr = PushArrayNoZero(t.arena, u64, reads + 1);
+    u8 **then = PushArrayNoZero(t.arena, u8 *, reads + 1);
+    u32 *then_got = PushArrayNoZero(t.arena, u32, reads + 1);
+    for (u32 i = 0; i < reads; i++) {
+        then_addr[i] = addr[i];
+        then_got[i] = got[i];
+        then[i] = PushArrayNoZero(t.arena, u8, got[i] + 1);
+        MemCopy(then[i], bytes[i], got[i]);
+    }
+    for (u32 step = 0; step < 1 + size && ok; step++) {
+        world_step(w, r, size, &added); /* the program goes on */
+        born = born || added;
+        vis = view_random(r);
+        Map_Build(map, paused, kept, grain, &vis);
+        if (Map_Chunks(map) != at_pause) {
+            WHY(why, "paused with %u chunks, the map has %u", at_pause, Map_Chunks(map));
+            ok = b_false;
+        }
+        Index ix;
+        ok = ok && index_read(t.arena, Map_Index(map), &ix, why) && boxes_hold(&ix, why);
+        for (u32 i = 0; ok && i < ix.count; i++)
+            if (Map_Kind(map, ix.nodes[i].id).size) {
+                WHY(why, "paused, and %.*s is called %.*s", Str8Expand(ix.nodes[i].id),
+                    Str8Expand(Map_Kind(map, ix.nodes[i].id)));
+                ok = b_false;
+            }
+    }
+    for (u32 i = 0; i < reads && ok; i++) {
+        u8 *now = PushArrayNoZero(t.arena, u8, then_got[i] + 1);
+        u32 had = 0;
+        b32 late = b_false;
+        kept->read(kept, &then_addr[i], &now, &then_got[i], &had, &late, 1);
+        if (had != then_got[i] || late || !MemMatch(now, then[i], had)) {
+            WHY(why, "the bytes at %llx kept for the pause are not what was read before it",
+                (unsigned long long)then_addr[i]);
+            ok = b_false;
+        }
+    }
+    Memory_Release(kept);
+    Look *resumed = world_look(w);
+    Visible all = { 0, 0, 1e9, 1e9, 0.02, 150, Str8(0, 0) };
+    Map_Build(map, resumed, &given.memory, grain, &all);
+    if (ok && Map_Chunks(map) != w->count) {
+        WHY(why, "resumed with %u chunks in the world, the map has %u", w->count, Map_Chunks(map));
+        ok = b_false;
+    }
+    if (ok && born && !Map_Kind(map, Str8Lit(".")).size) {
+        WHY(why, "chunks were born in the pause, and resumed the program is not called changed");
+        ok = b_false;
+    }
+    ScratchRelease(t);
+    Look_Release(paused);
+    Look_Release(resumed);
+    Map_Release(map);
+    free(w);
+    return ok;
+}
+
+int main(void) {
+    prop_run("boxes: every node one box, inside its parent's, none over another", 300, 12, prop_boxes);
+    prop_run("still: the same seen again comes to rest, the same map and no change", 200, 12, prop_still);
+    prop_run("pause: the map as it was, its bytes as they were, and the change told after", 200, 10, prop_pause);
+    return g_props_failed ? 1 : 0;
+}
