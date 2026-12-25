@@ -254,7 +254,8 @@ internal b32 grain_unsaid(String8 grain) {
 }
 
 /* the grain chosen: `shape` is by site, of what is selected now: a chunk; or a box of the map, its
- * chunks as the map has them now (a call site's box is that site, whatever chunks it comes to have) */
+ * chunks as the map has them now (a call site's box is that site, whatever chunks it comes to have).
+ * Nothing selected, or the program: every structure there is, so the grain is never an empty map */
 internal void shape_choose(Session *s, String8 grain) {
     Look_Release(s->shaped);
     s->shaped = s->shaped_of = 0;
@@ -264,7 +265,7 @@ internal void shape_choose(Session *s, String8 grain) {
     free(s->shape_addrs);
     s->shape_addrs = 0;
     s->shape_addr_count = 0;
-    if (s->shape && !s->shape_root && s->vis.sel.size) {
+    if (s->shape && !s->shape_root && s->vis.sel.size && !Str8Match(s->vis.sel, Str8Lit("."))) {
         s->shape_sel_len = s->vis.sel.size;
         MemCopy(s->shape_sel, s->vis.sel.str, s->shape_sel_len);
         if (s->map && s->built) {
@@ -282,7 +283,7 @@ internal void shape_choose(Session *s, String8 grain) {
 }
 
 /* what the shape is of, in the look as it is: the chunk selected then; else the call site whose box
- * was; else the chunks that were under the box selected (a bucket, a region, the program) */
+ * was; else the chunks that were under the box selected (a bucket, a region); else all there are */
 internal ShapeFrom shape_from(Session *s) {
     ShapeFrom from = { .chunk = s->shape_root };
     String8 sel = Str8(s->shape_sel, s->shape_sel_len);
@@ -295,6 +296,7 @@ internal ShapeFrom shape_from(Session *s) {
         }
     from.addrs = s->shape_addrs;
     from.count = s->shape_addr_count;
+    from.all = !from.count;
     return from;
 }
 
@@ -540,12 +542,6 @@ internal b32 take_view(Session *s, Arena *arena, String8 body) {
     usize n = Min(v[5].size, sizeof(s->sel));
     MemCopy(s->sel, v[5].str, n);
     s->vis.sel = Str8(s->sel, n);
-    /* the shape chosen before the window had said what is selected: that chunk's, now that it has */
-    if (s->shape && !s->shape_root && !s->shape_sel_len &&
-        (Str8HasPrefix(s->vis.sel, Str8Lit("0x")) || Str8HasPrefix(s->vis.sel, Str8Lit("site-")))) {
-        shape_choose(s, Str8Lit("shape"));
-        s->built = b_false;
-    }
     b32 other = !s->built || Map_ViewChanges(s->map, &s->vis);
     s->view_new = s->view_new || other;
     return other;

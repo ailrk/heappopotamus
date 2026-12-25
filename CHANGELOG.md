@@ -15,6 +15,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   of the table, and a chain's buckets in a grid filled from the end it
   does not grow at: a program that puts and drops entries, or pushes on
   a list, no longer moves every box at every look.
+- `shape` with nothing selected (or the program) is every structure
+  there is, not an empty map; a click in it no longer changes what the
+  shape is of.
 - The map met first is by call site (who allocated what), not by
   address: a grid of boxes without names said nothing to someone new.
   Where the chunks have no site to go by (a program attached to, a

@@ -83,8 +83,10 @@ Look *Look_Keep(Look *look); /* one more holder */
 void Look_Release(Look *look);
 
 /* what a shape is of: the chunk at an address (or holding it); else all the chunks of the call sites of
- * a name; else the chunks at `count` addresses (those under a box of the map when it was chosen) */
+ * a name; else the chunks at `count` addresses (those under a box of the map when it was chosen); or
+ * every chunk there is */
 typedef struct {
+    b32 all;
     u64 chunk;
     String8 site;
     u64 const *addrs; /* by address */

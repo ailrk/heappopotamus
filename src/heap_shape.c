@@ -767,21 +767,23 @@ Look *Shape_Look(Look *of, Memory *memory, ShapeFrom what) {
     u32 chosen_count = 0;
     if (start >= 0)
         chosen[start] = 1;
-    for (u32 i = 0, k = 0; i < n && !what.chunk; i++) {
+    if (what.all)
+        start = -1;
+    for (u32 i = 0, k = 0; i < n && (what.all || !what.chunk); i++) {
         while (k < what.count && what.addrs[k] < chunks[i].addr)
             k++;
-        chosen[i] = what.site.size ? Str8Match(of->sites[of->site[i]].name, what.site)
-                                   : k < what.count && what.addrs[k] == chunks[i].addr;
+        chosen[i] = what.all         ? 1
+                    : what.site.size ? Str8Match(of->sites[of->site[i]].name, what.site)
+                                     : k < what.count && what.addrs[k] == chunks[i].addr;
     }
     for (u32 i = 0; i < n; i++)
         chosen_count += chosen[i];
     if (!chosen_count) {
-        look->note =
-            what.chunk       ? Str8F(arena, "0x%llx is no chunk now: nothing to reach", (unsigned long long)what.chunk)
-            : what.site.size ? Str8F(arena, "%.*s has no chunk now: nothing to reach", Str8Expand(what.site))
-            : what.count     ? Str8Lit("the chunks chosen are gone: nothing to reach")
-                             : Str8Lit("nothing chosen: select a chunk, a bucket of chunks or a call site, by address "
-                                           "or by site, then choose shape");
+        look->note = what.all ? Str8Lit("no chunks yet: nothing to reach")
+                     : what.chunk
+                         ? Str8F(arena, "0x%llx is no chunk now: nothing to reach", (unsigned long long)what.chunk)
+                     : what.site.size ? Str8F(arena, "%.*s has no chunk now: nothing to reach", Str8Expand(what.site))
+                                      : Str8Lit("the chunks chosen are gone: nothing to reach");
         ScratchRelease(t);
         return look;
     }
@@ -971,6 +973,8 @@ walk:
     }
     if (start >= 0)
         look->note = Str8F(arena, "reached from 0x%llx", (unsigned long long)chunks[start].addr);
+    else if (what.all)
+        look->note = Str8Lit("every structure there is");
     else if (what.site.size)
         look->note = Str8F(arena, "reached from the %u chunks of %.*s", chosen_count, Str8Expand(what.site));
     else

@@ -194,9 +194,8 @@ any bucket in it) and choose `shape`, and the map is every structure
 that site's chunks make, and what they hold. So will any other box of
 the map: a bucket, a region, or the program itself give the structures
 their chunks are in (the program's: every structure there is). With
-nothing selected the map is empty, and says so. The window tells
-heappopotamus what is selected with its next look, up to a second after
-the click: choose the grain sooner and the map is empty too. Where each structure begins
+nothing selected it is every structure there is too, so the grain never
+gives an empty map. Where each structure begins
 is said in the name of its first chunk, and of the bucket it is in so it
 can be found from far: `(head)`, or `(root)` for a tree.
 

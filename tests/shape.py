@@ -69,11 +69,13 @@ def expect(what, sites, site, count, *says):
 if any("all-links" in line for line in ask("index-delta", "0").split(NL)):
     wrong.append("by site: the window is asked to draw all links")
 
-# no chunk selected: nothing, and the reason
+# nothing selected: every structure there is (never an empty map to stare at)
 ask("grain", "shape")
 root, sites = names()
-if sites or "nothing chosen" not in root:
+if "every structure" not in root:
     wrong.append(f"nothing selected: '{root}' with {len(sites)} sites")
+for site, count in {"leaf_new": 1023, "item_new": 5000, "both_new": 100, "main": 3000}.items():
+    expect("nothing selected", sites, site, count)
 
 # the world: all it holds, and nothing of the 3000 it does not reach
 ask("grain", "site")
