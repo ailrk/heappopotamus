@@ -21,6 +21,7 @@ nl='
 fails=0
 failed=""
 checks=0
+skipped=""
 
 # each pattern (an extended regular expression) is on some line of a file: what is missing, said
 has_all() {
@@ -39,8 +40,15 @@ reads() {
     if [ -n "$major" ] && [ "$major" -ge "$3" ] && [ "$major" -le "${4:-999999}" ]; then
         return 0
     fi
-    echo "skip  $1: version ${major:-unknown} here; ${4:+$3 to $4}${4:-$3 on} is read"
+    skip "$1: version ${major:-unknown} here; ${4:+$3 to $4}${4:-$3 on} is read"
     return 1
+}
+
+# what is not checked here, and why: said where it is left out, and again in the last line, so a run
+# that passes is not read as one that checked everything
+skip() {
+    echo "skip  $1"
+    skipped="$skipped${skipped:+, }${1%%:*}"
 }
 
 check() {
@@ -191,7 +199,7 @@ if [ -x dist/toy-hs ]; then
         check "ghc: with the info table map, each closure's type, the binding that made it, where ($out)" '[ -z "$out" ]'
     fi
 else
-    echo "skip  ghc: build dist/toy-hs first (just toy-hs)"
+    skip "ghc: build dist/toy-hs first (just toy-hs)"
 fi
 if [ -x dist/toy-ml ]; then
     person='String "person-'
@@ -215,7 +223,7 @@ if [ -x dist/toy-ml ]; then
         'Float array, float [0-9]+ of [0-9]+: [0-9]' 'field [0-9]+ of a block of tag 0, [0-9]+ fields: int|field [0-9]+ of tag 0, [0-9]+ fields: int' 'pool: size class' 2>&1)
     check "ocaml: a page says what each word is: headers, fields by tag (ints, strings, floats), pools ($out)" '[ -z "$out" ]'
 else
-    echo "skip  ocaml: build dist/toy-ml first (just toy-ml)"
+    skip "ocaml: build dist/toy-ml first (just toy-ml)"
 fi
 java=${JAVA_HOME:+$JAVA_HOME/bin/java}
 [ -x "$java" ] || java=$(command -v java || true)
@@ -244,7 +252,7 @@ if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x 
         check "jvm${flags:+ ($flags)}: a page of the Java heap says what each field is, by its class's names ($out)" '[ -z "$out" ]'
     done
 else
-    [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] || echo "skip  jvm: no JDK with javac and jcmd"
+    [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] || skip "jvm: no JDK with javac and jcmd"
 fi
 if command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-cpp" toys/toy.cpp 2> "$t/cpp.log"; then
     # C++ by its debug info: a class made with new (its type by where it was made), its base classes'
@@ -254,7 +262,7 @@ if command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-c
         'Bank\.accounts\._M_impl\._M_start' 'Bank\.total = 500')
     check "c++: by its debug info, an object's class, its members, its bases' members ($out)" '[ -z "$out" ]'
 else
-    echo "skip  c++: no C++ compiler"
+    skip "c++: no C++ compiler"
 fi
 if command -v go > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/toy-go" toy.go && go build -ldflags=-w -o "$t/toy-go-nodwarf" toy.go) 2> "$t/go.log"; then
     # Go's heap walked by its spans; what an object is by the type Go keeps with it (past 512 bytes, or a
@@ -277,7 +285,7 @@ if command -v go > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/toy-go" 
         '\[[0-9]+\] \(\*main\.Person\) -> pointer to')
     check "go: without debug info, by Go's own types ($out)" '[ -z "$out" ]'
 else
-    echo "skip  go: no Go toolchain (or the toy did not build)"
+    skip "go: no Go toolchain (or the toy did not build)"
 fi
 php=${PHP:-php}
 if command -v "$php" > /dev/null && reads php "$("$php" -r 'echo PHP_VERSION;' 2>/dev/null | sed 's/^8\.//')" 3; then
@@ -293,7 +301,7 @@ if command -v "$php" > /dev/null && reads php "$("$php" -r 'echo PHP_VERSION;' 2
         '\[[0-9]+\] => float [0-9.]+' 'text "person-[0-9]+"')
     check "php: a page says what each field is: properties by name, array entries by key ($out)" '[ -z "$out" ]'
 else
-    echo "skip  php: no php (PHP=path/to/php)"
+    skip "php: no php (PHP=path/to/php)"
 fi
 erl=${ERL:-erl}
 if command -v "$erl" > /dev/null && reads erlang "$("$erl" -noshell -eval 'io:format("~s", [erlang:system_info(otp_release)]), halt().' 2>/dev/null)" 27 &&
@@ -309,7 +317,7 @@ if command -v "$erl" > /dev/null && reads erlang "$("$erl" -noshell -eval 'io:fo
         'element [0-9] of [0-9]+: \{value,[0-9.]+\}' 'list cell: head "word-[0-9]+"' 'header: \{' 'stack: ')
     check "erlang: a page says what each term is: tuples, lists, strings, binaries, maps, by atom ($out)" '[ -z "$out" ]'
 else
-    echo "skip  erlang: no erl (ERL=path/to/erl)"
+    skip "erlang: no erl (ERL=path/to/erl)"
 fi
 node=${NODE:-node}
 if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null)" 22; then
@@ -323,7 +331,7 @@ if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null
         'Object\.key = [0-9]+' 'Object\.left = (Object|null)' '\[[0-9]+\] = Person' 'text "person-[0-9]+"')
     check "node: a page says what each field is: properties by name, from the map's descriptors ($out)" '[ -z "$out" ]'
 else
-    echo "skip  node: no node (NODE=path/to/node)"
+    skip "node: no node (NODE=path/to/node)"
 fi
 if ${CC:-cc} -g -O0 -fno-omit-frame-pointer -pthread -o "$t/toy-stack" toys/stack.c 2> "$t/stack.log"; then
     # a stack frame by frame: each function's a chunk, its variables by name from the debug info, its saved
@@ -345,10 +353,10 @@ if ${CC:-cc} -g -O0 -fno-omit-frame-pointer -pthread -o "$t/toy-stack" toys/stac
         check "stack: the heap typed from a variable in a frame (items: $(grep -c 'Item\.label = "item"' "$t/stack") of 40)" \
             '[ "$(grep -c "Item\.label = \"item\"" "$t/stack")" -eq 40 ] && grep -q "Item\.number = 117$" "$t/stack"'
     else
-        echo "skip  stack: the heap typed from a frame's variable (checked on x86-64 only; this is $(uname -m))"
+        skip "stack: the heap typed from a frame's variable (checked on x86-64 only; this is $(uname -m))"
     fi
 else
-    echo "skip  stack: the toy did not build"
+    skip "stack: the toy did not build"
 fi
 if command -v dotnet > /dev/null && reads dotnet "$(dotnet --list-runtimes 2>/dev/null | grep -o 'NETCore.App 8\.' | head -1 | grep -o 8 || dotnet --version 2>/dev/null)" 8 8 &&
     cp -r toys/dotnet "$t/dotnet" &&
@@ -359,7 +367,7 @@ if command -v dotnet > /dev/null && reads dotnet "$(dotnet --list-runtimes 2>/de
         'Person\.Age = [0-9]+' 'Person\.Score = [0-9.]+' 'System\.String "' 'Entry\[\] \[[0-9]+\]\.key' 2>&1)
     check "dotnet: a page of the GC heap says what each field is, by its type's names ($out)" '[ -z "$out" ]'
 else
-    echo "skip  dotnet: no .NET SDK (or the toy did not build)"
+    skip "dotnet: no .NET SDK (or the toy did not build)"
 fi
 if command -v rustc > /dev/null; then
     printf 'fn main() { let v: Vec<String> = (0..100).map(|i| i.to_string()).collect(); println!("{}", v.len()); }\n' > "$t/toy.rs"
@@ -655,7 +663,7 @@ if getcap "$hp" 2>/dev/null | grep -q cap_bpf; then
 else
     "$hp" index --pid "$running" > /dev/null 2> "$t/atterr"
     check "attach: without the privileges, it says what to do" 'grep -q "just caps" "$t/atterr"'
-    echo "skip  attaching for real: run \`just caps\` first"
+    skip "attaching for real: run \`just caps\` first"
 fi
 kill "$running" 2>/dev/null
 
@@ -719,14 +727,16 @@ if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
         out=$(win "fit; refresh; sh sleep 1; refresh; click $at; print")
         check "lopan: a row is a way to its place (the first: the program)" '[ "$(echo "$out" | tail -1)" = "." ]'
     else
-        echo "skip  lopan: this lopan has no stats panel"
+        skip "lopan: this lopan has no stats panel"
     fi
     # a bucket opened by the view is shown, not changed: the follow log does not fill with its chunks
     out=$(win "type f; goto $bucket; refresh; state")
     feed=$(echo "$out" | sed -n "s/^feed \([0-9]*\)$/\1/p")
     check "lopan: chunks that only came into sight are no change to follow (log: $feed)" '[ "$feed" -lt 10 ]'
+else
+    skip "lopan: the map in a window (LOPAN_APP=path/to/lopan-app)"
 fi
 
-echo "$((checks - fails)) of $checks passed"
+echo "$((checks - fails)) of $checks passed${skipped:+; not checked: $skipped}"
 [ "$fails" = 0 ] || echo "failed:$failed"
 [ "$fails" = 0 ]
