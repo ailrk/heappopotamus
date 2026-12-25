@@ -592,8 +592,12 @@ fi
 
 # the grain and the selection changed a hundred times at random: every answer comes, and it ends with 0
 # (under the sanitizers: nothing made for a grain or a selection leaks, or is used after the next)
-out=$(python3 tests/grains.py "$hp" "$toy" 100 2 2>&1)
-check "grains: changed with the selection a hundred times at random, it ends well ($out)" '[ -z "$out" ]'
+if command -v python3 > /dev/null; then
+    out=$(python3 tests/grains.py "$hp" "$toy" 100 2 2>&1)
+    check "grains: changed with the selection a hundred times at random, it ends well ($out)" '[ -z "$out" ]'
+else
+    skip "grains: changed at random (no python3)"
+fi
 
 # refresh brings the view and answers with the news after its first line
 {
