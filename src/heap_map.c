@@ -2203,6 +2203,9 @@ internal int read_order_cmp(void const *a, void const *b, void *ctx) {
 
 void Map_Freeze(Map *map, b32 on) {
     if (map->fz_arena) {
+        /* what the helpers said was kept there too: none of it is left to point at (the next build asks them) */
+        map->says = (HelperSays){ 0 };
+        map->said_by = 0;
         ArenaRelease(map->fz_arena);
         map->fz_arena = 0;
     }

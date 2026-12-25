@@ -375,7 +375,9 @@ internal b32 session_refresh(Session *s) {
     }
     ScratchRelease(t);
     s->built = b_true;
-    s->built_version = st.version;
+    /* paused, it was built of the pause's copy: the model's events since are still to be shown */
+    if (!Map_Frozen(s->map))
+        s->built_version = st.version;
     s->built_ms = OS_NowMs();
     return changed;
 }
@@ -643,7 +645,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             OutStr(o, Str8Lit("refresh's first line is its flags (words, spaces between); the view is its second"));
             return Str8Lit("no");
         }
-        b32 paused = b_false;
+        b32 paused = b_false, resumed = b_false;
         for (String8 w = Str8Eat(&flags, ' '); w.size || flags.size; w = Str8Eat(&flags, ' ')) {
             if (Str8Match(w, Str8Lit("paused")))
                 paused = b_true;
@@ -656,9 +658,11 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
                 session_refresh(s);
             Map_Freeze(s->map, b_true);
         } else if (!paused && s->paused) {
-            /* the program as it is now: this refresh builds it, and the delta brings all that changed */
+            /* the program as it is now: this refresh builds it whatever came meanwhile (a program that
+             * ended in the pause sends nothing more), says CHANGED 1, and the delta brings all that changed */
             Map_Freeze(s->map, b_false);
             s->built_ms = 0;
+            resumed = b_true;
         }
         s->paused = paused;
         if (Str8Trim(view).size)
@@ -670,7 +674,9 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             OutF(o, "%u\t%llu\t%u", sight ? 1 : 0, (unsigned long long)Map_LastMs(s->map), Map_Promoted(s->map));
             return Str8Lit("ok");
         }
-        b32 changed = session_changed(s) && session_refresh(s);
+        b32 changed = resumed;
+        if (resumed || session_changed(s))
+            changed = session_refresh(s) || resumed;
         OutF(o, "%u\t%llu\t%u", changed ? 1 : 0, (unsigned long long)Map_LastMs(s->map), Map_Promoted(s->map));
         String8 news = OutString(&s->news);
         if (news.size || s->built)

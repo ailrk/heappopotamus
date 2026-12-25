@@ -489,6 +489,11 @@ if command -v python3 > /dev/null; then
     # buckets opening as the view comes close move nothing around them
     out=$(python3 tests/steady.py "$hp" "$toy" heap 2>&1)
     check "steady: zooming into the heap and out moves no region ($out)" '[ -z "$out" ]'
+    # a pause the program outlives: the map as it was while paused, the program as it ended after
+    if ${CC:-cc} -O1 -o "$t/grow" toys/grow.c 2> /dev/null; then
+        out=$(python3 tests/pause.py "$hp" "$t/grow" 2>&1)
+        check "pause: the map as it was, then the program as it is, the view moved or not ($out)" '[ -z "$out" ]'
+    fi
     # a big chunk's bytes a page at a time (lopan's pager: `a ID pages N`, each asked through `files`, `ID K`)
     out=$(python3 tests/pages.py "$hp" "$toy" 2>&1)
     check "pages: the big buffer has 512, each its bytes, none past them; a mapping has them too ($out)" '[ -z "$out" ]'
