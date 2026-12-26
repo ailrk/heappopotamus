@@ -84,7 +84,10 @@ waits if it reads the terminal: `fg` there brings it back. The same
 happens, for a moment, when you change a byte from the pager. If
 heappopotamus is ended in between it starts the program again first;
 only a `kill -9` of heappopotamus can leave it stopped (`kill -CONT
-PID` starts it).
+PID` starts it). A stop and a start are signals to the program: a wait
+of its own (`epoll_wait`, `read`, `sleep`) may end early with `EINTR`,
+and a handler it has for `SIGCONT` runs. Programs are written to take
+that; one that treats `EINTR` as a fault may give up.
 
 Attaching slows down programs that allocate a lot: each `malloc` and
 `free` pair costs about 3 µs while the map is open (190 million pairs a
