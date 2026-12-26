@@ -15,6 +15,7 @@
 #define PAGE_BYTES  4096 /* a page of a chunk unfolded (lopan's pager): 256 rows of 16 */
 #define GAP         2
 #define TREE_PITCH  (CHUNK_COLS + 4 + 3 * GAP) /* from a chunk to the next beside it, where a tree's are placed */
+#define TREE_LEVEL  36                         /* from a level of a tree to the next, at the least */
 #define LINKS_MAX   16                         /* buckets shown because the selected chunk points into them, at most */
 #define CHANGE_KEEP 10000                      /* ms a change is shown as one (lopan's change marks) */
 
@@ -143,6 +144,17 @@ struct Map {
     u32 *seen_lines;
     u32 seen_cap, seen_count;
 };
+
+/* Where the chunks of a look with a shape (look->reach) are drawn (heap_order.c), by chunk */
+typedef struct {
+    u32 *rank;  /* where it comes among the chunks */
+    u32 *row;   /* in its site: chunks of one row are together, each row under the one before */
+    u8 *beside; /* it is placed as a tree's is: in its row at its slot, and a row for each level */
+    f32 *slot;  /* of those: where along its row, in chunks' widths (over the middle of what is under it) */
+    u32 *piece; /* of those: the piece of the tree it is in (a chunk and what is under it, or the top of
+                 * that): the chunks of a piece are next to each other in rank, and are one box of the map */
+} Order;
+Order Order_Make(Arena *arena, Look const *look);
 
 /* "12 KB", "3 MB": a size as people read it */
 String8 Map_SizeText(Arena *arena, u64 n);

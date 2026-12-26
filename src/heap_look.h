@@ -61,14 +61,14 @@ struct Look {
     Look *of;           /* the other, kept for as long as this is: its sites, mappings and the rest are shared */
     String8 note;       /* of the whole: after the program's name on the map */
     String8 *site_note; /* of each site: after its name; 0 if nothing is said of any */
-    /* an order of its own for the map, by chunk (a shape's); 0: none, and the map goes by address */
-    u32 *rank;  /* where it comes among the chunks */
-    u32 *row;   /* in its site: chunks of one row are together, each row under the one before */
-    u8 *beside; /* it is placed as a tree's is: in its row at its slot, and a row for each level */
-    f32 *slot;  /* of those: where along its row, in chunks' widths (over the middle of what is under it) */
-    u32 *piece; /* of those: the piece of the tree it is in (a chunk and what is under it, or the top of
-                 * that): the chunks of a piece are next to each other in rank, and are one box of the map */
-    u8 *head;   /* where a structure begins: 1 its head, 2 a tree's root; 0 the others */
+    /* a shape's: how its walk came to each chunk (heap_shape.c), by chunk; 0: no shape, and the map goes
+     * by address. Where each is drawn is the map's to say (heap_order.c) */
+    u32 *reach; /* the order reached: 0 the first */
+    u32 *from;  /* the chunk (of this look) it was first reached from; ~0: the walk began at it */
+    u32 *via;   /* where in that chunk the pointer to it is */
+    u32 *depth; /* links from where the walk began */
+    u8 *owned;  /* it is of the one it was reached from: of another site or size, and pointing nowhere */
+    u8 *head;   /* where a structure begins: its head, or a tree's root */
     /* the links that make its structures (a chain's to the next, a tree's to its children), chunk to chunk:
      * the map says them all, for a window that draws all of a map's links */
     u32 *link_from, *link_to;

@@ -547,6 +547,7 @@ src/
   heap_look.c          a look at the program: what was there, as plain values (the only place that asks it)
   heap_memory.c        the program's bytes, from wherever they come: as it runs, or kept for a pause
   heap_shape.c         the structure a chunk is in: a look of the chunks it reaches (the grain `shape`)
+  heap_order.c         where a shape's chunks are drawn: chains, trees, bands, a table's cells
   heap_map.c           the map of a look, in lopan's format (heap_map.h: what its files share)
   heap_page.c          a chunk's pages: its bytes, and what each field is
   heap_out.c           the output buffer all of it is written through
