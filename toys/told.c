@@ -3,6 +3,7 @@
  * `d N` slot N's first four bytes. Each line answered with an address, or the bytes */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 struct user {
     int age;
@@ -13,7 +14,10 @@ struct user {
 static void *slot[16];
 
 __attribute__((noinline)) static void *user_new(int age) {
-    struct user *u = calloc(1, sizeof *u);
+    /* (malloc, not calloc: before glibc 2.41 calloc does not take from the thread's cache, where the
+     * chunk just freed is, and a test that wants the same address again would not get it) */
+    struct user *u = malloc(sizeof *u);
+    memset(u, 0, sizeof *u);
     u->age = age;
     return u;
 }
