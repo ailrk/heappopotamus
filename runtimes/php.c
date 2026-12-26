@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "heap_rt.h"
+#include "heap_arch.h"
 
 /* ================================================================== */
 /* PHP (the Zend engine)                                               */
@@ -171,7 +172,7 @@ internal b32 php_calibrate(Php *z, u8 const *h, u64 heap) {
         b32 all = b_true, any = b_false;
         for (u32 b = 0; b < PHP_BINS && all; b++) {
             u64 v = GetLE(h + off + b * 8, 8);
-            all = !v || ((v & 7) == 0 && v >= (1ull << 32) && v < ADDR_TOP);
+            all = !v || ((v & 7) == 0 && v >= (1ull << 32) && v < ARCH_ADDR_TOP);
             any |= (v & ~(u64)(PHP_CHUNK - 1)) == main_chunk;
         }
         if (all && any) {

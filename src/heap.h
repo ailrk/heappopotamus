@@ -87,10 +87,6 @@ static inline u32 Sorted_Find(void const *items, u32 n, usize size, usize key_at
 #define SortedFromKeys(keys, n, key)  Sorted_Find(keys, n, sizeof(*(keys)), 0, sizeof(*(keys)), key, 0)
 #define SortedAfterKeys(keys, n, key) Sorted_Find(keys, n, sizeof(*(keys)), 0, sizeof(*(keys)), key, 1)
 
-/* a program's addresses are under this: 47 bits of them on x86-64, 48 on arm64 (its libraries, its stacks
- * and what it maps are up at 0xffff...). A word that is not may be told from a pointer by it */
-#define ADDR_TOP (1ull << 48)
-
 /* ---- the program (heap_proc.c) ---- */
 
 typedef struct {

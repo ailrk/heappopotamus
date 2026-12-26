@@ -75,6 +75,10 @@ field() { # the records of type $1
     grep "^$1$tab" "$t/idx" || true
 }
 
+# ---- the source ----
+out=$(sh tests/arch.sh 2>&1)
+check "source: what differs by the machine is in heap_arch.h alone ($out)" '[ -z "$out" ]'
+
 # ---- the index ----
 # (again, later, if the toy was not done making its heap yet: its worker is the last to)
 for after in 600 3000 12000; do
