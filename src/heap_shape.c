@@ -310,6 +310,26 @@ internal String8 own_shape(Arena *arena, Own const *own, u32 own_count, u32 reac
     return s;
 }
 
+/* The words of `count` chunks (`which`: their numbers among `chunks`), read at once: each one's first
+ * SHAPE_SCAN bytes, got[i] of them had. In `batch`, which is cleared for it: what the read before gave
+ * is gone. Both walks (back to what leads to a chunk, and on from there) read their chunks so */
+internal u8 **chunks_read(Arena *batch, Memory *memory, Chunk const *chunks, u32 const *which, u32 count, u32 **got) {
+    ArenaClear(batch);
+    u64 *addr = PushArrayNoZero(batch, u64, count);
+    u8 **dst = PushArrayNoZero(batch, u8 *, count);
+    u32 *len = PushArrayNoZero(batch, u32, count);
+    b32 *late = PushArray(batch, b32, count);
+    *got = PushArray(batch, u32, count);
+    for (u32 i = 0; i < count; i++) {
+        Chunk const *c = &chunks[which[i]];
+        addr[i] = c->addr;
+        len[i] = (u32)Min(c->size, (u64)SHAPE_SCAN);
+        dst[i] = PushArrayNoZero(batch, u8, len[i] + 8);
+    }
+    memory->read(memory, addr, dst, len, *got, late, count);
+    return dst;
+}
+
 /* Where the walk begins: not at the chunks chosen alone (one; a site's; a box's), but at those of each
  * one's site that lead to it (a list's nodes before it, a tree's above it), so that any chunk of a
  * structure gives the whole of it and not only what lies past that chunk. Their sites' chunks are read
@@ -355,19 +375,8 @@ internal u32 *shape_starts(Arena *arena, Look const *of, Memory *memory, u8 cons
         if (!among[site] || m0 == m1)
             continue;
         for (u32 done = m0; done < m1;) {
-            ArenaClear(batch);
-            u32 k = Min(m1 - done, (u32)SHAPE_BATCH);
-            u64 *addr = PushArrayNoZero(batch, u64, k);
-            u8 **dst = PushArrayNoZero(batch, u8 *, k);
-            u32 *len = PushArrayNoZero(batch, u32, k), *got = PushArray(batch, u32, k);
-            b32 *late = PushArray(batch, b32, k);
-            for (u32 i = 0; i < k; i++) {
-                Chunk const *c = &chunks[member[done + i]];
-                addr[i] = c->addr;
-                len[i] = (u32)Min(c->size, (u64)SHAPE_SCAN);
-                dst[i] = PushArrayNoZero(batch, u8, len[i] + 8);
-            }
-            memory->read(memory, addr, dst, len, got, late, k);
+            u32 k = Min(m1 - done, (u32)SHAPE_BATCH), *got;
+            u8 **dst = chunks_read(batch, memory, chunks, member + done, k, &got);
             for (u32 i = 0; i < k; i++)
                 for (u32 off = 0; off + 8 <= got[i] && edge_count < edge_cap; off += 8) {
                     u64 word = GetLE(dst[i] + off, 8);
@@ -533,19 +542,8 @@ walk:
             }
         if (done == reached)
             break;
-        ArenaClear(batch);
-        u32 count = Min(reached - done, (u32)SHAPE_BATCH);
-        u64 *addr = PushArrayNoZero(batch, u64, count);
-        u8 **dst = PushArrayNoZero(batch, u8 *, count);
-        u32 *len = PushArrayNoZero(batch, u32, count), *got = PushArray(batch, u32, count);
-        b32 *late = PushArray(batch, b32, count);
-        for (u32 i = 0; i < count; i++) {
-            Chunk const *c = &chunks[order[done + i]];
-            addr[i] = c->addr;
-            len[i] = (u32)Min(c->size, (u64)SHAPE_SCAN);
-            dst[i] = PushArrayNoZero(batch, u8, len[i] + 8);
-        }
-        memory->read(memory, addr, dst, len, got, late, count);
+        u32 count = Min(reached - done, (u32)SHAPE_BATCH), *got;
+        u8 **dst = chunks_read(batch, memory, chunks, order + done, count, &got);
         for (u32 i = 0; i < count; i++) {
             u32 ci = order[done + i], from = of->site[ci];
             for (u32 off = 0; off + 8 <= got[i]; off += 8) {
