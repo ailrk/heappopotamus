@@ -132,7 +132,8 @@ void Proc_Resume(Proc *p);
 i32 Proc_Pid(Proc *p);
 TapRing *Proc_Ring(Proc *p); /* 0 when attached */
 b32 Proc_Alive(Proc *p);     /* not exited (held at its end still counts: its memory is there) */
-b32 Proc_Held(Proc *p);      /* it ended and waits (HEAPPOPOTAMUS_HOLD) */
+u32 Proc_Execs(Proc *p); /* times it started another program in its place (exec): what was learned before is stale */
+b32 Proc_Held(Proc *p);  /* it ended and waits (HEAPPOPOTAMUS_HOLD) */
 /* Started: did the tap load in it (its ring says so)? When not, why that
  * is likely, in a sentence (empty if loaded or attached). What the program is made with is not looked
  * at: a runtime with no malloc to tap says so itself (Runtime_TapTrouble) */
@@ -227,6 +228,8 @@ ModelStats Model_Stats(Model *m);
 /* every event the program has made so far is taken (the tap's ring read to its end): to be asked with the
  * program stopped (Proc_Pause), so that what the model says then is how the program is */
 void Model_Settle(Model *m);
+/* every chunk known dropped: the program became another (exec), and they were the first one's */
+void Model_Forget(Model *m);
 /* the live chunk that begins at addr, as the events have it; its size 0 if there is none */
 Chunk Model_At(Model *m, u64 addr);
 

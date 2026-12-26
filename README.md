@@ -41,7 +41,7 @@ just run                                                              # the toy,
 `PATH`.
 
 The map starts by call site: each box is a function, with the chunks it
-allocated (`list_push  2000 chunks`). Some chunks have no known call
+allocated (`list_push  62 KB, 2000 chunks`). Some chunks have no known call
 site: those allocated before you attached, and the heaps of runtimes
 such as Go's or Haskell's. When most are so, the map starts by address,
 and the log says so. Press `g` to switch.
@@ -49,6 +49,15 @@ and the log says so. Press `g` to switch.
 The program's output goes to `~/.local/state/heappopotamus/NAME.log`.
 When it ends it waits there (with its memory) until you close the map,
 so what it leaked is still on it. Closing the map ends the program.
+
+Open the program itself, not a script that starts it. When a program
+starts another in its place (`exec`, as a wrapper script does: `exec
+real-program "$@"`), heappopotamus' tap is not carried into the new
+one: the log says so, and what the new one gets from `malloc` is not
+seen. What a runtime keeps is read all the same (Go, Haskell, the JVM,
+.NET, Node.js, Erlang, PHP), so one started through a wrapper, as nix's
+are, shows its objects. A page read before the `exec` cannot be written
+from: it is of the program that was.
 
 ### A program already running
 
@@ -68,7 +77,10 @@ leaves the program running.
 attach: every thread is stopped, then started again. For a million
 chunks of the C library's that is about 0.15 s; it grows with the heap,
 and a runtime's own heap (Go, the JVM) is walked in that time as well.
-Know this before you attach to a server that is at work. The same
+Know this before you attach to a server that is at work. A program
+running in a terminal is stopped as Ctrl-Z would stop it, so its shell
+may put it in the background, where Ctrl-C no longer reaches it and it
+waits if it reads the terminal: `fg` there brings it back. The same
 happens, for a moment, when you change a byte from the pager. If
 heappopotamus is ended in between it starts the program again first;
 only a `kill -9` of heappopotamus can leave it stopped (`kill -CONT

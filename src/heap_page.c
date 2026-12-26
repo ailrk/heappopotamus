@@ -141,7 +141,8 @@ internal ChunkField *page_fields(Map *map, Proc *p, Arena *arena, Chunk const *c
 /* ---- writing what a page shows ---- */
 
 /* an id for a write: `b` (a byte) or `f` (a field, a number), where, its bytes as they are now, and
- * (`of`) the chunk they are in: where it begins and when it was born. The bytes alone do not say whose
+ * (`of`) the chunk they are in: where it begins and when it was born, and how many programs the process
+ * has been (`~EXECS`). The bytes alone do not say whose
  * they are: a chunk freed and another allocated at its address, with the same bytes there (zeros, as a
  * rule), took a write or an undo meant for the first */
 internal String8 edit_id(Arena *arena, char kind, u64 addr, u8 const *bytes, u32 len, String8 of) {
@@ -180,7 +181,11 @@ internal b32 hex_bytes(String8 s, u8 *out, u32 *len, u32 max) {
 
 b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 text, String8 *undo, String8 *message) {
     *undo = *message = Str8(0, 0);
-    /* the id: KIND ADDR . BYTES-AS-THEY-WERE [@ CHUNK : BORN] */
+    /* the id: KIND ADDR . BYTES-AS-THEY-WERE [@ CHUNK : BORN] ~ EXECS */
+    usize tilde = Str8FindByte(edit, '~');
+    String8 epoch = tilde != STR8_NOT_FOUND ? Str8Skip(edit, tilde) : Str8(0, 0);
+    if (tilde != STR8_NOT_FOUND)
+        edit = Str8Prefix(edit, tilde);
     usize dot = Str8FindByte(edit, '.'), at_sign = Str8FindByte(edit, '@');
     String8 of = at_sign != STR8_NOT_FOUND ? Str8Skip(edit, at_sign) : Str8(0, 0);
     if (at_sign != STR8_NOT_FOUND)
@@ -245,6 +250,13 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
     }
     if (!read)
         return b_false;
+    /* of the program that is there now: one that started another in its place since the page was read
+     * (exec) has that one's memory at the same addresses, and often the same bytes */
+    if (epoch.size < 2 || Str8ToU64(Str8Skip(epoch, 1), 10) != Proc_Execs(p)) {
+        *message = Str8Lit("the program has started another in its place since the page was read (exec): nothing "
+                           "was written. Read the page again");
+        return b_false;
+    }
     /* still what the page showed, in a mapping that may be written */
     Mappings maps = Proc_Maps(p, arena);
     Mapping *m = Maps_Find(maps, addr);
@@ -280,6 +292,7 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
     }
     /* what puts it back: the same place, as it is now, its old bytes */
     String8 old_hex = Str8Skip(edit, dot + 1);
+    of = Str8F(arena, "%.*s%.*s", Str8Expand(of), Str8Expand(epoch));
     *undo = Str8F(arena, "write\t%.*s\t\t%s%.*s", Str8Expand(edit_id(arena, kind, addr, want, len, of)),
                   kind == 'f' ? "x:" : "", Str8Expand(old_hex));
     return b_true;
@@ -545,7 +558,8 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, Str
                 ChunkField *fd = fi ? &fields[fi - 1] : 0;
                 b32 scalar = fd && (fd->len == 1 || fd->len == 2 || fd->len == 4 || fd->len == 8) && fd->off >= off0 &&
                              fd->off + fd->len <= off0 + got;
-                String8 of = edit_of(arena, ci >= 0 ? &b->look->chunks[ci] : 0);
+                String8 of = Str8F(arena, "%.*s~%u", Str8Expand(edit_of(arena, ci >= 0 ? &b->look->chunks[ci] : 0)),
+                                   Proc_Execs(p));
                 hex->edit = scalar ? edit_id(arena, 'f', addr + fd->off, bytes + (fd->off - off0), fd->len, of)
                                    : edit_id(arena, 'b', addr + at, &bytes[off + j], 1, of);
             }

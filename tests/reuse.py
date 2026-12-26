@@ -78,7 +78,7 @@ if not edit:
     wrong.append(f"no id to write the user's age by, at {first}")
 else:
     # a number that does not fit the field is refused, not written as another (its age is an int)
-    if re.match(r"f[0-9a-f]+\.[0-9a-f]{8}(@|$)", edit):
+    if re.match(r"f[0-9a-f]+\.[0-9a-f]{8}(@|~|$)", edit):
         for text in ["-3000000000", "4294967296", "99999999999999999999"]:
             done, _, message = write(edit, text)
             if done != "0" or tell("d 0") != "07000000":

@@ -189,6 +189,10 @@ if [ -x dist/toy-hs ]; then
     check "ghc: its heap in parts: the young (gen 0, the nursery), the old, large objects" \
         'grep -q "^n${tab}alloc-ghc-gen0${tab}.${tab}dir${tab}.*GHC gen 0, young (the nursery)  [0-9]* [KM]\?B, [0-9]* chunks\?" "$t/hs" &&
          grep -q "^n${tab}alloc-ghc-gen1${tab}.${tab}dir${tab}.*GHC gen 1, old" "$t/hs" && grep -q "^n${tab}alloc-ghc-large${tab}" "$t/hs"'
+    # started by a script that puts it in its own place (exec), as nix's wrappers do: its heap is read all the same
+    printf '#!/bin/sh\nexec %s "$@"\n' "$(realpath dist/toy-hs)" > "$t/hs-wrapper" && chmod +x "$t/hs-wrapper"
+    "$hp" index --after 1000 "$t/hs-wrapper" > "$t/hs-wrapped" 2> /dev/null
+    check "ghc: started by a wrapper that execs it, its heap is read as before" 'grep -q "^n${tab}alloc-ghc-gen0${tab}" "$t/hs-wrapped"'
     out=$(python3 tests/fields.py "$hp" dist/toy-hs 'info: Main.Node, 2 pointers' 'pointer [0-9] -> 0x[0-9a-f]+ Main.Leaf' \
         'evaluated to -> ' '-> 0x[0-9a-f]+ Int [0-9]+' 2>&1)
     check "ghc: a page says what each word is: info (constructor), pointers (to what), a boxed Int's value ($out)" '[ -z "$out" ]'
@@ -554,6 +558,9 @@ if command -v python3 > /dev/null; then
     if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer -o "$t/toy-told" toys/told.c 2> /dev/null; then
         out=$(python3 tests/reuse.py "$hp" "$t/toy-told" 2>&1)
         check "edit: a chunk freed and its address given out again: the write and its undo are refused ($out)" '[ -z "$out" ]'
+        # the program starts another in its place: said, and nothing learned before is written into it
+        out=$(python3 tests/exec.py "$hp" "$t/toy-told" 2>&1)
+        check "exec: a program that became another is told, and an id from before is not written into it ($out)" '[ -z "$out" ]'
     fi
     out=$(python3 tests/edit.py "$hp" "$toy" 2>&1)
     check "edit: a page's byte written and put back by its undo; a stale write, no value, a read-only mapping refused; a field as a number ($out)" '[ -z "$out" ]'

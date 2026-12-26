@@ -219,6 +219,7 @@ typedef struct {
     u32 unheld_sites;
     b32 unheld_partial;
     u64 unheld_at, unheld_cost; /* when it was asked last, and how long it took (ms) */
+    u32 execs;                  /* Proc_Execs at the last look */
     u32 shape_addr_count;
     Look *shaped; /* what it reaches in `shaped_of` (kept by it), found once for each look */
     Look *shaped_of;
@@ -451,6 +452,7 @@ internal void session_close(Session *s) {
     s->unheld_chunks = 0;
     s->unheld_bytes = 0;
     s->unheld_at = s->unheld_cost = 0;
+    s->execs = 0;
     free(s->shape_addrs); /* the chunks a shape was chosen of: the last choice's, kept until the next */
     s->shape_addrs = 0;
     s->shape_addr_count = 0;
@@ -516,7 +518,8 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
                 t.arena,
                 "attached to %.*s (pid %d): its heap had **%u chunks** from before, found by walking it (%u heaps, %u "
                 "kept aside by malloc and left out, %u big ones mapped on their own). From now on each "
-                "allocation comes with where it was made",
+                "allocation comes with where it was made. It stood still while it was walked: if it runs in a "
+                "terminal, its shell may take it for stopped and put it in the background (`fg` brings it back)",
                 Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc), walked.chunks, walked.heaps, walked.cached,
                 walked.mmapped));
         ScratchRelease(t);
@@ -594,6 +597,20 @@ internal b32 session_refresh(Session *s) {
     ModelStats st = Model_Stats(s->model);
     /* a look at the program as it is; paused, the look the pause began at, whatever the view shows of it */
     if (!s->paused || !s->look) {
+        /* It started another program in its place (exec) since the last look: the chunks known are the
+         * first one's and are dropped (a page's ids from before are refused where they are written,
+         * heap_page.c). The new one has no tap in it: what a runtime keeps is still read, what malloc
+         * gives is not seen */
+        u32 execs = Proc_Execs(s->proc);
+        if (execs != s->execs) {
+            s->execs = execs;
+            Model_Forget(s->model);
+            if (!s->bpf)
+                say(s, Str8Lit("."),
+                    Str8Lit("the program started another in its place (exec). What that one gets from malloc is not "
+                            "seen: only the program opened is followed. What a runtime keeps (Python, .NET, Go...) "
+                            "is read as before. Open the other program itself to see all of it"));
+        }
         Look_Release(s->look);
         s->look = Look_Take(s->watch);
         unheld_say(s);
@@ -657,7 +674,7 @@ internal b32 session_refresh(Session *s) {
 
 /* something new: events came, or a second has passed while it runs (memory written in place shows only so) */
 internal b32 session_changed(Session *s) {
-    if (!s->built || s->view_new || Map_Pending(s->map))
+    if (!s->built || s->view_new || Map_Pending(s->map) || Proc_Execs(s->proc) != s->execs)
         return b_true;
     ModelStats st = Model_Stats(s->model);
     if (st.version != s->built_version)

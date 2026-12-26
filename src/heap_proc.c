@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -54,6 +55,9 @@ struct Proc {
     b32 attached; /* running before us: not ours to end */
     b32 paused;
     b32 stopped_before; /* it was stopped when Proc_Pause came: not ours to start again */
+    u32 execs;          /* times it started another program in its place (exec): the same pid, another memory */
+    int mem_fd;         /* /proc/PID/mem, opened once it runs: bound to its memory as it was then (0: not yet) */
+    u64 mem_probe;      /* an address mapped then */
     TapRing *ring;
     u64 ring_bytes;
     String8 name;
@@ -97,6 +101,8 @@ String8 Tap_Path(Arena *arena) {
         return here;
     return Str8PathJoin(arena, Str8PathDir(dir), Str8Lit("lib/libheappopotamus.so"));
 }
+
+internal u32 proc_execs(Proc *p);
 
 Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_events, Arena *arena, String8 *error) {
     *error = Str8(0, 0);
@@ -239,6 +245,7 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
     p->name = Str8Copy(pa, Str8PathBase(argv[0]));
     String8 found = Str8FindByte(argv[0], '/') == STR8_NOT_FOUND ? OS_FindProgram(arena, argv[0]) : argv[0];
     p->program = Str8Copy(pa, found.size ? found : argv[0]);
+    proc_execs(p); /* (its memory noted now: a script that starts the program in its place does so at once) */
     return p;
 }
 
@@ -469,6 +476,8 @@ void Proc_Stop(Proc *p) {
         kill(p->pid, SIGKILL);
         waitpid(p->pid, 0, 0);
     }
+    if (p->mem_fd > 0)
+        close(p->mem_fd);
     if (p->ring)
         munmap(p->ring, p->ring_bytes);
     ArenaRelease(p->arena);
@@ -616,6 +625,39 @@ String8 Proc_Name(Proc *p) {
 
 String8 Proc_Program(Proc *p) {
     return p->program;
+}
+
+/* The program started another in its place (exec): the pid is the same, the memory another's. What was
+ * learned of the first (its chunks, a page's bytes, an undo) is true of nothing there, so whoever keeps
+ * such things asks how many times it has happened (Proc_Execs) and drops them when the number moves.
+ * The reading goes on, with the program that is there now: a script that starts a runtime in its place
+ * (nix's python, dotnet, node) is how most are started.
+ * How it is seen: a file of /proc/PID/mem stays with the memory it was opened on, and reads nothing
+ * once that is gone */
+internal u32 proc_execs(Proc *p) {
+    if (p->dead || p->report_fd >= 0)
+        return p->execs;
+    u8 byte;
+    if (p->mem_fd > 0 && pread(p->mem_fd, &byte, 1, (off_t)p->mem_probe) == 0 && kill(p->pid, 0) == 0) {
+        close(p->mem_fd);
+        p->mem_fd = 0;
+        p->execs++;
+        p->modules = 0; /* (its files and their symbols are the other program's) */
+    }
+    if (!p->mem_fd) {
+        ArenaTemp t = ScratchGet(0, 0);
+        String8 maps = proc_file(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid));
+        char path[64];
+        snprintf(path, sizeof path, "/proc/%d/mem", p->pid);
+        p->mem_probe = Str8ToU64(Str8Prefix(maps, Min(maps.size, Str8FindByte(maps, '-'))), 16);
+        p->mem_fd = maps.size ? open(path, O_RDONLY | O_CLOEXEC) : -1;
+        ScratchRelease(t);
+    }
+    return p->execs;
+}
+
+u32 Proc_Execs(Proc *p) {
+    return proc_execs(p);
 }
 
 b32 Proc_Alive(Proc *p) {

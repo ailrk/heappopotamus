@@ -405,6 +405,17 @@ internal void chunks_sort(Arena *arena, Chunk *c, u32 n) {
     ScratchRelease(t);
 }
 
+void Model_Forget(Model *m) {
+    pthread_mutex_lock(&m->lock);
+    MemZero(m->chunks.slots, m->chunks.cap * sizeof(Chunk));
+    m->chunks.count = 0;
+    m->mapped_count = 0;
+    m->stats.live = 0;
+    m->stats.live_bytes = 0;
+    m->stats.version++;
+    pthread_mutex_unlock(&m->lock);
+}
+
 void Model_Settle(Model *m) {
     TapRing *r = m->ring;
     for (u32 i = 0; r && m->threaded && i < 500; i++) {
