@@ -51,7 +51,13 @@ internal void pieces_place(f32 const *wide, u32 const *rows, u32 first, u32 coun
  * a box of the map: a chunk and all under it if they are few, else a chunk and the levels under it that
  * are few, what hangs from those being pieces of their own: far out the map is a tree of boxes, as near
  * it is one of chunks */
-Order Order_Make(Arena *arena, Look const *look) {
+internal int addr_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = *(u64 const *)a, y = *(u64 const *)b;
+    return x < y ? -1 : x > y;
+}
+
+Order Order_Make(Arena *arena, Look const *look, u64 const *was_whole, u32 was_whole_count) {
     ArenaTemp t = ScratchGet(&arena, 1);
     Look const *of = look;
     u32 reached = look->count;
@@ -150,6 +156,9 @@ Order Order_Make(Arena *arena, Look const *look) {
     u32 *piece_top = PushArrayNoZero(t.arena, u32, reached + 1),
         *kid_first = PushArrayNoZero(t.arena, u32, reached + 1);
     u32 *kid_count = PushArrayNoZero(t.arena, u32, reached + 1), pieces = 0;
+    u64 *wholes =
+        PushArrayNoZero(t.arena, u64, reached + 1); /* the pieces that have all under them, by their first chunk */
+    u32 whole_count = 0;
     for (u32 r = 0; r < reached; r++) {
         u32 s = of->site[order[r]];
         if (!tree[s] || held[r] || under[r])
@@ -158,7 +167,14 @@ Order Order_Make(Arena *arena, Look const *look) {
         line[end++] = r;
         while (begin < end) {
             u32 top = line[begin++], piece = pieces++, has = 0;
-            b32 whole = all[top] <= ORDER_PIECE + ORDER_PIECE / 2;
+            /* (one that was a piece with all under it in the build before stays so until it is well past
+             * the size it would be cut at: a tree that went between 130 and 131 chunks was one piece and
+             * thirty-three by turns, drawn anew at every look with all beside it) */
+            u64 top_addr = of->chunks[order[top]].addr;
+            u32 at = SortedFromKeys(was_whole, was_whole_count, top_addr);
+            b32 stays = at < was_whole_count && was_whole[at] == top_addr;
+            u32 lenient = stays ? 3 : 2; /* halves */
+            b32 whole = all[top] <= (ORDER_PIECE + ORDER_PIECE / 2) * lenient / 2;
             piece_top[piece] = top;
             /* its levels: line[a .. b) is one, and what is under them is added after `end` */
             u32 a = end, b = end;
@@ -175,7 +191,7 @@ Order Order_Make(Arena *arena, Look const *look) {
                         biggest = Max(biggest, all[line[q]]);
                         rest += all[line[q]];
                     }
-                    whole = biggest <= ORDER_SMALL && has + rest <= 3 * ORDER_PIECE;
+                    whole = biggest <= ORDER_SMALL * lenient / 2 && has + rest <= 3 * ORDER_PIECE * lenient / 2;
                 }
                 if (has && !whole && has + count > ORDER_PIECE) {
                     u32 keep = a; /* this level begins pieces of its own, but for the smallest */
@@ -211,6 +227,8 @@ Order Order_Make(Arena *arena, Look const *look) {
             /* what is left is the level that begins pieces: after those still to do */
             kid_first[piece] = pieces + (end - begin);
             kid_count[piece] = b - a;
+            if (b == a && all[top] > ORDER_PIECE)
+                wholes[whole_count++] = top_addr;
             MemMove(&line[end], &line[a], (usize)(b - a) * sizeof(u32));
             end += b - a;
         }
@@ -422,6 +440,10 @@ Order Order_Make(Arena *arena, Look const *look) {
             o.piece[hj] = piece + 1;
         }
     }
+    Sort(wholes, whole_count, sizeof(u64), addr_cmp, 0);
+    o.whole = PushArrayNoZero(arena, u64, whole_count + 1);
+    MemCopy(o.whole, wholes, (usize)whole_count * sizeof(u64));
+    o.whole_count = whole_count;
     ScratchRelease(t);
     return o;
 }

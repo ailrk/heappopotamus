@@ -102,13 +102,15 @@ typedef struct {
     u32 *bucket_of;       /* each chunk's bucket */
     u64 latest_born;      /* the youngest chunk's birth: younger ones next time are new */
     f64 least_w, least_h; /* the least size of a site's box, kept for the next build (it goes in steps) */
-    b32 pending;          /* buckets the view would show are still to come (a few a build) */
-    u64 sel_addr;         /* the chunk selected when it was built (0: none, or no chunk) */
-    u8 *linked;           /* by bucket: shown because the selected chunk points into it */
-    b32 texts;            /* chunks shown have their text (the view is close enough to read it) */
-    u64 *sight;           /* ids (Str8Hash) of nodes that only came into or went out of sight, sorted */
-    Mark *marks;          /* each node's bytes, and what kind of change it had since the build before */
-    u64 *read_addr;       /* the chunks whose bytes were read, by address, and what was read */
+    u64 *tree_whole;      /* Order's `whole`, kept for the next build */
+    u32 tree_whole_count;
+    b32 pending;    /* buckets the view would show are still to come (a few a build) */
+    u64 sel_addr;   /* the chunk selected when it was built (0: none, or no chunk) */
+    u8 *linked;     /* by bucket: shown because the selected chunk points into it */
+    b32 texts;      /* chunks shown have their text (the view is close enough to read it) */
+    u64 *sight;     /* ids (Str8Hash) of nodes that only came into or went out of sight, sorted */
+    Mark *marks;    /* each node's bytes, and what kind of change it had since the build before */
+    u64 *read_addr; /* the chunks whose bytes were read, by address, and what was read */
     u8 **read_bytes;
     u32 *read_got, read_count;
     u32 mark_count;
@@ -156,7 +158,10 @@ typedef struct {
     f32 *slot;  /* of those: where along its row, in chunks' widths (over the middle of what is under it) */
     u32 *piece; /* of those: the piece of the tree it is in (a chunk and what is under it, or the top of
                  * that): the chunks of a piece are next to each other in rank, and are one box of the map */
+    u64 *whole; /* the pieces that have all under them and are more than a small piece: their first chunk's
+                 * address, sorted. Given to the next Order_Make, which keeps them so a while longer */
+    u32 whole_count;
 } Order;
-Order Order_Make(Arena *arena, Look const *look);
+Order Order_Make(Arena *arena, Look const *look, u64 const *was_whole, u32 was_whole_count);
 
 /* "12 KB", "3 MB": a size as people read it */

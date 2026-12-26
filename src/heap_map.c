@@ -1751,7 +1751,10 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     ChunkInfo *info = PushArray(aside.arena, ChunkInfo, n + 1);
     u32 *lines = PushArrayNoZero(aside.arena, u32, n + 1); /* each chunk's, as known */
     /* where a shape's chunks are drawn (heap_order.c): of a look that has one */
-    Order ord = look->reach ? Order_Make(aside.arena, look) : (Order){ 0 };
+    Order ord = look->reach ? Order_Make(aside.arena, look, prev->tree_whole, prev->tree_whole_count) : (Order){ 0 };
+    b->tree_whole = PushArrayNoZero(arena, u64, ord.whole_count + 1);
+    MemCopy(b->tree_whole, ord.whole, (usize)ord.whole_count * sizeof(u64));
+    b->tree_whole_count = ord.whole_count;
 
     prof("info");
     /* groups: regions or sites */
