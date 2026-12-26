@@ -58,6 +58,8 @@ check() {
         echo "ok    $1"
     else
         echo "FAIL  $1"
+        # (on GitHub a note on the run as well: those can be read without the log)
+        [ -z "${GITHUB_ACTIONS:-}" ] || echo "::error title=$(uname -m)::$(printf '%s' "$1" | tr '\n' ' ' | cut -c1-900)"
         fails=$((fails + 1))
         failed="$failed
   $1"
@@ -337,14 +339,17 @@ fi
 node=${NODE:-node}
 if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null)" 22; then
     # V8's heap walked page by page; each object by its constructor's name, from V8's postmortem constants
-    # (looked at again, later, while its people are not there yet: a first start from a cold disk took over two seconds)
+    node_people() { awk -F"$tab" '$1 == "n" && $4 == "chunk" && $8 == "Person"' "$t/node" | wc -l; }
+    node_right() {
+        [ "$(node_people)" -ge 300 ] && grep -q "${tab}\"person-1\"$" "$t/node" &&
+            grep -q "${tab}V8 heap: old space  [0-9]* [KM]\?B, [0-9]* chunks\?" "$t/node"
+    }
+    # (looked at again, later, while it is not all there yet: a cold start took over two seconds)
     for after in 2000 6000 20000; do
         "$hp" index --after $after "$(command -v "$node")" toys/node/toy.js > "$t/node" 2>/dev/null
-        [ "$(grep -c "${tab}Person$" "$t/node")" -ge 300 ] && break
+        node_right && break
     done
-    check "node: V8's heap walked, objects named by their constructor" \
-        '[ "$(awk -F"$tab" "\$1 == \"n\" && \$4 == \"chunk\" && \$8 == \"Person\"" "$t/node" | wc -l)" -ge 300 ] &&
-         grep -q "${tab}V8 heap: old space  [0-9]* [KM]\?B, [0-9]* chunks\?" "$t/node" && grep -q "${tab}\"person-1\"$" "$t/node"'
+    check "node: V8's heap walked, objects named by their constructor ($(node_people) of 300, person-1: $(grep -c "${tab}\"person-1\"$" "$t/node"), $(grep -o 'V8 heap: [^,]*, [0-9]* chunks*' "$t/node" | sort | tr '\n' ';') $after ms)" node_right
     "$hp" index --after $after --fields Person --fields Object --fields 'FixedArray (' --fields '"person-' "$(command -v "$node")" toys/node/toy.js > "$t/node-fields" 2>/dev/null
     out=$(has_all "$t/node-fields" 'Person\.name = "person-[0-9]+"' 'Person\.age = [0-9]+' 'Person\.friends = Array\(1\)' \
         'Object\.key = [0-9]+' 'Object\.left = (Object|null)' '\[[0-9]+\] = Person' 'text "person-[0-9]+"')
