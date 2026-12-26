@@ -79,6 +79,12 @@ field() { # the records of type $1
 out=$(sh tests/arch.sh 2>&1)
 check "source: what differs by the machine is in heap_arch.h alone ($out)" '[ -z "$out" ]'
 
+# the version, and the protocol it speaks: the number `hello` answers, not one of its own
+said=$(printf 'hello\t1\n3' | "$hp" serve 2> /dev/null | tail -1 | cut -f1)
+version=$("$hp" version)
+check "version: with lopan's protocol, the one hello answers ($version; hello: $said)" \
+    '[ "$version" = "heappopotamus $(cat VERSION) (lopan protocol $said)" ]'
+
 # ---- the index ----
 # (again, later, if the toy was not done making its heap yet: its worker is the last to)
 for after in 600 3000 12000; do

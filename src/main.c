@@ -375,7 +375,8 @@ int main(int argc, char **argv) {
     if (Str8Match(cmd, Str8Lit("walkcheck")))
         return cmd_walkcheck(argc - 2, argv + 2);
     if (Str8Match(cmd, Str8Lit("version"))) {
-        OS_WriteAll(OS_STDOUT, Str8Lit("heappopotamus " HEAP_VERSION "\n"));
+        OS_WriteAll(OS_STDOUT,
+                    Str8F(ArenaAlloc(KB(64)), "heappopotamus " HEAP_VERSION " (lopan protocol %u)\n", LOPAN_PROTOCOL));
         return 0;
     }
     usage();

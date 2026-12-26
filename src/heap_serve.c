@@ -37,8 +37,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PROTOCOL 3
-#define RING     (1u << 18) /* events */
+#define RING (1u << 18) /* events */
 
 typedef struct {
     i32 fd;
@@ -895,7 +894,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         /* hello THEIRS: ok PROTOCOL WHO. Asked first, before anything is opened: it starts nothing, and
          * says only which protocol is spoken here and by whom; whether the numbers agree is the window's
          * to judge */
-        OutF(o, "%u\theappopotamus " HEAP_VERSION, PROTOCOL);
+        OutF(o, "%u\theappopotamus " HEAP_VERSION, LOPAN_PROTOCOL);
         return Str8Lit("ok");
     }
     if (Str8Match(word, Str8Lit("open"))) {
@@ -1066,7 +1065,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         OutField(o, message);
         OutStr(o, Str8Lit("\t"));
     } else {
-        OutF(o, "heappopotamus does not know `%.*s` (protocol %u)", Str8Expand(word), PROTOCOL);
+        OutF(o, "heappopotamus does not know `%.*s` (protocol %u)", Str8Expand(word), LOPAN_PROTOCOL);
         return Str8Lit("no");
     }
     return Str8Lit("ok");

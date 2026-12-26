@@ -518,6 +518,8 @@ String8 const *Map_HelperStats(Map *map, u32 *count); /* the helpers' `stat` lin
 
 /* ---- lopan's protocol (heap_serve.c) ---- */
 
+#define LOPAN_PROTOCOL 3 /* its number: `hello` says it, and `heappopotamus version` */
+
 void Heap_Serve(void);
 
 #endif /* HEAP_H */
