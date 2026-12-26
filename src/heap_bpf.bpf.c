@@ -381,16 +381,23 @@ int brk_out(struct pt_regs *ctx) {
 /* ---- the specs' functions ---- */
 
 static __always_inline void args_of(struct pt_regs *ctx, u32 abi, u64 *a) {
-    if (abi == 1) { /* Go's own */
-        ARCH_GO_ARGS(ctx, a);
-        return;
+    /* C's and Go's own, all read, then one taken. Not one or the other read: clang 18 (Ubuntu 24.04's, the
+     * releases') made of the two branches one load from a chosen address, and the kernel's verifier refuses a
+     * context's pointer that was reckoned with ("dereference of modified ctx ptr"): no probe went in at all */
+    u64 c[6], go[6];
+    c[0] = PT_REGS_PARM1(ctx);
+    c[1] = PT_REGS_PARM2(ctx);
+    c[2] = PT_REGS_PARM3(ctx);
+    c[3] = PT_REGS_PARM4(ctx);
+    c[4] = PT_REGS_PARM5(ctx);
+    c[5] = PT_REGS_PARM6(ctx);
+    ARCH_GO_ARGS(ctx, go);
+#pragma unroll
+    for (int i = 0; i < 6; i++) {
+        barrier_var(c[i]);
+        barrier_var(go[i]);
+        a[i] = abi == 1 ? go[i] : c[i];
     }
-    a[0] = PT_REGS_PARM1(ctx);
-    a[1] = PT_REGS_PARM2(ctx);
-    a[2] = PT_REGS_PARM3(ctx);
-    a[3] = PT_REGS_PARM4(ctx);
-    a[4] = PT_REGS_PARM5(ctx);
-    a[5] = PT_REGS_PARM6(ctx);
 }
 
 static __always_inline u64 term_of(struct term *t, u64 *args, u64 ret) {
