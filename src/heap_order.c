@@ -299,4 +299,3 @@ Order Order_Make(Arena *arena, Look const *look) {
     ScratchRelease(t);
     return o;
 }
-

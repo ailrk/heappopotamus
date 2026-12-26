@@ -203,19 +203,19 @@ internal String8 kind_text(Arena *arena, char const *one, char const *many, u32 
  * at the offsets `off`): each structure by itself (the chunks joined by the links that lead on), so
  * five rings are five and a ring beside a chain is both. One link leading on makes chains and rings, more
  * make trees if nothing is reached twice */
-internal String8 own_shape(Arena *arena, Own const *own, u32 own_count, u32 site, u32 const *site_at, u32 reached,
-                           u32 const *off, u32 noff, u32 const *depth, Own *made, u32 *made_count, u32 made_cap) {
+internal String8 own_shape(Arena *arena, Own const *own, u32 own_count, u32 reached, u32 const *off, u32 noff,
+                           u32 const *depth, u32 const *place_of, Own *made, u32 *made_count, u32 made_cap) {
+    /* (all of it is of one site: its chunks numbered among themselves, `reached` of them, each one's
+     * depth and its place in the walk by that number; a shape of many sites costs each its own chunks,
+     * not each all the chunks there are) */
     ArenaTemp t = ScratchGet(&arena, 1);
     u32 *next[SHAPE_OFFS];
     for (u32 k = 0; k < noff; k++)
-        next[k] = PushArray(t.arena, u32, reached + 1); /* place + 1 of what it points to at off[k] */
-    for (u32 i = 0; i < own_count; i++) {
-        if (site_at[own[i].from] != site)
-            continue;
+        next[k] = PushArray(t.arena, u32, reached + 1); /* number + 1 of what it points to at off[k] */
+    for (u32 i = 0; i < own_count; i++)
         for (u32 k = 0; k < noff; k++)
             if (off[k] == own[i].off)
                 next[k][own[i].from] = own[i].to + 1;
-    }
     u8 role[SHAPE_OFFS];
     own_roles(t.arena, next, noff, reached, role);
     u32 on[SHAPE_OFFS], non = 0, bk[SHAPE_OFFS], nbk = 0, hd[SHAPE_OFFS], nhd = 0;
@@ -249,7 +249,7 @@ internal String8 own_shape(Arena *arena, Own const *own, u32 own_count, u32 site
             root[a] = b;
             /* the links that make it, for the map to draw */
             if (*made_count < made_cap)
-                made[(*made_count)++] = (Own){ x, y, off[k] };
+                made[(*made_count)++] = (Own){ place_of[x], place_of[y], off[k] };
         }
     }
     /* each structure: how many chunks, how many of them nothing leads to, whether any is reached twice */
@@ -648,6 +648,34 @@ walk:
     }
 
     /* what is said of each site: its own shape first, then what it points to */
+    /* each site's chunks numbered among themselves, and its links to itself by those numbers: so that a
+     * site's own shape is counted over its own chunks */
+    u32 *own_first = PushArray(t.arena, u32, of->site_count + 2),
+        *site_first = PushArray(t.arena, u32, of->site_count + 2);
+    for (u32 s2 = 0; s2 < of->site_count; s2++)
+        site_first[s2 + 1] = site_first[s2] + kinds[s2].count;
+    u32 *number = PushArrayNoZero(t.arena, u32, reached + 1); /* by place: which of its site's it is */
+    u32 *place_of = PushArrayNoZero(t.arena, u32, reached + 1), *depth_of = PushArrayNoZero(t.arena, u32, reached + 1);
+    {
+        u32 *fill = PushArray(t.arena, u32, of->site_count + 1);
+        for (u32 p = 0; p < reached; p++) {
+            u32 s2 = site_at[p];
+            number[p] = fill[s2]++;
+            place_of[site_first[s2] + number[p]] = p;
+            depth_of[site_first[s2] + number[p]] = depth[p];
+        }
+    }
+    for (u32 i = 0; i < own_count; i++)
+        own_first[site_at[own[i].from] + 1]++;
+    for (u32 s2 = 0; s2 < of->site_count; s2++)
+        own_first[s2 + 1] += own_first[s2];
+    Own *own_by = PushArrayNoZero(t.arena, Own, own_count + 1);
+    {
+        u32 *fill = PushArrayNoZero(t.arena, u32, of->site_count + 1);
+        MemCopy(fill, own_first, (usize)of->site_count * sizeof(u32));
+        for (u32 i = 0; i < own_count; i++)
+            own_by[fill[site_at[own[i].from]]++] = (Own){ number[own[i].from], number[own[i].to], own[i].off };
+    }
     look->site_note = PushArray(arena, String8, of->site_count + 1);
     Own *made = PushArrayNoZero(t.arena, Own, own_cap + 1); /* the links that make the shapes, by place */
     u32 made_count = 0;
@@ -686,8 +714,9 @@ walk:
             } else if (!noff) {
                 says = Str8(0, 0);
             } else if (l->from == l->to) {
-                says = own_shape(arena, own, own_count, l->from, site_at, reached, off, noff, depth, made, &made_count,
-                                 own_cap);
+                says = own_shape(arena, own_by + own_first[l->from], own_first[l->from + 1] - own_first[l->from],
+                                 kinds[l->from].count, off, noff, depth_of + site_first[l->from],
+                                 place_of + site_first[l->from], made, &made_count, own_cap);
             } else {
                 says = Str8F(arena, "%.*s -> %.*s", Str8Expand(offs_text(arena, off, noff)), Str8Expand(to));
             }
