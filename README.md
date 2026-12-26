@@ -160,6 +160,27 @@ the program (pid 1234)  11503 chunks  560 KB
   address randomization, as gdb does (`HEAPPOPOTAMUS_ASLR=1` keeps it).
   So a chunk's id, its place on the map and your pins hold across runs.
 
+### What nothing points to
+
+By call site, a function's name ends with how many of its chunks
+nothing was found to point to: `leak_some  1000 chunks  46 KB  none
+pointed to`, or `12 not pointed to (480 B)`; nothing where there is
+none. For this every chunk is read whole, and all of the program's
+memory that may be written: its variables and its threads' stacks. That
+costs by the heap's size (half a second for a million chunks), so it is
+asked again only when twenty times what it took has passed, and the
+name says how old it is (`, 10 s ago`). The program is not stopped for
+it.
+
+It is not "leaked". A pointer is a guess here (a word that is an
+address in a chunk), and a register is not read: so a chunk may be held
+and read as not, and a stale word on a stack may hold one that is lost.
+Chunks lost together that point to each other (a dropped list, a tree)
+are counted only at their heads, so the number is the least, not all of
+it. A small number that doesn't grow may be chance. If not all memory
+could be read (a mapping over 4 GB), nothing is said but that. Chunks of
+a runtime that collects (GHC, Go, the JVM) are left out.
+
 ### Layers
 
 lopan's panel offers three layers of heappopotamus's own (one at a
@@ -552,6 +573,7 @@ src/
   heap_memory.c        the program's bytes, from wherever they come: as it runs, or kept for a pause
   heap_shape.c         the structure a chunk is in: a look of the chunks it reaches (the grain `shape`)
   heap_order.c         where a shape's chunks are drawn: chains, trees, bands, a table's cells
+  heap_held.c          which chunks something points to, asked of all the program's memory
   heap_map.c           the map of a look, in lopan's format (heap_map.h: what its files share)
   heap_page.c          a chunk's pages: its bytes, and what each field is
   heap_out.c           the output buffer all of it is written through

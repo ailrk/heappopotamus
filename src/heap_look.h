@@ -68,7 +68,14 @@ struct Look {
     u32 *via;   /* where in that chunk the pointer to it is */
     u32 *depth; /* links from where the walk began */
     u8 *owned;  /* it is of the one it was reached from: of another site or size, and pointing nowhere */
-    u8 *head;   /* where a structure begins: its head, or a tree's root */
+    /* of each site (by site, as `sites`): its chunks that nothing was found to point to, and their bytes
+     * (heap_held.c); 0: not asked. Asked of a look before this one if `unheld_age_ms` is not 0. If not all
+     * memory could be read then (`unheld_partial`), nothing is known of any */
+    u32 *unheld_chunks;
+    u64 *unheld_bytes;
+    u64 unheld_age_ms;
+    b32 unheld_partial;
+    u8 *head; /* where a structure begins: its head, or a tree's root */
     /* the links that make its structures (a chain's to the next, a tree's to its children), chunk to chunk:
      * the map says them all, for a window that draws all of a map's links */
     u32 *link_from, *link_to;
@@ -97,6 +104,10 @@ typedef struct {
  * in another chunk, read from `memory`; each site's note says what its chunks make (a chain, a tree) and
  * what they point to. No such chunks: a Look of none, its note saying so. The caller's, to release */
 Look *Shape_Look(Look *of, Memory *memory, ShapeFrom from);
+
+/* By chunk: something was found to point to it (heap_held.c): another chunk, or the program's memory that
+ * may be written and is no chunk's (its variables, its stacks). The whole heap is read for it */
+u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read);
 
 /* mappings i to the one returned (not included) are one to the map: a file's mappings together, the
  * gaps without access between them skipped; any other mapping alone. *hi: where the run ends */

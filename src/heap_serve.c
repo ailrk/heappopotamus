@@ -213,6 +213,12 @@ typedef struct {
     u8 shape_sel[1024];  /* else the box selected then, by its id */
     usize shape_sel_len; /* 0: none was */
     u64 *shape_addrs;    /* and the chunks that were under it, by address */
+    /* what nothing was found to point to, by site, as last asked (unheld_say) */
+    u32 *unheld_chunks;
+    u64 *unheld_bytes;
+    u32 unheld_sites;
+    b32 unheld_partial;
+    u64 unheld_at, unheld_cost; /* when it was asked last, and how long it took (ms) */
     u32 shape_addr_count;
     Look *shaped; /* what it reaches in `shaped_of` (kept by it), found once for each look */
     Look *shaped_of;
@@ -300,6 +306,47 @@ internal ShapeFrom shape_from(Session *s) {
     return from;
 }
 
+/* What nothing was found to point to, of each call site (heap_held.c), said on the look just taken. It
+ * takes the whole heap read (half a second for a million chunks), so it is not asked at every look: only
+ * when twenty times what the last asking took has passed since. Between two askings the last one's is
+ * said, with how old it is. The program is not stopped for it */
+internal void unheld_say(Session *s) {
+    Look *look = s->look;
+    u64 now = OS_NowMs();
+    b32 asked = !s->unheld_at || now - s->unheld_at >= 20 * Max(s->unheld_cost, 1ull);
+    if (asked) {
+        ArenaTemp t = ScratchGet(0, 0);
+        b32 all_read = b_true;
+        u8 *held = Look_Held(t.arena, look, s->live, &all_read);
+        free(s->unheld_chunks);
+        free(s->unheld_bytes);
+        s->unheld_sites = look->site_count;
+        s->unheld_chunks = (u32 *)calloc(look->site_count + 1, sizeof(u32));
+        s->unheld_bytes = (u64 *)calloc(look->site_count + 1, sizeof(u64));
+        s->unheld_partial = !all_read;
+        for (u32 i = 0; i < look->count; i++) {
+            /* (not of a runtime that walks its own heap: what nothing points to there is garbage it has
+             * not collected yet, or a frame of a stack) */
+            Runtime const *rt = look->chunks[i].allocator ? Look_RuntimeOf(look, look->chunks[i].allocator) : 0;
+            if (held[i] || (rt && rt->walk))
+                continue;
+            s->unheld_chunks[look->site[i]]++;
+            s->unheld_bytes[look->site[i]] += look->chunks[i].size;
+        }
+        ScratchRelease(t);
+        s->unheld_at = OS_NowMs();
+        s->unheld_cost = s->unheld_at - now;
+    }
+    if (!s->unheld_chunks)
+        return;
+    look->unheld_chunks = PushArray(look->arena, u32, look->site_count + 1);
+    look->unheld_bytes = PushArray(look->arena, u64, look->site_count + 1);
+    MemCopy(look->unheld_chunks, s->unheld_chunks, (usize)Min(s->unheld_sites, look->site_count) * sizeof(u32));
+    MemCopy(look->unheld_bytes, s->unheld_bytes, (usize)Min(s->unheld_sites, look->site_count) * sizeof(u64));
+    look->unheld_partial = s->unheld_partial;
+    look->unheld_age_ms = asked ? 0 : now - s->unheld_at;
+}
+
 /* a line for the window's log: news */
 internal void say(Session *s, String8 place, String8 text) {
     OutStr(&s->news, Str8Lit("say\t"));
@@ -318,6 +365,11 @@ internal void session_close(Session *s) {
         Map_Release(s->map);
     Look_Release(s->shaped);
     s->shaped = s->shaped_of = 0;
+    free(s->unheld_chunks);
+    free(s->unheld_bytes);
+    s->unheld_chunks = 0;
+    s->unheld_bytes = 0;
+    s->unheld_at = s->unheld_cost = 0;
     free(s->shape_addrs); /* the chunks a shape was chosen of: the last choice's, kept until the next */
     s->shape_addrs = 0;
     s->shape_addr_count = 0;
@@ -463,6 +515,7 @@ internal b32 session_refresh(Session *s) {
     if (!s->paused || !s->look) {
         Look_Release(s->look);
         s->look = Look_Take(s->watch);
+        unheld_say(s);
     }
     /* By site says most at first sight: who allocated what. But chunks found by walking (a program
      * attached to, a runtime's own heap) have no site, and by site would be one box of them all: by

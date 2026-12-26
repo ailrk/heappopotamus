@@ -1894,6 +1894,29 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                                        Str8Expand(Map_SizeText(arena, gr->bytes)));
         if (look->site_note && !gr->mapping && gr->site != ~0u && look->site_note[gr->site].size)
             gn->name = Str8F(arena, "%.*s  %.*s", Str8Expand(gn->name), Str8Expand(look->site_note[gr->site]));
+        /* What nothing was found to point to, of the site's chunks (the sites of its name together): said
+         * shortly, as a small box cuts its name. Not "leaked": a pointer is a guess, a register is not
+         * read (README). If not all memory could be read, nothing is said of any site but that */
+        if (look->unheld_chunks && view == View_Site && !gr->mapping) {
+            u32 lost = 0;
+            u64 lost_bytes = 0;
+            for (u32 k = 0; k < look->site_count; k++)
+                if (Str8Match(look->sites[k].name, gr->key)) {
+                    lost += look->unheld_chunks[k];
+                    lost_bytes += look->unheld_bytes[k];
+                }
+            String8 ago = look->unheld_age_ms >= 2000
+                              ? Str8F(arena, ", %llu s ago", (unsigned long long)(look->unheld_age_ms / 1000))
+                              : Str8(0, 0);
+            if (lost && look->unheld_partial)
+                gn->name =
+                    Str8F(arena, "%.*s  (what points to it: not known, not all memory was read)", Str8Expand(gn->name));
+            else if (lost && lost == gr->count)
+                gn->name = Str8F(arena, "%.*s  none pointed to%.*s", Str8Expand(gn->name), Str8Expand(ago));
+            else if (lost)
+                gn->name = Str8F(arena, "%.*s  %u not pointed to (%.*s)%.*s", Str8Expand(gn->name), lost,
+                                 Str8Expand(Map_SizeText(arena, lost_bytes)), Str8Expand(ago));
+        }
         if (Str8Match(gr->key, Str8Lit("heap")) && stats.brks)
             gn->name = Str8F(arena, "%.*s  (its end moved by %.*s too, %llu times)", Str8Expand(gn->name),
                              Str8Expand(look->sites[look->brk_site].name), (unsigned long long)stats.brks);

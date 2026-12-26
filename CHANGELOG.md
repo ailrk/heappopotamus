@@ -5,6 +5,11 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- By call site, a function's name says how many of its chunks nothing
+  was found to point to (`none pointed to`, `12 not pointed to (480
+  B)`): every chunk read whole, and the program's variables and stacks.
+  Not at every look: again when twenty times its cost has passed, with
+  its age said. It is not "leaked", and the README says why.
 - A write stops the program for a moment (since the mend below); a
   program its user had stopped already (Ctrl-Z, a debugger beside it)
   was started again by it. It is left stopped now. And a program that

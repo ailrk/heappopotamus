@@ -537,6 +537,11 @@ if command -v python3 > /dev/null; then
         check "shape: from a chunk, all it reaches and no other, each site named for what its chunks make ($out)" '[ -z "$out" ]'
     fi
     # a big chunk's bytes a page at a time (lopan's pager: `a ID pages N`, each asked through `files`, `ID K`)
+    # what nothing was found to point to, by call site: the dropped, and not what a big table, a variable or a register holds
+    if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer -o "$t/toy-held" toys/held.c 2> /dev/null; then
+        out=$(python3 tests/held.py "$hp" "$t/toy-held" 2>&1)
+        check "held: a site says how many of its chunks nothing points to, and none of what is held ($out)" '[ -z "$out" ]'
+    fi
     # the map's own layers: memory, age, growing, on the toy whose doings are known
     out=$(python3 tests/layers.py "$hp" "$toy" 2>&1)
     check "layers: memory by the bytes, age by the birth, growing only where it grows ($out)" '[ -z "$out" ]'

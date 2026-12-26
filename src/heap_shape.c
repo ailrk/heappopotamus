@@ -477,6 +477,8 @@ Look *Shape_Look(Look *of, Memory *memory, ShapeFrom what) {
     look->arena = arena;
     look->refs = 1;
     look->of = Look_Keep(of); /* its sites, mappings and what was said are the other's */
+    look->unheld_chunks = 0;  /* (of whole sites, and a shape has parts of them) */
+    look->unheld_bytes = 0;
     look->count = 0;
     look->chunks = PushArray(arena, Chunk, 1);
     look->site = PushArray(arena, u32, 1);
