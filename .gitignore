@@ -3,3 +3,6 @@ result
 compile_commands.json
 .direnv/
 .cache/
+# a crashed program's memory, with the environment of whoever ran it: never to be committed
+core
+core.*

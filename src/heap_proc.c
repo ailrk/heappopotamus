@@ -638,7 +638,14 @@ internal u32 proc_execs(Proc *p) {
     if (p->dead || p->report_fd >= 0)
         return p->execs;
     u8 byte;
-    if (p->mem_fd > 0 && pread(p->mem_fd, &byte, 1, (off_t)p->mem_probe) == 0 && kill(p->pid, 0) == 0) {
+    if (p->mem_fd > 0 && pread(p->mem_fd, &byte, 1, (off_t)p->mem_probe) == 0) {
+        /* (its memory is gone: by an exec if it has another now. One that was killed or crashed has
+         * none, and is no other program: it is gone, and told as that) */
+        ArenaTemp t = ScratchGet(0, 0);
+        b32 has_memory = proc_file(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid)).size > 0;
+        ScratchRelease(t);
+        if (!has_memory)
+            return p->execs;
         close(p->mem_fd);
         p->mem_fd = 0;
         p->execs++;

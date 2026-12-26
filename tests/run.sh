@@ -3,6 +3,7 @@
 # lopan speaks it. `sh tests/run.sh dist` (just test). With LOPAN_APP set
 # to a lopan-app (0.6.0 or later, with layout-given), the map is also
 # opened in a lopan window, without a screen.
+ulimit -c 0 # no cores from the programs crashed and killed here: they hold the runner's environment
 set -u
 LC_ALL=C
 export LC_ALL
@@ -558,7 +559,10 @@ if command -v python3 > /dev/null; then
     if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer -o "$t/toy-told" toys/told.c 2> /dev/null; then
         out=$(python3 tests/reuse.py "$hp" "$t/toy-told" 2>&1)
         check "edit: a chunk freed and its address given out again: the write and its undo are refused ($out)" '[ -z "$out" ]'
-        # the program starts another in its place: said, and nothing learned before is written into it
+        # killed, crashed, ended: told as gone or ended, not as an exec (a dead program has no memory either)
+    out=$(python3 tests/ends.py "$hp" 2>&1)
+    check "ends: a program killed, crashed or ended is told as gone or ended ($out)" '[ -z "$out" ]'
+    # the program starts another in its place: said, and nothing learned before is written into it
         out=$(python3 tests/exec.py "$hp" "$t/toy-told" 2>&1)
         check "exec: a program that became another is told, and an id from before is not written into it ($out)" '[ -z "$out" ]'
     fi
