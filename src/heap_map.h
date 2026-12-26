@@ -68,6 +68,7 @@ typedef struct {
     u32 count;
     f64 x, y, w, h; /* where it is on the map (absolute), to tell what a view would show */
     b32 promoted;
+    b32 piece; /* a piece of a tree: shown by another rule (PIECE_PX) */
 } BuiltBucket;
 
 /* a chunk's text as it was, to show what changed in it */

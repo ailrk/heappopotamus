@@ -11,6 +11,7 @@
 #define ORDER_TABLE (64 * 1024) /* bytes of a chunk whose words may each hold a chain (as much as a shape reads) */
 
 #define ORDER_PIECE 48 /* chunks in a piece of a tree, about: a box of the map */
+#define ORDER_SMALL 6  /* a tree's last pieces, if none has more chunks than this, stay in the piece above */
 
 #define ORDER_BESIDE 0.5f /* slots between two pieces in a line */
 
@@ -166,6 +167,16 @@ Order Order_Make(Arena *arena, Look const *look) {
                 u32 after = b, count = 0;
                 for (u32 q = a; q < b; q++)
                     count += wide[line[q]];
+                if (has && !whole && has + count > ORDER_PIECE) {
+                    /* (what hangs here is all small, and not much together: it stays, the piece is the
+                     * rest of the tree. A tree of 127 was a root's piece over 32 boxes of three) */
+                    u32 biggest = 0, rest = 0;
+                    for (u32 q = a; q < b; q++) {
+                        biggest = Max(biggest, all[line[q]]);
+                        rest += all[line[q]];
+                    }
+                    whole = biggest <= ORDER_SMALL && has + rest <= 3 * ORDER_PIECE;
+                }
                 if (has && !whole && has + count > ORDER_PIECE) {
                     u32 keep = a; /* this level begins pieces of its own, but for the smallest */
                     for (u32 q = a; q < b; q++) {

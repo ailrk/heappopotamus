@@ -974,9 +974,10 @@ internal b32 view_reads(Visible const *vis);
     2.5 /* a bucket shows its chunks once this many times as big as lopan opens a box: smaller, its
                            chunks are too small for lopan to draw, and it is better seen as a box with its name */
 #define READ_PX                                                                                                        \
-    4.0               /* chunks get their text (lopan draws it, as bars at first) when a line is this high:
+    4.0                  /* chunks get their text (lopan draws it, as bars at first) when a line is this high:
                            smaller, they are boxes with names, and lopan fetches no text to draw them */
-#define MARGIN_STEP 8 /* buckets in the margin newly shown per build: the rest at the next ones */
+#define MARGIN_STEP 8    /* buckets in the margin newly shown per build: the rest at the next ones */
+#define PIECE_PX    24.0 /* a tree's pieces show their chunks once a chunk's place is this wide on screen */
 
 /* the lines a chunk will have, before its memory is read: as if it held no pointer */
 internal u32 est_lines(Chunk const *c) {
@@ -1057,7 +1058,8 @@ typedef struct {
     f64 x, y, w, h;
     u32 count;
     b32 selected;
-    b32 was; /* shown in the build before */
+    b32 was;   /* shown in the build before */
+    b32 piece; /* a piece of a tree */
 } BucketBox;
 
 typedef struct {
@@ -1100,7 +1102,9 @@ internal void decide(Arena *arena, BucketBox const *bx, u32 n, Visible const *vi
             budget = budget > b->count ? budget - b->count : 0;
             continue;
         }
-        if (sqrt(b->w * b->h) * vis->scale < open * PROMOTE_AT)
+        /* (a tree's pieces also all at once, by how big a chunk is on screen: by its own size a piece
+         * of three opened long after one of thirty) */
+        if (sqrt(b->w * b->h) * vis->scale < open * PROMOTE_AT && !(b->piece && TREE_PITCH * vis->scale >= PIECE_PX))
             continue;
         b32 in_view = b->x < vis->x1 && b->x + b->w > vis->x0 && b->y < vis->y1 && b->y + b->h > vis->y0;
         b32 in_margin =
@@ -1151,7 +1155,7 @@ b32 Map_ViewChanges(Map *map, Visible const *vis) {
     for (u32 i = 0; i < b->bucket_count; i++) {
         BuiltBucket *bk = &b->buckets[i];
         b32 selected = sel == (i64)i || (vis && Str8Match(bk->id, vis->sel)) || b->linked[i];
-        bx[i] = (BucketBox){ bk->x, bk->y, bk->w, bk->h, bk->count, selected, bk->promoted };
+        bx[i] = (BucketBox){ bk->x, bk->y, bk->w, bk->h, bk->count, selected, bk->promoted, bk->piece };
     }
     u8 *shown = PushArray(t.arena, u8, b->bucket_count);
     b32 pending = b_false;
@@ -2051,7 +2055,8 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                                   bn->h,
                                   bn->nmembers,
                                   (i64)(bucket_first + bi) == sel_bucket || b->linked[bi],
-                                  was && was->promoted };
+                                  was && was->promoted,
+                                  bn->across };
         }
         u8 *shown = PushArray(arena, u8, bucket_total + 1);
         decide(arena, bx, bucket_total, vis, shown, &b->pending);
@@ -2350,6 +2355,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         bk->w = bn->w;
         bk->h = bn->h;
         bk->promoted = bn->promoted;
+        bk->piece = bn->across;
         bk->count = bn->nmembers;
     }
 
