@@ -129,16 +129,19 @@ same rev="HEAD": build
     exit $bad
 
 # a release's tarball for this machine, built without nix as CI's ubuntu job and releases do
-# (Ubuntu 24.04: tools/ubuntu-deps.sh), libbpf linked in -> dist/heappopotamus-VERSION-ARCH-linux.tar.gz
+# (Ubuntu 24.04: tools/ubuntu-deps.sh), libbpf, libelf, zlib and zstd linked in: it needs the C library
+# and no other. Makes dist/heappopotamus-VERSION-ARCH-linux.tar.gz
 package:
-    just libs="-lm -lpthread -l:libbpf.a -lelf -lz" bpfflags="{{bpfflags}} -I/usr/include/$(uname -m)-linux-gnu" build
+    just libs="-lm -lpthread -l:libbpf.a -l:libelf.a -l:libz.a -l:libzstd.a" bpfflags="{{bpfflags}} -I/usr/include/$(uname -m)-linux-gnu" build
+    @# (who downloads it has the C library and no more: 0.4.0's first archive wanted libelf.so.1, and did not start)
+    @! ldd dist/heappopotamus | grep -v 'linux-vdso\|libc\.so\|libm\.so\|ld-linux' | grep . || { echo "dist/heappopotamus needs more than the C library"; exit 1; }
     rm -rf dist/pkg && mkdir -p dist/pkg/heappopotamus-{{version}}/bin dist/pkg/heappopotamus-{{version}}/lib
     cp dist/heappopotamus dist/pkg/heappopotamus-{{version}}/bin/
     cp dist/libheappopotamus.so dist/pkg/heappopotamus-{{version}}/lib/
     mkdir -p dist/pkg/heappopotamus-{{version}}/lib/heappopotamus/runtimes dist/pkg/heappopotamus-{{version}}/include/heappopotamus
     cp dist/runtimes/*.so dist/pkg/heappopotamus-{{version}}/lib/heappopotamus/runtimes/
     cp src/*.h dist/pkg/heappopotamus-{{version}}/include/heappopotamus/
-    cp README.md CHANGELOG.md dist/pkg/heappopotamus-{{version}}/
+    cp README.md CHANGELOG.md LICENSE dist/pkg/heappopotamus-{{version}}/
     cp -r allocators dist/pkg/heappopotamus-{{version}}/
     mkdir -p dist/pkg/heappopotamus-{{version}}/libexec/heappopotamus
     cp helpers/* dist/pkg/heappopotamus-{{version}}/libexec/heappopotamus/

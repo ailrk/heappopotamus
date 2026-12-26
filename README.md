@@ -14,8 +14,15 @@ draws the map, heappopotamus tells it what to draw.
 
 Needs lopan 0.8.0 or newer.
 
+Download the archive for your system from the
+[newest release](https://github.com/ailrk/heappopotamus/releases/latest)
+and unpack it, or build it. The download needs glibc 2.39 or newer
+(Ubuntu 24.04, Fedora 40, Debian 13) and nothing else; in it the
+program is `bin/heappopotamus`, where the commands below say
+`dist/heappopotamus`.
+
 ```sh
-nix develop            # or: direnv allow
+nix develop            # with flakes turned on; or: direnv allow
 just build             # makes dist/heappopotamus, dist/libheappopotamus.so, dist/toy
 just test              # the properties (just props), then end to end, under the sanitizers
 ```
@@ -571,7 +578,8 @@ The version is in `VERSION`, and what changed in `CHANGELOG.md`, under
 "Unreleased" until it goes out. `just release 0.3.0` makes that part of
 the changelog 0.3.0's, writes `VERSION`, commits and tags `v0.3.0`;
 pushing the tag (`git push origin v0.3.0`) builds Linux binaries for
-x86_64 and arm64 (Ubuntu 24.04, libbpf linked in: glibc 2.39 or newer),
+x86_64 and arm64 (Ubuntu 24.04; libbpf, libelf, zlib and zstd linked
+in, so they need glibc 2.39 or newer and nothing else),
 tests them, and puts them on a GitHub release with that part of the
 changelog. With nix, `nix run github:ailrk/heappopotamus` needs none of
 it.
