@@ -544,6 +544,10 @@ tools/embed.c          a file as a C array (the probes, into the binary)
 
 ## Known limitations
 
+- The map shows what points to a chunk only when the chunk that points
+  is shown too (its bucket open, and near enough to be read): a
+  pointer is found by reading the chunk it is in, and only chunks in
+  sight are read. No "used by" doesn't mean that nothing holds it.
 - Linux only. Allocators are glibc's malloc and those of the specs
   (above); another (the JVM's, arenas of a program's own) shows as
   mappings (`mapped by …`), not as chunks, until it has a spec.

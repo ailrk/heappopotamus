@@ -5,6 +5,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- The page said the map shows "what points to" a chunk: it shows that
+  only of chunks in sight, and what a chunk points to always. Said so,
+  on the page and under the known limitations.
 - `shape` of a long list or ring took time by the square of its length:
   6 s a look for a list of 100,000, 23 s for 200,000 (found by QA; one
   loop went each chunk's whole way to its structure's first). Now 0.16
