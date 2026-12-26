@@ -7,7 +7,10 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 - The page said the map shows "what points to" a chunk: it shows that
   only of chunks in sight, and what a chunk points to always. Said so,
-  on the page and under the known limitations.
+  on the page and under the known limitations; and on each chunk's own
+  page, its second line ("What points to it: only looked for among the
+  chunks on screen."), so that a chunk whose holder is out of sight is
+  not read as one nothing holds.
 - `shape` of a long list or ring took time by the square of its length:
   6 s a look for a list of 100,000, 23 s for 200,000 (found by QA; one
   loop went each chunk's whole way to its structure's first). Now 0.16

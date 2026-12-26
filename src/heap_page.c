@@ -401,6 +401,16 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, Str
     span_add(&sp, arena, line_no, 1,
              (u32)Str8F(arena, "page %llu of %llu", (unsigned long long)k, (unsigned long long)pages).size,
              Paint_Keyword);
+    /* A chunk's links to it are those found in the chunks that are shown: a pointer is known by reading
+     * the chunk it is in, and only chunks in sight are read. So none shown is not none: said here, or a
+     * chunk that is held reads as one that is lost */
+    if (ci >= 0 && k == 1) {
+        String8 note = Str8Lit("What points to it: only looked for among the chunks on screen.");
+        line_no++;
+        OutStr(&out, note);
+        OutStr(&out, Str8Lit("\n"));
+        span_add(&sp, arena, line_no, 1, (u32)note.size, Paint_Comment);
+    }
     if (!got) {
         line_no++;
         OutStr(&out, Str8Lit("(not readable)\n"));

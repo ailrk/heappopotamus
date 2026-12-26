@@ -48,7 +48,10 @@ else:
         return unescape(f[2]), spans, t
 
     text, spans, t = page(big, 1)
-    if not text.split(NL)[1:2] or "a big buffer" not in text.split(NL)[1]:
+    # its second line says what the map cannot know of it (who points to it, off screen); then its bytes
+    if not text.split(NL)[1:2] or not text.split(NL)[1].startswith("What points to it: only looked for"):
+        wrong.append(f"page 1 does not say that what points to it is only looked for on screen: {t[:260]!r}")
+    if not text.split(NL)[2:3] or "a big buffer" not in text.split(NL)[2]:
         wrong.append(f"page 1: {t[:200]!r}")
     # spans: by line, then column, a wider one before those it covers
     places = [(int(x[0]), int(x[1]), -int(x[2])) for x in spans]
