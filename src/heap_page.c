@@ -450,7 +450,9 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, Str
      * the chunk it is in, and only chunks in sight are read. So none shown is not none: said here, or a
      * chunk that is held reads as one that is lost */
     if (ci >= 0 && k == 1) {
-        String8 note = Str8Lit("What points to it: only looked for among the chunks on screen.");
+        /* (what is not looked for is said, where silence would read as "nothing does") */
+        String8 note = Str8Lit("What points to it: only looked for among the chunks on screen. A variable or a "
+                               "thread's stack may hold it too: which one is not looked for.");
         line_no++;
         OutStr(&out, note);
         OutStr(&out, Str8Lit("\n"));

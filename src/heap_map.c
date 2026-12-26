@@ -1913,6 +1913,13 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                                        gr->count == 1 ? "chunk" : "chunks");
         if (look->site_note && !gr->mapping && gr->site != ~0u && look->site_note[gr->site].size)
             gn->name = Str8F(arena, "%.*s  %.*s", Str8Expand(gn->name), Str8Expand(look->site_note[gr->site]));
+        /* the chunks no call site is known of: said what they are, the half that matters first (a small
+         * box cuts its name at the end) */
+        if (view == View_Site && !gr->mapping && Str8Match(gr->key, Str8Lit("(found)")))
+            gn->name = Str8F(arena,
+                             "%.*s  who allocated them is not known: there before heappopotamus looked, or a "
+                             "runtime's own",
+                             Str8Expand(gn->name));
         /* What nothing was found to point to, of the site's chunks (the sites of its name together): said
          * shortly, as a small box cuts its name. Not "leaked": a pointer is a guess, a register is not
          * read (README). If not all memory could be read, nothing is said of any site but that */
