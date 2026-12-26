@@ -528,6 +528,9 @@ internal b32 session_changed(Session *s) {
     ModelStats st = Model_Stats(s->model);
     if (st.version != s->built_version)
         return b_true;
+    /* its end is news too, though it made no event on its way out: told once, by the look after it */
+    if (!s->ended_told && (Proc_Held(s->proc) || !Proc_Alive(s->proc)))
+        return b_true;
     return Proc_Alive(s->proc) && !Proc_Held(s->proc) && OS_NowMs() - s->built_ms >= 1000;
 }
 

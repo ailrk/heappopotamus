@@ -5,6 +5,13 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- A number that did not fit its field was written as another one
+  (-3000000000 into an int as 1294967296; a text past 63 characters cut
+  and written): refused now, as 4294967296 into an int was.
+- A program that ended without a malloc or free since the last look was
+  never told as ended (its end was noticed only with new events): told
+  by the look after it now. Both found by the session of
+  lopan-terraform.
 - A write to the program's memory, or its undo, could go into another
   chunk: the edit said where and what the bytes were, not whose they
   were, so a chunk freed and another allocated at its address with the

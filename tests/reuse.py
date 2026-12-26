@@ -111,7 +111,18 @@ else:
     done, _, message = write(now, "x:05000000" if now and now[0] == "f" else "05") if now else ("0", [], "no id")
     if done != "1" or tell("d 1")[:2] != "05":
         wrong.append(f"the chunk that is there now cannot be written: {done} {message!r}")
+# the toy ends when it has no more to read, with no malloc or free since the last look: told all the same
+look()
 to.close()
+ended = ""
+for _ in range(30):
+    time.sleep(0.1)
+    ended += ask("refresh", NL + T.join(["0", "0", "30000", "30000", "9", "", "150"]))
+    if "ended" in ended or "gone" in ended:
+        break
+root = next((l for l in ask("index-delta", "0").split(NL) if l.startswith("n" + T + "." + T)), "")
+if "the program has ended" not in ended or "ended" not in root:
+    wrong.append(f"the program ended and it was not told: said {ended[-120:]!r}, the map's name {root[-60:]!r}")
 p.stdin.close()
 p.wait(20)
 print("; ".join(wrong), end="")
