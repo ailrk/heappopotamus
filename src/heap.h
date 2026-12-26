@@ -124,7 +124,9 @@ u32 Proc_SymbolsStarting(Proc *p, String8 prefix, String8 *names, u64 *addrs, u3
 Proc *Proc_Attach(i32 pid, Arena *arena, String8 *error);
 void Proc_Stop(Proc *p); /* started: killed and waited for; attached: let be. Then freed */
 b32 Proc_Attached(Proc *p);
-/* stopped (SIGSTOP, every thread), and going again: for a look that must not change under it */
+/* stopped (SIGSTOP, every thread), and going again: for a look that must not change under it. False if it
+ * would not stop. One its user had stopped already (Ctrl-Z, a debugger beside it) is left stopped by
+ * Proc_Resume: only what Proc_Pause stopped is started again */
 b32 Proc_Pause(Proc *p);
 void Proc_Resume(Proc *p);
 i32 Proc_Pid(Proc *p);

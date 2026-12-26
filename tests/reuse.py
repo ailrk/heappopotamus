@@ -2,7 +2,7 @@
 """reuse.py HEAPPOPOTAMUS TOLD: a write, or its undo, meant for a chunk that the program has freed since
 does not go into the chunk it got at the same address (toys/told.c does what it is told: a user of age 7,
 freed, another of zeros in its place). Prints what is wrong; exits 1 if anything is."""
-import os, re, subprocess, sys, tempfile, time
+import os, re, signal, subprocess, sys, tempfile, time
 
 hp, told = sys.argv[1], sys.argv[2]
 T, NL = "\t", "\n"
@@ -111,6 +111,29 @@ else:
     done, _, message = write(now, "x:05000000" if now and now[0] == "f" else "05") if now else ("0", [], "no id")
     if done != "1" or tell("d 1")[:2] != "05":
         wrong.append(f"the chunk that is there now cannot be written: {done} {message!r}")
+# a program its user has stopped (SIGSTOP) is stopped still after a write, done or refused: it is stopped
+# for the write, and only what heappopotamus stopped does it start again
+def state(pid):
+    return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0]
+
+
+look()
+pid = int(re.search(r"\(pid (\d+)", ask("index-delta", "0"))[1])
+os.kill(pid, signal.SIGSTOP)
+for _ in range(100):
+    if state(pid) == "T":
+        break
+    time.sleep(0.01)
+now = age_of(second)
+done, _, message = write(now, "x:06000000" if now and now[0] == "f" else "06") if now else ("0", [], "no id")
+after = state(pid)
+refused, _, _ = write("b1.00", "00")
+if done != "1" or after != "T" or state(pid) != "T":
+    wrong.append(f"a program stopped by its user: the write {done} {message!r}, its state after {after}, after a refused one {state(pid)}")
+os.kill(pid, signal.SIGCONT)
+if tell("d 1")[:2] != "06":
+    wrong.append(f"a program stopped by its user: started again, its byte is {tell('d 1')[:2]}, not the 06 written")
+
 # the toy ends when it has no more to read, with no malloc or free since the last look: told all the same
 look()
 to.close()

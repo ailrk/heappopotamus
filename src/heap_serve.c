@@ -892,7 +892,12 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
                 Bpf_Drain(s->bpf);
             else
                 Model_Settle(s->model);
-            done = Map_PageWrite(s->proc, s->model, arena, op[1], op[3], &undo, &message);
+            /* (one that would not stop is not written: what is asked of it may be otherwise a moment
+             * later. One that is gone has no memory to write, and is told so there) */
+            if (stopped || !Proc_Alive(s->proc))
+                done = Map_PageWrite(s->proc, s->model, arena, op[1], op[3], &undo, &message);
+            else
+                message = Str8Lit("the program could not be stopped for the write: nothing was written");
             if (stopped)
                 Proc_Resume(s->proc);
         }

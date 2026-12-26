@@ -5,6 +5,19 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- A write stops the program for a moment (since the mend below); a
+  program its user had stopped already (Ctrl-Z, a debugger beside it)
+  was started again by it. It is left stopped now. And a program that
+  would not stop within a second is not written. Found by QA.
+- A call site's (or a region's) box is at the least half as wide and a
+  quarter as tall as the biggest one's: a site of one chunk was a
+  sliver without room for its name or for a layer's colour, though it
+  may hold the most (the toy's buffer of 2 MB). Every site's place on
+  the map changes once with this; nothing inside a site moves.
+- What a structure is and where it is drawn are apart now: `heap_shape.c`
+  finds it and says how the walk came to each chunk; `heap_order.c`, the
+  map's, says where each is drawn, with the map's sizes. The maps are
+  the same to the byte.
 - A number that did not fit its field was written as another one
   (-3000000000 into an int as 1294967296; a text past 63 characters cut
   and written): refused now, as 4294967296 into an int was.

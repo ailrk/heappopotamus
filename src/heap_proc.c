@@ -53,6 +53,7 @@ struct Proc {
     b32 dead;
     b32 attached; /* running before us: not ours to end */
     b32 paused;
+    b32 stopped_before; /* it was stopped when Proc_Pause came: not ours to start again */
     TapRing *ring;
     u64 ring_bytes;
     String8 name;
@@ -545,6 +546,12 @@ internal b32 all_stopped(Proc *p) {
 b32 Proc_Pause(Proc *p) {
     if (p->dead || p->paused)
         return p->paused;
+    /* stopped already, by its user (Ctrl-Z, a debugger's stop): it stays so when this is over */
+    p->stopped_before = all_stopped(p);
+    if (p->stopped_before) {
+        p->paused = b_true;
+        return b_true;
+    }
     if (kill(p->pid, SIGSTOP) != 0)
         return b_false;
     p->paused = b_true;
@@ -552,13 +559,19 @@ b32 Proc_Pause(Proc *p) {
         struct timespec ts = { 0, 5 * 1000000 };
         nanosleep(&ts, 0);
     }
+    /* a thread that has not stopped in a second: not stopped, and said so (it is let go again) */
+    if (!all_stopped(p)) {
+        Proc_Resume(p);
+        return b_false;
+    }
     return b_true;
 }
 
 void Proc_Resume(Proc *p) {
     if (!p->paused)
         return;
-    kill(p->pid, SIGCONT);
+    if (!p->stopped_before)
+        kill(p->pid, SIGCONT);
     p->paused = b_false;
 }
 
