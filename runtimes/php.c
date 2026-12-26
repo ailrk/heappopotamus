@@ -164,12 +164,14 @@ internal b32 php_calibrate(Php *z, u8 const *h, u64 heap) {
         }
     if (!z->chunk_off)
         return b_false;
-    /* the free lists: 30 words, each 0 or into a chunk of the heap (the heap's own chunk at least) */
+    /* the free lists: 30 words, each 0 or into a chunk of the heap (the heap's own chunk at least). Not
+     * under 4 GB: the heap's size and peak, right before them, are multiples of 8 too, and were taken for
+     * the first two */
     for (u32 off = 8; off + PHP_BINS * 8 <= z->chunk_off; off += 8) {
         b32 all = b_true, any = b_false;
         for (u32 b = 0; b < PHP_BINS && all; b++) {
             u64 v = GetLE(h + off + b * 8, 8);
-            all = !v || ((v & 7) == 0 && v > 0x10000 && v < (1ull << 47));
+            all = !v || ((v & 7) == 0 && v >= (1ull << 32) && v < ADDR_TOP);
             any |= (v & ~(u64)(PHP_CHUNK - 1)) == main_chunk;
         }
         if (all && any) {
