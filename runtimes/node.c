@@ -413,38 +413,62 @@ internal Chunk *v8_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
     v->page_bytes = PushArrayNoZero(v->walk_arena, u8 *, nmd + 1);
     u64 *starts = PushArrayNoZero(arena, u64, nmd + 1);
     u16 *space = PushArrayNoZero(arena, u16, nmd + 1);
-    /* the space that owns a page: the word of the metadata that is a pointer in every page's and not the
-     * same in all (their heap's is), each to something that says a small number 16 bytes in (its id) */
-    if (v->md_owner < 0)
-        for (u32 o = 0; o + 8 <= MD && v->md_owner < 0; o += 8) {
-            u64 seen[8];
-            u32 distinct = 0, pages = 0;
-            b32 all = b_true;
-            for (u32 i = 0; i < nmd && all; i++) {
+    /* the space that owns a page: a word of the metadata that points, in most pages, to one of a few
+     * things that are alike: each says its heap 8 bytes in, the same in all of them, and a small number 16
+     * bytes in, its own (its id). Most and not all: one page that does not fit (none's yet, or no more) had
+     * every page told as the read-only space's */
+    if (v->md_owner < 0) {
+        u32 best = 0;
+        for (u32 o = 0; o + 8 <= MD; o += 8) {
+            struct {
+                u64 at, heap;
+                u32 id, pages;
+            } seen[16];
+            u32 distinct = 0, owned = 0;
+            for (u32 i = 0; i < nmd; i++) {
                 u8 const *md = dst[i];
                 if (got[i] != MD || GetLE(md + 8, 8) == 0 || (v->md_page >= 0 && GetLE(md + v->md_page, 8) != cand[i]))
                     continue; /* not a page's */
                 if (v->md_page < 0 && !v8_layout(v, cand[i], md, MD))
                     continue;
-                u64 w = GetLE(md + o, 8);
+                u64 w = GetLE(md + o, 8), size = GetLE(md + v->md_size, 8);
                 if (!w)
                     continue; /* a page of no space (the read-only one's) */
-                all = w > 0x10000 && !(w & 7) && (w < cand[i] || w >= cand[i] + (1u << 30));
+                owned++;
+                if (w < 0x10000 || (w & 7) || (w >= cand[i] && w <= cand[i] + size))
+                    continue; /* (its own start, its end) */
                 u32 k = 0;
-                while (k < distinct && seen[k] != w)
+                while (k < distinct && seen[k].at != w)
                     k++;
-                if (k == distinct && distinct < ArrayCount(seen))
-                    seen[distinct++] = w;
-                pages++;
+                if (k == distinct) {
+                    u8 b[24], *to = b;
+                    u32 len = 24, n = 0;
+                    if (distinct == ArrayCount(seen))
+                        continue;
+                    Proc_ReadMany(p, &w, &to, &len, &n, 1);
+                    seen[distinct].at = w;
+                    seen[distinct].heap = n == 24 ? GetLE(b + 8, 8) : 0;
+                    seen[distinct].id = n == 24 ? (u32)GetLE(b + 16, 4) : ~0u;
+                    seen[distinct++].pages = 0;
+                }
+                seen[k].pages++;
             }
-            b32 ids = all && distinct >= 2 && pages >= 2;
-            for (u32 k = 0; k < distinct && ids; k++) {
-                b32 ok;
-                ids = (Rt_ReadWord(p, seen[k] + 16, &ok) & 0xffffffff) < 32 && ok;
+            /* those of one heap, no number twice: the most pages that have such an owner */
+            for (u32 h = 0; h < distinct; h++) {
+                u32 pages = 0, spaces = 0, ids = 0;
+                for (u32 k = 0; k < distinct && seen[h].heap; k++)
+                    if (seen[k].heap == seen[h].heap && seen[k].id < 32 && !(ids >> seen[k].id & 1)) {
+                        ids |= 1u << seen[k].id;
+                        pages += seen[k].pages;
+                        spaces++;
+                    }
+                if (spaces >= 2 && pages * 2 > owned && pages > best) {
+                    best = pages;
+                    v->md_owner = (i32)o;
+                }
             }
-            if (ids)
-                v->md_owner = (i32)o;
         }
+    }
     u64 read = 0, skip_to = 0;
     for (u32 i = 0; i < nmd && v->page_count < V8_PAGES_MAX; i++) {
         u8 const *md = dst[i];
