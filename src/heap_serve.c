@@ -237,6 +237,7 @@ typedef struct {
     u64 lost_told;            /* events lost, as last told */
     b32 paused;               /* the window paused (Space): the map as it was then, the view still followed */
     b32 kinds_told;           /* what each kind of change means here, told (once, after open) */
+    b32 marks_told;           /* what changed in the map as it is now, told: asked again, nothing did */
     u64 rate_events, rate_ms; /* events taken and when, at the last stats: events a second since */
     b32 ended_told;           /* the program's end, told */
     /* index-delta: what the window was sent last */
@@ -643,6 +644,7 @@ internal b32 session_refresh(Session *s) {
         look = s->shaped;
     }
     b32 changed = Map_Build(s->map, look, memory, s->view, &s->vis);
+    s->marks_told = b_false;
     s->view_new = b_false;
     ArenaTemp t = ScratchGet(0, 0);
     if (s->bpf) {
@@ -840,7 +842,7 @@ internal void serve_index_delta(Session *s, String8 have, Out *o) {
          * go along, unchanged as they are (without them it would lose its box: drawn anywhere) */
         u64 *resend = PushArray(t.arena, u64, now.cap + 1);
         u32 resends = 0;
-        for (u32 i = 0; i < now.cap; i++) {
+        for (u32 i = 0; i < now.cap && !s->marks_told; i++) {
             if (!now.keys[i].str)
                 continue;
             u64 *was = owners_at(&s->owners, now.keys[i], b_false);
@@ -884,6 +886,7 @@ internal void serve_index_delta(Session *s, String8 have, Out *o) {
         ArenaRelease(s->owners_arena);
     s->owners_arena = next;
     s->owners = now;
+    s->marks_told = b_true;
 }
 
 internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body, Out *o) {
