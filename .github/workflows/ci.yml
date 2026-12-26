@@ -70,5 +70,6 @@ jobs:
         run: |
           cp -r dist dist-attach
           sudo setcap cap_bpf,cap_perfmon,cap_sys_ptrace+ep dist-attach/heappopotamus
+          echo "::notice title=attach $(uname -m)::$(uname -r); $(grep -E 'NoNewPrivs|CapBnd' /proc/self/status | tr '\n' ' '); lockdown $(sudo cat /sys/kernel/security/lockdown); unprivileged_bpf_disabled $(cat /proc/sys/kernel/unprivileged_bpf_disabled); perf_event_paranoid $(cat /proc/sys/kernel/perf_event_paranoid); $(findmnt -no OPTIONS -T dist-attach)"
       - name: tests
         run: HEAP_ATTACH=dist-attach/heappopotamus sh tests/run.sh dist

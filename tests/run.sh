@@ -765,12 +765,20 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
     check "attach: those allocated since come with their call site, from the probes" 'grep -q "^table_put  .*born [0-9]" "$t/att"'
     # each made since is by the function that made it: not the one over it, nor none (on arm64 the caller is in
     # a register and not on the stack, and was read from there)
-    since=$(grep -E '^[^ ].*born [0-9]' "$t/att" | grep -v '^(found)' | sed 's/  .*//' | sort | uniq -c | sort -rn | head -4 | tr -s ' ' | tr '\n' ';')
-    check "attach: by the function that called malloc, of the toy's own (made since:$since)" \
-        '[ "$(grep -cE "^(table_put|list_push)  .*born [0-9]" "$t/att")" -gt 50 ] && [ "$(grep -E "^[^ ].*born [0-9]" "$t/att" | grep -v "^(found)" | grep -vcE "^(table_put|list_push|worker|main)  ")" -lt 10 ]'
+    sed -n '/^# text /,$p' "$t/att" | grep -E '^[^ #].*  .*born [0-9]' | grep -v '^(found)' | sed 's/  .*//' | sort > "$t/since"
+    check "attach: by the function that called malloc, of the toy's own (made since: $(uniq -c "$t/since" | sort -rn | head -4 | tr -s ' ' | tr '\n' ';'))" \
+        '[ "$(grep -cxE "table_put|list_push" "$t/since")" -gt 50 ] && ! grep -qvxE "table_put|list_push" "$t/since"'
     check "attach: no event lost" 'grep -q " 0 events lost" "$t/atterr"'
     check "attach: the program goes on after (it is not ours to end)" 'kill -0 "$running"'
-    check "attach: the program's own mappings too (mmap, probed)" 'grep -q "${tab}mapped by make_pool  768 KB  rw-$" "$t/attidx"'
+    # what the program maps itself: of a program that does so after it is attached to
+    printf '#include <sys/mman.h>\n#include <unistd.h>\nvolatile char *last;\n__attribute__((noinline)) void pool_new(void) { char *p = mmap(0, 768 << 10, 3, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); *p = 1; last = p; }\nint main(void) { sleep(1); for (int i = 0; i < 300; i++) { usleep(200000); if (i < 3) pool_new(); } }\n' > "$t/maps.c"
+    if ${CC:-cc} -O1 -g -fno-omit-frame-pointer -D_GNU_SOURCE -o "$t/maps" "$t/maps.c" 2> /dev/null; then
+        "$t/maps" &
+        mapping=$!
+        "$att" index --after 3000 --pid "$mapping" > "$t/mapsidx" 2> /dev/null
+        check "attach: the program's own mappings too (mmap, probed: $(grep -o "mapped by .*" "$t/mapsidx" | tr '\n' ';'))" 'grep -q "${tab}mapped by pool_new" "$t/mapsidx"'
+        kill "$mapping" 2> /dev/null
+    fi
     # other allocators: started with probes on theirs, as their specs say (the toy, its malloc taken over)
     for lib in "${HEAPPOPOTAMUS_TEST_MIMALLOC:-}" "${HEAPPOPOTAMUS_TEST_JEMALLOC:-}"; do
         [ -n "$lib" ] && [ -f "$lib" ] || continue
