@@ -52,10 +52,20 @@ lopan 1234 --with dist/heappopotamus     # attach to process 1234
 
 heappopotamus can't load its tap into a program that is already running,
 so it attaches with eBPF instead: probes on the `malloc` family of the C
-library the program has mapped, for that process only. Then, with the
-program paused for a moment, it walks the heap for the chunks it had
-before (see below); those show as `(found)`, with no call site.
-Closing the map takes the probes out and leaves the program running.
+library the program has mapped, for that process only. Then it walks
+the heap for the chunks it had before (see below); those show as
+`(found)`, with no call site. Closing the map takes the probes out and
+leaves the program running.
+
+**The program stands still while its heap is walked**, once, as you
+attach: every thread is stopped, then started again. For a million
+chunks of the C library's that is about 0.15 s; it grows with the heap,
+and a runtime's own heap (Go, the JVM) is walked in that time as well.
+Know this before you attach to a server that is at work. The same
+happens, for a moment, when you change a byte from the pager. If
+heappopotamus is ended in between it starts the program again first;
+only a `kill -9` of heappopotamus can leave it stopped (`kill -CONT
+PID` starts it).
 
 Attaching slows down programs that allocate a lot: each `malloc` and
 `free` pair costs about 3 µs while the map is open (190 million pairs a
