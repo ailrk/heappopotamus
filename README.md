@@ -20,7 +20,7 @@ just build             # -> dist/heappopotamus, dist/libheappopotamus.so, dist/t
 just test              # the properties (just props), then end to end, under the sanitizers
 ```
 
-Open a program with lopan, with `--with`:
+Open a program in lopan:
 
 ```sh
 lopan /path/to/program --with dist/heappopotamus                      # start it and show its heap
