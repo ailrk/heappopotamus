@@ -117,8 +117,22 @@ typedef struct {
     u32 span_count;
 } Build;
 
+/* a site's (or a region's, or the program's) bytes at the last GROW_TICKS moments, GROW_STEP ms apart:
+ * what the layer `growing` is told from. A few kilobytes, whatever the heap */
+#define GROW_TICKS 13
+#define GROW_STEP  5000
+typedef struct {
+    u64 key; /* its node's id's hash */
+    u64 bytes[GROW_TICKS];
+} GrowRow;
+
 struct Map {
     Arena *keep;
+    GrowRow *grow; /* by no order: few */
+    u32 grow_count, grow_cap;
+    u64 grow_ms[GROW_TICKS]; /* when each moment was (clock_ms) */
+    u32 grow_ticks;          /* how many of them there are */
+    u64 grow_serial; /* the look the last moment was taken of, by its serial + 1 (one look built again adds none) */
     Build builds[2]; /* the last one and the one before */
     u32 cur;
     Hash last;

@@ -156,6 +156,30 @@ the program (pid 1234)  11503 chunks  560 KB
   address randomization, as gdb does (`HEAPPOPOTAMUS_ASLR=1` keeps it).
   So a chunk's id, its place on the map and your pins hold across runs.
 
+### Layers
+
+lopan's panel offers three layers of heappopotamus's own (one at a
+time). Each box has its own value; the program's box has none, as all
+the map is in it.
+
+- **memory**: how many bytes a box holds. A box is as big as its chunks
+  are many, so its size can't say this: a buffer of 2 MB is one small
+  box, and here the darkest. A chunk's value is its size, any other
+  box's the sum of what is in it, to one digit (a colour goes by the
+  rank among the different values there are).
+- **age**: how long its memory has been there; the strongest was
+  allocated first. Of a box of several chunks, the middle one's. What
+  was found and not seen allocated counts as the oldest. It tells what
+  has been there longest; it cannot tell a leak from what is kept on
+  purpose.
+- **growing**: the bytes a call site or a region gained over the last
+  minute and did not give back (over the time watched, in the first
+  minute; nothing in the first five seconds). What stood still, shrank,
+  or goes up and down has no colour. Inside one that grew, a bucket and
+  a chunk are coloured by what was allocated in that time: where it
+  grows. Inside one that did not, nothing: what is new there is no
+  growth, and the change marks tell it.
+
 ### What a running program had before
 
 Events say only what happens from the moment the probes are in, so for

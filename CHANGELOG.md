@@ -5,6 +5,12 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- Three layers of its own, in lopan's panel: `memory` (the bytes a box
+  holds, which its size cannot say), `age` (what has been there
+  longest: by when it was allocated, so that time passing changes no
+  value) and `growing` (what a call site or region gained over the last
+  minute and did not give back, and where inside it). They add about
+  half to the index and no node to a delta.
 - The page said the map shows "what points to" a chunk: it shows that
   only of chunks in sight, and what a chunk points to always. Said so,
   on the page and under the known limitations; and on each chunk's own

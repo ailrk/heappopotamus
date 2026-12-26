@@ -1173,6 +1173,224 @@ internal void links_of(Memory *memory, Chunk const *chunks, u32 n, ChunkInfo con
     ScratchRelease(t);
 }
 
+/* ---- the layers ---- */
+
+/* the middle one of n numbers (v is put in disorder) */
+internal u64 middle_of(u64 *v, u32 n) {
+    u32 lo = 0, hi = n - 1, want = n / 2;
+    while (lo < hi) {
+        u64 pivot = v[lo + (hi - lo) / 2];
+        u32 i = lo, j = hi;
+        while (i <= j) {
+            while (v[i] < pivot)
+                i++;
+            while (v[j] > pivot)
+                j--;
+            if (i <= j) {
+                u64 swap = v[i];
+                v[i] = v[j];
+                v[j] = swap;
+                i++;
+                if (!j)
+                    break;
+                j--;
+            }
+        }
+        if (want <= j)
+            hi = j;
+        else if (want >= i)
+            lo = i;
+        else
+            break;
+    }
+    return v[want];
+}
+
+/* the first `digits` digits of a number and noughts after. A tint goes by the rank of a value among the
+ * different values there are: with few different ones, a site of 60 KB and one of 2 MB are far apart,
+ * where among a thousand buckets' exact sizes they would be the two darkest and look the same. And a
+ * value that creeps does not change at every look */
+internal u64 rounded(u64 v, u32 digits) {
+    u64 unit = 1, top = digits == 1 ? 10 : 100;
+    while (v / unit >= top)
+        unit *= 10;
+    return v / unit * unit;
+}
+
+internal GrowRow *grow_row(Map *map, u64 key, b32 make) {
+    for (u32 i = 0; i < map->grow_count; i++)
+        if (map->grow[i].key == key)
+            return &map->grow[i];
+    if (!make || map->grow_count >= 4096)
+        return 0; /* (thousands of regions: those past them have no growth told) */
+    if (map->grow_count == map->grow_cap) {
+        u32 cap = map->grow_cap ? map->grow_cap * 2 : 64;
+        GrowRow *more = PushArray(map->keep, GrowRow, cap);
+        if (map->grow_count)
+            MemCopy(more, map->grow, (usize)map->grow_count * sizeof(GrowRow));
+        map->grow = more;
+        map->grow_cap = cap;
+    }
+    GrowRow *row = &map->grow[map->grow_count++];
+    MemZero(row, sizeof(*row));
+    row->key = key;
+    return row;
+}
+
+/* `a ID LAYER VALUE` */
+internal void layer_value(Out *o, String8 id, char const *layer, u64 value) {
+    OutStr(o, Str8Lit("a\t"));
+    OutField(o, id);
+    OutF(o, "\t%s\t%llu\n", layer, (unsigned long long)value);
+}
+
+/* The layers of its own the map has (lopan's docs/layers.md: attributes of the root say what there is,
+ * each node's its value). A box's value is its own, not the strongest of what is in it.
+ *   memory   a tint: the bytes a box holds. A box is as big as its chunks are many, so its size cannot
+ *            say this: a buffer of 2 MB is one small box.
+ *   age      a fade (the lowest the strongest): when its memory was allocated, in seconds from when it
+ *            began to be watched; of a box of several chunks, the middle one's. The birth and not the age,
+ *            so that time passing changes no value. 0: found, not seen allocated. It tells what has been
+ *            there longest; it cannot tell a leak from what is kept on purpose.
+ *   growing  a tint: of a call site or a region, the bytes gained over the last minute (or over what was
+ *            watched, if less) and not given back. What stood still, shrank or breathes has no value. Inside one that
+ *            grew, a bucket and a chunk have the bytes allocated in that time and still there: where it
+ *            grows. Inside one that did not, nothing: what is new there is no growth (the change marks
+ *            tell it) */
+internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 node_count, Group const *groups,
+                         u32 group_count) {
+    Look const *look = b->look;
+    Chunk const *chunks = look->chunks;
+    u32 n = look->count;
+    ArenaTemp t = ScratchGet(0, 0);
+
+    /* the bytes of each site (or region) now, kept as a moment every GROW_STEP */
+    u64 now = clock_ms();
+    b32 tick = look->serial + 1 != map->grow_serial &&
+               (!map->grow_ticks || now - map->grow_ms[map->grow_ticks - 1] >= GROW_STEP);
+    if (tick) {
+        if (map->grow_ticks == GROW_TICKS) {
+            MemMove(map->grow_ms, map->grow_ms + 1, (GROW_TICKS - 1) * sizeof(u64));
+            for (u32 i = 0; i < map->grow_count; i++)
+                MemMove(map->grow[i].bytes, map->grow[i].bytes + 1, (GROW_TICKS - 1) * sizeof(u64));
+            map->grow_ticks--;
+        }
+        for (u32 i = 0; i < map->grow_count; i++)
+            map->grow[i].bytes[map->grow_ticks] = 0;
+        for (u32 i = 0; i < 1 + group_count; i++) {
+            Mark *m = mark_find(b->marks, b->mark_count, nodes[i].key);
+            GrowRow *row = nodes[i].kind == N_Mapping ? 0 : grow_row(map, nodes[i].key, b_true);
+            if (row)
+                row->bytes[map->grow_ticks] = m ? m->bytes : 0;
+        }
+        map->grow_ms[map->grow_ticks++] = now;
+        map->grow_serial = look->serial + 1;
+    }
+    /* over how long: from the oldest moment kept; under one step of it, nothing is known yet */
+    u64 over_ms = map->grow_ticks ? now - map->grow_ms[0] : 0;
+    b32 known = over_ms >= GROW_STEP;
+    u64 youngest = 0;
+    for (u32 i = 0; i < n; i++)
+        if (chunks[i].born_ns != BORN_BEFORE)
+            youngest = Max(youngest, chunks[i].born_ns);
+    u64 since = youngest > over_ms * 1000000ull ? youngest - over_ms * 1000000ull : 0; /* born from here on: new */
+
+    OutStr(o, Str8Lit("a\t.\tlayer:memory\ttint\n"
+                      "a\t.\tlayer-about:memory\tHow many bytes each box holds: a chunk its size, any other box all "
+                      "that is in it, to one digit. A box's size says how many chunks, not how many bytes.\n"
+                      "a\t.\tlayer-low:memory\tfew bytes\n"
+                      "a\t.\tlayer-high:memory\tthe most\n"
+                      "a\t.\tlayer:age\tfade\n"
+                      "a\t.\tlayer-about:age\tHow long its memory has been there: the strongest was allocated "
+                      "first (of several chunks, the middle one). It cannot tell a leak from what is kept on "
+                      "purpose.\n"
+                      "a\t.\tlayer-low:age\tthere longest\n"
+                      "a\t.\tlayer-high:age\tjust allocated\n"
+                      "a\t.\tlayer:growing\ttint\n"
+                      "a\t.\tlayer-low:growing\tgrew a little\n"
+                      "a\t.\tlayer-high:growing\tgrew the most\n"));
+    if (known)
+        OutF(o,
+             "a\t.\tlayer-about:growing\tBytes gained over the last %llu s and not given back: a call site or "
+             "region by how much more it holds; inside one that grew, what was allocated in that time. What "
+             "stood still, shrank, or goes up and down has no colour.\n",
+             (unsigned long long)(Min(over_ms, (u64)60000) / GROW_STEP * GROW_STEP / 1000));
+    else
+        OutStr(o, Str8Lit("a\t.\tlayer-about:growing\tBytes gained over the last minute. Not known yet: it has "
+                          "been watched for under five seconds.\n"));
+
+    u32 said_memory = 0, said_age = 0, said_growing = 0;
+    u64 *births = PushArrayNoZero(t.arena, u64, n + 1);
+    u8 *grew = PushArray(t.arena, u8, node_count + 1); /* by node: it is, or is in, a site that grew */
+    for (u32 i = 0; i < node_count; i++) {
+        TNode const *nd = &nodes[i];
+        /* (not the program itself: all the map is in its box, and its colour would be all one saw) */
+        if (nd->kind == N_Mapping || nd->kind == N_Root || !nd->key)
+            continue;
+        Mark *m = mark_find(b->marks, b->mark_count, nd->key);
+        if (m && m->bytes) {
+            layer_value(o, nd->id, "memory", rounded(m->bytes, 1));
+            said_memory++;
+        }
+        /* its chunks: all of them (the program), a site's, a bucket's, or itself */
+        u32 const *of = 0;
+        u32 count = 0, one = nd->chunk;
+        if (nd->kind == N_Group) {
+            of = groups[i - 1].chunks;
+            count = groups[i - 1].n;
+        } else if (nd->kind == N_Bucket) {
+            of = nd->members;
+            count = nd->nmembers;
+        } else {
+            of = &one;
+            count = 1;
+        }
+        if (!count)
+            continue;
+        u64 fresh = 0;
+        for (u32 k = 0; k < count; k++) {
+            Chunk const *c = &chunks[of ? of[k] : k];
+            births[k] = c->born_ns == BORN_BEFORE ? 0 : 1 + c->born_ns / 1000000000ull;
+            if (c->born_ns != BORN_BEFORE && c->born_ns >= since)
+                fresh += c->size;
+        }
+        layer_value(o, nd->id, "age", middle_of(births, count));
+        said_age++;
+        if (!known)
+            continue;
+        if (nd->kind == N_Group) {
+            /* Its lowest of the first moments against its lowest of the last (three of each, fifteen
+             * seconds; fewer while there are few): what it gained and did not give back. Now against a
+             * minute ago would call a site that breathes (up and down again every few seconds) growing
+             * whenever it is up now and was down then */
+            GrowRow *row = grow_row(map, nd->key, b_false);
+            u32 ends = Min(3u, (map->grow_ticks + 1) / 2);
+            u64 was = ~0ull, is = m ? m->bytes : 0;
+            for (u32 k = 0; k < ends && row; k++) {
+                was = Min(was, row->bytes[k]);
+                if (k) /* (the last of all is the map as it is now) */
+                    is = Min(is, row->bytes[map->grow_ticks - k]);
+            }
+            if (!row)
+                was = 0;
+            if (is > was) {
+                layer_value(o, nd->id, "growing", rounded(is - was, 1));
+                said_growing++;
+                grew[i] = 1;
+            }
+        } else {
+            grew[i] = grew[nd->parent];
+            if (grew[i] && fresh) {
+                layer_value(o, nd->id, "growing", rounded(fresh, 1));
+                said_growing++;
+            }
+        }
+    }
+    OutF(o, "a\t.\tlayer-ran:memory\t%u\na\t.\tlayer-ran:age\t%u\na\t.\tlayer-ran:growing\t%u\n", said_memory, said_age,
+         said_growing);
+    ScratchRelease(t);
+}
+
 /* where a build's time goes, on stderr, if HEAPPOPOTAMUS_PROF is set: the ms since the mark before */
 internal void prof(char const *what) {
     static int on = -1;
@@ -1950,6 +2168,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         OutF(&o, "\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%u\t%u\n", x, y, nd->w, nd->h, leaf ? 0 : nd->head, text ? 1 : 0,
              text ? CHUNK_COLS : 0);
     }
+    layers_say(map, b, &o, nodes, node_count, groups, group_count);
     OutStr(&o, OutString(&edges));
     /* the look's own links (a shape's), between the nodes that stand for their chunks now: the chunk if
      * shown, else its bucket; those between the same two nodes are one, none from a node to itself */

@@ -537,6 +537,9 @@ if command -v python3 > /dev/null; then
         check "shape: from a chunk, all it reaches and no other, each site named for what its chunks make ($out)" '[ -z "$out" ]'
     fi
     # a big chunk's bytes a page at a time (lopan's pager: `a ID pages N`, each asked through `files`, `ID K`)
+    # the map's own layers: memory, age, growing, on the toy whose doings are known
+    out=$(python3 tests/layers.py "$hp" "$toy" 2>&1)
+    check "layers: memory by the bytes, age by the birth, growing only where it grows ($out)" '[ -z "$out" ]'
     out=$(python3 tests/pages.py "$hp" "$toy" 2>&1)
     check "pages: the big buffer has 512, each its bytes, none past them; a mapping has them too ($out)" '[ -z "$out" ]'
     out=$(python3 tests/edit.py "$hp" "$toy" 2>&1)
