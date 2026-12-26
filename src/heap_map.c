@@ -1339,6 +1339,9 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
         OutStr(o, Str8Lit("a\t.\tlayer-about:growing\tWhat gained bytes and kept them. Not known yet: watched "
                           "for under five seconds.\n"));
 
+    /* how many values each layer has, as its `layer-ran` says: of the sites (or regions) alone, not of
+     * the buckets and chunks, which come and go with the view: the program's record would change at every
+     * move of the window, and in a pause nothing may */
     u32 said_memory = 0, said_age = 0, said_growing = 0;
     u64 *births = PushArrayNoZero(t.arena, u64, n + 1);
     u8 *grew = PushArray(t.arena, u8, node_count + 1); /* by node: it is, or is in, a site that grew */
@@ -1350,7 +1353,7 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
         Mark *m = mark_find(b->marks, b->mark_count, nd->key);
         if (m && m->bytes) {
             layer_value(o, nd->id, "memory", rounded(m->bytes, 1));
-            said_memory++;
+            said_memory += nd->kind == N_Group;
         }
         /* its chunks: all of them (the program), a site's, a bucket's, or itself */
         u32 const *of = 0;
@@ -1375,7 +1378,7 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
                 fresh += c->size;
         }
         layer_value(o, nd->id, "age", middle_of(births, count));
-        said_age++;
+        said_age += nd->kind == N_Group;
         if (!known)
             continue;
         if (nd->kind == N_Group) {
@@ -1413,7 +1416,6 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
             grew[i] = grew[nd->parent];
             if (grew[i] && fresh) {
                 layer_value(o, nd->id, "growing", rounded(fresh, 1));
-                said_growing++;
             }
         }
     }

@@ -47,8 +47,8 @@ if any("." in v[name] for name in v):
 sites = {k: n for k, n in v["memory"].items() if k.startswith("site-") and "/" not in k}
 if sites.get("site-big_buffer") != 2000000 or max(sites, key=sites.get) != "site-big_buffer":
     wrong.append(f"memory: big_buffer's site is not the 2 MB that are the most: {sites}")
-if int(root.get("layer-ran:memory", 0)) != len(v["memory"]) or len(v["memory"]) < 100:
-    wrong.append(f"memory: {len(v['memory'])} values, and layer-ran says {root.get('layer-ran:memory')}")
+if int(root.get("layer-ran:memory", 0)) != len(sites) or len(v["memory"]) < 100:
+    wrong.append(f"memory: {len(v['memory'])} values, {len(sites)} of sites, and layer-ran says {root.get('layer-ran:memory')}")
 # growing: nothing known in the first seconds, and said so
 if v["growing"] or "Not known yet" not in root.get("layer-about:growing", ""):
     wrong.append(f"growing: after a second it has {len(v['growing'])} values: '{root.get('layer-about:growing')}'")
