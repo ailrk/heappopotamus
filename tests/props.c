@@ -916,43 +916,83 @@ internal b32 let_go_on_term(void) {
     return ok;
 }
 
-/* A stop of the user's (Ctrl-Z) that comes while a program stands still for heappopotamus is kept: it is
- * stopped still when heappopotamus lets it go. And one that had no such stop runs again */
+internal void tstp_exits(int sig) {
+    Unused(sig);
+    _exit(7);
+}
+
+/* A stop of the user's (Ctrl-Z) that comes while a program stands still for heappopotamus reaches the
+ * program when it is let go, as if we had not been there: a plain one is stopped, one that blocks the
+ * signal runs on, one that handles it has its handler run. And with no stop sent it runs. (Found by the
+ * tester: left stopped by us instead, the last two never ran again) */
 internal b32 stop_is_kept(void) {
-    char states[2] = { '?', '?' };
-    for (int with_stop = 0; with_stop < 2; with_stop++) {
+    enum {
+        Plain_None,
+        Plain_Stop,
+        Blocks,
+        Handles,
+        Ways
+    };
+    char states[Ways] = { 0 };
+    int exited[Ways] = { 0 };
+    for (int way = 0; way < Ways; way++) {
+        int ready[2];
+        if (pipe(ready) != 0)
+            return b_false;
         pid_t target = fork();
         if (target == 0) {
+            if (way == Blocks) {
+                sigset_t set;
+                sigemptyset(&set);
+                sigaddset(&set, SIGTSTP);
+                sigprocmask(SIG_BLOCK, &set, 0);
+            }
+            if (way == Handles)
+                signal(SIGTSTP, tstp_exits);
+            (void)!write(ready[1], "r", 1);
             for (;;)
                 pause();
         }
+        char r;
+        (void)!read(ready[0], &r, 1);
+        close(ready[0]);
+        close(ready[1]);
         Arena *arena = ArenaAlloc(MB(8));
         String8 error = { 0 };
         Proc *p = Proc_Attach(target, arena, &error);
         if (p && Proc_Pause(p)) {
-            if (with_stop)
-                kill(target, SIGTSTP);
+            /* (the plain one by SIGSTOP: a SIGTSTP is not obeyed in a process group without a shell
+             * over it, which is how tests are often run) */
+            if (way != Plain_None)
+                kill(target, way == Plain_Stop ? SIGSTOP : SIGTSTP);
             Proc_Resume(p);
         }
         struct timespec ts = { 0, 50 * 1000000 };
         nanosleep(&ts, 0);
-        char path[64], buf[256];
-        snprintf(path, sizeof path, "/proc/%d/stat", (int)target);
-        FILE *f = fopen(path, "r");
-        usize got = f ? fread(buf, 1, sizeof buf - 1, f) : 0;
-        if (f)
-            fclose(f);
-        buf[got] = 0;
-        char *close = strrchr(buf, ')');
-        states[with_stop] = close && close[1] ? close[2] : '?';
-        kill(target, SIGKILL);
-        waitpid(target, 0, 0);
+        int status = 0;
+        if (waitpid(target, &status, WNOHANG) == target && WIFEXITED(status)) {
+            exited[way] = WEXITSTATUS(status);
+            states[way] = 'x';
+        } else {
+            char path[64], buf[256];
+            snprintf(path, sizeof path, "/proc/%d/stat", (int)target);
+            FILE *f = fopen(path, "r");
+            usize got = f ? fread(buf, 1, sizeof buf - 1, f) : 0;
+            if (f)
+                fclose(f);
+            buf[got] = 0;
+            char *close = strrchr(buf, ')');
+            states[way] = close && close[1] ? close[2] : '?';
+            kill(target, SIGKILL);
+            waitpid(target, 0, 0);
+        }
         ArenaRelease(arena);
     }
-    b32 ok = states[0] != 'T' && states[0] != '?' && states[1] == 'T';
-    printf("%s  stop: the user's stop that came while a program stood still for us is kept (its state after, without "
-           "one: %c, with one: %c)\n",
-           ok ? "ok  " : "FAIL", states[0], states[1]);
+    b32 ok = states[Plain_None] == 'S' && states[Plain_Stop] == 'T' && states[Blocks] == 'S' &&
+             states[Handles] == 'x' && exited[Handles] == 7;
+    printf("%s  stop: the user's stop that came while a program stood still for us reaches it after (no stop: %c; "
+           "plain: %c; it blocks the signal: %c; it handles it: %c)\n",
+           ok ? "ok  " : "FAIL", states[Plain_None], states[Plain_Stop], states[Blocks], states[Handles]);
     return ok;
 }
 

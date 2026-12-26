@@ -603,9 +603,9 @@ b32 Proc_Pause(Proc *p) {
     return b_true;
 }
 
-/* a stop is waiting for it (the user's Ctrl-Z, a SIGSTOP), sent while it stood still for us: the
- * signals pending for the process (`ShdPnd` of /proc/PID/status), those that stop */
-internal b32 stop_pending(Proc *p) {
+/* The stops that are waiting for it (the user's Ctrl-Z, a SIGSTOP), sent while it stood still for us: of
+ * the signals pending for the process (`ShdPnd` of /proc/PID/status), those that stop; a bit each */
+internal u64 stops_pending(Proc *p) {
     ArenaTemp t = ScratchGet(0, 0);
     String8 status = proc_file(t.arena, Str8F(t.arena, "/proc/%d/status", p->pid));
     usize at = Str8FindSubstr(status, Str8Lit("ShdPnd:"));
@@ -615,18 +615,24 @@ internal b32 stop_pending(Proc *p) {
         pending = Str8ToU64(Str8Trim(Str8Prefix(rest, Min(rest.size, Str8FindByte(rest, '\n')))), 16);
     }
     ScratchRelease(t);
-    u64 stops = (1ull << (SIGSTOP - 1)) | (1ull << (SIGTSTP - 1)) | (1ull << (SIGTTIN - 1)) | (1ull << (SIGTTOU - 1));
-    return (pending & stops) != 0;
+    return pending &
+           ((1ull << (SIGSTOP - 1)) | (1ull << (SIGTSTP - 1)) | (1ull << (SIGTTIN - 1)) | (1ull << (SIGTTOU - 1)));
 }
 
 void Proc_Resume(Proc *p) {
     if (!p->paused)
         return;
-    /* (a stop of the user's that came while it stood still for us is theirs to keep: our SIGCONT
-     * would throw it away with our own, and the program would run though they had stopped it) */
+    /* Our SIGCONT throws away every stop that waits, the user's with ours: a Ctrl-Z that came while it
+     * stood still for us was lost. So those are sent again after it, and the program meets them itself,
+     * as if we had not been there: it stops, or blocks it, or tidies its terminal first, as it would.
+     * (Not left stopped instead: a stop it would not have obeyed held it in ours for good.) */
     if (!p->stopped_before) {
-        if (!stop_pending(p))
-            kill(p->pid, SIGCONT);
+        u64 stops = stops_pending(p);
+        kill(p->pid, SIGCONT);
+        int again[] = { SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU };
+        for (u32 i = 0; i < ArrayCount(again); i++)
+            if (stops >> (again[i] - 1) & 1)
+                kill(p->pid, again[i]);
         g_stopped_pid = 0;
     }
     p->paused = b_false;
