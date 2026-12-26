@@ -64,9 +64,11 @@ jobs:
         run: sh tools/ubuntu-deps.sh
       - name: build, as a release is
         run: just package
-      # (so the suite attaches to a running program for real; without these rights, as the sanitizers' and
-      # nix's jobs run it, it checks what is said instead)
-      - name: the rights to attach
-        run: just caps
+      # (a copy with the rights to attach to a running program, so the suite does that for real; the rest is
+      # tried without them)
+      - name: a copy that may attach
+        run: |
+          cp -r dist dist-attach
+          sudo setcap cap_bpf,cap_perfmon,cap_sys_ptrace+ep dist-attach/heappopotamus
       - name: tests
-        run: sh tests/run.sh dist
+        run: HEAP_ATTACH=dist-attach/heappopotamus sh tests/run.sh dist

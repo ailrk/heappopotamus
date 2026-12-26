@@ -751,14 +751,16 @@ check "walk: chunks malloc keeps aside (tcache) are not taken for live ones" '! 
 check "walk: a big chunk with a mapping of its own ($(grep "^  big " "$t/walkall" | tr "\n" ";"))" 'grep -q " mmapped 1 " "$t/walk"'
 
 # ---- attaching to a running program (eBPF): needs `just caps` ----
+# (HEAP_ATTACH: another build of it that has them, so that the rest is tried without)
+att=${HEAP_ATTACH:-$hp}
 "$toy" > /dev/null 2>&1 &
 running=$!
 sleep 0.5
-if getcap "$hp" 2>/dev/null | grep -q cap_bpf; then
-    "$hp" index --after 1500 --texts --pid "$running" > "$t/att" 2> "$t/atterr"
+if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
+    "$att" index --after 1500 --texts --pid "$running" > "$t/att" 2> "$t/atterr"
     sed '/^# text /,$d' "$t/att" > "$t/attidx"
     achunks=$(grep "^n$tab" "$t/attidx" | awk -F"$tab" '$4 == "chunk"' | wc -l)
-    check "attach: a running program's chunks, found by walking its heap (got $achunks)" '[ "$achunks" -gt 10000 ]'
+    check "attach: a running program's chunks, found by walking its heap (got $achunks; $(grep -v '^ ' "$t/atterr" | tail -3 | tr '\n' ' ' | cut -c1-400))" '[ "$achunks" -gt 10000 ]'
     check "attach: those from before are marked so" 'grep -q "^(found)  .*born before" "$t/att"'
     check "attach: those allocated since come with their call site, from the probes" 'grep -q "^table_put  .*born [0-9]" "$t/att"'
     # each made since is by the function that made it: not the one over it, nor none (on arm64 the caller is in
@@ -773,7 +775,7 @@ if getcap "$hp" 2>/dev/null | grep -q cap_bpf; then
     for lib in "${HEAPPOPOTAMUS_TEST_MIMALLOC:-}" "${HEAPPOPOTAMUS_TEST_JEMALLOC:-}"; do
         [ -n "$lib" ] && [ -f "$lib" ] || continue
         name=$(basename "$lib" | sed 's/^lib\([a-z]*\).*/\1/')
-        LD_PRELOAD="$lib" "$hp" index --after 1500 "$toy" > "$t/$name" 2> "$t/$name.err"
+        LD_PRELOAD="$lib" "$att" index --after 1500 "$toy" > "$t/$name" 2> "$t/$name.err"
         got=$(awk -F"$tab" '$1 == "n" && $4 == "chunk" && $3 ~ /^alloc-'"$name"'\//' "$t/$name" | wc -l)
         check "$name: started with probes on it, its chunks in a region of their own, with call sites (got $got)" \
             'grep -q "started with probes (glibc.s malloc, $name)" "$t/$name.err" && [ "$got" -gt 5000 ] && grep -q "${tab}list_push$" "$t/$name"'
