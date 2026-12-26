@@ -16,7 +16,7 @@ Needs lopan 0.8.0 or newer.
 
 ```sh
 nix develop            # or: direnv allow
-just build             # -> dist/heappopotamus, dist/libheappopotamus.so, dist/toy
+just build             # makes dist/heappopotamus, dist/libheappopotamus.so, dist/toy
 just test              # the properties (just props), then end to end, under the sanitizers
 ```
 
@@ -516,18 +516,17 @@ named `NAME`, without a window.
 
 ## How it works
 
-```
-the program
-  └─ libheappopotamus.so (LD_PRELOAD): malloc, free, realloc...  ──▶  a ring in shared memory (memfd)
-                                                                          │
-heappopotamus serve                                                       │
-  ├─ a thread drains the ring: the live chunks by address, their stacks ◀─┘
-  ├─ /proc/PID/maps, process_vm_readv: regions, and the chunks' bytes
-  └─ the map: lopan's index with every box placed (layout-given), texts, colours, changes
-          │ lopan's remote protocol, on stdin and stdout
-          ▼
-lopan's window
-```
+1. The program runs with a small library, `libheappopotamus.so`
+   (`LD_PRELOAD`), which writes each `malloc`, `free` and `realloc`
+   into a ring in shared memory.
+2. `heappopotamus serve` reads the ring on a thread of its own, and
+   keeps the live chunks by address, with their stacks.
+3. It reads the chunks' bytes from the program (`process_vm_readv`),
+   and its regions from `/proc/PID/maps`.
+4. From these it builds the map: every box with its place, text and
+   colour, and what has changed.
+5. lopan's window asks for the map over lopan's remote protocol, on
+   stdin and stdout.
 
 - **The tap** (`src/tap.c`) stands in for the malloc family and writes
   each call into the ring (`src/tap.h`): an atomic add takes a slot, a
@@ -610,7 +609,7 @@ src/
   heap_helper.c        helpers: programs of yours a spec runs
   heap_serve.c         lopan's remote protocol
   main.c               the `heappopotamus` command
-runtimes/              one runtime each, a plugin (ghc.c, ocaml.c, python.c, go.c, jvm.c, dotnet.c, node.c, beam.c, php.c, stack.c -> NAME.so)
+runtimes/              one runtime each, a plugin (ghc.c, ocaml.c, python.c, go.c, jvm.c, dotnet.c, node.c, beam.c, php.c, stack.c), each built as NAME.so
 allocators/            the allocators' specs
 toys/                  programs with a heap worth looking at: toy.c, toy.cpp, toy.py, stack.c, hs/, ml/, java/, dotnet/, go/, node/, erlang/, php/
 tests/run.sh           end to end; LOPAN_APP=path/to/lopan-app also opens the map in lopan;
