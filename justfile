@@ -6,6 +6,8 @@ warn   := "-std=c11 -Wall -Wextra -Wshadow -Wno-unused-function -Isrc -Idist -DH
 bpfcc    := env_var_or_default("BPF_CC", "clang")
 bpfflags := env_var_or_default("BPF_CFLAGS", "")
 bpfarch  := if arch() == "aarch64" { "arm64" } else { "x86" }
+# and what differs by the machine for them (the rest asks src/arch.h)
+bpfhead  := if arch() == "aarch64" { "src/arch_arm64.bpf.h" } else { "src/arch_x86_64.bpf.h" }
 
 # lopan's base and OS layer (copied from lopan: keep them as they are there)
 base   := "src/base_arena.c src/base_string.c src/base_hash.c src/base_intern.c src/base_sort.c src/os_posix.c"
@@ -41,7 +43,7 @@ runtime file flags="-O2 -g":
 # and the built-in allocator specs (allocators/*.spec), one after another -> dist/allocators_txt.h
 bpf:
     mkdir -p dist
-    {{bpfcc}} -target bpf -D__TARGET_ARCH_{{bpfarch}} -O2 -g -Wall {{bpfflags}} -c src/heap_bpf.bpf.c -o dist/heap_bpf.o
+    {{bpfcc}} -target bpf -D__TARGET_ARCH_{{bpfarch}} -DARCH_HEAD='"{{bpfhead}}"' -I. -O2 -g -Wall {{bpfflags}} -c src/heap_bpf.bpf.c -o dist/heap_bpf.o
     {{cc}} -O1 tools/embed.c -o dist/embed
     ./dist/embed dist/heap_bpf.o heap_bpf_o > dist/heap_bpf_o.h
     cat allocators/*.spec > dist/allocators.txt
@@ -180,7 +182,7 @@ compdb: bpf
         for f in {{srcs}} tools/embed.c toys/toy.c; do entry "$f" ''; done
         for f in src/tap.c runtimes/*.c; do entry "$f" '"-fPIC", "-fvisibility=hidden",'; done
         # the probes, as `bpf` compiles them: for the BPF machine, GNU C (no -std), their own headers
-        bpf='"-target", "bpf", "-D__TARGET_ARCH_{{bpfarch}}", "-O2", "-g", "-Wall"'
+        bpf='"-target", "bpf", "-D__TARGET_ARCH_{{bpfarch}}", "-DARCH_HEAD=\"{{bpfhead}}\"", "-I.", "-O2", "-g", "-Wall"'
         for inc in {{bpfflags}}; do bpf="$bpf, \"$inc\""; done
         printf '%s  { "directory": "%s", "file": "src/heap_bpf.bpf.c", "arguments": ["{{bpfcc}}", %s, "-c", "src/heap_bpf.bpf.c"] }' "$sep" "$dir" "$bpf"
         printf '\n]\n'
@@ -193,11 +195,11 @@ serve port="8010":
 
 # the C code formatted as .clang-format says
 fmt:
-    git ls-files '*.c' '*.h' | xargs clang-format -i
+    git ls-files -co --exclude-standard '*.c' '*.h' | xargs clang-format -i
 
 # what CI checks: nothing that fmt would change
 fmt-check:
-    git ls-files '*.c' '*.h' | xargs clang-format --dry-run -Werror
+    git ls-files -co --exclude-standard '*.c' '*.h' | xargs clang-format --dry-run -Werror
 
 # the toy's map, as lopan's index, on stdout
 index *args: build

@@ -761,6 +761,11 @@ if getcap "$hp" 2>/dev/null | grep -q cap_bpf; then
     check "attach: a running program's chunks, found by walking its heap (got $achunks)" '[ "$achunks" -gt 10000 ]'
     check "attach: those from before are marked so" 'grep -q "^(found)  .*born before" "$t/att"'
     check "attach: those allocated since come with their call site, from the probes" 'grep -q "^table_put  .*born [0-9]" "$t/att"'
+    # each made since is by the function that made it: not the one over it, nor none (on arm64 the caller is in
+    # a register and not on the stack, and was read from there)
+    since=$(grep -E '^[^ ].*born [0-9]' "$t/att" | grep -v '^(found)' | sed 's/  .*//' | sort | uniq -c | sort -rn | head -4 | tr -s ' ' | tr '\n' ';')
+    check "attach: by the function that called malloc, of the toy's own (made since:$since)" \
+        '[ "$(grep -cE "^(table_put|list_push)  .*born [0-9]" "$t/att")" -gt 50 ] && [ "$(grep -E "^[^ ].*born [0-9]" "$t/att" | grep -v "^(found)" | grep -vcE "^(table_put|list_push|worker|main)  ")" -lt 10 ]'
     check "attach: no event lost" 'grep -q " 0 events lost" "$t/atterr"'
     check "attach: the program goes on after (it is not ours to end)" 'kill -0 "$running"'
     check "attach: the program's own mappings too (mmap, probed)" 'grep -q "${tab}mapped by make_pool  768 KB  rw-$" "$t/attidx"'

@@ -64,5 +64,9 @@ jobs:
         run: sh tools/ubuntu-deps.sh
       - name: build, as a release is
         run: just package
+      # (so the suite attaches to a running program for real; without these rights, as the sanitizers' and
+      # nix's jobs run it, it checks what is said instead)
+      - name: the rights to attach
+        run: just caps
       - name: tests
         run: sh tests/run.sh dist

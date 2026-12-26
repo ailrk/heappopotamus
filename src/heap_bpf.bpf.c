@@ -32,6 +32,8 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 
+#include ARCH_HEAD /* what differs by the machine: arch_x86_64.bpf.h or arch_arm64.bpf.h */
+
 typedef unsigned long long u64;
 typedef unsigned int u32;
 
@@ -151,7 +153,7 @@ static __always_inline int ours(void) {
 
 static __always_inline void stack_of(struct pt_regs *ctx, struct pending *p) {
     u64 caller = 0;
-    bpf_probe_read_user(&caller, sizeof(caller), (void *)PT_REGS_SP(ctx));
+    ARCH_CALLER(ctx, caller);
     u64 walked[FRAMES];
     long got = bpf_get_stack(ctx, walked, sizeof(walked), BPF_F_USER_STACK);
     long n = got > 0 ? got / 8 : 0;
@@ -379,28 +381,16 @@ int brk_out(struct pt_regs *ctx) {
 /* ---- the specs' functions ---- */
 
 static __always_inline void args_of(struct pt_regs *ctx, u32 abi, u64 *a) {
-    (void)abi;
-#if defined(__TARGET_ARCH_x86)
-    if (abi == 1) {
-        /* Go's ABIInternal on amd64: RAX, RBX, RCX, RDI, RSI, R8 */
-        a[0] = ctx->rax;
-        a[1] = ctx->rbx;
-        a[2] = ctx->rcx;
-        a[3] = ctx->rdi;
-        a[4] = ctx->rsi;
-        a[5] = ctx->r8;
+    if (abi == 1) { /* Go's own */
+        ARCH_GO_ARGS(ctx, a);
         return;
     }
-#endif
-    /* C's, and Go's on arm64 too (ABIInternal: R0 up, as C) */
-    {
-        a[0] = PT_REGS_PARM1(ctx);
-        a[1] = PT_REGS_PARM2(ctx);
-        a[2] = PT_REGS_PARM3(ctx);
-        a[3] = PT_REGS_PARM4(ctx);
-        a[4] = PT_REGS_PARM5(ctx);
-        a[5] = PT_REGS_PARM6(ctx);
-    }
+    a[0] = PT_REGS_PARM1(ctx);
+    a[1] = PT_REGS_PARM2(ctx);
+    a[2] = PT_REGS_PARM3(ctx);
+    a[3] = PT_REGS_PARM4(ctx);
+    a[4] = PT_REGS_PARM5(ctx);
+    a[5] = PT_REGS_PARM6(ctx);
 }
 
 static __always_inline u64 term_of(struct term *t, u64 *args, u64 ret) {

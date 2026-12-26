@@ -631,6 +631,7 @@ src/
   heap_runtime.c       the runtimes' plugins: found and loaded by name, and what they share (heap_rt.h)
   arch.h, arch.c       what differs by the machine, asked here and nowhere else
   arch_x86_64.c, arch_arm64.c   each machine's answers, both compiled on both
+  arch_*.bpf.h         the same for the probes, one of them in each build
   heap_dwarf.c         debug info (DWARF 4, 5): a chunk's type, its members
   heap_helper.c        helpers: programs of yours a spec runs
   heap_serve.c         lopan's remote protocol
