@@ -12,7 +12,7 @@ draws the map, heappopotamus tells it what to draw.
 
 ## Try it
 
-Needs lopan 0.8.0 or newer.
+Needs lopan 0.9.0 or newer.
 
 Download the archive for your system from the
 [newest release](https://github.com/ailrk/heappopotamus/releases/latest)

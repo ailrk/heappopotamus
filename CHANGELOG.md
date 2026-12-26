@@ -5,20 +5,19 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
-### Moving up from 0.3.4
+## 0.4.0
 
-- **It needs the new lopan**, the one released with it. Neither works
-  with the older one of the other.
+### Moving up from 0.3.3
+
+- **It needs lopan 0.9.0.** Neither works with the older one of the
+  other.
 - **It is opened with `--with`**: `lopan PROGRAM --with heappopotamus`,
   or a process by its number. A program's arguments come after `--`; in
   `"heap:PROGRAM arg"` they are no longer split off. You can take the
   `remote.heap` lines out of lopan's settings.
-- **The downloadable 0.3.4 couldn't read any runtime's heap** (Python,
-  the JVM, .NET and so on), as its plugins didn't load. This one can.
 - The map now starts by call site: which function allocated what. `g`
   switches to addresses, as before.
 - A label says the size first: `big_buffer  2048 KB, 1 chunk`.
-- Plugins of your own have to be built again (`just runtime FILE`).
 
 ### New
 
@@ -32,8 +31,15 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   nothing was found to point to.
 - **Three layers**: `memory` (bytes in each box), `age` (what has been
   there longest) and `growing` (what was gained in the last minute).
-- **The heaps of Go, Node.js, Erlang and Elixir, and PHP**, object by
-  object, with types and fields.
+- **The heaps of the JVM, .NET, Go, Node.js, Erlang and Elixir, and
+  PHP**, object by object, with types and fields.
+- **Types and fields in C, C++ and Rust**, where there is debug info: a
+  chunk's page names each member. Python's objects with their values;
+  Haskell's closures with the binding that made them
+  (`-finfo-table-map`).
+- **Runtimes are plugins**, and you can write one of your own: a C file
+  and a spec (`just runtime FILE`). `heappopotamus runtimes` lists them
+  and says whether each loads.
 - **The threads' stacks**, frame by frame, with the variables in them
   where there is debug info.
 - **Memory can be changed** from lopan's pager: press `e` on a byte or a
@@ -44,7 +50,7 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 ### Faster and smaller
 
 - A million chunks of a running program take 330 MB, down from 1,300,
-  and a refresh of them 350 ms, down from 780.
+  and a refresh of them 350 ms, down from 700.
 - Installed with Nix, it takes 81 MB, down from 2 GB.
 
 ### Fixed
@@ -52,48 +58,6 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - A program that ended while the map was paused, or without freeing
   anything first, was still shown as running.
 - Programs and arguments with spaces in them work.
-
-## 0.3.4
-
-- Runtimes are plugins: each `runtimes/NAME.c` is built as `NAME.so` and
-  loaded the first time a program's spec names it (`describe NAME`), so a
-  program loads only its own. Looked for in `$HEAPPOPOTAMUS_RUNTIMES`,
-  `~/.config/heappopotamus/runtimes/`, then beside heappopotamus; one of
-  yours is a C file and a spec (`just runtime foo.c` builds it there).
-  `heappopotamus runtimes` says where each is and whether it loads; a
-  plugin built for another heappopotamus (`HEAP_RUNTIME_ABI`) is not
-  loaded, and a program whose runtime did not load says so in its title.
-- What each field of a page is, for every runtime, with debug info and
-  without:
-  - with debug info (DWARF 4, 5: C, C++, Rust...): a chunk's type, by the
-    pointer its allocation site declares for it, else by a typed pointer
-    to it followed from the program's globals (through objects made since
-    the map's look too); its members, its base classes' (`std::vector`'s),
-    text, enums, what each pointer points to. The type on the page's
-    first line;
-  - GHC, with the info table map (`-finfo-table-map`): each closure's type,
-    the binding that made it, where in the source;
-  - Python (3.13 on): each object's refcount, type, value (ints by their
-    digits, floats, strings by their kind), items, a dict's keys table, a
-    set's, a class's attributes by name (its shared keys), from CPython's
-    own table of its layouts (`_Py_DebugOffsets`);
-  - the JVM (HotSpot): the Java heap walked by its G1 regions, each object's
-    mark word, class, fields by name and value (Strings' text, boxes'
-    values, arrays' elements), from the JVM's own description of itself
-    (`gHotSpotVMStructs`); JDK 21 to 27, compact object headers or not,
-    references of 4 bytes or 8;
-  - .NET (CoreCLR): the GC heap, each object's type and fields by name
-    (strings, arrays, arrays of structs: a Dictionary's entries), from its
-    MethodTables and the assemblies' metadata (read from their files);
-  - a pointer into a mapping is named as the map names it (a thread's
-    stack), or by the variable it is in (a library's data symbols).
-  Every chunk has its pages, small ones too (one).
-- Runtimes may say what a page of a heap of their own is (`mapping_fields`),
-  keep what they read of a program once (`Rt_Kept`), and share one field
-  builder.
-- Symbols by name from the files' tables read once (each file was read
-  whole again for each name looked up: seconds for a JVM); a file's
-  contents not kept once its symbols are.
 
 ## 0.3.3
 
