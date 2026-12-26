@@ -629,7 +629,15 @@ check "stats: refresh's answer has the heap's live bytes, and each big region wi
 
 # pause: the map as it was (from the first refresh that says `paused` to the first that does not), the
 # view still followed (shown, hidden: no change); after it, all that changed
-view="0${tab}0${tab}2000${tab}2000${tab}3${tab}${tab}150"
+# (the view is a part of the heap's box, near: where that is depends on the boxes before it, so it is asked first)
+{
+    msg open "$toy${tab}address"
+    sleep 1.2
+    msg refresh ""
+    msg index-delta "0"
+    msg quit ""
+} | "$hp" serve 2> /dev/null > "$t/pwhere"
+view=$(awk -F"\t" -v OFS="\t" '$1 == "b" && $2 == "heap" { print $3 + 200, $4 + 200, $3 + 2200, $4 + 2200, 3, "", 150 }' "$t/pwhere")
 {
     msg open "$toy${tab}address"
     msg index-delta ""

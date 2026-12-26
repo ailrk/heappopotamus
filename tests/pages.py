@@ -32,7 +32,10 @@ for _ in range(6):  # into the big buffer's group, following it as the map settl
     time.sleep(0.3)
     _, index = ask("index-delta", "0")
 wrong = []
-pages = [l.split(T) for l in index.split(NL) if T + "pages" + T in l and l.split(T)[1].startswith("0x")]
+# (the region's box may be much wider than its one chunk, and chunks of the heap near it are shown too:
+# the big buffer is the one that is in it)
+inside = {l.split(T)[1] for l in index.split(NL) if l.startswith("n" + T) and l.split(T)[2].startswith("mmapped")}
+pages = [l.split(T) for l in index.split(NL) if T + "pages" + T in l and l.split(T)[1] in inside]
 if [f[3] for f in pages] != ["512"]:
     wrong.append(f"pages: {pages}")
 else:
