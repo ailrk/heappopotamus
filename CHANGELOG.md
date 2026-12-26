@@ -7,6 +7,18 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 Speaks protocol 3, as lopan 0.9.0 does.
 
+### Fixed
+
+- **Attaching to a running program works with the x86-64 download.** In
+  0.4.0's the kernel refused the probes, and heappopotamus said that
+  rights were missing. Built with Nix or a newer clang it worked. When
+  the kernel refuses them, what it says is shown now.
+- **Attached on arm64, each chunk is by the function that allocated it.**
+  It was by another one, further out.
+- A Ctrl-Z that came while a byte was written is no longer lost.
+- A big tree in `shape` is no longer drawn anew at each look when it has
+  about 130 chunks.
+
 ## 0.4.0
 
 ### Moving up from 0.3.3
