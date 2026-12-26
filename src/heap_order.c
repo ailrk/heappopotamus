@@ -40,6 +40,12 @@ internal void pieces_place(f32 const *wide, u32 const *rows, u32 first, u32 coun
     *down = y + tall;
 }
 
+internal int addr_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = *(u64 const *)a, y = *(u64 const *)b;
+    return x < y ? -1 : x > y;
+}
+
 /* The order the map shows a shape in (rank, row, beside, slot, piece: by chunk of the shape). The
  * chunks as they were reached, nearest first, so a list is in the list's order; but what a chunk holds
  * (a chunk it was reached from that points nowhere itself, of another site or size: a node's name)
@@ -51,12 +57,6 @@ internal void pieces_place(f32 const *wide, u32 const *rows, u32 first, u32 coun
  * a box of the map: a chunk and all under it if they are few, else a chunk and the levels under it that
  * are few, what hangs from those being pieces of their own: far out the map is a tree of boxes, as near
  * it is one of chunks */
-internal int addr_cmp(void const *a, void const *b, void *ctx) {
-    Unused(ctx);
-    u64 x = *(u64 const *)a, y = *(u64 const *)b;
-    return x < y ? -1 : x > y;
-}
-
 Order Order_Make(Arena *arena, Look const *look, u64 const *was_whole, u32 was_whole_count) {
     ArenaTemp t = ScratchGet(&arena, 1);
     Look const *of = look;
