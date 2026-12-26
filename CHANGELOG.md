@@ -41,7 +41,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   and a spec (`just runtime FILE`). `heappopotamus runtimes` lists them
   and says whether each loads.
 - **The threads' stacks**, frame by frame, with the variables in them
-  where there is debug info.
+  where there is debug info (on arm64 only as far as clang places them
+  by the frame pointer; not GCC's).
 - **Memory can be changed** from lopan's pager: press `e` on a byte or a
   number. `u` undoes it. It is refused if the bytes have changed, or if
   the chunk is gone.

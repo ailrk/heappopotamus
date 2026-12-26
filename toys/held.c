@@ -13,8 +13,8 @@ struct link {
     long n;
 };
 static void *volatile sink;
-static void **table;
-static struct link *list;
+static void **volatile table; /* (volatile: GCC on arm64 drops one that is only written, and then nothing holds it) */
+static struct link *volatile list;
 
 __attribute__((noinline)) static void *small_new(void) {
     void *p = malloc(16);

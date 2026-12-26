@@ -25,8 +25,17 @@ argv = program.split()  # the program, then its arguments: each a field after th
 ask("open", T.join([argv[0], "address"] + argv[1:]))
 time.sleep(1.5)
 ask("refresh", far)
-time.sleep(0.5)
-ask("refresh", far)
+# The program goes on, and its heap grows: the first time it is taller than it was first placed it takes room
+# to grow in (a fifth more), and what is under it goes down, once. That is no doing of the zoom: it is waited for
+def height():
+    return next(float(l.split(T)[5]) for l in ask("index-delta", "0").split(NL) if l.startswith("b" + T + group + T))
+
+at_first = height()
+for _ in range(40):
+    time.sleep(0.5)
+    ask("refresh", far)
+    if height() > at_first:
+        break
 first = tops()
 idx = ask("index-delta", "0").split(NL)
 x, y, w, h = next(list(map(float, l.split(T)[2:6])) for l in idx if l.startswith("b" + T + group + T))

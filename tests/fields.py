@@ -4,7 +4,7 @@ what their bytes are (`c` cells with a field's note): each PATTERN (a regular ex
 note. Its mappings are paged, then the chunks of its buckets, opened one by one (every region's), until
 all are found. Each cell is at its hex digits or its character. Prints what was wrong; exits 1 if
 anything was."""
-import re, subprocess, sys, time
+import os, re, subprocess, sys, time
 
 hp, program, patterns = sys.argv[1], sys.argv[2], sys.argv[3:]
 p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -22,7 +22,7 @@ def unescape(s):
 
 argv = program.split()  # the program, then its arguments: each a field after the (empty) grain
 ask("open", T.join([argv[0], "address"] + argv[1:]))
-time.sleep(3)
+time.sleep(float(os.environ.get("FIELDS_WAIT", "3")))  # (more on a slow machine: an emulated one)
 _, index = ask("index-delta", "0")
 version = index.split(NL, 1)[0].split()[-1]
 # bucket after bucket, close up: the pages of the chunks each opens, until every pattern is in a note

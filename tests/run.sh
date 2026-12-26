@@ -74,8 +74,12 @@ field() { # the records of type $1
 }
 
 # ---- the index ----
-"$hp" index --after 600 --texts "$toy" > "$t/all" 2> "$t/err"
-sed '/^# text /,$d' "$t/all" > "$t/idx"
+# (again, later, if the toy was not done making its heap yet: its worker is the last to)
+for after in 600 3000 12000; do
+    "$hp" index --after $after --texts "$toy" > "$t/all" 2> "$t/err"
+    sed '/^# text /,$d' "$t/all" > "$t/idx"
+    grep -q "${tab}worker$" "$t/idx" && grep -q "${tab}big_buffer$" "$t/idx" && break
+done
 chunks=$(field n | awk -F"$tab" '$4 == "chunk"' | wc -l)
 check "index: the toy's some 10^4 chunks are on the map (got $chunks)" '[ "$chunks" -gt 10000 ]'
 check "index: it starts as lopan's format does" '[ "$(head -1 "$t/idx")" = "lopan${tab}1" ]'
@@ -170,13 +174,16 @@ names=$("$hp" name _ZN2os6mallocEm8MEMFLAGSRK15NativeCallStack)\|$("$hp" name _Z
 check "names: C++ and Rust demangled, the compiler's clones' suffixes dropped ($names)" \
     '[ "$names" = "os::malloc|AnyObj::operator new|new_keys_object|__rustc::__rust_alloc|node::cares_wrap::QueryWrap::ParseError|v8_inspector::V8DebuggerId::V8DebuggerId" ]'
 if py=$(command -v python3); then
-    printf 'import time\nclass Person:\n    pass\npeople = [Person() for i in range(500)]\ntime.sleep(20)\n' > "$t/toy.py"
-    PYTHONMALLOC=malloc "$hp" index --after 1500 "$py" "$t/toy.py" > "$t/py" 2>/dev/null
+    printf 'import time\nclass Person:\n    pass\npeople = [Person() for i in range(500)]\ntime.sleep(90)\n' > "$t/toy.py"
+    for after in 1500 6000 20000; do
+        PYTHONMALLOC=malloc "$hp" index --after $after "$py" "$t/toy.py" > "$t/py" 2>/dev/null
+        [ "$(grep -c "${tab}Person$" "$t/py")" -ge 500 ] && break
+    done
     check "python: objects are named by their type, the program's classes too" \
         '[ "$(awk -F"$tab" "\$1 == \"n\" && \$4 == \"chunk\" && \$8 == \"Person\"" "$t/py" | wc -l)" -ge 500 ] && grep -q "${tab}str$" "$t/py"'
     # what each field is, from the interpreter's own table of its objects' layouts (3.13 on)
     if "$py" -c 'import sys; sys.exit(sys.version_info < (3, 13))'; then
-        PYTHONMALLOC=malloc "$hp" index --after 1500 --fields Person --fields float --fields tuple --fields dict --fields int \
+        PYTHONMALLOC=malloc "$hp" index --after $after --fields Person --fields float --fields tuple --fields dict --fields int \
             "$py" toys/toy.py > "$t/py-fields" 2>/dev/null
         out=$(has_all "$t/py-fields" 'Person\.name -> str "person-[0-9]+"' 'Person\.age -> int [0-9]+' 'float [0-9.]+' \
             'item [0-9]+ -> ' 'entry [0-9]+: key -> str' 'int: 1 digit, positive; its value [0-9]+')
@@ -296,11 +303,14 @@ php=${PHP:-php}
 if command -v "$php" > /dev/null && reads php "$("$php" -r 'echo PHP_VERSION;' 2>/dev/null | sed 's/^8\.//')" 3; then
     # Zend's heap walked by its chunks and pages (no probes); objects by their class's names, strings,
     # arrays with their keys, from the engine's own values
-    "$hp" index --after 1500 "$(command -v "$php")" toys/php/toy.php > "$t/php" 2>/dev/null
+    for after in 1500 6000 20000; do
+        "$hp" index --after $after "$(command -v "$php")" toys/php/toy.php > "$t/php" 2>/dev/null
+        [ "$(grep -c "${tab}Person$" "$t/php")" -ge 300 ] && break
+    done
     check "php: Zend's heap walked, objects named by their class" \
         '[ "$(awk -F"$tab" "\$1 == \"n\" && \$4 == \"chunk\" && \$8 == \"Person\"" "$t/php" | wc -l)" -eq 300 ] &&
          grep -q "${tab}PHP (Zend) heap  [0-9]* [KM]\?B, [0-9]* chunks\?" "$t/php" && grep -q "${tab}packed array (300)$" "$t/php"'
-    "$hp" index --after 1500 --fields Person --fields 'array data' --fields '"person-' "$(command -v "$php")" toys/php/toy.php > "$t/php-fields" 2>/dev/null
+    "$hp" index --after $after --fields Person --fields 'array data' --fields '"person-' "$(command -v "$php")" toys/php/toy.php > "$t/php-fields" 2>/dev/null
     out=$(has_all "$t/php-fields" 'Person\.name = string "person-[0-9]+"' 'Person\.age = int [0-9]+' \
         'Person\.best = object Person #[0-9]+' '\["host"\] => string "localhost"' '\["port"\] => reference: int 8080' \
         '\[[0-9]+\] => float [0-9.]+' 'text "person-[0-9]+"')
@@ -327,11 +337,15 @@ fi
 node=${NODE:-node}
 if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null)" 22; then
     # V8's heap walked page by page; each object by its constructor's name, from V8's postmortem constants
-    "$hp" index --after 2000 "$(command -v "$node")" toys/node/toy.js > "$t/node" 2>/dev/null
+    # (looked at again, later, while its people are not there yet: a first start from a cold disk took over two seconds)
+    for after in 2000 6000 20000; do
+        "$hp" index --after $after "$(command -v "$node")" toys/node/toy.js > "$t/node" 2>/dev/null
+        [ "$(grep -c "${tab}Person$" "$t/node")" -ge 300 ] && break
+    done
     check "node: V8's heap walked, objects named by their constructor" \
         '[ "$(awk -F"$tab" "\$1 == \"n\" && \$4 == \"chunk\" && \$8 == \"Person\"" "$t/node" | wc -l)" -ge 300 ] &&
          grep -q "${tab}V8 heap: old space  [0-9]* [KM]\?B, [0-9]* chunks\?" "$t/node" && grep -q "${tab}\"person-1\"$" "$t/node"'
-    "$hp" index --after 2000 --fields Person --fields Object --fields 'FixedArray (' --fields '"person-' "$(command -v "$node")" toys/node/toy.js > "$t/node-fields" 2>/dev/null
+    "$hp" index --after $after --fields Person --fields Object --fields 'FixedArray (' --fields '"person-' "$(command -v "$node")" toys/node/toy.js > "$t/node-fields" 2>/dev/null
     out=$(has_all "$t/node-fields" 'Person\.name = "person-[0-9]+"' 'Person\.age = [0-9]+' 'Person\.friends = Array\(1\)' \
         'Object\.key = [0-9]+' 'Object\.left = (Object|null)' '\[[0-9]+\] = Person' 'text "person-[0-9]+"')
     check "node: a page says what each field is: properties by name, from the map's descriptors ($out)" '[ -z "$out" ]'
@@ -348,8 +362,10 @@ if ${CC:-cc} -g -O0 -fno-omit-frame-pointer -pthread -o "$t/toy-stack" toys/stac
          (for f in innermost middle main; do grep -q "^n${tab}0x[0-9a-f]*${tab}alloc-stack-thread[0-9]*/.*${tab}chunk${tab}.*${tab}$f$" "$t/stack" || exit 1; done) &&
          grep -q "${tab}top of the stack: in " "$t/stack" && grep -q "${tab}helper$" "$t/stack"'
     # (which variables are placed from the frame is the compiler's choice for the machine: all of them on
-    # x86-64; on arm64 clang places some from the stack pointer, which is not read: heap_arch.h)
+    # x86-64; on arm64 clang places some from the stack pointer, and GCC all of them from the frame's
+    # "canonical address": neither is read there: heap_arch.h)
     vars="counted = 40"
+    [ "$(uname -m)" != x86_64 ] && ! ${CC:-cc} --version 2>/dev/null | grep -qi clang && vars=""
     [ "$(uname -m)" = x86_64 ] && vars='name = "frame-local" \(char\[16\]\)|ratio = 7$|total = 12345|answer = 42|counted = 40'
     out=$(IFS='|'; has_all "$t/stack" $vars 'its caller.s frame pointer, saved -> pointer to 0x[0-9a-f]+ .*Stack: main thread' \
         'returns to -> code: middle \(toy-stack\)')
