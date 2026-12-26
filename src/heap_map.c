@@ -663,6 +663,25 @@ internal void flow_size(TNode *nodes, u32 i, Build *prev, u32 const *lines, Orde
                 kids[c].slot_h = 2.0 * lines[p->members[c]] + 2;
             }
         }
+        /* A site's (or a region's) box is at the least half as wide and a quarter as tall as the
+         * biggest of them: a box is as big as its chunks are many, so a site of one chunk of 2 MB was a sliver with
+         * no room for its name or a layer's colour, though it holds the most. Its chunks stay where they
+         * are, in its corner; the rest of it is empty */
+        if (p->kind == N_Root) {
+            f64 most_w = 0, most_h = 0;
+            for (u32 c = 0; c < count; c++)
+                if (kids[c].kind == N_Group) {
+                    most_w = Max(most_w, kids[c].w);
+                    most_h = Max(most_h, kids[c].h);
+                }
+            for (u32 c = 0; c < count; c++)
+                if (kids[c].kind == N_Group) {
+                    kids[c].w = Max(kids[c].w, ceil(most_w / 2)); /* (wider than tall: for its name) */
+                    kids[c].h = Max(kids[c].h, ceil(most_h / SITE_LEAST));
+                    kids[c].slot_w = Max(kids[c].slot_w, kids[c].w);
+                    kids[c].slot_h = Max(kids[c].slot_h, kids[c].h);
+                }
+        }
         f64 area = 0, tallest = 0, lowest = 1e30;
         for (u32 c = 0; c < count; c++) {
             area += kids[c].slot_w * kids[c].slot_h;

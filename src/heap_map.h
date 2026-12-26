@@ -15,9 +15,10 @@
 #define PAGE_BYTES  4096 /* a page of a chunk unfolded (lopan's pager): 256 rows of 16 */
 #define GAP         2
 #define TREE_PITCH  (CHUNK_COLS + 4 + 3 * GAP) /* from a chunk to the next beside it, where a tree's are placed */
-#define TREE_LEVEL  36                         /* from a level of a tree to the next, at the least */
-#define LINKS_MAX   16                         /* buckets shown because the selected chunk points into them, at most */
-#define CHANGE_KEEP 10000                      /* ms a change is shown as one (lopan's change marks) */
+#define SITE_LEAST  4     /* a site's box is at the least this part of the biggest one's width and height */
+#define TREE_LEVEL  36    /* from a level of a tree to the next, at the least */
+#define LINKS_MAX   16    /* buckets shown because the selected chunk points into them, at most */
+#define CHANGE_KEEP 10000 /* ms a change is shown as one (lopan's change marks) */
 
 /* lopan's paint classes */
 enum {
