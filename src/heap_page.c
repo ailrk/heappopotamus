@@ -9,6 +9,7 @@
 #define _GNU_SOURCE
 #include "heap_map.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -205,9 +206,11 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
         read = hex_bytes(Str8Skip(text, 2), want, &wlen, 8) && wlen == len;
         if (!read)
             *message = Str8F(arena, "after x:, %u bytes in hex", len);
+    } else if (text.size > 63) {
+        *message = Str8Lit("too long to be a number"); /* (cut at 63 characters, it would be another one) */
     } else if (text.size) {
         char buf[64], *end = 0;
-        snprintf(buf, sizeof(buf), "%.*s", (int)Min(text.size, (usize)63), text.str);
+        snprintf(buf, sizeof(buf), "%.*s", (int)text.size, text.str);
         b32 real = Str8FindByte(text, '.') != STR8_NOT_FOUND ||
                    (!Str8HasPrefix(text, Str8Lit("0x")) && Str8FindByte(text, 'e') != STR8_NOT_FOUND);
         u64 bits = 0;
@@ -219,10 +222,15 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
             else
                 MemCopy(&bits, &f, 4);
         } else if (!real) {
-            bits = buf[0] == '-' ? (u64)strtoll(buf, &end, 0) : strtoull(buf, &end, 0);
-            /* it must fit the field: as an unsigned number, or as a negative one */
-            u64 high = len < 8 ? bits >> (len * 8) : 0;
-            if (len < 8 && high && high != (~0ull >> (len * 8)))
+            errno = 0;
+            b32 minus = buf[0] == '-';
+            bits = minus ? (u64)strtoll(buf, &end, 0) : strtoull(buf, &end, 0);
+            /* It must fit the field: as an unsigned number, or as a negative one (down to the least a
+             * signed field of that width holds). Not by its high bits alone: -3000000000 has an int's
+             * high bits set and is no int, and was written as 1294967296 */
+            i64 least = len < 8 ? -(i64)(1ull << (len * 8 - 1)) : INT64_MIN;
+            u64 most = len < 8 ? (1ull << (len * 8)) - 1 : ~0ull;
+            if (errno == ERANGE || (minus ? (i64)bits < least : bits > most))
                 end = 0;
         }
         read = end && !*end;

@@ -72,9 +72,22 @@ to = open(fifo, "w")
 first = tell("u 0")
 time.sleep(0.3)
 edit = age_of(first)
+if os.environ.get("REUSE_SHOW"):
+    print("id:", edit)
 if not edit:
     wrong.append(f"no id to write the user's age by, at {first}")
 else:
+    # a number that does not fit the field is refused, not written as another (its age is an int)
+    if re.match(r"f[0-9a-f]+\.[0-9a-f]{8}(@|$)", edit):
+        for text in ["-3000000000", "4294967296", "99999999999999999999"]:
+            done, _, message = write(edit, text)
+            if done != "0" or tell("d 0") != "07000000":
+                wrong.append(f"{text} into an int: {done} {message!r}, its bytes {tell('d 0')}")
+        done, undo, message = write(edit, "-3")
+        if done != "1" or tell("d 0") != "fdffffff":
+            wrong.append(f"-3 into an int: {done} {message!r}, its bytes {tell('d 0')}")
+        elif len(undo) == 4:
+            write(undo[1], undo[3])
     done, undo, message = write(edit, "x:00000000" if edit[0] == "f" else "00")
     if done != "1" or len(undo) != 4 or tell("d 0")[:2] != "00":
         wrong.append(f"the age was not written: {done} {message!r}, undo {undo}")

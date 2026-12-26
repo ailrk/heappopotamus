@@ -117,6 +117,11 @@ else:
         st, done, _, message = write(x[7], "1.5.2")
         if done != "0":
             wrong.append(f"a field written with no number: {done}")
+        # a number that does not fit its 8 bytes, or is too long to be read whole: refused, not written as another
+        for text in ["99999999999999999999", "-9223372036854775809", "0" * 66 + "5"]:
+            st, done, _, message = write(x[7], text)
+            if done != "0":
+                wrong.append(f"{text[:24]} written into 8 bytes: {done} {message!r}")
     # what may not be written has nothing to write it with: the program's own file, mapped read-only
     first = sorted(f[1] for f in pages if f[1].startswith("map-"))
     lines, spans = page(first[0]) if first else ([], [])
