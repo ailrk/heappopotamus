@@ -12,6 +12,33 @@
 
 #define ORDER_PIECE 48 /* chunks in a piece of a tree, about: a box of the map */
 
+#define ORDER_BESIDE 0.5f /* slots between two pieces in a line */
+
+/* `count` blocks from `first` on, in lines no wider than `line_wide` (a block alone may be), a row
+ * between two lines: how wide and how many rows they are together; and, if asked, where each is */
+internal void pieces_place(f32 const *wide, u32 const *rows, u32 first, u32 count, f32 line_wide, f32 *x_out,
+                           u32 *y_out, f32 *across, u32 *down) {
+    f32 x = 0, most = 0;
+    u32 y = 0, tall = 0;
+    for (u32 k = first; k < first + count; k++) {
+        if (x > 0 && x + wide[k] > line_wide) {
+            y += tall + 1;
+            x = 0;
+            tall = 0;
+        }
+        if (x_out) {
+            x_out[k] = x;
+            y_out[k] = y;
+        }
+        x += wide[k];
+        most = Max(most, x);
+        x += ORDER_BESIDE;
+        tall = Max(tall, rows[k]);
+    }
+    *across = most;
+    *down = y + tall;
+}
+
 /* The order the map shows a shape in (rank, row, beside, slot, piece: by chunk of the shape). The
  * chunks as they were reached, nearest first, so a list is in the list's order; but what a chunk holds
  * (a chunk it was reached from that points nowhere itself, of another site or size: a node's name)
@@ -75,18 +102,14 @@ Order Order_Make(Arena *arena, Look const *look) {
         run_count[site_run[s]] += !held[p];
         tree[s] = tree[s] || run_count[site_run[s]] > 1;
     }
-    /* a tree's slots: under each chunk, those of its site first reached from it, in the order reached;
-     * its own width is one, and one more for each chunk of its site it holds. And how many are under it */
-    f32 *slot = PushArray(t.arena, f32, reached + 1), *lo = PushArray(t.arena, f32, reached + 1),
-        *hi = PushArray(t.arena, f32, reached + 1);
+    /* a tree: under each chunk, those of its site first reached from it, in the order reached; its own
+     * width is one, and one more for each chunk of its site it holds. And how many are under it */
     u32 *child = PushArray(t.arena, u32, reached + 1), *sibling = PushArray(t.arena, u32, reached + 1); /* place + 1 */
-    u32 *todo = PushArrayNoZero(t.arena, u32, reached + 1); /* its next child to go down to */
-    u32 *wide = PushArrayNoZero(t.arena, u32, reached + 1), *from = PushArrayNoZero(t.arena, u32, reached + 1);
-    u32 *all = PushArrayNoZero(t.arena, u32, reached + 1); /* it, what it holds of its site, and all under it */
-    u32 *stack = PushArrayNoZero(t.arena, u32, reached + 1), *free_at = PushArray(t.arena, u32, of->site_count + 1);
+    u32 *wide = PushArrayNoZero(t.arena, u32, reached + 1);
+    u32 *all = PushArrayNoZero(t.arena, u32, reached + 1);    /* it, what it holds of its site, and all under it */
     u8 *under = PushArray(t.arena, u8, reached + 1);          /* it is under another of its site */
     u32 *top_of = PushArrayNoZero(t.arena, u32, reached + 1); /* the chunk its tree hangs from */
-    u32 *deep = PushArrayNoZero(t.arena, u32, reached + 1);   /* its levels, with those under it */
+    u32 *deep = PushArrayNoZero(t.arena, u32, reached + 1);   /* a tree's levels as drawn (by its first chunk) */
     for (u32 p = reached; p-- > 0;) {
         u32 by = found[p], s = of->site[order[p]];
         wide[p] = 1;
@@ -99,55 +122,193 @@ Order Order_Make(Arena *arena, Look const *look) {
     for (u32 p = 0; p < reached; p++)
         if (held[p] && of->site[order[found[p]]] == of->site[order[p]])
             wide[found[p]]++;
-    for (u32 r = 0; r < reached; r++) {
-        u32 s = of->site[order[r]], top = 0;
-        if (!tree[s] || held[r] || under[r])
-            continue;
-        stack[top++] = r;
-        from[r] = free_at[s];
-        todo[r] = child[r];
-        all[r] = wide[r];
-        top_of[r] = r;
-        deep[r] = 1;
-        while (top) {
-            u32 p = stack[top - 1];
-            if (todo[p]) {
-                u32 c = todo[p] - 1;
-                todo[p] = sibling[c];
-                stack[top++] = c;
-                from[c] = free_at[s];
-                todo[c] = child[c];
-                all[c] = wide[c];
-                top_of[c] = r;
-                deep[c] = 1;
-                continue;
-            }
-            if (!child[p]) {
-                slot[p] = (f32)free_at[s];
-                free_at[s] += wide[p];
-            } else {
-                /* over the middle of its own; and they are at least as wide as it is */
-                if (free_at[s] - from[p] < wide[p])
-                    free_at[s] = from[p] + wide[p];
-                slot[p] = Min((lo[p] + hi[p]) / 2, (f32)(free_at[s] - wide[p]));
-            }
-            top--;
-            if (top) {
-                u32 over = stack[top - 1];
-                if (child[over] == p + 1)
-                    lo[over] = slot[p];
-                hi[over] = slot[p];
-                all[over] += all[p];
-                deep[over] = Max(deep[over], deep[p] + 1);
-            }
-        }
+    for (u32 p = 0; p < reached; p++) {
+        all[p] = wide[p];
+        top_of[p] = under[p] ? top_of[found[p]] : p; /* (a chunk is reached after the one it is under) */
     }
+    for (u32 p = reached; p-- > 0;)
+        if (under[p])
+            all[found[p]] += all[p];
     Order o = { 0 };
     o.rank = PushArrayNoZero(arena, u32, reached + 1);
     o.row = PushArray(arena, u32, reached + 1); /* (a chain is all one row: 0) */
     o.beside = PushArrayNoZero(arena, u8, reached + 1);
     o.slot = PushArray(arena, f32, reached + 1);
     o.piece = PushArray(arena, u32, reached + 1);
+    for (u32 i = 0; i < reached; i++) { /* (the chains' and the held ones' rank: the order reached) */
+        o.rank[order[seq[i]]] = i;
+        o.beside[order[seq[i]]] = tree[of->site[order[seq[i]]]];
+    }
+    /* The trees, cut into pieces: a chunk and all under it if they are few; else the chunk and its levels
+     * while they are few, and each chunk of the level after begins a piece (but one with no more than
+     * one other stays: a box for it alone says nothing). `taken`: the trees' chunks piece by piece, a
+     * piece's level by level, left to right. A piece's pieces are numbered one after another */
+    u32 *line = PushArrayNoZero(t.arena, u32, 2 * (usize)reached + 2);
+    u32 *in = PushArrayNoZero(t.arena, u32, reached + 1); /* by place: its piece */
+    u32 *taken = PushArrayNoZero(t.arena, u32, reached + 1), took = 0;
+    u32 *piece_top = PushArrayNoZero(t.arena, u32, reached + 1),
+        *kid_first = PushArrayNoZero(t.arena, u32, reached + 1);
+    u32 *kid_count = PushArrayNoZero(t.arena, u32, reached + 1), pieces = 0;
+    for (u32 r = 0; r < reached; r++) {
+        u32 s = of->site[order[r]];
+        if (!tree[s] || held[r] || under[r])
+            continue;
+        u32 begin = 0, end = 0; /* line[begin .. end): the chunks that begin a piece, still to do */
+        line[end++] = r;
+        while (begin < end) {
+            u32 top = line[begin++], piece = pieces++, has = 0;
+            b32 whole = all[top] <= ORDER_PIECE + ORDER_PIECE / 2;
+            piece_top[piece] = top;
+            /* its levels: line[a .. b) is one, and what is under them is added after `end` */
+            u32 a = end, b = end;
+            line[b++] = top;
+            for (;;) {
+                u32 after = b, count = 0;
+                for (u32 q = a; q < b; q++)
+                    count += wide[line[q]];
+                if (has && !whole && has + count > ORDER_PIECE) {
+                    u32 keep = a; /* this level begins pieces of its own, but for the smallest */
+                    for (u32 q = a; q < b; q++) {
+                        u32 p = line[q];
+                        if (all[p] > 2) {
+                            line[keep++] = p;
+                            continue;
+                        }
+                        in[p] = piece;
+                        taken[took++] = p;
+                        if (child[p]) {
+                            in[child[p] - 1] = piece;
+                            taken[took++] = child[p] - 1;
+                        }
+                    }
+                    b = keep;
+                    break;
+                }
+                has += count;
+                for (u32 q = a; q < b; q++) {
+                    u32 p = line[q];
+                    in[p] = piece;
+                    taken[took++] = p;
+                    for (u32 c = child[p]; c; c = sibling[c - 1])
+                        line[after++] = c - 1;
+                }
+                a = b;
+                b = after;
+                if (a == b)
+                    break;
+            }
+            /* what is left is the level that begins pieces: after those still to do */
+            kid_first[piece] = pieces + (end - begin);
+            kid_count[piece] = b - a;
+            MemMove(&line[end], &line[a], (usize)(b - a) * sizeof(u32));
+            end += b - a;
+        }
+    }
+    /* Each piece laid out for itself, as wide as it is and not as all that hangs from it (a tree's top
+     * levels were mostly empty, drawn over the whole width of its leaves): a chunk with none of the
+     * piece under it in the piece's next free slot, any other over the middle of those under it */
+    f32 *slot = PushArray(t.arena, f32, reached + 1), *lo = PushArray(t.arena, f32, reached + 1),
+        *hi = PushArray(t.arena, f32, reached + 1);
+    u32 *todo = PushArrayNoZero(t.arena, u32, reached + 1), *from = PushArrayNoZero(t.arena, u32, reached + 1);
+    u32 *has_under = PushArrayNoZero(t.arena, u32, reached + 1), *stack = PushArrayNoZero(t.arena, u32, reached + 1);
+    u32 *piece_wide = PushArrayNoZero(t.arena, u32, pieces + 1),
+        *piece_rows = PushArrayNoZero(t.arena, u32, pieces + 1);
+    for (u32 i = 0; i < pieces; i++) {
+        u32 top = piece_top[i], free_at = 0, rows = 1, n = 0;
+        stack[n++] = top;
+        from[top] = 0;
+        todo[top] = child[top];
+        has_under[top] = 0;
+        while (n) {
+            u32 p = stack[n - 1], c = 0;
+            while (todo[p] && !c) {
+                u32 q = todo[p] - 1;
+                todo[p] = sibling[q];
+                if (in[q] == i)
+                    c = q + 1;
+            }
+            if (c) {
+                c--;
+                stack[n++] = c;
+                from[c] = free_at;
+                todo[c] = child[c];
+                has_under[c] = 0;
+                rows = Max(rows, level[c] - level[top] + 1);
+                continue;
+            }
+            if (!has_under[p]) {
+                slot[p] = (f32)free_at;
+                free_at += wide[p];
+            } else {
+                /* over the middle of its own; and they are at least as wide as it is */
+                if (free_at - from[p] < wide[p])
+                    free_at = from[p] + wide[p];
+                slot[p] = Min((lo[p] + hi[p]) / 2, (f32)(free_at - wide[p]));
+            }
+            n--;
+            if (n) {
+                u32 over = stack[n - 1];
+                if (!has_under[over]++)
+                    lo[over] = slot[p];
+                hi[over] = slot[p];
+            }
+        }
+        piece_wide[i] = free_at;
+        piece_rows[i] = rows;
+    }
+    /* What hangs from a piece stands under it in lines, in its order, the whole (a block) about the
+     * window's shape; and so each of those with what hangs from it. A line's width goes in steps (2, 4,
+     * 8... slots), so a tree growing moves its pieces seldom. The price: a line from a piece to one
+     * under it may be long, and cross other pieces */
+    f32 *block_wide = PushArrayNoZero(t.arena, f32, pieces + 1), *own_at = PushArray(t.arena, f32, pieces + 1);
+    u32 *block_rows = PushArrayNoZero(t.arena, u32, pieces + 1);
+    f32 *block_x = PushArray(t.arena, f32, pieces + 1);
+    u32 *block_y = PushArray(t.arena, u32, pieces + 1);
+    for (u32 i = pieces; i-- > 0;) {
+        block_wide[i] = (f32)piece_wide[i];
+        block_rows[i] = piece_rows[i];
+        if (!kid_count[i])
+            continue;
+        f64 need = piece_wide[i], sum = 0, best = 0, best_score = 0;
+        for (u32 kid = kid_first[i]; kid < kid_first[i] + kid_count[i]; kid++) {
+            need = Max(need, (f64)block_wide[kid]);
+            sum += block_wide[kid] + ORDER_BESIDE;
+        }
+        f64 line_wide = 2;
+        while (line_wide < need)
+            line_wide *= 2;
+        for (;; line_wide *= 2) {
+            f32 across;
+            u32 down;
+            pieces_place(block_wide, block_rows, kid_first[i], kid_count[i], (f32)line_wide, 0, 0, &across, &down);
+            f64 w = Max((f64)across, (f64)piece_wide[i]) * TREE_PITCH, h = (f64)(piece_rows[i] + 1 + down) * TREE_LEVEL;
+            f64 score = Max(w / 1.6, h);
+            if (!best || score < best_score) {
+                best = line_wide;
+                best_score = score;
+            }
+            if (line_wide >= sum)
+                break;
+        }
+        f32 across;
+        u32 down;
+        pieces_place(block_wide, block_rows, kid_first[i], kid_count[i], (f32)best, block_x, block_y, &across, &down);
+        block_wide[i] = Max(across, (f32)piece_wide[i]);
+        block_rows[i] = piece_rows[i] + 1 + down;
+        own_at[i] = (block_wide[i] - (f32)piece_wide[i]) / 2;
+    }
+    /* (from the block's corner to the tree's: a piece is numbered before those that hang from it) */
+    for (u32 i = 0; i < pieces; i++) {
+        if (!under[piece_top[i]]) {
+            block_x[i] = 0;
+            block_y[i] = 0;
+            deep[piece_top[i]] = block_rows[i];
+        }
+        for (u32 kid = kid_first[i]; kid < kid_first[i] + kid_count[i]; kid++) {
+            block_x[kid] += block_x[i];
+            block_y[kid] += block_y[i] + piece_rows[i] + 1;
+        }
+    }
     /* A site's trees side by side, and many of them (a table's chains, a forest) in bands one under
      * another: as many bands as make the whole about twice as wide as tall, where one row of them all
      * would be a line across the map. Each tree is moved to its place in its band: `shift` along, and
@@ -159,32 +320,23 @@ Order Order_Make(Arena *arena, Look const *look) {
     u32 *band_wide = PushArrayNoZero(t.arena, u32, of->site_count + 1);
     f32 *shift = PushArray(t.arena, f32, reached + 1);
     u32 *row_of = PushArray(t.arena, u32, reached + 1);
-    for (u32 r = 0; r < reached; r++)
-        if (tree[of->site[order[r]]] && !held[r] && !under[r])
-            most[of->site[order[r]]] = Max(most[of->site[order[r]]], deep[r]);
-    /* each tree's slots (from its own first to the next tree's first, or the site's last), the widest
-     * of each site, and whether all of a site's hang from one chunk of another site: a table's */
+    /* each tree's slots, the widest of each site and all of them, and whether all of a site's hang from
+     * one chunk of another site: a table's */
     u32 *span = PushArray(t.arena, u32, reached + 1), *widest = PushArray(t.arena, u32, of->site_count + 1);
-    u32 *holder = PushArrayNoZero(t.arena, u32, of->site_count + 1),
-        *last = PushArrayNoZero(t.arena, u32, of->site_count + 1);
-    for (u32 i = 0; i < of->site_count; i++)
-        holder[i] = last[i] = ~0u;
-    for (u32 r = 0; r < reached; r++) {
-        u32 s = of->site[order[r]];
-        if (!tree[s] || held[r] || under[r])
+    u32 *total = PushArray(t.arena, u32, of->site_count + 1);
+    u32 *holder = PushArrayNoZero(t.arena, u32, of->site_count + 1);
+    u8 *seen = PushArray(t.arena, u8, of->site_count + 1);
+    for (u32 i = 0; i < pieces; i++) {
+        u32 r = piece_top[i], s = of->site[order[r]];
+        if (under[r])
             continue;
-        if (last[s] != ~0u) {
-            span[last[s]] = from[r] - from[last[s]];
-            widest[s] = Max(widest[s], span[last[s]]);
-        }
-        holder[s] = last[s] == ~0u || holder[s] == found[r] ? found[r] : ~0u - 1;
-        last[s] = r;
+        span[r] = (u32)ceil(block_wide[i]);
+        most[s] = Max(most[s], deep[r]);
+        widest[s] = Max(widest[s], span[r]);
+        total[s] += span[r];
+        holder[s] = !seen[s] || holder[s] == found[r] ? found[r] : ~0u - 1;
+        seen[s] = 1;
     }
-    for (u32 i = 0; i < of->site_count; i++)
-        if (last[i] != ~0u) {
-            span[last[i]] = free_at[i] - from[last[i]];
-            widest[i] = Max(widest[i], span[last[i]]);
-        }
     /* A table's (all hang from one chunk, each from a word of it): a cell for each word, the cells all
      * as wide as the widest tree and the bands as deep as the deepest (both rounded up, to change
      * seldom): a tree is where its word is, whatever comes and goes in the other cells. Entries put and
@@ -203,7 +355,7 @@ Order Order_Make(Arena *arena, Look const *look) {
         cells[i] = words > 1 ? words : 0;
         /* a slot is TREE_PITCH wide and a level TREE_LEVEL tall at the least: bands b with
          * (slots / b) * TREE_PITCH = 2 * b * levels * TREE_LEVEL */
-        f64 slots = cells[i] ? (f64)cells[i] * cell[i] : free_at[i], levels = cells[i] ? down[i] : most[i];
+        f64 slots = cells[i] ? (f64)cells[i] * cell[i] : total[i], levels = cells[i] ? down[i] : most[i];
         f64 bands = sqrt(TREE_PITCH / (2.0 * TREE_LEVEL) * slots / levels);
         band_wide[i] = bands > 1.5 ? (u32)(slots / bands) + 1 : ~0u;
         across[i] = cells[i] ? Max(band_wide[i] / cell[i], 1u) : 0; /* cells in a band */
@@ -214,7 +366,7 @@ Order Order_Make(Arena *arena, Look const *look) {
             continue;
         if (cells[s]) {
             u32 at = via[r] / 8;
-            shift[r] = (f32)(at % across[s] * cell[s]) - (f32)from[r];
+            shift[r] = (f32)(at % across[s] * cell[s]);
             row_of[r] = at / across[s] * down[s];
             band_row[s] = Max(band_row[s], row_of[r]);
             band_deep[s] = down[s];
@@ -225,75 +377,38 @@ Order Order_Make(Arena *arena, Look const *look) {
             band_at[s] = 0;
             band_deep[s] = 0;
         }
-        shift[r] = (f32)band_at[s] - (f32)from[r];
+        shift[r] = (f32)band_at[s];
         row_of[r] = band_row[s];
         band_at[s] += span[r];
         band_deep[s] = Max(band_deep[s], deep[r]);
     }
-    /* the chains, and what a tree's site has that is no part of its trees (held by a chunk of another
-     * site): in the order reached; each of those a piece of its own, in a band after the trees */
-    u32 pieces = 0, *extra = PushArray(t.arena, u32, of->site_count + 1);
+    /* what a tree's site has that is no part of its trees (held by a chunk of another site): each a piece
+     * of its own, in a band after the trees */
+    u32 *extra = PushArray(t.arena, u32, of->site_count + 1), extras = 0;
     for (u32 i = 0; i < reached; i++) {
         u32 p = seq[i], s = of->site[order[p]], j = order[p];
-        o.rank[j] = i;
-        o.beside[j] = tree[s];
         if (tree[s] && held[p] && of->site[order[found[p]]] != s) {
             o.row[j] = band_row[s] + band_deep[s] + 1;
             o.slot[j] = (f32)extra[s]++;
-            o.piece[j] = ++pieces;
+            o.piece[j] = pieces + ++extras;
         }
     }
-    /* the trees, piece by piece: a chunk and all under it if they are few; else the chunk and its levels
-     * while they are few, and each chunk of the level after begins a piece. A piece's chunks level by
-     * level, left to right, each followed by what it holds */
-    /* places: those that begin pieces still to do, then the piece being done, level after level */
-    u32 *line = PushArrayNoZero(t.arena, u32, 2 * (usize)reached + 2);
+    /* the trees' chunks: each where its piece is, in its tree's place; followed by what it holds */
     u32 ranks = reached;
-    for (u32 r = 0; r < reached; r++) {
-        u32 s = of->site[order[r]];
-        if (!tree[s] || held[r] || under[r])
-            continue;
-        u32 begin = 0, end = 0; /* line[begin .. end): the chunks that begin a piece, still to do */
-        line[end++] = r;
-        while (begin < end) {
-            u32 top = line[begin++], piece = ++pieces, taken = 0;
-            b32 whole = all[top] <= ORDER_PIECE + ORDER_PIECE / 2;
-            /* its levels: line[a .. b) is one, and what is under them is added after `end` */
-            u32 a = end, b = end;
-            line[b++] = top;
-            for (;;) {
-                u32 after = b, count = 0;
-                for (u32 q = a; q < b; q++)
-                    count += wide[line[q]];
-                if (taken && !whole && taken + count > ORDER_PIECE)
-                    break; /* this level begins pieces of its own */
-                taken += count;
-                for (u32 q = a; q < b; q++) {
-                    u32 p = line[q], j = order[p], n = 0;
-                    o.rank[j] = ranks++;
-                    o.row[j] = row_of[top_of[p]] + level[p] - level[top_of[p]];
-                    o.slot[j] = slot[p] + shift[top_of[p]];
-                    o.piece[j] = piece;
-                    for (u32 h = first[p]; h; h = next[h - 1]) {
-                        if (of->site[order[h - 1]] != s)
-                            continue;
-                        u32 hj = order[h - 1];
-                        o.rank[hj] = ranks++;
-                        o.row[hj] = o.row[j];
-                        o.slot[hj] = o.slot[j] + (f32)++n;
-                        o.piece[hj] = piece;
-                    }
-                    for (u32 c = child[p]; c; c = sibling[c - 1])
-                        line[after++] = c - 1;
-                }
-                a = b;
-                b = after;
-                if (a == b)
-                    break;
-            }
-            /* what is left is the level that begins pieces: after those still to do */
-            MemMove(&line[end], &line[a], (usize)(b - a) * sizeof(u32));
-            end += b - a;
+    for (u32 i = 0; i < took; i++) {
+        u32 p = taken[i], j = order[p], piece = in[p], r = top_of[p], s = of->site[j], n = 0;
+        o.rank[j] = ranks++;
+        o.row[j] = row_of[r] + block_y[piece] + level[p] - level[piece_top[piece]];
+        o.slot[j] = shift[r] + block_x[piece] + own_at[piece] + slot[p];
+        o.piece[j] = piece + 1;
+        for (u32 h = first[p]; h; h = next[h - 1]) {
+            if (of->site[order[h - 1]] != s)
+                continue;
+            u32 hj = order[h - 1];
+            o.rank[hj] = ranks++;
+            o.row[hj] = o.row[j];
+            o.slot[hj] = o.slot[j] + (f32)++n;
+            o.piece[hj] = piece + 1;
         }
     }
     ScratchRelease(t);

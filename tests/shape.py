@@ -186,12 +186,22 @@ expect("a leaf of the tree with parents", sites, "up_new", 1023, "a tree of 1023
 roots = [line.split(T)[1] for line in last_index if line.startswith("n" + T) and "(root)" in line and "/" in line.split(T)[1]]
 if len(roots) != 1:
     wrong.append(f"a leaf of the tree with parents: {len(roots)} boxes are said to hold the root")
-# drawn as a tree: the box with the root is over all the others, and as wide as the tree
+# drawn as a tree in tight pieces: the box with the root is over all the others and about their middle,
+# no box is over another, and the whole is a block, not a line (the tree's top was as wide as its leaves)
 boxes = {f[1]: [float(x) for x in f[2:6]] for f in (line.split(T) for line in last_index) if f[0] == "b" and f[1].startswith("site-up_new/")}
 if roots and boxes:
     top = boxes[roots[0]]
-    if any(b[1] < top[1] for b in boxes.values()) or top[2] < 0.9 * max(b[0] + b[2] for b in boxes.values()):
-        wrong.append(f"a leaf of the tree with parents: the root's box {top} is not over the others, as wide as all")
+    across = max(b[0] + b[2] for b in boxes.values()) - min(b[0] for b in boxes.values())
+    down = max(b[1] + b[3] for b in boxes.values()) - min(b[1] for b in boxes.values())
+    middle = top[0] + top[2] / 2 - min(b[0] for b in boxes.values())
+    if any(b[1] < top[1] for b in boxes.values()) or not 0.25 * across < middle < 0.75 * across:
+        wrong.append(f"a leaf of the tree with parents: the root's box {top} is not over the others, about their middle")
+    if across > 4 * down or down > 4 * across:
+        wrong.append(f"a leaf of the tree with parents: the tree is {across:.0f} by {down:.0f}, a line and no block")
+    bs = sorted(boxes.values())
+    over = sum(1 for i, a in enumerate(bs) for b in bs[i + 1:] if b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3])
+    if over:
+        wrong.append(f"a leaf of the tree with parents: {over} pairs of its {len(bs)} boxes are over one another")
 
 # a region's box by address: all the structures in it; the program's box: all there are
 for what, sel in [("a region", "heap"), ("the program", ".")]:
