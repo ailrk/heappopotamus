@@ -543,6 +543,19 @@ internal b32 all_stopped(Proc *p) {
     return all;
 }
 
+/* The program stopped by us, if one is (its pid; 0: none). A signal that ends heappopotamus while a
+ * program stands still for it (lopan sends SIGTERM to a source it takes for hanging) would leave the
+ * user's program stopped for good: it is started again first, then the signal does what it does.
+ * SIGKILL cannot be met so */
+internal volatile sig_atomic_t g_stopped_pid;
+
+internal void let_go(int sig) {
+    if (g_stopped_pid)
+        kill((pid_t)g_stopped_pid, SIGCONT);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
 b32 Proc_Pause(Proc *p) {
     if (p->dead || p->paused)
         return p->paused;
@@ -552,8 +565,22 @@ b32 Proc_Pause(Proc *p) {
         p->paused = b_true;
         return b_true;
     }
-    if (kill(p->pid, SIGSTOP) != 0)
+    static b32 watched;
+    if (!watched) {
+        int ends[] = { SIGTERM, SIGINT, SIGHUP, SIGQUIT };
+        for (u32 i = 0; i < ArrayCount(ends); i++) {
+            struct sigaction was;
+            /* (one ignored by whoever started us stays ignored) */
+            if (sigaction(ends[i], 0, &was) == 0 && was.sa_handler == SIG_DFL)
+                signal(ends[i], let_go);
+        }
+        watched = b_true;
+    }
+    g_stopped_pid = p->pid; /* (before it is stopped: a signal between the two starts what runs anyway) */
+    if (kill(p->pid, SIGSTOP) != 0) {
+        g_stopped_pid = 0;
         return b_false;
+    }
     p->paused = b_true;
     for (u32 i = 0; i < 200 && !all_stopped(p); i++) {
         struct timespec ts = { 0, 5 * 1000000 };
@@ -570,8 +597,10 @@ b32 Proc_Pause(Proc *p) {
 void Proc_Resume(Proc *p) {
     if (!p->paused)
         return;
-    if (!p->stopped_before)
+    if (!p->stopped_before) {
         kill(p->pid, SIGCONT);
+        g_stopped_pid = 0;
+    }
     p->paused = b_false;
 }
 

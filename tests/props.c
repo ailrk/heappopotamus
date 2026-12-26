@@ -12,7 +12,12 @@
 #include "heap_look.h"
 #include "heap_memory.h"
 
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "prop.h"
 
@@ -864,6 +869,53 @@ internal void golden(void) {
     free(w);
 }
 
+/* A signal that ends heappopotamus while a program stands still for it (a write, the walk at attach):
+ * the program runs again. Here: a child that sleeps; another that stops it as heappopotamus does and
+ * is then ended by SIGTERM, before it has started it again */
+internal b32 let_go_on_term(void) {
+    pid_t target = fork();
+    if (target == 0) {
+        for (;;)
+            pause();
+    }
+    pid_t holder = fork();
+    if (holder == 0) {
+        Arena *arena = ArenaAlloc(MB(8));
+        String8 error = { 0 };
+        Proc *p = Proc_Attach(target, arena, &error);
+        if (!p || !Proc_Pause(p))
+            _exit(3);
+        raise(SIGTERM);
+        _exit(4); /* (not reached: the signal ends it) */
+    }
+    int status = 0;
+    waitpid(holder, &status, 0);
+    b32 by_term = WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM;
+    char state = '?';
+    for (u32 i = 0; i < 100; i++) { /* (a moment for the kernel to start it) */
+        char path[64], buf[256];
+        snprintf(path, sizeof path, "/proc/%d/stat", (int)target);
+        FILE *f = fopen(path, "r");
+        usize got = f ? fread(buf, 1, sizeof buf - 1, f) : 0;
+        if (f)
+            fclose(f);
+        buf[got] = 0;
+        char *close = strrchr(buf, ')');
+        state = close && close[1] ? close[2] : '?';
+        if (state != 'T')
+            break;
+        struct timespec ts = { 0, 5 * 1000000 };
+        nanosleep(&ts, 0);
+    }
+    kill(target, SIGKILL);
+    waitpid(target, 0, 0);
+    b32 ok = by_term && state != 'T' && state != '?';
+    printf("%s  let go: ended by SIGTERM while a program stood still for it, the program runs again (ended by the "
+           "signal: %s, its state after: %c)\n",
+           ok ? "ok  " : "FAIL", by_term ? "yes" : "no", state);
+    return ok;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "golden")) {
         golden();
@@ -875,6 +927,8 @@ int main(int argc, char **argv) {
     prop_run("shape: what a chunk reaches, those chunks and no other, and their map holds", 300, 12, prop_shape);
     prop_run("names: a structure of a known shape, from any chunk of it, is named for what it is", 400, 12, prop_names);
     if ((!getenv("PROP_ONLY") || strstr("linear", getenv("PROP_ONLY"))) && !shape_is_linear())
+        g_props_failed = 1;
+    if ((!getenv("PROP_ONLY") || strstr("letgo", getenv("PROP_ONLY"))) && !let_go_on_term())
         g_props_failed = 1;
     return g_props_failed ? 1 : 0;
 }
