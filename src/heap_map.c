@@ -110,12 +110,13 @@ typedef struct {
     u32 col;            /* which of its parent's columns it is in */
     u64 bytes;          /* a mapping's */
     /* the look's own order (a shape's) */
-    b32 rows;        /* a group: its buckets in rows, as their chunks' rows say */
-    u32 row;         /* a bucket: its row in the group (a tree's piece: its first level) */
-    b32 across;      /* a bucket: a piece of a tree, each chunk where the look says (its slot, its row) */
-    f64 at;          /* a bucket so: its leftmost chunk's slot */
-    f64 pitch;       /* a tree's group and its buckets: from a level to the next */
-    b32 grows_first; /* a chain's group: its first chunk is younger than its last (it is pushed at its head) */
+    b32 rows;             /* a group: its buckets in rows, as their chunks' rows say */
+    u32 row;              /* a bucket: its row in the group (a tree's piece: its first level) */
+    b32 across;           /* a bucket: a piece of a tree, each chunk where the look says (its slot, its row) */
+    f64 at;               /* a bucket so: its leftmost chunk's slot */
+    f64 pitch;            /* a tree's group and its buckets: from a level to the next */
+    b32 grows_first;      /* a chain's group: its first chunk is younger than its last (it is pushed at its head) */
+    f64 least_w, least_h; /* the program's: the least size of a site's box (from the build before, then as it is) */
 } TNode;
 
 /* of every chunk: where it is on the map. Small, as there is one for each chunk of the heap */
@@ -674,10 +675,18 @@ internal void flow_size(TNode *nodes, u32 i, Build *prev, u32 const *lines, Orde
                     most_w = Max(most_w, kids[c].w);
                     most_h = Max(most_h, kids[c].h);
                 }
+            /* The least is kept from the build before while it is still between a third and three
+             * quarters of the biggest's width (a sixth and three eighths of its height): taken anew at
+             * every look, each step the biggest site grew by moved every other box, just when one
+             * watches a leak. So all move once as the biggest grows by a half */
+            if (!(p->least_w >= most_w / 3 && p->least_w <= most_w * 0.75))
+                p->least_w = ceil(most_w / 2); /* (wider than tall: for its name) */
+            if (!(p->least_h >= most_h / 6 && p->least_h <= most_h * 0.375))
+                p->least_h = ceil(most_h / SITE_LEAST);
             for (u32 c = 0; c < count; c++)
                 if (kids[c].kind == N_Group) {
-                    kids[c].w = Max(kids[c].w, ceil(most_w / 2)); /* (wider than tall: for its name) */
-                    kids[c].h = Max(kids[c].h, ceil(most_h / SITE_LEAST));
+                    kids[c].w = Max(kids[c].w, p->least_w);
+                    kids[c].h = Max(kids[c].h, p->least_h);
                     kids[c].slot_w = Max(kids[c].slot_w, kids[c].w);
                     kids[c].slot_h = Max(kids[c].slot_h, kids[c].h);
                 }
@@ -2007,6 +2016,8 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     prof("nodes");
     /* where the buckets would be, their chunks as they will look (pass 1): which the view shows */
     u32 bucket_first = 1 + group_count, shown_count = 0;
+    nodes[0].least_w = prev->least_w;
+    nodes[0].least_h = prev->least_h;
     for (i64 i = node_count - 1; i >= 0; i--)
         flow_size(nodes, (u32)i, prev, lines, &ord);
     nodes[0].x = nodes[0].y = 0;
@@ -2172,6 +2183,8 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     /* boxes again, the chunks shown as they are (pass 2): sizes from the chunks up, then places from the root down */
     for (i64 i = node_count - 1; i >= 0; i--)
         flow_size(nodes, (u32)i, prev, lines, &ord);
+    b->least_w = nodes[0].least_w;
+    b->least_h = nodes[0].least_h;
     nodes[0].x = 0;
     nodes[0].y = 0;
     flow_place(nodes, 0);

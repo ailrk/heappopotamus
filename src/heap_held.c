@@ -16,10 +16,10 @@
 #include "heap_look.h"
 #include "heap_memory.h"
 
-#define HELD_BATCH 512     /* small chunks read at once */
-#define HELD_PIECE MB(1)   /* of a big chunk or a mapping, read at once */
-#define HELD_SMALL KB(4)   /* a chunk up to this is read with others, a bigger one by itself in pieces */
-#define HELD_MOST  GB(4)   /* a mapping larger than this is not looked through: then not all is known */
+#define HELD_BATCH 512   /* small chunks read at once */
+#define HELD_PIECE MB(1) /* of a big chunk or a mapping, read at once */
+#define HELD_SMALL KB(4) /* a chunk up to this is read with others, a bigger one by itself in pieces */
+#define HELD_MOST  GB(4) /* a mapping larger than this is not looked through: then not all is known */
 
 /* the words of `bytes`: those that are an address in a chunk other than `self` mark it */
 internal void held_mark(Chunk const *chunks, u32 n, u64 lo, u64 hi, u8 const *bytes, u32 got, u32 self, u8 *held) {
@@ -86,7 +86,8 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read) {
     for (u32 m = 0; m < look->maps.count; m++) {
         Mapping const *mp = &look->maps.maps[m];
         /* (nor the tap's ring, which is in the program too: every address malloc gave out is in it) */
-        if (!mp->writable || !mp->readable || Str8FindSubstr(mp->path, Str8Lit("memfd:heappopotamus")) != STR8_NOT_FOUND)
+        if (!mp->writable || !mp->readable ||
+            Str8FindSubstr(mp->path, Str8Lit("memfd:heappopotamus")) != STR8_NOT_FOUND)
             continue;
         if (mp->hi - mp->lo > HELD_MOST) {
             *all_read = b_false; /* (what it may hold is not known, so nothing can be told as held by nothing) */

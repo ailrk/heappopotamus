@@ -96,17 +96,18 @@ typedef struct {
     u32 table_cap;
     Memo *memos; /* by address */
     u32 memo_count;
-    Look *look;          /* what it was built of: the chunks by address, their sites, the mappings */
-    u32 nodes, promoted; /* promoted: chunks shown as nodes */
-    u32 *bucket_of;      /* each chunk's bucket */
-    u64 latest_born;     /* the youngest chunk's birth: younger ones next time are new */
-    b32 pending;         /* buckets the view would show are still to come (a few a build) */
-    u64 sel_addr;        /* the chunk selected when it was built (0: none, or no chunk) */
-    u8 *linked;          /* by bucket: shown because the selected chunk points into it */
-    b32 texts;           /* chunks shown have their text (the view is close enough to read it) */
-    u64 *sight;          /* ids (Str8Hash) of nodes that only came into or went out of sight, sorted */
-    Mark *marks;         /* each node's bytes, and what kind of change it had since the build before */
-    u64 *read_addr;      /* the chunks whose bytes were read, by address, and what was read */
+    Look *look;           /* what it was built of: the chunks by address, their sites, the mappings */
+    u32 nodes, promoted;  /* promoted: chunks shown as nodes */
+    u32 *bucket_of;       /* each chunk's bucket */
+    u64 latest_born;      /* the youngest chunk's birth: younger ones next time are new */
+    f64 least_w, least_h; /* the least size of a site's box, kept for the next build (it goes in steps) */
+    b32 pending;          /* buckets the view would show are still to come (a few a build) */
+    u64 sel_addr;         /* the chunk selected when it was built (0: none, or no chunk) */
+    u8 *linked;           /* by bucket: shown because the selected chunk points into it */
+    b32 texts;            /* chunks shown have their text (the view is close enough to read it) */
+    u64 *sight;           /* ids (Str8Hash) of nodes that only came into or went out of sight, sorted */
+    Mark *marks;          /* each node's bytes, and what kind of change it had since the build before */
+    u64 *read_addr;       /* the chunks whose bytes were read, by address, and what was read */
     u8 **read_bytes;
     u32 *read_got, read_count;
     u32 mark_count;
