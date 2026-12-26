@@ -9,6 +9,7 @@
  *   PROP_SEED=7 PROP_SIZE=3 dist/props   one case again
  */
 #define _GNU_SOURCE
+#include "arch.h"
 #include "heap_look.h"
 #include "heap_memory.h"
 
@@ -996,6 +997,38 @@ internal b32 stop_is_kept(void) {
     return ok;
 }
 
+/* What each machine answers (src/arch.h), all of them asked on whichever this is */
+internal b32 machines_answer(void) {
+    u64 cfa = 0, mmapped_x86 = 0x7ffff7e00000, mmapped_arm = 0xfffff7e00000;
+    struct {
+        char const *what;
+        b32 holds;
+    } c[] = {
+        { "x86-64: a mapping's address is one", Arch_IsAddress(&Arch_X86_64, mmapped_x86) },
+        { "x86-64: arm64's is none", !Arch_IsAddress(&Arch_X86_64, mmapped_arm) },
+        { "arm64: a mapping's address is one", Arch_IsAddress(&Arch_Arm64, mmapped_arm) },
+        { "arm64: the kernel's is none", !Arch_IsAddress(&Arch_Arm64, 0xffff000000000000) },
+        { "x86-64: the canonical address, past the record",
+          Arch_FrameBase(&Arch_X86_64, 0x1000, &cfa) && cfa == 0x1010 },
+        { "arm64: the canonical address is not fixed", !Arch_FrameBase(&Arch_Arm64, 0x1000, &cfa) },
+        { "x86-64: rbp is the frame pointer, x29's number is not",
+          Arch_IsFpRegister(&Arch_X86_64, 0x56) && !Arch_IsFpRegister(&Arch_X86_64, 0x6d) },
+        { "arm64: x29 is, rbp's number is not",
+          Arch_IsFpRegister(&Arch_Arm64, 0x6d) && !Arch_IsFpRegister(&Arch_Arm64, 0x56) },
+        { "this machine is one of them", Arch_Here() == &Arch_X86_64 || Arch_Here() == &Arch_Arm64 },
+    };
+    b32 ok = b_true;
+    for (u32 i = 0; i < ArrayCount(c); i++)
+        if (!c[i].holds) {
+            printf("FAIL  machines: %s\n", c[i].what);
+            ok = b_false;
+        }
+    if (ok)
+        printf("ok    machines: each answers for itself, on whichever this is (%s; %u answers)\n", Arch_Here()->name,
+               (u32)ArrayCount(c));
+    return ok;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "golden")) {
         golden();
@@ -1007,6 +1040,8 @@ int main(int argc, char **argv) {
     prop_run("shape: what a chunk reaches, those chunks and no other, and their map holds", 300, 12, prop_shape);
     prop_run("names: a structure of a known shape, from any chunk of it, is named for what it is", 400, 12, prop_names);
     if ((!getenv("PROP_ONLY") || strstr("linear", getenv("PROP_ONLY"))) && !shape_is_linear())
+        g_props_failed = 1;
+    if ((!getenv("PROP_ONLY") || strstr("machines", getenv("PROP_ONLY"))) && !machines_answer())
         g_props_failed = 1;
     if ((!getenv("PROP_ONLY") || strstr("letgo", getenv("PROP_ONLY"))) && !let_go_on_term())
         g_props_failed = 1;

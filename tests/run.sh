@@ -77,7 +77,7 @@ field() { # the records of type $1
 
 # ---- the source ----
 out=$(sh tests/arch.sh 2>&1)
-check "source: what differs by the machine is in heap_arch.h alone ($out)" '[ -z "$out" ]'
+check "source: what differs by the machine is asked of arch.h alone ($out)" '[ -z "$out" ]'
 
 # the version, and the protocol it speaks: the number `hello` answers, not one of its own
 said=$(printf 'hello\t1\n3' | "$hp" serve 2> /dev/null | tail -1 | cut -f1)
@@ -378,7 +378,7 @@ if ${CC:-cc} -g -O0 -fno-omit-frame-pointer -pthread -o "$t/toy-stack" toys/stac
          grep -q "${tab}top of the stack: in " "$t/stack" && grep -q "${tab}helper$" "$t/stack"'
     # (which variables are placed from the frame is the compiler's choice for the machine: all of them on
     # x86-64; on arm64 clang places some from the stack pointer, and GCC all of them from the frame's
-    # "canonical address": neither is read there: heap_arch.h)
+    # "canonical address": neither is read there: arch.h)
     vars="counted = 40"
     [ "$(uname -m)" != x86_64 ] && ! ${CC:-cc} --version 2>/dev/null | grep -qi clang && vars=""
     [ "$(uname -m)" = x86_64 ] && vars='name = "frame-local" \(char\[16\]\)|ratio = 7$|total = 12345|answer = 42|counted = 40'

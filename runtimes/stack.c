@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-#include "heap_arch.h"
+#include "arch.h"
 #include "heap_rt.h"
 
 #include <stdio.h>
@@ -24,7 +24,7 @@
  * thread's has its frames and no more.
  *
  * What of this is the machine's (the record's shape, whether a frame can be followed at all) is in
- * heap_arch.h; a chunk here is cut at the records, so on a machine whose compilers put the record where
+ * arch.h; a chunk here is cut at the records, so on a machine whose compilers put the record where
  * they like in the frame (arm64) a chunk may hold the end of one function's frame and the start of the
  * next one's.
  *
@@ -32,6 +32,8 @@
  * program's debug info (Dwarf_FrameFields: those kept in the frame, not in registers), and left where
  * debug info can take them as places to type the heap's chunks from (RtFrames).
  */
+
+#define ST_RECORD ((u64)Arch_Here()->frame_record)
 
 enum {
     ST_READ_MAX = 1 << 20, /* bytes of a stack read, from its stack pointer up */
@@ -81,10 +83,10 @@ internal b32 st_code(Mappings maps, u64 addr) {
 /* a frame's record at off of what was read of a stack (from lo; its top at hi): the caller's frame
  * pointer saved (further up the same stack, or 0 at a thread's start), then an address in code */
 internal b32 st_record(Mappings maps, u8 const *b, u64 len, u64 lo, u64 hi, u64 off, u64 *up) {
-    if (off + ARCH_FRAME_RECORD > len)
+    if (off + ST_RECORD > len)
         return b_false;
     u64 saved = GetLE(b + off, 8), ret = GetLE(b + off + 8, 8);
-    if (saved && (saved <= lo + off || saved + ARCH_FRAME_RECORD > hi || (saved & 7)))
+    if (saved && (saved <= lo + off || saved + ST_RECORD > hi || (saved & 7)))
         return b_false;
     *up = saved;
     return st_code(maps, ret);
@@ -145,7 +147,7 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
     } while (0)
         /* the first frame pointer saved whose chain goes on: a record whose caller's is one too */
         u64 first = ~0ull, up, up2;
-        for (u64 off = 0; ARCH_FRAMES && off + ARCH_FRAME_RECORD <= len && first == ~0ull; off += 8)
+        for (u64 off = 0; ST_RECORD && off + ST_RECORD <= len && first == ~0ull; off += 8)
             if (st_record(maps, b, len, sp, hi, off, &up) && (!up || st_record(maps, b, len, sp, hi, up - sp, &up2)))
                 first = off;
         /* how far the stack goes is known of the main thread's alone ([stack] is all its own); another's
@@ -157,14 +159,14 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
                 ST_ADD(sp, sp + len, ST_WHOLE, th->pc, 0);
             continue;
         }
-        ST_ADD(sp, sp + first + ARCH_FRAME_RECORD, ST_INNERMOST, th->pc, sp + first);
+        ST_ADD(sp, sp + first + ST_RECORD, ST_INNERMOST, th->pc, sp + first);
         u64 at = first; /* the record under the frame being added */
         for (u32 depth = 0; depth < ST_FRAMES_MAX; depth++) {
             u64 caller = GetLE(b + at, 8), ret = GetLE(b + at + 8, 8);
-            if (!caller || caller - sp + ARCH_FRAME_RECORD > len || !st_record(maps, b, len, sp, hi, caller - sp, &up))
+            if (!caller || caller - sp + ST_RECORD > len || !st_record(maps, b, len, sp, hi, caller - sp, &up))
                 break;
             /* the caller's frame: from past this record to past its own; in it, at the call it is back from */
-            ST_ADD(sp + at + ARCH_FRAME_RECORD, caller + ARCH_FRAME_RECORD, ST_FRAME, ret - 1, caller);
+            ST_ADD(sp + at + ST_RECORD, caller + ST_RECORD, ST_FRAME, ret - 1, caller);
             if (roots->count < ArrayCount(roots->pc)) {
                 roots->pc[roots->count] = ret - 1;
                 roots->fp[roots->count++] = caller;
@@ -172,7 +174,7 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
             at = caller - sp;
         }
         if (own)
-            ST_ADD(sp + at + ARCH_FRAME_RECORD, sp + len, ST_ABOVE, 0, 0);
+            ST_ADD(sp + at + ST_RECORD, sp + len, ST_ABOVE, 0, 0);
 #undef ST_ADD
     }
     /* by where each starts, for what is asked of the chunks after */
@@ -257,9 +259,9 @@ internal u32 st_fields(Proc *p, Chunk const *c, PageView const *page, Arena *are
             Rt_FieldAdd(&fields, arena, vars[i].off, vars[i].len, vars[i].note, 0);
     }
     /* its last two words: its caller's frame pointer, saved, and where it returns to */
-    if (c->size >= ARCH_FRAME_RECORD) {
-        if (Rt_PageHas(page, c->size - ARCH_FRAME_RECORD, 8))
-            Rt_FieldAdd(&fields, arena, c->size - ARCH_FRAME_RECORD, 8,
+    if (c->size >= ST_RECORD) {
+        if (Rt_PageHas(page, c->size - ST_RECORD, 8))
+            Rt_FieldAdd(&fields, arena, c->size - ST_RECORD, 8,
                         f->kind == ST_FRAME ? Str8Lit("its caller's frame pointer, saved ->")
                                             : Str8Lit("the frame pointer of the function above, saved ->"),
                         0);

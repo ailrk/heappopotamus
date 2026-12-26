@@ -1,0 +1,29 @@
+/* the machine this is, and what is asked of any (arch.h) */
+#include "arch.h"
+
+Arch const *Arch_Here(void) {
+#if defined(__x86_64__)
+    return &Arch_X86_64;
+#elif defined(__aarch64__)
+    return &Arch_Arm64;
+#else
+    /* none that is known: its frames are not followed, and any address of 48 bits is taken for one */
+    static Arch const unknown = ARCH("this machine", 48, 0, 0, 0, 0);
+    return &unknown;
+#endif
+}
+
+b32 Arch_IsAddress(Arch const *a, u64 word) {
+    return word >> a->addr_bits == 0;
+}
+
+b32 Arch_FrameBase(Arch const *a, u64 fp, u64 *cfa) {
+    if (!a->cfa_from_fp)
+        return b_false;
+    *cfa = fp + a->cfa_from_fp;
+    return b_true;
+}
+
+b32 Arch_IsFpRegister(Arch const *a, u8 dwarf_op) {
+    return a->frame_record && dwarf_op == 0x50 + a->dwarf_fp; /* DW_OP_reg0 and its number */
+}

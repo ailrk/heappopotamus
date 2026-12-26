@@ -1,6 +1,6 @@
 #define _GNU_SOURCE
 #include "heap_rt.h"
-#include "heap_arch.h"
+#include "arch.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -213,7 +213,7 @@ internal b32 dn_from_dac(Proc *p, Dn *d) {
         u64 at = Rt_ReadWord(p, table + i * 8, &ok);
         if (!ok)
             break;
-        if (at > 0x10000 && at < ARCH_ADDR_TOP && !(at & 3))
+        if (at > 0x10000 && Arch_IsAddress(Arch_Here(), at) && !(at & 3))
             addr[n++] = at;
     }
     for (u32 i = 0; i < n; i++)
@@ -224,7 +224,7 @@ internal b32 dn_from_dac(Proc *p, Dn *d) {
     /* what each points to, as a MethodTable would be: its flags, its base size, its parent */
     for (u32 i = 0; i < n; i++) {
         bufs[i] = head[i], got[i] = 0;
-        want[i] = val[i] > 0x10000 && !(val[i] & 7) && val[i] < ARCH_ADDR_TOP ? 24 : 0;
+        want[i] = val[i] > 0x10000 && !(val[i] & 7) && Arch_IsAddress(Arch_Here(), val[i]) ? 24 : 0;
     }
     Proc_ReadMany(p, val, bufs, want, got, n);
     u64 lo = 0, hi = 0;
