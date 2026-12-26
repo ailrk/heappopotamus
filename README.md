@@ -20,7 +20,7 @@ just build             # -> dist/heappopotamus, dist/libheappopotamus.so, dist/t
 just test              # the properties (just props), then end to end, under the sanitizers
 ```
 
-Open a program with lopan, naming heappopotamus as what reads it:
+Open a program with lopan, with `--with`:
 
 ```sh
 lopan /path/to/program --with dist/heappopotamus                      # start it and show its heap
@@ -97,10 +97,8 @@ the program (pid 1234)  560 KB, 11503 chunks
   of 24 bytes take far more room than one buffer of 2 MB. The names and
   the stats panel give the bytes (`big_buffer  2048 KB`), and the layer
   `memory` colours by them. A call site's or a region's box is never
-  less than about half as wide and a quarter as tall as the biggest one
-  (it goes in steps, so that a site growing does not move the others at
-  every look), so
-  that its name and its colour can be seen: one with a single chunk is
+  less than about half as wide and a quarter as tall as the biggest one,
+  so that its name and its colour can be seen: one with a single chunk is
   mostly empty.
 - **Ids**, for lopan's search, `goto` and trail: a chunk is its address
   with `0x` (`0x55555556bfb0`), a bucket its region and range
