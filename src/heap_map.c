@@ -2519,6 +2519,28 @@ u64 *Map_Under(Map *map, Arena *arena, String8 id, u32 *count) {
     return addrs;
 }
 
+u32 Map_Tops(Map *map, Arena *arena, String8 **ids, String8 **names, String8 **kinds) {
+    String8 index = map->builds[map->cur].index;
+    u32 lines = 1, count = 0;
+    for (usize i = 0; i < index.size; i++)
+        lines += index.str[i] == '\n';
+    *ids = PushArray(arena, String8, lines);
+    *names = PushArray(arena, String8, lines);
+    *kinds = PushArray(arena, String8, lines);
+    while (index.size) {
+        /* n ID PARENT KIND HASH . . NAME */
+        String8 line = Str8Eat(&index, '\n'), f[8];
+        for (u32 i = 0; i < 8; i++)
+            f[i] = Str8Eat(&line, '\t');
+        if (!Str8Match(f[0], Str8Lit("n")) || !Str8Match(f[2], Str8Lit(".")))
+            continue;
+        (*ids)[count] = Str8Unescape(arena, f[1]);
+        (*kinds)[count] = f[3];
+        (*names)[count++] = Str8Unescape(arena, f[7]);
+    }
+    return count;
+}
+
 u64 Map_LastMs(Map *map) {
     return map->last_ms;
 }

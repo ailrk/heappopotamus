@@ -25,6 +25,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - **What a structure is.** Select a chunk or a function, press `g` and
   choose `shape`: the map shows the list, tree, ring or table it is part
   of, drawn as one, and names it ("a chain of 2032").
+- **Search finds what is not on the map**: a chunk by its address, by
+  an address inside it (one from a crash or a debugger), by its
+  address's end; a call site or a region by name.
 - **What may be a leak.** A function's name says how many of its chunks
   nothing was found to point to.
 - **Three layers**: `memory` (bytes in each box), `age` (what has been

@@ -160,4 +160,3 @@ typedef struct {
 Order Order_Make(Arena *arena, Look const *look);
 
 /* "12 KB", "3 MB": a size as people read it */
-String8 Map_SizeText(Arena *arena, u64 n);

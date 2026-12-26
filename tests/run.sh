@@ -446,7 +446,7 @@ for size in 99999999999999999999 80000000000 12x; do
     if [ "$rc" != 0 ] || [ -z "$pid" ] || kill -0 "$pid" 2> /dev/null; then bad="$bad $size(exit $rc)"; fi
 done
 check "serve: a message of an absurd size ends the talk and the program, without a crash ($bad)" '[ -z "$bad" ]'
-check "serve: open answers four fields (root, name, flags, grains), layout-given" 'grep -aq "(pid [0-9]*)${tab}layout-given boxes-relative in-sight${tab}site address shape" "$t/wire"'
+check "serve: open answers four fields (root, name, flags, grains), layout-given" 'grep -aq "(pid [0-9]*)${tab}layout-given boxes-relative in-sight find${tab}site address shape" "$t/wire"'
 check "serve: the root is the program asked for (lopan opens it again with it, at another grain)" 'grep -aqF "$toy${tab}toy (pid" "$t/wire"'
 check "serve: the index comes" 'grep -aq "^lopan${tab}1$" "$t/wire"'
 check "serve: after a while, something changed, and a refresh says so" 'grep -aq "^1${tab}[0-9]*${tab}[0-9]*\(ok\)\?$" "$t/wire"'
@@ -537,6 +537,9 @@ if command -v python3 > /dev/null; then
         check "shape: from a chunk, all it reaches and no other, each site named for what its chunks make ($out)" '[ -z "$out" ]'
     fi
     # a big chunk's bytes a page at a time (lopan's pager: `a ID pages N`, each asked through `files`, `ID K`)
+    # lopan's find: a chunk by its address, one inside it, its end; a site or a region by name; brought when selected
+    out=$(python3 tests/find.py "$hp" "$toy" 2>&1)
+    check "find: what is not on the map is found by address or name, and comes when it is selected ($out)" '[ -z "$out" ]'
     # what nothing was found to point to, by call site: the dropped, and not what a big table, a variable or a register holds
     if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer -o "$t/toy-held" toys/held.c 2> /dev/null; then
         out=$(python3 tests/held.py "$hp" "$t/toy-held" 2>&1)
@@ -574,7 +577,7 @@ fi
     msg index-delta "1"
     msg quit ""
 } | "$hp" serve > "$t/gwire" 2>/dev/null
-check "grains: open lists heappopotamus's own, and says it builds what is in sight" 'grep -aq "boxes-relative in-sight${tab}site address shape" "$t/gwire"'
+check "grains: open lists heappopotamus's own, and says it builds what is in sight" 'grep -aq "boxes-relative in-sight find${tab}site address shape" "$t/gwire"'
 check "news: the window is told the program was started (in refresh's answer)" 'grep -aq "^say${tab}${tab}started toy (pid" "$t/gwire"'
 check "grain: switched in place, the next index is whole and by call site" \
     'grep -aq "^full 1$" "$t/gwire" && grep -aq "^n${tab}site-list_push${tab}" "$t/gwire"'

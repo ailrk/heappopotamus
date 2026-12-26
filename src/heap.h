@@ -497,6 +497,10 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
 /* the chunks under a node of the last build (a bucket's, a region's or call site's, the program's: all),
  * by address; none if no such node or it holds no chunk */
 u64 *Map_Under(Map *map, Arena *arena, String8 id, u32 *count);
+/* the boxes right under the program's in the last build (call sites, or regions and mappings): their
+ * ids, their names as the map shows them and their kinds; how many */
+u32 Map_Tops(Map *map, Arena *arena, String8 **ids, String8 **names, String8 **kinds);
+String8 Map_SizeText(Arena *arena, u64 n); /* bytes as the map writes them: 24 B, 108 KB */
 u64 Map_LastMs(Map *map);
 u32 Map_Chunks(Map *map); /* chunks on the map */
 u32 Map_Nodes(Map *map);

@@ -170,6 +170,16 @@ the program (pid 1234)  560 KB, 11503 chunks
   address randomization, as gdb does (`HEAPPOPOTAMUS_ASLR=1` keeps it).
   So a chunk's id, its place on the map and your pins hold across runs.
 
+### Finding a chunk
+
+lopan's search (`/`) also finds what is not on the map yet. Type an
+address, with `0x` or without: the chunk at it, or the chunk it is
+inside (an address from a crash or a debugger mostly is: the result
+says `0x55555555d289 is inside it, at +9`), or the chunks whose address
+ends so (`d280`). Or a part of a name: a call site by site, a region by
+address. Pick one and the map goes there. It looks through what the map
+was last built of, so in a `shape` it finds what the shape has.
+
 ### What nothing points to
 
 By call site, a function's name ends with how many of its chunks

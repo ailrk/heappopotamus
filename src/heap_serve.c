@@ -347,6 +347,87 @@ internal void unheld_say(Session *s) {
     look->unheld_age_ms = asked ? 0 : now - s->unheld_at;
 }
 
+internal u8 lower(u8 c) {
+    return c >= 'A' && c <= 'Z' ? (u8)(c + 32) : c;
+}
+
+/* b is in a, letters' case aside */
+internal b32 holds_text(String8 a, String8 b) {
+    for (usize i = 0; i + b.size <= a.size; i++) {
+        usize k = 0;
+        while (k < b.size && lower(a.str[i + k]) == lower(b.str[k]))
+            k++;
+        if (k == b.size)
+            return b_true;
+    }
+    return b_false;
+}
+
+internal void find_say(Out *o, u32 *said, u32 max, String8 id, String8 name, String8 kind, String8 where) {
+    if ((*said)++ >= max)
+        return; /* (counted all the same: there are more) */
+    OutStr(o, Str8Lit("\n"));
+    OutField(o, id);
+    OutStr(o, Str8Lit("\t"));
+    OutField(o, name);
+    OutF(o, "\t%.*s\t", Str8Expand(kind));
+    OutField(o, where);
+}
+
+/* find MAX WORDS (lopan's search, for what is not on the map): MORE, then ID NAME KIND WHERE a line,
+ * the best first. From the look the map was built of, so by the grain shown: in a shape, what the shape
+ * has. What is typed is an address (with 0x or without): the chunk at it; the chunk it is inside, which
+ * is what an address from a crash or a debugger mostly is; chunks whose address ends so. And a name: the
+ * call sites, or the regions, whose name has it. Nothing is asked of the program for it */
+internal void serve_find(Session *s, Arena *arena, u32 max, String8 words, Out *o) {
+    Look *look = s->look;
+    words = Str8Trim(words);
+    usize more_at = OutString(o).size;
+    OutStr(o, Str8Lit("0"));
+    u32 said = 0;
+    if (!look || !words.size || !max)
+        return;
+    String8 hex =
+        Str8HasPrefix(words, Str8Lit("0x")) || Str8HasPrefix(words, Str8Lit("0X")) ? Str8Skip(words, 2) : words;
+    b32 is_hex = hex.size > 0 && hex.size <= 16;
+    for (usize i = 0; i < hex.size && is_hex; i++)
+        is_hex = (hex.str[i] >= '0' && hex.str[i] <= '9') || (lower(hex.str[i]) >= 'a' && lower(hex.str[i]) <= 'f');
+    if (is_hex) {
+        u64 addr = Str8ToU64(hex, 16), mask = hex.size == 16 ? ~0ull : (1ull << (4 * hex.size)) - 1;
+        i64 at = Look_ChunkAt(look->chunks, look->count, addr);
+        if (at >= 0) {
+            Chunk const *c = &look->chunks[at];
+            String8 site = look->sites[look->site[at]].name, size = Map_SizeText(arena, c->size);
+            String8 where = c->addr == addr
+                                ? Str8F(arena, "%.*s, %.*s", Str8Expand(site), Str8Expand(size))
+                                : Str8F(arena, "0x%llx is inside it, at +%llu: %.*s, %.*s", (unsigned long long)addr,
+                                        (unsigned long long)(addr - c->addr), Str8Expand(site), Str8Expand(size));
+            find_say(o, &said, max, Str8F(arena, "0x%llx", (unsigned long long)c->addr), site, Str8Lit("chunk"), where);
+        }
+        /* by its end: 5d280 for 0x55555555d280 (at least three digits: fewer would be a chunk in a few) */
+        for (u32 i = 0; i < look->count && hex.size >= 3 && hex.size < 16; i++) {
+            Chunk const *c = &look->chunks[i];
+            if ((c->addr & mask) != addr || (i64)i == at)
+                continue;
+            String8 site = look->sites[look->site[i]].name;
+            find_say(o, &said, max, Str8F(arena, "0x%llx", (unsigned long long)c->addr), site, Str8Lit("chunk"),
+                     Str8F(arena, "%.*s, %.*s", Str8Expand(site), Str8Expand(Map_SizeText(arena, c->size))));
+        }
+    }
+    /* the boxes under the program's, by the first part of their name (the rest is their size and count) */
+    String8 *ids, *names, *kinds;
+    u32 tops = Map_Tops(s->map, arena, &ids, &names, &kinds);
+    for (u32 i = 0; i < tops; i++) {
+        usize cut = Str8FindSubstr(names[i], Str8Lit("  "));
+        String8 name = cut == STR8_NOT_FOUND ? names[i] : Str8Prefix(names[i], cut);
+        if (holds_text(name, words))
+            find_say(o, &said, max, ids[i], name, kinds[i],
+                     cut == STR8_NOT_FOUND ? Str8(0, 0) : Str8Trim(Str8Skip(names[i], cut)));
+    }
+    if (said > max)
+        OutString(o).str[more_at] = '1';
+}
+
 /* a line for the window's log: news */
 internal void say(Session *s, String8 place, String8 text) {
     OutStr(&s->news, Str8Lit("say\t"));
@@ -816,7 +897,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         OutField(o, f[0]);
         OutStr(o, Str8Lit("\t"));
         OutField(o, Str8F(arena, "%.*s (pid %d)", Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc)));
-        OutStr(o, Str8Lit("\tlayout-given boxes-relative in-sight\t" GRAINS));
+        OutStr(o, Str8Lit("\tlayout-given boxes-relative in-sight find\t" GRAINS));
         return Str8Lit("ok");
     }
     if (!s->proc) {
@@ -896,6 +977,9 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         s->version = 0;
     } else if (Str8Match(word, Str8Lit("index-delta"))) {
         serve_index_delta(s, Str8Trim(body), o);
+    } else if (Str8Match(word, Str8Lit("find"))) {
+        fields(arena, body, f, 2);
+        serve_find(s, arena, (u32)Str8ToU64(f[0], 10), f[1], o);
     } else if (Str8Match(word, Str8Lit("files"))) {
         /* files: a line each, `ID` (a node's own text, the id escaped as a field) or `ID \t K` (page K of its bytes, from 1, read
          * now: its `pages` attribute says how many); for each, in the order asked, `t ID TEXT SPANS HUNKS
