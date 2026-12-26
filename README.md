@@ -175,7 +175,11 @@ the map is in it.
 - **growing**: the bytes a call site or a region gained over the last
   minute and did not give back (over the time watched, in the first
   minute; nothing in the first five seconds). What stood still, shrank,
-  or goes up and down has no colour. Inside one that grew, a bucket and
+  or goes up and down has no colour, nor what gained less than a
+  four-hundredth of what it holds (and less than 64 KB). A gain counts only
+  if it is more than the site ever fell by in that minute: so a slow
+  leak under a big swing isn't seen, and a swing slower than a minute
+  looks like growth until it falls. Inside one that grew, a bucket and
   a chunk are coloured by what was allocated in that time: where it
   grows. Inside one that did not, nothing: what is new there is no
   growth, and the change marks tell it.

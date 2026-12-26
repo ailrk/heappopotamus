@@ -1264,26 +1264,44 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
     u32 n = look->count;
     ArenaTemp t = ScratchGet(0, 0);
 
-    /* the bytes of each site (or region) now, kept as a moment every GROW_STEP */
+    /* The bytes of each site (or region) now: the least and the most of the looks of this step are kept
+     * (a step is GROW_STEP long), so a site that goes up and down between two steps is seen to */
     u64 now = clock_ms();
-    b32 tick = look->serial + 1 != map->grow_serial &&
-               (!map->grow_ticks || now - map->grow_ms[map->grow_ticks - 1] >= GROW_STEP);
+    b32 fresh_look = look->serial + 1 != map->grow_serial;
+    b32 tick = fresh_look && (!map->grow_ticks || now - map->grow_ms[map->grow_ticks - 1] >= GROW_STEP);
     if (tick) {
         if (map->grow_ticks == GROW_TICKS) {
             MemMove(map->grow_ms, map->grow_ms + 1, (GROW_TICKS - 1) * sizeof(u64));
-            for (u32 i = 0; i < map->grow_count; i++)
-                MemMove(map->grow[i].bytes, map->grow[i].bytes + 1, (GROW_TICKS - 1) * sizeof(u64));
+            for (u32 i = 0; i < map->grow_count; i++) {
+                MemMove(map->grow[i].low, map->grow[i].low + 1, (GROW_TICKS - 1) * sizeof(u64));
+                MemMove(map->grow[i].high, map->grow[i].high + 1, (GROW_TICKS - 1) * sizeof(u64));
+            }
             map->grow_ticks--;
         }
         for (u32 i = 0; i < map->grow_count; i++)
-            map->grow[i].bytes[map->grow_ticks] = 0;
-        for (u32 i = 0; i < 1 + group_count; i++) {
+            map->grow[i].low[map->grow_ticks] = map->grow[i].high[map->grow_ticks] = 0;
+        map->grow_ms[map->grow_ticks++] = now;
+    }
+    if (fresh_look && map->grow_ticks) {
+        u32 at = map->grow_ticks - 1;
+        for (u32 i = 1; i < 1 + group_count; i++) {
             Mark *m = mark_find(b->marks, b->mark_count, nodes[i].key);
             GrowRow *row = nodes[i].kind == N_Mapping ? 0 : grow_row(map, nodes[i].key, b_true);
-            if (row)
-                row->bytes[map->grow_ticks] = m ? m->bytes : 0;
+            if (!row)
+                continue;
+            u64 bytes = m ? m->bytes : 0;
+            row->low[at] = tick ? bytes : Min(row->low[at], bytes);
+            row->high[at] = tick ? bytes : Max(row->high[at], bytes);
         }
-        map->grow_ms[map->grow_ticks++] = now;
+        /* (a site with no chunk at this look has no node: it held nothing) */
+        if (!tick)
+            for (u32 i = 0; i < map->grow_count; i++) {
+                b32 here = b_false;
+                for (u32 g = 1; g < 1 + group_count && !here; g++)
+                    here = nodes[g].key == map->grow[i].key;
+                if (!here)
+                    map->grow[i].low[at] = 0;
+            }
         map->grow_serial = look->serial + 1;
     }
     /* over how long: from the oldest moment kept; under one step of it, nothing is known yet */
@@ -1296,13 +1314,12 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
     u64 since = youngest > over_ms * 1000000ull ? youngest - over_ms * 1000000ull : 0; /* born from here on: new */
 
     OutStr(o, Str8Lit("a\t.\tlayer:memory\ttint\n"
-                      "a\t.\tlayer-about:memory\tHow many bytes each box holds: a chunk its size, any other box all "
-                      "that is in it, to one digit. A box's size says how many chunks, not how many bytes.\n"
+                      "a\t.\tlayer-about:memory\tThe bytes each box holds. A box's size says how many chunks, not "
+                      "how many bytes.\n"
                       "a\t.\tlayer-low:memory\tfew bytes\n"
                       "a\t.\tlayer-high:memory\tthe most\n"
                       "a\t.\tlayer:age\tfade\n"
-                      "a\t.\tlayer-about:age\tHow long its memory has been there: the strongest was allocated "
-                      "first (of several chunks, the middle one). It cannot tell a leak from what is kept on "
+                      "a\t.\tlayer-about:age\tWhat has been there longest. It cannot tell a leak from what is kept on "
                       "purpose.\n"
                       "a\t.\tlayer-low:age\tthere longest\n"
                       "a\t.\tlayer-high:age\tjust allocated\n"
@@ -1311,13 +1328,12 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
                       "a\t.\tlayer-high:growing\tgrew the most\n"));
     if (known)
         OutF(o,
-             "a\t.\tlayer-about:growing\tBytes gained over the last %llu s and not given back: a call site or "
-             "region by how much more it holds; inside one that grew, what was allocated in that time. What "
-             "stood still, shrank, or goes up and down has no colour.\n",
+             "a\t.\tlayer-about:growing\tWhat gained bytes over the last %llu s and kept them. Inside it, where "
+             "the new ones are.\n",
              (unsigned long long)(Min(over_ms, (u64)60000) / GROW_STEP * GROW_STEP / 1000));
     else
-        OutStr(o, Str8Lit("a\t.\tlayer-about:growing\tBytes gained over the last minute. Not known yet: it has "
-                          "been watched for under five seconds.\n"));
+        OutStr(o, Str8Lit("a\t.\tlayer-about:growing\tWhat gained bytes and kept them. Not known yet: watched "
+                          "for under five seconds.\n"));
 
     u32 said_memory = 0, said_age = 0, said_growing = 0;
     u64 *births = PushArrayNoZero(t.arena, u64, n + 1);
@@ -1359,21 +1375,32 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
         if (!known)
             continue;
         if (nd->kind == N_Group) {
-            /* Its lowest of the first moments against its lowest of the last (three of each, fifteen
-             * seconds; fewer while there are few): what it gained and did not give back. Now against a
-             * minute ago would call a site that breathes (up and down again every few seconds) growing
-             * whenever it is up now and was down then */
+            /* What it gained and did not give back: its least in the first steps against its least in
+             * the last (three of each, fifteen seconds; fewer while there are few). And more than it
+             * ever fell by in the minute: a site that goes up and down gains between two of its lows
+             * only what it loses again, however its swing lies in the minute. (Now against a minute ago
+             * called it growing whenever it was up now and had been down then.) Its price: growth
+             * smaller than the swing it is under is not seen */
             GrowRow *row = grow_row(map, nd->key, b_false);
             u32 ends = Min(3u, (map->grow_ticks + 1) / 2);
-            u64 was = ~0ull, is = m ? m->bytes : 0;
-            for (u32 k = 0; k < ends && row; k++) {
-                was = Min(was, row->bytes[k]);
-                if (k) /* (the last of all is the map as it is now) */
-                    is = Min(is, row->bytes[map->grow_ticks - k]);
+            u64 was = ~0ull, is = ~0ull, fall = 0, top = 0;
+            for (u32 k = 0; k < map->grow_ticks && row; k++) {
+                if (k < ends)
+                    was = Min(was, row->low[k]);
+                if (k + ends >= map->grow_ticks)
+                    is = Min(is, row->low[k]);
+                /* (from the most of a step before to the least of this one: within one step it is not
+                 * known which came first, and a step up would be taken for a fall) */
+                if (top > row->low[k])
+                    fall = Max(fall, top - row->low[k]);
+                top = Max(top, row->high[k]);
             }
             if (!row)
-                was = 0;
-            if (is > was) {
+                was = is = 0;
+            /* and a four-hundredth of what it holds, or 64 KB, at the least: less is a chunk or two more in a
+             * site of hundreds, and among few values a little is shaded as much (a hundredth hid a site of
+             * 5,000 chunks that takes one more every second) */
+            if (is > was && is - was > fall && ((is - was) * 400 >= is || is - was >= KB(64))) {
                 layer_value(o, nd->id, "growing", rounded(is - was, 1));
                 said_growing++;
                 grew[i] = 1;

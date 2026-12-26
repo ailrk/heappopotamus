@@ -117,13 +117,13 @@ typedef struct {
     u32 span_count;
 } Build;
 
-/* a site's (or a region's, or the program's) bytes at the last GROW_TICKS moments, GROW_STEP ms apart:
+/* a site's (or a region's) bytes over the last GROW_TICKS steps of GROW_STEP ms, the least and the most of each:
  * what the layer `growing` is told from. A few kilobytes, whatever the heap */
 #define GROW_TICKS 13
 #define GROW_STEP  5000
 typedef struct {
-    u64 key; /* its node's id's hash */
-    u64 bytes[GROW_TICKS];
+    u64 key;                               /* its node's id's hash */
+    u64 low[GROW_TICKS], high[GROW_TICKS]; /* the least and the most it held at the looks of each moment's step */
 } GrowRow;
 
 struct Map {

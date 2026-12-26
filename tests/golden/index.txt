@@ -10,17 +10,17 @@ a	map-7ffff7000000	pages	256
 b	map-7ffff7000000	318.50	20.25	76.00	24.00	0.00	0	0
 b	heap/555555510000+4000	6.00	18.00	244.00	112.00	0.00	0	0
 a	.	layer:memory	tint
-a	.	layer-about:memory	How many bytes each box holds: a chunk its size, any other box all that is in it, to one digit. A box's size says how many chunks, not how many bytes.
+a	.	layer-about:memory	The bytes each box holds. A box's size says how many chunks, not how many bytes.
 a	.	layer-low:memory	few bytes
 a	.	layer-high:memory	the most
 a	.	layer:age	fade
-a	.	layer-about:age	How long its memory has been there: the strongest was allocated first (of several chunks, the middle one). It cannot tell a leak from what is kept on purpose.
+a	.	layer-about:age	What has been there longest. It cannot tell a leak from what is kept on purpose.
 a	.	layer-low:age	there longest
 a	.	layer-high:age	just allocated
 a	.	layer:growing	tint
 a	.	layer-low:growing	grew a little
 a	.	layer-high:growing	grew the most
-a	.	layer-about:growing	Bytes gained over the last minute. Not known yet: it has been watched for under five seconds.
+a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
 a	heap	memory	9000
 a	heap	age	1
 a	heap/555555510000+4000	memory	9000
@@ -95,17 +95,17 @@ a	0x5555555135d0	bytes	144
 a	0x5555555135d0	pages	1
 b	0x5555555135d0	164.00	12.00	76.00	20.00	0.00	1	72
 a	.	layer:memory	tint
-a	.	layer-about:memory	How many bytes each box holds: a chunk its size, any other box all that is in it, to one digit. A box's size says how many chunks, not how many bytes.
+a	.	layer-about:memory	The bytes each box holds. A box's size says how many chunks, not how many bytes.
 a	.	layer-low:memory	few bytes
 a	.	layer-high:memory	the most
 a	.	layer:age	fade
-a	.	layer-about:age	How long its memory has been there: the strongest was allocated first (of several chunks, the middle one). It cannot tell a leak from what is kept on purpose.
+a	.	layer-about:age	What has been there longest. It cannot tell a leak from what is kept on purpose.
 a	.	layer-low:age	there longest
 a	.	layer-high:age	just allocated
 a	.	layer:growing	tint
 a	.	layer-low:growing	grew a little
 a	.	layer-high:growing	grew the most
-a	.	layer-about:growing	Bytes gained over the last minute. Not known yet: it has been watched for under five seconds.
+a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
 a	heap	memory	9000
 a	heap	age	1
 a	heap/555555510000+4000	memory	9000
@@ -205,17 +205,17 @@ b	site-new\nline/555555511060+10	2.00	6.00	80.00	32.00	0.00	0	0
 b	site-read_file/555555513000+800	3.25	9.75	158.75	51.25	0.00	0	0
 b	site-sl/ash#one/555555513160+10	2.00	6.00	80.00	20.00	0.00	0	0
 a	.	layer:memory	tint
-a	.	layer-about:memory	How many bytes each box holds: a chunk its size, any other box all that is in it, to one digit. A box's size says how many chunks, not how many bytes.
+a	.	layer-about:memory	The bytes each box holds. A box's size says how many chunks, not how many bytes.
 a	.	layer-low:memory	few bytes
 a	.	layer-high:memory	the most
 a	.	layer:age	fade
-a	.	layer-about:age	How long its memory has been there: the strongest was allocated first (of several chunks, the middle one). It cannot tell a leak from what is kept on purpose.
+a	.	layer-about:age	What has been there longest. It cannot tell a leak from what is kept on purpose.
 a	.	layer-low:age	there longest
 a	.	layer-high:age	just allocated
 a	.	layer:growing	tint
 a	.	layer-low:growing	grew a little
 a	.	layer-high:growing	grew the most
-a	.	layer-about:growing	Bytes gained over the last minute. Not known yet: it has been watched for under five seconds.
+a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
 a	site-list_push	memory	300
 a	site-list_push	age	1
 a	site-main	memory	100
@@ -327,17 +327,17 @@ a	0x555555513160	bytes	32
 a	0x555555513160	pages	1
 b	0x555555513160	2.00	6.00	76.00	14.00	0.00	1	72
 a	.	layer:memory	tint
-a	.	layer-about:memory	How many bytes each box holds: a chunk its size, any other box all that is in it, to one digit. A box's size says how many chunks, not how many bytes.
+a	.	layer-about:memory	The bytes each box holds. A box's size says how many chunks, not how many bytes.
 a	.	layer-low:memory	few bytes
 a	.	layer-high:memory	the most
 a	.	layer:age	fade
-a	.	layer-about:age	How long its memory has been there: the strongest was allocated first (of several chunks, the middle one). It cannot tell a leak from what is kept on purpose.
+a	.	layer-about:age	What has been there longest. It cannot tell a leak from what is kept on purpose.
 a	.	layer-low:age	there longest
 a	.	layer-high:age	just allocated
 a	.	layer:growing	tint
 a	.	layer-low:growing	grew a little
 a	.	layer-high:growing	grew the most
-a	.	layer-about:growing	Bytes gained over the last minute. Not known yet: it has been watched for under five seconds.
+a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
 a	site-list_push	memory	300
 a	site-list_push	age	1
 a	site-main	memory	100
