@@ -542,6 +542,11 @@ if command -v python3 > /dev/null; then
     check "layers: memory by the bytes, age by the birth, growing only where it grows ($out)" '[ -z "$out" ]'
     out=$(python3 tests/pages.py "$hp" "$toy" 2>&1)
     check "pages: the big buffer has 512, each its bytes, none past them; a mapping has them too ($out)" '[ -z "$out" ]'
+    # a write or an undo meant for a chunk since freed does not go into the one that got its address
+    if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer -o "$t/toy-told" toys/told.c 2> /dev/null; then
+        out=$(python3 tests/reuse.py "$hp" "$t/toy-told" 2>&1)
+        check "edit: a chunk freed and its address given out again: the write and its undo are refused ($out)" '[ -z "$out" ]'
+    fi
     out=$(python3 tests/edit.py "$hp" "$toy" 2>&1)
     check "edit: a page's byte written and put back by its undo; a stale write, no value, a read-only mapping refused; a field as a number ($out)" '[ -z "$out" ]'
     # what the bytes are: pointers to chunks, with their size and site; code, by its function

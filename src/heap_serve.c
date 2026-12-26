@@ -880,8 +880,19 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         b32 done = b_false;
         if (!Str8Match(op[0], Str8Lit("write")))
             message = Str8Lit("heappopotamus writes a page's bytes and fields (`write`), nothing else");
-        else
-            done = Map_PageWrite(s->proc, arena, op[1], op[3], &undo, &message);
+        else {
+            /* The program stands still while it is asked and written: its events all taken first, so
+             * that the chunk the write is meant for is known to be there still, and stays so until the
+             * bytes are in. (Between two looks it may have freed it and got another at its address) */
+            b32 stopped = Proc_Pause(s->proc);
+            if (s->bpf)
+                Bpf_Drain(s->bpf);
+            else
+                Model_Settle(s->model);
+            done = Map_PageWrite(s->proc, s->model, arena, op[1], op[3], &undo, &message);
+            if (stopped)
+                Proc_Resume(s->proc);
+        }
         if (done)
             s->built_ms = 0; /* the map again, with what was written */
         OutStr(o, done ? Str8Lit("1\t") : Str8Lit("0\t"));

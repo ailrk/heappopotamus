@@ -222,6 +222,11 @@ Chunk *Model_Mapped(Model *m, Arena *arena, u32 *count);
 Stack Model_Stack(Model *m, u32 id);
 u32 Model_NoStack(Model *m); /* the stack of no frames: for chunks found, not seen allocated */
 ModelStats Model_Stats(Model *m);
+/* every event the program has made so far is taken (the tap's ring read to its end): to be asked with the
+ * program stopped (Proc_Pause), so that what the model says then is how the program is */
+void Model_Settle(Model *m);
+/* the live chunk that begins at addr, as the events have it; its size 0 if there is none */
+Chunk Model_At(Model *m, u64 addr);
 
 /* ---- allocators other than glibc's (heap_alloc.c) ---- */
 
@@ -486,7 +491,7 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, Str
  * bytes, and what they were then), text what to make of them (a byte: its hex digits; a field: a number,
  * or `x:` and its bytes in hex). Done only if the bytes are still what the page showed and their mapping
  * may be written. *undo: the `write` that puts them back; *message: why not, when not */
-b32 Map_PageWrite(Proc *p, Arena *arena, String8 edit, String8 text, String8 *undo, String8 *message);
+b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 text, String8 *undo, String8 *message);
 /* the chunks under a node of the last build (a bucket's, a region's or call site's, the program's: all),
  * by address; none if no such node or it holds no chunk */
 u64 *Map_Under(Map *map, Arena *arena, String8 id, u32 *count);

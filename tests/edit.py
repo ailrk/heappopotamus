@@ -92,7 +92,7 @@ else:
     field = None
     for i in small[:300]:
         lines, spans = page(i)
-        got = [x for x in spans if len(x) > 7 and re.fullmatch(r"f[0-9a-f]+\.[0-9a-f]{16}", x[7])]
+        got = [x for x in spans if len(x) > 7 and re.fullmatch(r"f[0-9a-f]+\.[0-9a-f]{16}(@[0-9a-f:]+)?", x[7])]
         if got:
             field = (i, got[0])
             break
@@ -100,7 +100,7 @@ else:
         wrong.append("no field of 8 bytes with an id to write it by")
     else:
         i, x = field
-        was = x[7].split(".")[1]
+        was = x[7].split(".")[1].split("@")[0]
         # where its 8 bytes are shown (once written it may be a field no more: a pointer to nothing)
         at = [y[:3] for y in spans if len(y) > 4 and y[4] == x[4] and y[2] == "2"]
         st, done, undo, message = write(x[7], "0x1122334455667788")

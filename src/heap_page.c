@@ -139,12 +139,20 @@ internal ChunkField *page_fields(Map *map, Proc *p, Arena *arena, Chunk const *c
 
 /* ---- writing what a page shows ---- */
 
-/* an id for a write: `b` (a byte) or `f` (a field, a number), where, and its bytes as they are now */
-internal String8 edit_id(Arena *arena, char kind, u64 addr, u8 const *bytes, u32 len) {
+/* an id for a write: `b` (a byte) or `f` (a field, a number), where, its bytes as they are now, and
+ * (`of`) the chunk they are in: where it begins and when it was born. The bytes alone do not say whose
+ * they are: a chunk freed and another allocated at its address, with the same bytes there (zeros, as a
+ * rule), took a write or an undo meant for the first */
+internal String8 edit_id(Arena *arena, char kind, u64 addr, u8 const *bytes, u32 len, String8 of) {
     char hex[17];
     for (u32 i = 0; i < len && i < 8; i++)
         snprintf(hex + i * 2, 3, "%02x", bytes[i]);
-    return Str8F(arena, "%c%llx.%.*s", kind, (unsigned long long)addr, (int)(len * 2), hex);
+    return Str8F(arena, "%c%llx.%.*s%.*s", kind, (unsigned long long)addr, (int)(len * 2), hex, Str8Expand(of));
+}
+
+/* the chunk's part of an id: `@START:BORN` */
+internal String8 edit_of(Arena *arena, Chunk const *c) {
+    return c ? Str8F(arena, "@%llx:%llx", (unsigned long long)c->addr, (unsigned long long)c->born_ns) : Str8(0, 0);
 }
 
 internal b32 hex_bytes(String8 s, u8 *out, u32 *len, u32 max) {
@@ -169,10 +177,13 @@ internal b32 hex_bytes(String8 s, u8 *out, u32 *len, u32 max) {
     return digits == 0 && n > 0;
 }
 
-b32 Map_PageWrite(Proc *p, Arena *arena, String8 edit, String8 text, String8 *undo, String8 *message) {
+b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 text, String8 *undo, String8 *message) {
     *undo = *message = Str8(0, 0);
-    /* the id: KIND ADDR . BYTES-AS-THEY-WERE */
-    usize dot = Str8FindByte(edit, '.');
+    /* the id: KIND ADDR . BYTES-AS-THEY-WERE [@ CHUNK : BORN] */
+    usize dot = Str8FindByte(edit, '.'), at_sign = Str8FindByte(edit, '@');
+    String8 of = at_sign != STR8_NOT_FOUND ? Str8Skip(edit, at_sign) : Str8(0, 0);
+    if (at_sign != STR8_NOT_FOUND)
+        edit = Str8Prefix(edit, at_sign);
     u8 was[8], now[8], want[8];
     u32 len = 0;
     char kind = edit.size ? (char)edit.str[0] : 0;
@@ -237,10 +248,23 @@ b32 Map_PageWrite(Proc *p, Arena *arena, String8 edit, String8 text, String8 *un
         return b_false;
     }
     if (!MemMatch(now, was, len)) {
+        String8 is = edit_id(arena, kind, addr, now, len, Str8(0, 0));
         *message = Str8F(arena, "it has changed since the page was read (it is %.*s now): read the page again",
-                         Str8Expand(Str8Skip(edit_id(arena, kind, addr, now, len),
-                                             Str8FindByte(edit_id(arena, kind, addr, now, len), '.') + 1)));
+                         Str8Expand(Str8Skip(is, Str8FindByte(is, '.') + 1)));
         return b_false;
+    }
+    /* and still the chunk the page was of: one that begins there, born when it was. (Asked with the
+     * program stopped and its events all taken, by whoever calls.) A chunk the events never knew
+     * (found: born before they began) cannot be asked for; it is gone only if another is there now */
+    if (of.size > 1) {
+        String8 rest = Str8Skip(of, 1), start = Str8Eat(&rest, ':');
+        u64 begins = Str8ToU64(start, 16), born = Str8ToU64(rest, 16);
+        Chunk is = Model_At(model, begins);
+        if (is.size ? is.born_ns != born : born != BORN_BEFORE) {
+            *message = Str8Lit("the chunk it was in is gone (freed; another may be at its address now): nothing "
+                               "was written. Read the page again");
+            return b_false;
+        }
     }
     if (!Proc_Write(p, addr, want, len)) {
         *message = Str8Lit("the write was refused (the program's memory could not be written)");
@@ -248,7 +272,7 @@ b32 Map_PageWrite(Proc *p, Arena *arena, String8 edit, String8 text, String8 *un
     }
     /* what puts it back: the same place, as it is now, its old bytes */
     String8 old_hex = Str8Skip(edit, dot + 1);
-    *undo = Str8F(arena, "write\t%.*s\t\t%s%.*s", Str8Expand(edit_id(arena, kind, addr, want, len)),
+    *undo = Str8F(arena, "write\t%.*s\t\t%s%.*s", Str8Expand(edit_id(arena, kind, addr, want, len, of)),
                   kind == 'f' ? "x:" : "", Str8Expand(old_hex));
     return b_true;
 }
@@ -513,8 +537,9 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, Str
                 ChunkField *fd = fi ? &fields[fi - 1] : 0;
                 b32 scalar = fd && (fd->len == 1 || fd->len == 2 || fd->len == 4 || fd->len == 8) && fd->off >= off0 &&
                              fd->off + fd->len <= off0 + got;
-                hex->edit = scalar ? edit_id(arena, 'f', addr + fd->off, bytes + (fd->off - off0), fd->len)
-                                   : edit_id(arena, 'b', addr + at, &bytes[off + j], 1);
+                String8 of = edit_of(arena, ci >= 0 ? &b->look->chunks[ci] : 0);
+                hex->edit = scalar ? edit_id(arena, 'f', addr + fd->off, bytes + (fd->off - off0), fd->len, of)
+                                   : edit_id(arena, 'b', addr + at, &bytes[off + j], 1, of);
             }
             span_add(&sp, arena, line_no, asc0 + j + 1, 1, 0)->key = key;
         }

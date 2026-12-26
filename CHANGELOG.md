@@ -5,6 +5,15 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- A write to the program's memory, or its undo, could go into another
+  chunk: the edit said where and what the bytes were, not whose they
+  were, so a chunk freed and another allocated at its address with the
+  same bytes there (zeros, as a rule) took it. Found by the session of
+  lopan-terraform. The edit now says which chunk (where it begins, when
+  it was born), the program is stopped and its events all read while it
+  is asked and written, and a write whose chunk is gone is refused. Not
+  covered: a chunk found and not seen allocated, if it is freed and
+  nothing takes its place.
 - Three layers of its own, in lopan's panel: `memory` (the bytes a box
   holds, which its size cannot say), `age` (what has been there
   longest: by when it was allocated, so that time passing changes no

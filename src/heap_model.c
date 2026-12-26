@@ -405,6 +405,29 @@ internal void chunks_sort(Arena *arena, Chunk *c, u32 n) {
     ScratchRelease(t);
 }
 
+void Model_Settle(Model *m) {
+    TapRing *r = m->ring;
+    for (u32 i = 0; r && m->threaded && i < 500; i++) {
+        pthread_mutex_lock(&m->lock);
+        u64 tail = r->tail;
+        b32 more = __atomic_load_n(&r->ev[tail & (r->cap - 1)].seq, __ATOMIC_ACQUIRE) == tail + 1;
+        pthread_mutex_unlock(&m->lock);
+        if (!more)
+            return;
+        struct timespec ts = { 0, 1000000 }; /* a millisecond: the thread that reads the ring is at it */
+        nanosleep(&ts, 0);
+    }
+}
+
+Chunk Model_At(Model *m, u64 addr) {
+    pthread_mutex_lock(&m->lock);
+    Chunk c = addr ? *chunks_slot(&m->chunks, addr) : (Chunk){ 0 };
+    pthread_mutex_unlock(&m->lock);
+    if (c.addr != addr)
+        MemZero(&c, sizeof(c));
+    return c;
+}
+
 Chunk *Model_Snapshot(Model *m, Arena *arena, u32 *count, ModelStats *stats) {
     pthread_mutex_lock(&m->lock);
     Chunk *out = PushArrayNoZero(arena, Chunk, m->chunks.count + 1);
