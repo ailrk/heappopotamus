@@ -132,6 +132,7 @@ struct Map {
     u32 grow_count, grow_cap;
     u64 grow_ms[GROW_TICKS]; /* when each moment was (clock_ms) */
     u32 grow_ticks;          /* how many of them there are */
+    u64 grow_now;            /* when that look was first built (clock_ms) */
     u64 grow_serial; /* the look the last moment was taken of, by its serial + 1 (one look built again adds none) */
     Build builds[2]; /* the last one and the one before */
     u32 cur;

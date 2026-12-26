@@ -1266,8 +1266,12 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
 
     /* The bytes of each site (or region) now: the least and the most of the looks of this step are kept
      * (a step is GROW_STEP long), so a site that goes up and down between two steps is seen to */
-    u64 now = clock_ms();
+    /* (one look built again, as in a pause, is said as at the moment it was first built: its values are
+     * of then, and the clock going on changes none of them) */
     b32 fresh_look = look->serial + 1 != map->grow_serial;
+    u64 now = fresh_look || !map->grow_now ? clock_ms() : map->grow_now;
+    if (fresh_look)
+        map->grow_now = now;
     b32 tick = fresh_look && (!map->grow_ticks || now - map->grow_ms[map->grow_ticks - 1] >= GROW_STEP);
     if (tick) {
         if (map->grow_ticks == GROW_TICKS) {
