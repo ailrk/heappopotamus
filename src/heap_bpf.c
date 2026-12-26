@@ -164,14 +164,32 @@ internal void probes_out(Bpf *b) {
     b->obj = 0;
 }
 
+/* the reason in a verifier's log: its last line before the summary ("processed N insns") */
+internal String8 verifier_said(String8 log) {
+    String8 said = Str8(0, 0);
+    while (log.size) {
+        String8 line = Str8Trim(Str8Eat(&log, '\n'));
+        if (line.size && !Str8HasPrefix(line, Str8Lit("processed ")) &&
+            !Str8HasPrefix(line, Str8Lit("verification time")) && !Str8HasPrefix(line, Str8Lit("stack depth")))
+            said = line;
+    }
+    return said;
+}
+
 /* The probes loaded and put in, one way: `multi`, as uprobe multi links
  * (bpf(BPF_LINK_CREATE), kernel 6.6 and later), which need CAP_BPF and
  * CAP_PERFMON; else as perf events, which kernels since 6.16 allow only
  * with CAP_SYS_ADMIN (commit ba677dbe77af). False, with *error, if not. */
 internal b32 probes_in(Bpf *b, Proc *p, String8 const *paths, u32 path_count, b32 multi, Arena *arena, String8 *error) {
-    b->obj = bpf_object__open_mem(heap_bpf_o, heap_bpf_o_len, 0);
+    /* what the kernel's verifier says when it refuses a probe (it answers EACCES, as for missing rights) */
+    ArenaTemp t = ScratchGet(&arena, 1);
+    u32 log_size = 256 * 1024;
+    char *log = (char *)PushArray(t.arena, u8, log_size);
+    LIBBPF_OPTS(bpf_object_open_opts, opts, .kernel_log_buf = log, .kernel_log_size = log_size);
+    b->obj = bpf_object__open_mem(heap_bpf_o, heap_bpf_o_len, &opts);
     if (!b->obj) {
         *error = Str8F(arena, "the probes could not be read: %s", strerror(errno));
+        ScratchRelease(t);
         return b_false;
     }
     if (multi) {
@@ -180,11 +198,15 @@ internal b32 probes_in(Bpf *b, Proc *p, String8 const *paths, u32 path_count, b3
     }
     if (bpf_object__load(b->obj) != 0) {
         int e = errno;
-        *error = e == EPERM || e == EACCES ? Str8Lit("they could not be loaded: no privileges (run `just caps`)")
-                                           : Str8F(arena, "they could not be loaded: %s", strerror(e));
+        String8 said = verifier_said(Str8C(log));
+        *error = said.size ? Str8F(arena, "the kernel's verifier refused them: %.*s", Str8Expand(said))
+                 : e == EPERM || e == EACCES ? Str8Lit("they could not be loaded: no privileges (run `just caps`)")
+                                             : Str8F(arena, "they could not be loaded: %s", strerror(e));
         probes_out(b);
+        ScratchRelease(t);
         return b_false;
     }
+    ScratchRelease(t);
     b->config_fd = bpf_map__fd(bpf_object__find_map_by_name(b->obj, "config"));
     u32 zero = 0;
     u64 target = (u64)Proc_Pid(p);
