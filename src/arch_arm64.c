@@ -1,9 +1,8 @@
-/* arm64 (arch.h) */
+/*
+ * arm64 (arch.h). Addresses: 48 bits, libraries, stacks and mappings are up at 0xffff... A frame's record: x29
+ * saved, then x30 (the return address); x29 and sp are 29 and 31 in DWARF. The record may be anywhere under the
+ * canonical address, so that is not fixed from the frame pointer.
+ */
 #include "arch.h"
 
-Arch const Arch_Arm64 = ARCH("arm64",
-                             48, /* addresses: libraries, stacks and mappings are up at 0xffff... */
-                             16, /* a frame's record: x29 saved, x30 (the return address) */
-                             29, /* x29, the frame pointer, in DWARF */
-                             31, /* sp */
-                             0 /* the record may be anywhere under the canonical address */);
+Arch const Arch_Arm64 = ARCH("arm64", 48, 16, 29, 31, 0);

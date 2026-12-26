@@ -30,10 +30,12 @@ typedef struct {
 } Arch;
 
 #define ARCH(name_, addr_bits_, frame_record_, dwarf_fp_, dwarf_sp_, cfa_from_fp_)                                     \
-    {                                                                                                                  \
-        .name = (name_), .addr_bits = (addr_bits_), .frame_record = (frame_record_), .dwarf_fp = (dwarf_fp_),          \
-        .dwarf_sp = (dwarf_sp_), .cfa_from_fp = (cfa_from_fp_)                                                         \
-    }
+    { .name = (name_),                                                                                                 \
+      .addr_bits = (addr_bits_),                                                                                       \
+      .frame_record = (frame_record_),                                                                                 \
+      .dwarf_fp = (dwarf_fp_),                                                                                         \
+      .dwarf_sp = (dwarf_sp_),                                                                                         \
+      .cfa_from_fp = (cfa_from_fp_) }
 
 extern Arch const Arch_X86_64, Arch_Arm64;
 
