@@ -33,11 +33,13 @@ typedef struct {
     OS_Kind kind;
     u64 size;
     u64 mtime; /* nanoseconds; only to notice a change */
+    u32 mode;  /* who may read, write and run it: the nine bits (0755); 0 where the system has none */
 } OS_Stat;
 
 /* raw I/O */
 void OS_WriteAll(i32 fd, String8 s);
 isize OS_ReadSome(i32 fd, void *buf, usize cap); /* what is there, up to cap; 0 at the end, < 0 on error */
+b32 OS_ReadWaits(i32 fd);                        /* a pipe: is there anything to read now? Asks, and does not wait */
 void OS_Die(String8 msg) __attribute__((noreturn));
 void OS_DieF(char const *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 void OS_EPrintF(char const *fmt, ...) __attribute__((format(printf, 1, 2))); /* plain stderr */
@@ -47,6 +49,7 @@ OS_Stat OS_StatPath(String8 path);               /* does not follow symlinks */
 String8 OS_FileRead(Arena *arena, String8 path); /* empty on error */
 String8 OS_ReadAll(Arena *arena, i32 fd);        /* until EOF (stdin, pipes) */
 b32 OS_FileWrite(String8 path, String8 data);    /* tmp + rename */
+b32 OS_SetMode(String8 path, u32 mode);          /* the nine bits, as in OS_Stat; true where the system has none */
 b32 OS_FileAppend(String8 path, String8 data);   /* at its end; made if missing */
 
 /* direct children names (not paths) with their kind, excluding . and .. */
@@ -90,7 +93,9 @@ OS_Proc OS_ProcStart(String8 *argv, u32 argc, String8 cwd, b32 quiet); /* pid 0:
 /* write `input`, then read until the output ends with a line that is
  * `end` alone; that line is not part of the result. False if it died. */
 b32 OS_ProcAsk(OS_Proc *proc, Arena *arena, String8 input, String8 end, String8 *answer);
-i32 OS_ProcStop(OS_Proc *proc); /* its exit code (-1: it was not running) */
+/* its pipes closed, its exit code (-1: it was not running). It has OS_STOP_MS to end by itself */
+#define OS_STOP_MS 2000
+i32 OS_ProcStop(OS_Proc *proc);
 /* ended now, from any thread: whoever waits on its output stops waiting.
  * OS_ProcStop is still called after, to collect it */
 void OS_ProcKill(OS_Proc *proc);

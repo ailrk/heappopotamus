@@ -77,6 +77,7 @@ OS_Stat OS_StatPath(String8 path) {
     else
         result.kind = OS_Kind_Other;
     result.size = (u64)st.st_size;
+    result.mode = (u32)(st.st_mode & 0777);
 #if defined(__APPLE__)
     result.mtime = (u64)st.st_mtimespec.tv_sec * 1000000000ull + (u64)st.st_mtimespec.tv_nsec;
 #else
@@ -132,6 +133,12 @@ b32 OS_FileAppend(String8 path, String8 data) {
     }
     ScratchRelease(scratch);
     return ok;
+}
+
+b32 OS_SetMode(String8 path, u32 mode) {
+    int rc;
+    WithCPath(p, path, rc = chmod(p, (mode_t)(mode & 0777)));
+    return rc == 0;
 }
 
 b32 OS_FileWrite(String8 path, String8 data) {
@@ -356,8 +363,15 @@ internal b32 pipe_ours(int ends[2]) {
 internal pid_t fork_ours(void) {
     pthread_mutex_lock(&g_start_lock);
     pid_t pid = fork();
-    if (pid != 0)
+    if (pid != 0) {
         pthread_mutex_unlock(&g_start_lock); /* (the child never takes it: it execs or exits) */
+        return pid;
+    }
+    /* A thread of the window's has its signals blocked (SDL does that), and
+     * a program started from there would be too: SIGTERM could not end it */
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, 0);
     return pid;
 }
 
@@ -556,6 +570,11 @@ OS_Proc OS_ProcStart(String8 *argv, u32 argc, String8 cwd, b32 quiet) {
     return proc;
 }
 
+b32 OS_ReadWaits(i32 fd) {
+    struct pollfd p = { fd, POLLIN, 0 };
+    return poll(&p, 1, 0) > 0 && (p.revents & POLLIN) != 0;
+}
+
 b32 OS_Spawn(String8 *argv, u32 argc, String8 cwd) {
     ArenaTemp scratch = ScratchGet(0, 0);
     char **v = c_argv(scratch.arena, argv, argc);
@@ -725,12 +744,40 @@ void OS_ProcKill(OS_Proc *proc) {
         kill(proc->pid, SIGTERM);
 }
 
+/* has it ended within `ms`? Its status in *st then */
+internal b32 child_ends_within(pid_t pid, u64 ms, int *st) {
+    u64 until = OS_NowMs() + ms;
+    for (;;) {
+        pid_t ended = waitpid(pid, st, WNOHANG);
+        if (ended != 0 && !(ended < 0 && errno == EINTR))
+            return b_true; /* it has, or there is none such */
+        if (OS_NowMs() >= until)
+            return b_false;
+        struct timespec moment = { 0, 5 * 1000 * 1000 };
+        nanosleep(&moment, 0);
+    }
+}
+
+/* It is told by its pipes closing, and has time to put things in order. One
+ * that stays is asked by a signal, and then ended: whoever waits here is
+ * perhaps a window that was closed. */
 i32 OS_ProcStop(OS_Proc *proc) {
     if (!proc->pid)
         return -1;
     close(proc->in);
     close(proc->out);
-    i32 code = child_wait(proc->pid);
+    int st = 0;
+    b32 ended = child_ends_within(proc->pid, OS_STOP_MS, &st);
+    if (!ended) {
+        kill(proc->pid, SIGTERM);
+        ended = child_ends_within(proc->pid, OS_STOP_MS / 2, &st);
+    }
+    if (!ended) {
+        kill(proc->pid, SIGKILL);
+        while (waitpid(proc->pid, &st, 0) < 0 && errno == EINTR) {
+        }
+    }
+    i32 code = WIFEXITED(st) ? WEXITSTATUS(st) : 128;
     proc->pid = 0;
     return code;
 }
