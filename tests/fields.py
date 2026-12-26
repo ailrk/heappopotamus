@@ -68,8 +68,12 @@ def page(i, k=1):
         if c[4].startswith("f") and len(c) > 5 and c[5]:
             notes.add(c[5])
 
+# (an end by the clock too: a mapping of many gigabytes is one id, and paged it had the test run for hours
+# where a pattern did not come)
+end = time.time() + float(os.environ.get("FIELDS_MOST", "180"))
+
 def done():
-    return len(wrong) > 3 or len(paged) > 4000 or all(any(re.search(pt, n) for n in notes) for pt in patterns)
+    return time.time() > end or len(wrong) > 3 or len(paged) > 4000 or all(any(re.search(pt, n) for n in notes) for pt in patterns)
 
 # the mappings without chunks first (a library, a stack, a runtime's own heap: a page every megabyte),
 # then the buckets
@@ -77,8 +81,9 @@ for l in index.split(NL):
     f = l.split(T)
     if l.startswith("a" + T) and f[2:3] == ["pages"] and f[1].startswith("map-"):
         for k in range(1, int(f[3]) + 1, 256):
-            if not done():
-                page(f[1], k)
+            if done():
+                break
+            page(f[1], k)
 for b in order[:600]:
     if done():
         break
@@ -92,7 +97,7 @@ for b in order[:600]:
             page(i)
 missing = [pt for pt in patterns if not any(re.search(pt, n) for n in notes)]
 if missing:
-    wrong.append(f"no note says {missing} (of {len(notes)})")
+    wrong.append(f"no note says {missing} (of {len(notes)}{', the time was up' if time.time() > end else ''})")
 print("; ".join(wrong[:4]), end="")
 p.stdin.close()
 sys.exit(1 if wrong else 0)
