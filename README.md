@@ -177,9 +177,12 @@ it.
 It is not "leaked". A pointer is a guess here (a word that is an
 address in a chunk), and a register is not read: so a chunk may be held
 and read as not, and a stale word on a stack may hold one that is lost.
-Chunks lost together that point to each other (a dropped list, a tree)
-are counted only at their heads, so the number is the least, not all of
-it. A small number that doesn't grow may be chance. If not all memory
+Chunks lost together are counted only where nothing points: a dropped
+list or tree at its head, and what only a lost chunk points to not at
+all; two lost chunks that point to each other are counted at neither.
+So the number is the least, not all of it. A pointer kept in another
+form (xor'd, a tag in its high bits, an index) holds a chunk that reads
+as not pointed to. A small number that doesn't grow may be chance. If not all memory
 could be read (a mapping over 4 GB), nothing is said but that. Chunks of
 a runtime that collects (GHC, Go, the JVM) are left out.
 
