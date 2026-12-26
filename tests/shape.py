@@ -37,9 +37,9 @@ def names():
     for line in index:
         f = line.split(T)
         if len(f) > 3 and f[0] == "n" and f[1] == ".":
-            root = next(x for x in f[2:] if "chunks" in x)
+            root = next(x for x in f[2:] if " chunk" in x)
         elif len(f) > 3 and f[0] == "n" and f[1].startswith("site-") and "/" not in f[1]:
-            sites[f[1][5:]] = next((x for x in f[2:] if "chunks" in x), "")
+            sites[f[1][5:]] = next((x for x in f[2:] if " chunk" in x), "")
     return root, sites
 
 ask("hello", "3")
@@ -60,7 +60,7 @@ ask("refresh", NL + view(""))
 
 def expect(what, sites, site, count, *says):
     name = sites.get(site, "")
-    if not re.search(rf"\b{count} chunks\b", name):
+    if not re.search(rf"\b{count} chunks?\b", name):
         wrong.append(f"{what}: {site} is '{name}', not {count} chunks")
     for s in says:
         if s not in name:
@@ -171,7 +171,7 @@ for site, says in [
     ask("refresh", NL + view("site-" + site))
     ask("grain", "shape")
     root, sites = names()
-    expect("the site " + site, sites, site, sites.get(site, "? chunks").split(" chunks")[0].split()[-1], *says)
+    expect("the site " + site, sites, site, sites.get(site, "? chunks").split(" chunk")[0].split()[-1], *says)
     if site == "odd_new" and "+16 -> leaf_new (1 of 100)" not in sites.get(site, ""):
         wrong.append(f"a stray word is not said to be one chunk's of a hundred: '{sites[site]}'")
     if site.startswith("up") and sum("(root)" in line and "/" in line.split(T)[1] for line in last_index if line.startswith("n" + T)) != 1:

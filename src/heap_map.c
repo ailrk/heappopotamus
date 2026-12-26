@@ -1883,8 +1883,9 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
             if (look->runtimes >> id & 1 && Alloc_Get(id)->describe.size && !Runtime_Of(id))
                 how = Str8F(arena, "%.*s, its %.*s runtime did not load (heappopotamus runtimes)", Str8Expand(how),
                             Str8Expand(Alloc_Get(id)->describe));
-        nodes[0].name = Str8F(arena, "%.*s (pid %d%.*s)  %u chunks  %.*s", Str8Expand(look->name), look->pid,
-                              Str8Expand(how), n, Str8Expand(Map_SizeText(arena, stats.live_bytes)));
+        nodes[0].name =
+            Str8F(arena, "%.*s (pid %d%.*s)  %.*s, %u %s", Str8Expand(look->name), look->pid, Str8Expand(how),
+                  Str8Expand(Map_SizeText(arena, stats.live_bytes)), n, n == 1 ? "chunk" : "chunks");
         if (look->note.size)
             nodes[0].name = Str8F(arena, "%.*s  %.*s", Str8Expand(nodes[0].name), Str8Expand(look->note));
     }
@@ -1899,8 +1900,10 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         gn->key = Str8Hash(gn->id);
         gn->bytes = gr->bytes;
         gn->name = gr->mapping ? gr->name
-                               : Str8F(arena, "%.*s  %u chunks  %.*s", Str8Expand(gr->name), gr->count,
-                                       Str8Expand(Map_SizeText(arena, gr->bytes)));
+                               /* (the size first: a small box cuts its name, and the size says the most) */
+                               : Str8F(arena, "%.*s  %.*s, %u %s", Str8Expand(gr->name),
+                                       Str8Expand(Map_SizeText(arena, gr->bytes)), gr->count,
+                                       gr->count == 1 ? "chunk" : "chunks");
         if (look->site_note && !gr->mapping && gr->site != ~0u && look->site_note[gr->site].size)
             gn->name = Str8F(arena, "%.*s  %.*s", Str8Expand(gn->name), Str8Expand(look->site_note[gr->site]));
         /* What nothing was found to point to, of the site's chunks (the sites of its name together): said

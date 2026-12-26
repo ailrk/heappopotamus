@@ -85,8 +85,8 @@ dist/heappopotamus index --pid 1234                    # a running program (just
 ## What the map shows
 
 ```
-the program (pid 1234)  11503 chunks  560 KB
-  [heap]  11002 chunks  292 KB                 a region of memory, or a call site (lopan's grain `file`)
+the program (pid 1234)  560 KB, 11503 chunks
+  [heap]  292 KB, 11002 chunks                 a region of memory, or a call site (lopan's grain `file`)
     55555556bc00                               a bucket: a range of addresses, aligned on its size
       list_push  24 B  born 0.002s  0x55555556bfb0     a chunk: where it was allocated, its size, when, where
       +000  70 bf 56 55 55 55 00 00  e7 03 00 00 ...   its first 64 bytes
@@ -165,7 +165,7 @@ the program (pid 1234)  11503 chunks  560 KB
 ### What nothing points to
 
 By call site, a function's name ends with how many of its chunks
-nothing was found to point to: `leak_some  1000 chunks  46 KB  none
+nothing was found to point to: `leak_some  46 KB, 1000 chunks  none
 pointed to`, or `12 not pointed to (480 B)`; nothing where there is
 none. For this every chunk is read whole, and all of the program's
 memory that may be written: its variables and its threads' stacks. That
@@ -257,13 +257,13 @@ Each function's box says what its chunks make and what they point to;
 `+8` is where in the chunk the pointer is:
 
 ```
-item_new   5000 chunks  117 KB  a chain of 5000 by +0; +8 -> name_new
-leaf_new   1023 chunks  23 KB   a tree of 1023 by +8, +16, 10 deep
-both_new   100 chunks   2400 B  a chain of 100 by +0, back by +8
-table_new  1 chunks     2048 B  200 words -> cell_new
-list_push  4018 chunks  65 KB   a chain of 2009 by +0; +16 -> others of its site
-loop_new   20 chunks    320 B   5 rings of 4 by +0
-odd_new    100 chunks   2400 B  a chain of 100 by +0; +16 -> leaf_new (1 of 100)
+item_new   117 KB, 5000 chunks   a chain of 5000 by +0; +8 -> name_new
+leaf_new   23 KB, 1023 chunks    a tree of 1023 by +8, +16, 10 deep
+both_new   2400 B, 100 chunks    a chain of 100 by +0, back by +8
+table_new  2048 B, 1 chunk       200 words -> cell_new
+list_push  65 KB, 4018 chunks    a chain of 2009 by +0; +16 -> others of its site
+loop_new   320 B, 20 chunks      5 rings of 4 by +0
+odd_new    2400 B, 100 chunks    a chain of 100 by +0; +16 -> leaf_new (1 of 100)
 ```
 
 A list reads like text: its nodes run down a box, and the boxes from

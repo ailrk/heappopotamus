@@ -93,7 +93,7 @@ check "mappings: what it mapped itself, with where from, less what it gave back"
 # functions (a thread seen waiting in a system call; one that runs keeps its mapping, named)
 check "stacks: a thread's stack is a region, first on the map, its frames by their functions" \
     'field n | awk -F"$tab" "\$3 == \".\"" | sed -n 2p | grep -q "${tab}Stack: " &&
-     field n | grep -q "${tab}Stack: thread toy ([0-9]*)  [0-9]* chunks" && field n | grep -q "${tab}chunk${tab}.*${tab}worker$" &&
+     field n | grep -q "${tab}Stack: thread toy ([0-9]*)  [0-9]* [KM]\?B, [0-9]* chunks\?" && field n | grep -q "${tab}chunk${tab}.*${tab}worker$" &&
      (field n | grep -q "${tab}Stack: main thread  " || mapname | grep -q "^\[stack\]  the main thread.s stack  ")'
 # a library's parts as one box, in whatever order its file has them (code first on arm64); its zeroed
 # data a box of its own where it is a mapping of its own (x86_64; on arm64 it may sit in the last page)
@@ -187,7 +187,7 @@ if [ -x dist/toy-hs ]; then
     check "ghc: its heap is walked, without probes: block groups, and the closures in them by constructor" \
         'grep -q "Data.Map.Internal.Bin x" "$t/hs" && grep -q "Main.Person" "$t/hs"'
     check "ghc: its heap in parts: the young (gen 0, the nursery), the old, large objects" \
-        'grep -q "^n${tab}alloc-ghc-gen0${tab}.${tab}dir${tab}.*GHC gen 0, young (the nursery)  [0-9]* chunks" "$t/hs" &&
+        'grep -q "^n${tab}alloc-ghc-gen0${tab}.${tab}dir${tab}.*GHC gen 0, young (the nursery)  [0-9]* [KM]\?B, [0-9]* chunks\?" "$t/hs" &&
          grep -q "^n${tab}alloc-ghc-gen1${tab}.${tab}dir${tab}.*GHC gen 1, old" "$t/hs" && grep -q "^n${tab}alloc-ghc-large${tab}" "$t/hs"'
     out=$(python3 tests/fields.py "$hp" dist/toy-hs 'info: Main.Node, 2 pointers' 'pointer [0-9] -> 0x[0-9a-f]+ Main.Leaf' \
         'evaluated to -> ' '-> 0x[0-9a-f]+ Int [0-9]+' 2>&1)
@@ -294,7 +294,7 @@ if command -v "$php" > /dev/null && reads php "$("$php" -r 'echo PHP_VERSION;' 2
     "$hp" index --after 1500 "$(command -v "$php")" toys/php/toy.php > "$t/php" 2>/dev/null
     check "php: Zend's heap walked, objects named by their class" \
         '[ "$(awk -F"$tab" "\$1 == \"n\" && \$4 == \"chunk\" && \$8 == \"Person\"" "$t/php" | wc -l)" -eq 300 ] &&
-         grep -q "${tab}PHP (Zend) heap  [0-9]* chunks" "$t/php" && grep -q "${tab}packed array (300)$" "$t/php"'
+         grep -q "${tab}PHP (Zend) heap  [0-9]* [KM]\?B, [0-9]* chunks\?" "$t/php" && grep -q "${tab}packed array (300)$" "$t/php"'
     "$hp" index --after 1500 --fields Person --fields 'array data' --fields '"person-' "$(command -v "$php")" toys/php/toy.php > "$t/php-fields" 2>/dev/null
     out=$(has_all "$t/php-fields" 'Person\.name = string "person-[0-9]+"' 'Person\.age = int [0-9]+' \
         'Person\.best = object Person #[0-9]+' '\["host"\] => string "localhost"' '\["port"\] => reference: int 8080' \
@@ -310,7 +310,7 @@ if command -v "$erl" > /dev/null && reads erlang "$("$erl" -noshell -eval 'io:fo
     # as the runtime's own printer reads them
     "$hp" index --after 2500 --texts "$(command -v "$erl")" -noshell -pa "$t" -s toy main > "$t/erl" 2>/dev/null
     check "erlang: every process's heap, named by its pid and its registered name, its terms counted" \
-        'grep -q "${tab}Erlang processes: heaps  [0-9]* chunks" "$t/erl" && grep -q "${tab}people_keeper <0\.[0-9]*\.0>$" "$t/erl" &&
+        'grep -q "${tab}Erlang processes: heaps  [0-9]* [KM]\?B, [0-9]* chunks\?" "$t/erl" && grep -q "${tab}people_keeper <0\.[0-9]*\.0>$" "$t/erl" &&
          grep -q "${tab}init <0\.0\.0>$" "$t/erl" && grep -q "[0-9]* tuples\\\\n" "$t/erl"'
     "$hp" index --after 2500 --fields '<0.' "$(command -v "$erl")" -noshell -pa "$t" -s toy main > "$t/erl-fields" 2>/dev/null
     out=$(has_all "$t/erl-fields" 'list cell: head \{person,<<"person-[0-9]+">>,[0-9]+,#\{id => [0-9]+,tags => \[alpha,beta\]\}\}' \
@@ -325,7 +325,7 @@ if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null
     "$hp" index --after 2000 "$(command -v "$node")" toys/node/toy.js > "$t/node" 2>/dev/null
     check "node: V8's heap walked, objects named by their constructor" \
         '[ "$(awk -F"$tab" "\$1 == \"n\" && \$4 == \"chunk\" && \$8 == \"Person\"" "$t/node" | wc -l)" -ge 300 ] &&
-         grep -q "${tab}V8 heap: old space  [0-9]* chunks" "$t/node" && grep -q "${tab}\"person-1\"$" "$t/node"'
+         grep -q "${tab}V8 heap: old space  [0-9]* [KM]\?B, [0-9]* chunks\?" "$t/node" && grep -q "${tab}\"person-1\"$" "$t/node"'
     "$hp" index --after 2000 --fields Person --fields Object --fields 'FixedArray (' --fields '"person-' "$(command -v "$node")" toys/node/toy.js > "$t/node-fields" 2>/dev/null
     out=$(has_all "$t/node-fields" 'Person\.name = "person-[0-9]+"' 'Person\.age = [0-9]+' 'Person\.friends = Array\(1\)' \
         'Object\.key = [0-9]+' 'Object\.left = (Object|null)' '\[[0-9]+\] = Person' 'text "person-[0-9]+"')
@@ -339,7 +339,7 @@ if ${CC:-cc} -g -O0 -fno-omit-frame-pointer -pthread -o "$t/toy-stack" toys/stac
     # global, and all it is made through is one function)
     "$hp" index --after 1000 --fields innermost --fields middle --fields main --fields make "$t/toy-stack" > "$t/stack" 2>/dev/null
     check "stack: the main thread's frames, innermost to main, each a chunk named by its function" \
-        'grep -q "${tab}Stack: main thread  [0-9]* chunks" "$t/stack" &&
+        'grep -q "${tab}Stack: main thread  [0-9]* [KM]\?B, [0-9]* chunks\?" "$t/stack" &&
          (for f in innermost middle main; do grep -q "^n${tab}0x[0-9a-f]*${tab}alloc-stack-thread[0-9]*/.*${tab}chunk${tab}.*${tab}$f$" "$t/stack" || exit 1; done) &&
          grep -q "${tab}top of the stack: in " "$t/stack" && grep -q "${tab}helper$" "$t/stack"'
     # (which variables are placed from the frame is the compiler's choice for the machine: all of them on
