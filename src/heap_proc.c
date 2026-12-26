@@ -603,11 +603,30 @@ b32 Proc_Pause(Proc *p) {
     return b_true;
 }
 
+/* a stop is waiting for it (the user's Ctrl-Z, a SIGSTOP), sent while it stood still for us: the
+ * signals pending for the process (`ShdPnd` of /proc/PID/status), those that stop */
+internal b32 stop_pending(Proc *p) {
+    ArenaTemp t = ScratchGet(0, 0);
+    String8 status = proc_file(t.arena, Str8F(t.arena, "/proc/%d/status", p->pid));
+    usize at = Str8FindSubstr(status, Str8Lit("ShdPnd:"));
+    u64 pending = 0;
+    if (at != STR8_NOT_FOUND) {
+        String8 rest = Str8Skip(status, at + 7);
+        pending = Str8ToU64(Str8Trim(Str8Prefix(rest, Min(rest.size, Str8FindByte(rest, '\n')))), 16);
+    }
+    ScratchRelease(t);
+    u64 stops = (1ull << (SIGSTOP - 1)) | (1ull << (SIGTSTP - 1)) | (1ull << (SIGTTIN - 1)) | (1ull << (SIGTTOU - 1));
+    return (pending & stops) != 0;
+}
+
 void Proc_Resume(Proc *p) {
     if (!p->paused)
         return;
+    /* (a stop of the user's that came while it stood still for us is theirs to keep: our SIGCONT
+     * would throw it away with our own, and the program would run though they had stopped it) */
     if (!p->stopped_before) {
-        kill(p->pid, SIGCONT);
+        if (!stop_pending(p))
+            kill(p->pid, SIGCONT);
         g_stopped_pid = 0;
     }
     p->paused = b_false;

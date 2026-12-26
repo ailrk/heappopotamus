@@ -916,6 +916,46 @@ internal b32 let_go_on_term(void) {
     return ok;
 }
 
+/* A stop of the user's (Ctrl-Z) that comes while a program stands still for heappopotamus is kept: it is
+ * stopped still when heappopotamus lets it go. And one that had no such stop runs again */
+internal b32 stop_is_kept(void) {
+    char states[2] = { '?', '?' };
+    for (int with_stop = 0; with_stop < 2; with_stop++) {
+        pid_t target = fork();
+        if (target == 0) {
+            for (;;)
+                pause();
+        }
+        Arena *arena = ArenaAlloc(MB(8));
+        String8 error = { 0 };
+        Proc *p = Proc_Attach(target, arena, &error);
+        if (p && Proc_Pause(p)) {
+            if (with_stop)
+                kill(target, SIGTSTP);
+            Proc_Resume(p);
+        }
+        struct timespec ts = { 0, 50 * 1000000 };
+        nanosleep(&ts, 0);
+        char path[64], buf[256];
+        snprintf(path, sizeof path, "/proc/%d/stat", (int)target);
+        FILE *f = fopen(path, "r");
+        usize got = f ? fread(buf, 1, sizeof buf - 1, f) : 0;
+        if (f)
+            fclose(f);
+        buf[got] = 0;
+        char *close = strrchr(buf, ')');
+        states[with_stop] = close && close[1] ? close[2] : '?';
+        kill(target, SIGKILL);
+        waitpid(target, 0, 0);
+        ArenaRelease(arena);
+    }
+    b32 ok = states[0] != 'T' && states[0] != '?' && states[1] == 'T';
+    printf("%s  stop: the user's stop that came while a program stood still for us is kept (its state after, without "
+           "one: %c, with one: %c)\n",
+           ok ? "ok  " : "FAIL", states[0], states[1]);
+    return ok;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "golden")) {
         golden();
@@ -929,6 +969,8 @@ int main(int argc, char **argv) {
     if ((!getenv("PROP_ONLY") || strstr("linear", getenv("PROP_ONLY"))) && !shape_is_linear())
         g_props_failed = 1;
     if ((!getenv("PROP_ONLY") || strstr("letgo", getenv("PROP_ONLY"))) && !let_go_on_term())
+        g_props_failed = 1;
+    if ((!getenv("PROP_ONLY") || strstr("stopkept", getenv("PROP_ONLY"))) && !stop_is_kept())
         g_props_failed = 1;
     return g_props_failed ? 1 : 0;
 }
