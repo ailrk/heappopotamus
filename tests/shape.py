@@ -209,12 +209,12 @@ p.wait(20)
 p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
 ask("hello", "3")
 ask("open", T.join([toy, "site", "150000"]))
-far = ""
+far = head = ""
 for _ in range(200):
     time.sleep(0.1)
     m = re.search(r"long first (\S+) last (\S+)", open(log).read() if os.path.exists(log) else "")
     if m:
-        far = m[2]
+        head, far = m[1], m[2]
         break
 time.sleep(0.5)
 ask("refresh", NL + view(far))
@@ -227,6 +227,17 @@ if not far or not any(line.startswith("n" + T + far + T) for line in index):
 if "left out" not in root:
     wrong.append(f"a list past the limit: it is not said that what leads to the node is left out: '{root}'")
 
+
+# a long list costs by its length, not by its length squared: from its head, the look of this one (the
+# first 100,000 of 150,000 nodes, and their names) took 6 s before the ways to a structure's first chunk
+# were shortened as they were gone
+ask("grain", "site")
+ask("refresh", NL + view(head))
+start = time.time()
+ask("grain", "shape")
+ask("refresh", NL + view(head))
+if time.time() - start > 5:
+    wrong.append(f"a list of 150,000: its shape took {time.time() - start:.1f} s")
 
 # in and out of `shape` ten times more: what it took is given back each time (resident memory stays near
 # what it was after the first time, when the map had come to keep its two builds of this heap)

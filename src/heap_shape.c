@@ -260,8 +260,8 @@ internal String8 own_shape(Arena *arena, Own const *own, u32 own_count, u32 site
         if (!part[x])
             continue;
         u32 r = x;
-        while (root[r] != r)
-            r = root[r];
+        while (root[r] != r) /* (the way shortened as it is gone: else a list of n chunks takes n * n steps) */
+            r = root[r] = root[root[r]];
         size[r]++;
         heads[r] += into[x] == 0;
         twice[r] = twice[r] || into[x] > 1;

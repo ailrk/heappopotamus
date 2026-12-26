@@ -8,8 +8,11 @@
  *   just props                      all of them
  *   PROP_SEED=7 PROP_SIZE=3 dist/props   one case again
  */
+#define _GNU_SOURCE
 #include "heap_look.h"
 #include "heap_memory.h"
+
+#include <time.h>
 
 #include "prop.h"
 
@@ -783,6 +786,58 @@ internal b32 prop_names(Rng *r, u32 size, Why *why) {
     return ok;
 }
 
+/* the time a chain's shape takes, the best of three: n nodes each pointing to the next */
+internal f64 chain_ms(u32 n) {
+    Nodes nd = { { nodes_read, given_release, 0 }, HEAP_LO + 64, n, 0 };
+    nd.words = calloc(n, sizeof(*nd.words));
+    for (u32 i = 0; i + 1 < n; i++)
+        nd.words[i][0] = node_addr(&nd, i + 1);
+    Arena *arena = ArenaAlloc(GB(1));
+    Look *look = PushStruct(arena, Look);
+    look->arena = arena;
+    look->refs = 1;
+    look->name = Str8Lit("made-up");
+    look->alive = b_true;
+    look->count = n;
+    look->chunks = PushArray(arena, Chunk, n + 1);
+    look->site = PushArray(arena, u32, n + 1);
+    for (u32 i = 0; i < n; i++) {
+        look->chunks[i] = (Chunk){ node_addr(&nd, i), 48, i, 1, 0, 0, 0 };
+        look->site[i] = 1;
+    }
+    look->site_count = 2;
+    look->sites = PushArray(arena, Site, 2);
+    look->sites[0].name = Str8Lit("main");
+    look->sites[1].name = Str8Lit("node_new");
+    look->maps.maps = PushArray(arena, Mapping, 1);
+    look->seen = PushArray(arena, MappingSeen, 1);
+    f64 best = 1e30;
+    for (u32 run = 0; run < 3; run++) {
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        Look *shape = Shape_Look(look, &nd.memory, (ShapeFrom){ .chunk = node_addr(&nd, 0) });
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        if (shape->count != n)
+            best = -1;
+        Look_Release(shape);
+        f64 ms = (f64)(t1.tv_sec - t0.tv_sec) * 1e3 + (f64)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+        best = best < 0 ? best : Min(best, ms);
+    }
+    Look_Release(look);
+    free(nd.words);
+    return best;
+}
+
+/* twice the chain, about twice the time: a step of the walk that goes with the square of the length (it
+ * had one: each chunk went the whole way to its structure's first) makes it four times */
+internal b32 shape_is_linear(void) {
+    f64 once = chain_ms(40000), twice = chain_ms(80000);
+    b32 ok = once > 0 && twice > 0 && twice < once * 3 + 20;
+    printf("%s  shape: twice the chain takes about twice the time (40,000: %.0f ms, 80,000: %.0f ms)\n",
+           ok ? "ok  " : "FAIL", once, twice);
+    return ok;
+}
+
 /* golden: one small made-up world, said whole at each grain, far out and with every chunk shown. Not
  * what is right (the properties say that), but that nothing changed which was not meant to: compared
  * with tests/golden/ by `just test`, written again by `just golden`, and the difference read */
@@ -819,5 +874,7 @@ int main(int argc, char **argv) {
     prop_run("pause: the map as it was, its bytes as they were, and the change told after", 200, 10, prop_pause);
     prop_run("shape: what a chunk reaches, those chunks and no other, and their map holds", 300, 12, prop_shape);
     prop_run("names: a structure of a known shape, from any chunk of it, is named for what it is", 400, 12, prop_names);
+    if ((!getenv("PROP_ONLY") || strstr("linear", getenv("PROP_ONLY"))) && !shape_is_linear())
+        g_props_failed = 1;
     return g_props_failed ? 1 : 0;
 }

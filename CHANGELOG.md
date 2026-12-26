@@ -5,6 +5,11 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+- `shape` of a long list or ring took time by the square of its length:
+  6 s a look for a list of 100,000, 23 s for 200,000 (found by QA; one
+  loop went each chunk's whole way to its structure's first). Now 0.16
+  and 0.31 s, as a tree always took. A test: twice the chain, about
+  twice the time.
 - Less memory for a big heap. A build of the map made a group for every
   chunk there might be and a bucket's lists for every chunk, where a
   heap has a few dozen groups and one bucket for some thirty chunks: at
