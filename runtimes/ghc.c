@@ -585,6 +585,19 @@ internal GhcIpe *ghc_ipe(GhcCtx *g, u64 info) {
     return found && slot ? (GhcIpe *)*slot : 0;
 }
 
+/* a place of GHC's table, "Toy.hs:12:5-20" or "Toy.hs:(12,5)-(14,20)": the file, and the line it begins on (0: none) */
+internal u32 ghc_line(String8 where, String8 *file) {
+    usize colon = Str8FindByte(where, ':');
+    *file = colon == STR8_NOT_FOUND ? where : Str8Prefix(where, colon);
+    String8 rest = colon == STR8_NOT_FOUND ? Str8(0, 0) : Str8Skip(where, colon + 1);
+    if (rest.size && rest.str[0] == '(')
+        rest = Str8Skip(rest, 1);
+    u32 line = 0;
+    for (usize i = 0; i < rest.size && rest.str[i] >= '0' && rest.str[i] <= '9' && line < 100000000; i++)
+        line = line * 10 + (rest.str[i] - '0');
+    return line;
+}
+
 /* what the info table map says of a closure: ", type Tree Int, made in go at Toy.hs:12:5-20"; empty if nothing */
 internal String8 ghc_ipe_text(GhcCtx *g, u64 info) {
     GhcIpe *ipe = ghc_ipe(g, info);
@@ -1920,6 +1933,14 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
                          .says = said_of(m, addr, 1) };
     if (m->c->types[type].kind == Type_Thunk)
         out->says = Str8(0, 0);
+    GhcIpe const *ipe = ghc_ipe(&m->c->g, at.info);
+    if (ipe && ipe->where.size) {
+        String8 file;
+        u32 line = ghc_line(ipe->where, &file);
+        usize cut = Str8FindByteRev(file, '/');
+        out->made = Str8F(m->arena, "%.*s%s%.*s:%u", Str8Expand(ipe->label), ipe->label.size ? ", " : "",
+                          Str8Expand(cut == STR8_NOT_FOUND ? file : Str8Skip(file, cut + 1)), line);
+    }
     if (!with_fields)
         return b_true;
     u64 first, pointers, all;
@@ -2143,6 +2164,174 @@ internal u32 ghc_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 
     return count;
 }
 
+/* ---- who made them ---- */
+
+/* what was made by one piece of code: GHC gives each place its own info table, a constructor's only if it is told to */
+typedef struct {
+    u64 info, count, bytes;
+    u32 type;
+} GhcMade;
+
+typedef struct {
+    RtCache by_info; /* info pointer -> its place + 1 */
+    GhcMade *items;
+    u32 count, cap;
+} GhcMades;
+
+internal void made_add(GhcMades *m, Arena *arena, u64 info, u32 type, u64 bytes) {
+    b32 found;
+    u64 *slot = Rt_CacheSlot(&m->by_info, info, &found);
+    if (!slot)
+        return;
+    if (!found) {
+        if (m->count == m->cap) {
+            m->cap = Max(m->cap * 2, 1024u);
+            GhcMade *more = PushArrayNoZero(arena, GhcMade, m->cap);
+            if (m->count)
+                MemCopy(more, m->items, m->count * sizeof(GhcMade));
+            m->items = more;
+        }
+        m->items[m->count] = (GhcMade){ .info = info, .type = type };
+        *slot = ++m->count;
+    }
+    m->items[*slot - 1].count++;
+    m->items[*slot - 1].bytes += bytes;
+}
+
+internal int place_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    HeapPlace const *x = a, *y = b;
+    if (x->bytes != y->bytes)
+        return x->bytes > y->bytes ? -1 : 1;
+    int order = Str8Cmp(x->key, y->key);
+    order = order ? order : Str8Cmp(x->file, y->file);
+    return order ? order : x->line < y->line ? -1 : x->line > y->line;
+}
+
+/* two places that are one to the reader: a line may have several pieces of code that make the same */
+internal b32 place_same(HeapPlace const *x, HeapPlace const *y) {
+    return x->line == y->line && Str8Match(x->key, y->key) && Str8Match(x->file, y->file) && Str8Match(x->in, y->in) &&
+           Str8Match(x->module, y->module);
+}
+
+internal int place_order(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    HeapPlace const *x = a, *y = b;
+    int order = Str8Cmp(x->key, y->key);
+    order = order ? order : Str8Cmp(x->module, y->module);
+    order = order ? order : Str8Cmp(x->file, y->file);
+    order = order ? order : Str8Cmp(x->in, y->in);
+    return order ? order : x->line < y->line ? -1 : x->line > y->line;
+}
+
+/* one reading, counted by what made each (of what outlived a collection, as the types are); false: a collection came
+ * between */
+internal b32 ghc_made_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, GhcCensus *c, GhcMades *made) {
+    GhcReading reading = reading_begin(p, arena, chunks, n);
+    GhcRead *read = &reading.read;
+    Arena *data = ArenaAlloc(GB(5));
+    made->by_info = Rt_CacheMake(arena, 1 << 18);
+    for (u32 from = 0; from < n;) {
+        ArenaClear(data);
+        u32 to = reading_batch(&reading, data, from);
+        for (u32 i = from; i < to; i++) {
+            if (reading.young[i] || chunks[i].cls == GHC_COMPACT)
+                continue;
+            GhcWalker w =
+                ghc_walker(&c->g, &chunks[i], reading.before + (usize)i * GHC_BDESCR, read->bytes[i], read->got[i]);
+            while (ghc_next(&w))
+                made_add(made, arena, w.info, census_of(c, w.info, w.gi), w.words * 8);
+        }
+        from = to;
+    }
+    ArenaRelease(data);
+    return reading.lost <= reading.old / 50;
+}
+
+internal u32 ghc_places(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u32 max, HeapPlace *out,
+                        String8 *told) {
+    enum {
+        TIMES = 4
+    };
+    *told = Str8(0, 0);
+    if (!n)
+        return 0;
+    ArenaTemp t = ScratchGet(&arena, 1);
+    GhcCensus *c = ghc_census(p, arena);
+    GhcMades made = { 0 };
+    u32 allocator = chunks[0].allocator;
+    b32 whole = b_false;
+    for (u32 i = 0; i < TIMES && n && !whole; i++) {
+        if (i)
+            chunks = ghc_walk(p, Proc_Maps(p, t.arena), allocator, t.arena, &n);
+        made = (GhcMades){ 0 };
+        whole = n && ghc_made_count(p, chunks, n, t.arena, c, &made);
+    }
+    if (!whole) {
+        ScratchRelease(t);
+        *told = Str8Lit("the heap was collected each time it was read");
+        return 0;
+    }
+    b32 table = ghc_ipes(p)->count != 0, constructors = b_false, lacking = b_false;
+    HeapPlace *all = PushArray(t.arena, HeapPlace, made.count + 1);
+    u32 count = 0;
+    for (u32 i = 0; i < made.count; i++) {
+        GhcMade const *m = &made.items[i];
+        HeapType const *type = &c->types[m->type];
+        GhcIpe const *ipe = ghc_ipe(&c->g, m->info);
+        b32 placed = ipe && ipe->where.size;
+        constructors = constructors || (placed && type->kind == Type_Value && type->module.size);
+        if (key.size && !Str8Match(type->key, key))
+            continue;
+        lacking = lacking || !placed;
+        /* (without a place, what is known: the module the type is of) */
+        HeapPlace place = {
+            .key = type->key, .module = type->module, .whose = type->whose, .count = m->count, .bytes = m->bytes
+        };
+        if (placed) {
+            place.line = ghc_line(ipe->where, &place.file);
+            place.in = ipe->label;
+            place.whose = ghc_own(p, ipe->unit) ? Whose_Own : Whose_Library;
+            place.module = Str8HasPrefix(ipe->module, Str8Lit("GHC.Internal."))
+                               ? Str8F(t.arena, "GHC.%.*s", Str8Expand(Str8Skip(ipe->module, 13)))
+                               : ipe->module;
+        }
+        all[count++] = place;
+    }
+    /* those of one line together */
+    Sort(all, count, sizeof(HeapPlace), place_order, 0);
+    u32 kept = 0;
+    for (u32 i = 0; i < count; i++) {
+        if (kept && place_same(&all[kept - 1], &all[i])) {
+            all[kept - 1].count += all[i].count;
+            all[kept - 1].bytes += all[i].bytes;
+        } else {
+            all[kept++] = all[i];
+        }
+    }
+    Sort(all, kept, sizeof(HeapPlace), place_cmp, 0);
+    for (u32 i = 0; i < kept && i < max; i++) {
+        out[i] = all[i];
+        out[i].key = Str8Copy(arena, all[i].key);
+        out[i].module = Str8Copy(arena, all[i].module);
+        out[i].in = Str8Copy(arena, all[i].in);
+        out[i].file = Str8Copy(arena, all[i].file);
+    }
+    *told =
+        !table
+            ? Str8Lit("The program doesn't say which line made a value: built with -finfo-table-map it says so of what "
+                      "is not computed yet and of functions, with -fdistinct-constructor-tables of all values")
+        : !constructors ? Str8Lit("Said by GHC's table, of what is not computed yet and of functions; with "
+                                  "-fdistinct-constructor-tables it says it of all values. The line that made it, not "
+                                  "the calls that led there")
+        : lacking && key.size
+            ? Str8Lit("Said by GHC's table, which has no line for some of them. The line that made it, "
+                      "not the calls that led there")
+            : Str8Lit("Said by GHC's table: the line that made it, not the calls that led there");
+    ScratchRelease(t);
+    return kept;
+}
+
 internal Runtime const Runtime_Ghc = {
     .name = "ghc",
     .language = "Haskell",
@@ -2157,6 +2346,7 @@ internal Runtime const Runtime_Ghc = {
     .values = ghc_values,
     .value_at = ghc_value_at,
     .held_by = ghc_held_by,
+    .places = ghc_places,
 };
 
 HEAP_RUNTIME_EXPORT(Runtime_Ghc);

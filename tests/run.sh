@@ -906,6 +906,15 @@ else
     skip "types: the map by type (no python3, or no compiler: $(head -1 "$t/fake-types.err" 2>/dev/null))"
 fi
 
+# which lines made a Haskell program's values, by GHC's table of places if it has one (`just toy-hs`)
+if [ -x "$dist/toy-hs-types-map" ] && command -v python3 > /dev/null &&
+    ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc tests/ghc_rt.c -o "$t/ghc-told.so" 2> "$t/ghc-told.err"; then
+    out=$(python3 tests/hs_made.py "$hp" "$t/ghc-told.so" "$dist/toy-hs-types" "$dist/toy-hs-types-map" 2>&1)
+    check "haskell: the lines that made its values, and without GHC's table what would tell them ($out)" '[ -z "$out" ]'
+else
+    skip "haskell: who made it (just toy-hs builds the programs)"
+fi
+
 # a Python heap by type (3.12 to 3.14), against a program whose numbers are known
 if command -v python3 > /dev/null && python3 -c 'import sys; sys.exit(not (3, 12) <= sys.version_info < (3, 15))'; then
     out=$(python3 tests/py_types.py "$hp" "$(command -v python3)" 2>&1)
