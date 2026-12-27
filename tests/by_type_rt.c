@@ -235,6 +235,10 @@ internal b32 fake_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, St
         a_node(arena, (u32)(mark - node_mark(0)), step_now(), out);
         return b_true;
     }
+    if (Str8Match(key, Str8Lit("GHC.Types.:")) && addr == 4ull << 60) {
+        *out = (HeapObject){ .addr = addr, .size = 24, .when = when, .mark = mark, .key = Str8Lit("GHC.Types.:") };
+        return b_true;
+    }
     if (Str8Match(key, Str8Lit("Main.Leaf")) && when == step_now())
         for (u32 i = 0; i < 4; i++) {
             a_leaf(arena, i, (u32)when, out);
@@ -250,6 +254,21 @@ internal u32 fake_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64
     u32 step = step_now(), i = (u32)((addr & 0xffffffff) / 32) - 1;
     if (addr < 0x100000000ull)
         return 0;
+    if (addr >> 60 == 4) { /* a library's cell, which the tree's root holds */
+        a_node(arena, 0, step, &out[0]);
+        field_of[0] = out[0].fields[1];
+        return 1;
+    }
+    if (i == 5) { /* held by such a cell alone */
+        out[0] = (HeapObject){ .addr = 4ull << 60,
+                               .size = 24,
+                               .when = step,
+                               .mark = 0x99,
+                               .key = Str8Lit("GHC.Types.:"),
+                               .says = Str8Lit("[1]") };
+        field_of[0] = (ObjectField){ .off = 8, .len = 8 };
+        return 1;
+    }
     if (!i) { /* the tree's root */
         out[0] = (HeapObject){ .says = Str8Lit("a thread's stack") };
         return 1;

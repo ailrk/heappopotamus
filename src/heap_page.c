@@ -2231,8 +2231,10 @@ b32 Map_TypePage(Map *map, Arena *arena, String8 id, u64 k, String8 *text, Strin
 
 /* ---- a type's objects: a table, a row each; and one of them, whole ---- */
 
-#define OBJECT_COLUMNS 16
-#define OBJECT_WIDEST  34 /* of a value in the table; whole beside it */
+#define OBJECT_COLUMNS 24
+#define HELD_ON        6   /* so many holders of holders are looked for, */
+#define HELD_ON_MS     400 /* as long as it takes no longer */
+#define OBJECT_WIDEST  34  /* of a value in the table; whole beside it */
 
 /* no more than so many places of a text, cut with dots */
 internal String8 cut_to(Arena *arena, String8 text, u32 places) {
@@ -2260,7 +2262,9 @@ internal String8 key_name(Map *map, Arena *arena, String8 key) {
         if (about.type.name.size)
             return one_line(arena, about.type.name);
     }
-    return one_line(arena, key);
+    /* (a type without a box: a constant's, or one of which none is counted. Its package says little) */
+    usize colon = Str8FindByte(key, ':');
+    return one_line(arena, colon == STR8_NOT_FOUND || colon + 1 >= key.size ? key : Str8Skip(key, colon + 1));
 }
 
 internal String8 field_says(Map *map, Arena *arena, ObjectField const *f) {
@@ -2317,11 +2321,15 @@ b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, 
                 Paint_Comment);
         pen_newline(&pen);
     } else {
+        b32 unnamed = b_false;
+        for (u32 f = 0; f < rows[0].field_count; f++)
+            unnamed = unnamed || !rows[0].fields[f].name.size;
         pen_put(&pen,
-                Str8F(arena, "%.*s to %.*s of %.*s, %.*sas they lie in memory at this moment%s",
+                Str8F(arena, "%.*s to %.*s of %.*s, %.*sas they lie in memory at this moment%s%s",
                       Str8Expand(Types_Number(arena, first + 1)), Str8Expand(Types_Number(arena, first + count)),
                       Str8Expand(Types_Number(arena, about.type.count + about.type.young_count)), Str8Expand(when),
-                      about.counted ? "" : ". A collection puts them in another order"),
+                      about.counted ? "" : ". A collection puts them in another order",
+                      unnamed ? ". 1, 2, 3: fields as they lie in memory, which may not be the source's order" : ""),
                 Paint_Comment);
         pen_newline(&pen);
         pen_newline(&pen);
@@ -2345,6 +2353,7 @@ b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, 
         }
         pen_columns(&pen, Str8F(arena, "%.*sbytes", Str8Expand(heads)));
         ObjectRow *kept = PushArray(arena, ObjectRow, count + 1);
+        u32 more = 0;
         for (u32 i = 0; i < count; i++) {
             HeapObject const *row = &rows[i];
             /* a cell's key is the same when the object has moved: its mark, and which of those that say the same it is */
@@ -2373,10 +2382,12 @@ b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, 
             pen_to(&pen, col);
             pen_put(&pen, Str8F(arena, "%u", row->size), Paint_Comment);
             pen_newline(&pen);
-            if (row->field_count > OBJECT_COLUMNS) {
-                pen_line(&pen, Str8F(arena, "(%u more fields: follow its number)", row->field_count - OBJECT_COLUMNS),
-                         Paint_Comment);
-            }
+            more = Max(more, row->field_count);
+        }
+        if (more > OBJECT_COLUMNS) {
+            pen_newline(&pen);
+            pen_line(&pen, Str8F(arena, "(they have up to %u fields: the rest is seen beside a row)", more),
+                     Paint_Comment);
         }
         Types_PageKeep(map, id, k, kept, count);
     }
@@ -2475,10 +2486,11 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
             pen_line(&pen, Str8Lit("the heap was collected as it was read: it is read again at the next look"),
                      Paint_Comment);
         else if (!holding)
-            pen_line(&pen,
-                     Str8Lit("nothing was found that holds it: nobody uses it any more, and no collection has taken it "
-                             "yet; or it is held from where nobody looked"),
-                     Paint_Comment);
+            pen_line(
+                &pen,
+                Str8Lit("nothing was found that holds it: an old one that nobody uses any more, which goes with the "
+                        "next collection; or it is held from where nobody looked"),
+                Paint_Comment);
         else {
             u32 type_wide = 4;
             for (u32 i = 0; i < Min(holding, (u32)HOLDERS); i++)
@@ -2503,10 +2515,54 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
             }
             if (holding > HOLDERS)
                 pen_line(&pen, Str8F(arena, "and %u more", holding - HOLDERS), Paint_Comment);
+            /* one that is held by a single thing of the libraries' (a `Just`, a list's cell): who that is held by is what
+             * one wants to know, and so on, up to one of the program's */
+            HeapObject up = holders[0];
+            u64 begun = Map_Clock();
+            for (u32 step = 0; holding == 1 && up.key.size && step < HELD_ON && Map_Clock() - begun < HELD_ON_MS;
+                 step++) {
+                TypeAbout about;
+                if (Types_About(map, arena, Str8F(arena, "type/%.*s", Str8Expand(up.key)), &about) &&
+                    about.type.whose == Whose_Own)
+                    break;
+                HeapObject next = { 0 };
+                ObjectField through = { 0 };
+                holding = rt->held_by(p, chunks, n, arena, up.addr, 1, &next, &through);
+                HeapObject there = { 0 };
+                if (!holding || !rt->value_at(p, chunks, n, arena, up.key, up.addr, up.mark, up.when, &there) ||
+                    there.when != up.when || there.addr != up.addr)
+                    break;
+                if (!step)
+                    pen_newline(&pen);
+                pen_put(&pen, Str8Lit("which is held by"), Paint_Comment);
+                pen_to(&pen, 19);
+                if (next.key.size)
+                    pen_put(&pen, cut_to(arena, key_name(map, arena, next.key), 44), Paint_Type)->dst =
+                        Types_ObjectId(arena, next.addr, next.mark, next.when, next.key);
+                else
+                    pen_put(&pen, next.says, 0);
+                if (next.says.size && next.key.size) {
+                    pen_to(&pen, 0);
+                    pen_put(&pen, cut_to(arena, next.says, 60), 0);
+                }
+                if (holding > 1) {
+                    pen_to(&pen, 0);
+                    pen_put(&pen, Str8F(arena, "and %u others", holding - 1), Paint_Comment);
+                }
+                pen_newline(&pen);
+                up = next;
+            }
         }
 
         /* where what isn't computed yet was made: of the field one is on first, else of all */
         u32 made = 0;
+        TypeAbout itself;
+        if (Types_About(map, arena, Str8F(arena, "type/%.*s", Str8Expand(of.key)), &itself) && itself.type.made.size) {
+            made++;
+            object_part(&pen, panel, "source");
+            pen_put(&pen, Str8F(arena, "it was made by %.*s", Str8Expand(itself.type.made)), 0);
+            pen_newline(&pen);
+        }
         for (u32 i = 0; i < it.field_count; i++) {
             ObjectField const *f = &it.fields[i];
             if (!f->made.size || (field < it.field_count && it.fields[field].made.size && i != field))
