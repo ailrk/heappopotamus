@@ -2724,6 +2724,41 @@ b32 Map_ObjectsBytes(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u6
     return b_true;
 }
 
+/* The columns of a page of objects: a field's name each. Two objects of one class may have different ones (Python), so what
+ * stands under a name is what has it, wherever in its object that is */
+typedef struct {
+    u32 count;
+    String8 names[OBJECT_COLUMNS];
+    u32 *at;    /* row * OBJECT_COLUMNS + column: which of the row's fields; ~0: it has none of that name */
+    b32 others; /* there are more than have room */
+} ObjectColumns;
+
+internal ObjectColumns object_columns(Arena *arena, HeapObject const *rows, u32 count) {
+    ObjectColumns out = { .at = PushArrayNoZero(arena, u32, (usize)(count + 1) * OBJECT_COLUMNS) };
+    MemSet(out.at, 0xff, (usize)(count + 1) * OBJECT_COLUMNS * sizeof(u32));
+    for (u32 i = 0; i < count; i++) {
+        u32 *at = out.at + (usize)i * OBJECT_COLUMNS;
+        u32 next = 0; /* most often the one after the last */
+        for (u32 f = 0; f < rows[i].field_count; f++) {
+            if (field_aside(&rows[i].fields[f]))
+                continue; /* (beside the row it is told) */
+            String8 name = field_name(arena, &rows[i], f);
+            u32 c = next < out.count && at[next] == ~0u && Str8Match(out.names[next], name) ? next : 0;
+            while (c < out.count && !(at[c] == ~0u && Str8Match(out.names[c], name)))
+                c++;
+            if (c == OBJECT_COLUMNS) {
+                out.others = b_true;
+                continue;
+            }
+            if (c == out.count)
+                out.names[out.count++] = name;
+            at[c] = f;
+            next = c + 1;
+        }
+    }
+    return out;
+}
+
 b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans) {
     ObjectsPage page;
     if (!objects_read(map, p, arena, id, k, &page))
@@ -2734,36 +2769,30 @@ b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, 
     Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
     if (objects_head(&pen, &page, paused)) {
         pen_newline(&pen);
-        u32 columns = 0, widths[OBJECT_COLUMNS] = { 0 };
-        String8 names[OBJECT_COLUMNS] = { 0 };
-        for (u32 i = 0; i < count; i++) {
-            columns = Max(columns, Min(rows[i].field_count, (u32)OBJECT_COLUMNS));
-            for (u32 f = 0; f < rows[i].field_count && f < OBJECT_COLUMNS; f++) {
+        ObjectColumns cols = object_columns(arena, rows, count);
+        u32 widths[OBJECT_COLUMNS] = { 0 };
+        for (u32 i = 0; i < count; i++)
+            for (u32 c = 0; c < cols.count; c++) {
+                u32 f = cols.at[i * OBJECT_COLUMNS + c];
+                if (f == ~0u)
+                    continue;
                 ObjectField const *field = &rows[i].fields[f];
-                if (field_aside(field))
-                    continue; /* (beside the row it is told) */
-                if (!names[f].size || (field->name.size && names[f].str[0] >= '0' && names[f].str[0] <= '9'))
-                    names[f] = field_name(arena, &rows[i], f);
-                widths[f] = Max(widths[f],
+                widths[c] = Max(widths[c],
                                 cells(value_short(arena, field_says(map, arena, field), field->full, OBJECT_WIDEST)));
             }
-        }
         u32 number = (u32)Types_Number(arena, first + count).size;
         /* a column's name is a cell, too: the panel says what the column is */
         pen_put(&pen, Str8Lit("#"), Paint_Heading)->key = Str8Lit("c#");
         u32 at = number + 3;
-        for (u32 f = 0; f < columns; f++) {
-            if (!names[f].size)
-                continue;
-            widths[f] = Max(widths[f], cells(names[f]));
+        for (u32 c = 0; c < cols.count; c++) {
+            widths[c] = Max(widths[c], cells(cols.names[c]));
             pen_to(&pen, at);
-            pen_put(&pen, names[f], Paint_Heading)->key = Str8F(arena, "c%u", f);
-            at += widths[f] + 2;
+            pen_put(&pen, cols.names[c], Paint_Heading)->key = Str8F(arena, "c%u", c);
+            at += widths[c] + 2;
         }
         pen_to(&pen, at);
         pen_put(&pen, Str8Lit("bytes"), Paint_Heading)->key = Str8Lit("cbytes");
         pen_newline(&pen);
-        u32 more = 0;
         for (u32 i = 0; i < count; i++) {
             HeapObject const *row = &rows[i];
             String8 whose = page.tails[i];
@@ -2773,10 +2802,13 @@ b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, 
             itself->key = row_key;
             itself->note = row->says;
             u32 col = number + 3;
-            for (u32 f = 0; f < row->field_count && f < OBJECT_COLUMNS; f++) {
-                ObjectField const *field = &row->fields[f];
-                if (field_aside(field))
+            for (u32 c = 0; c < cols.count; c++) {
+                u32 f = cols.at[i * OBJECT_COLUMNS + c];
+                if (f == ~0u) {
+                    col += widths[c] + 2;
                     continue;
+                }
+                ObjectField const *field = &row->fields[f];
                 pen_to(&pen, col);
                 String8 says = field_says(map, arena, field);
                 Span *cell =
@@ -2784,20 +2816,15 @@ b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, 
                 cell->key = Str8F(arena, "f%u%.*s", f, Str8Expand(whose));
                 cell->note = Str8F(arena, "%.*s = %.*s%s%.*s", Str8Expand(field_name(arena, &rows[i], f)),
                                    Str8Expand(says), field->made.size ? ", made by " : "", Str8Expand(field->made));
-                col += widths[f] + 2;
+                col += widths[c] + 2;
             }
-            if (columns > row->field_count) /* (an array shorter than others) */
-                for (u32 f = row->field_count; f < columns; f++)
-                    col += names[f].size ? widths[f] + 2 : 0;
             pen_to(&pen, col);
             pen_put(&pen, Str8F(arena, "%u", row->size), Paint_Comment)->key = row_key;
             pen_newline(&pen);
-            more = Max(more, row->field_count);
         }
-        if (more > OBJECT_COLUMNS) {
+        if (cols.others) {
             pen_newline(&pen);
-            pen_line(&pen, Str8F(arena, "(they have up to %u fields: the rest is seen beside a row)", more),
-                     Paint_Comment);
+            pen_line(&pen, Str8Lit("(they have more fields: all of one are seen beside its row)"), Paint_Comment);
         }
         Types_PageKeep(map, id, k, page.kept, count);
     }
@@ -2838,15 +2865,18 @@ internal b32 panel_column(Pen *pen, Map *map, HeapObject const *rows, u32 count,
                         Str8Expand(Types_Size(arena, all))));
         return b_true;
     }
-    u32 f = (u32)Str8ToU64(which, 10), have = 0, different = 0, waiting = 0, types = 0;
+    ObjectColumns cols = object_columns(arena, rows, count);
+    u32 c = (u32)Str8ToU64(which, 10), have = 0, different = 0, waiting = 0, types = 0;
     String8 name = Str8(0, 0), keys[TYPES], *said = PushArray(arena, String8, count);
     u32 of_type[TYPES] = { 0 };
+    if (c >= cols.count)
+        return b_false;
     for (u32 i = 0; i < count; i++) {
-        if (f >= rows[i].field_count || field_aside(&rows[i].fields[f]))
+        u32 f = cols.at[i * OBJECT_COLUMNS + c];
+        if (f == ~0u)
             continue;
         ObjectField const *field = &rows[i].fields[f];
-        if (!name.size || field->name.size)
-            name = field_name(arena, &rows[i], f);
+        name = cols.names[c];
         have++;
         if (field->kind == Type_Thunk) {
             waiting++;

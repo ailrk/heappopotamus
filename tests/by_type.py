@@ -204,6 +204,12 @@ expect("and on opening the first one's", text.startswith("I# 0  24 bytes") and "
 odd = "type/odd\\tkey\\n\\\\"
 text, spans = files(odd, "1", "bytes")
 expect("what is nothing but its bytes: the content alone, wherever it is, and how much more there is", len(re.findall(r"^\+0000  ", text, re.M)) == 3 and len(re.findall(r"^\+0000  7f 45", text, re.M)) == 3 and re.search(r'  48 B  "a text"$', text, re.M) and "and 88 B more" in text and re.search(r"  1\.2 KB$", text, re.M), text)
+text, _ = files(odd, "1", "values")
+rows = text.split(NL)[3:7]
+expect("objects of one class with different fields: under each name what has it", [re.split(" +", l) for l in rows] == [["#", "all", "only0", "only1", "only2", "bytes"], ["1", "0", "100", "64"], ["2", "1", "101", "64"], ["3", "2", "102", "64"]]
+       and [rows[1].index("100"), rows[2].index("101"), rows[3].index("102")] == [rows[0].index(f"only{i}") for i in range(3)], rows)
+text, _ = files(odd, "1", "values", "panel", "c2")
+expect("beside such a heading: only one has it", text.startswith("only1  a field; on this page 1 of them, 1 different"), text)
 text, _ = files("type/Main.Leaf", "1", "bytes")
 expect("an object and under it its content", text.count("(not readable)") == 4 and re.search(r"^content, 600 B\n\+0000  7f 45 4c 46 ", text, re.M) and text.rstrip().endswith("and 88 B more"), text)
 text, _ = files("type/Main.Leaf", "1", "values", "panel", "o@0.0")

@@ -221,6 +221,11 @@ internal void a_buffer(Arena *arena, u32 i, u32 step, u64 at, HeapObject *out) {
         (HeapObject){ .addr = at + i * 64, .size = 64, .when = step, .mark = 0x88 + i, .key = Str8Lit("odd\tkey\n\\") };
     out->data = i ? at : out->addr + 16;
     out->data_len = i ? 600 * i : 48;
+    /* (and objects of one class that have different fields) */
+    out->field_count = 2;
+    out->fields = PushArray(arena, ObjectField, 2);
+    out->fields[0] = (ObjectField){ .name = Str8Lit("all"), .says = Str8F(arena, "%u", i) };
+    out->fields[1] = (ObjectField){ .name = Str8F(arena, "only%u", i), .says = Str8F(arena, "%u", 100 + i) };
     out->says = i ? Str8(0, 0) : Str8F(arena, "\"a text\"");
 }
 
