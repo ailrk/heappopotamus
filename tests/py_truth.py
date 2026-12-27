@@ -26,6 +26,8 @@ class Number(int): pass
 class Dicted:
     def __init__(self, i): self.__dict__["key %d" % i] = "only %d" % i
 class Watched: pass
+class Text(str): pass
+class Wrong(ValueError): pass
 class Long:
     def __init__(self):
         self.text = 'line %d\n' * 1 % 7 + 'x' * 1000 + '\u00e9\n\u20ac\U0001f600'
@@ -39,6 +41,9 @@ class Long:
 
 keep = []
 long = [Long()]
+texts = [Text('text %d' % i) for i in range(20)]
+for t in texts: t.more = 'more'
+errors = [Wrong('bad %d' % i, i + 5000) for i in range(20)]
 nodes = [Node(i) for i in range(500)]
 for a, b in zip(nodes, nodes[1:]): a.next = b
 late = [Late(i) for i in range(300)]
@@ -143,7 +148,7 @@ def measured(**env):
     for p in (truth, told):
         if os.path.exists(p):
             os.remove(p)
-    asks = "__main__.Node next\n__main__.Late a\n__main__.More third\n__main__.Named [0]\n__main__.Kept 'k0'\n__main__.Dicted key 0\n__main__.Long text"
+    asks = "__main__.Node next\n__main__.Late a\n__main__.More third\n__main__.Named one\n__main__.Kept 'k0'\n__main__.Dicted key 0\n__main__.Long text\n__main__.Number value\n__main__.Text value\n__main__.Wrong args"
     p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                          env=dict(os.environ, XDG_STATE_HOME=state, HEAPPOPOTAMUS_RUNTIMES=state + "/runtimes", TRUTH=truth, PY_TOLD=told,
                                   PY_ASK="" if len(sys.argv) > 4 else asks.replace("'", '"'), PYTHONDONTWRITEBYTECODE="1", **env))
@@ -225,8 +230,12 @@ for how in [{}, {"PYTHONMALLOC": "malloc"}, {"PYTHONMALLOC": "debug"}, {"PYTHONM
     expect(f"{how}: bytes that are text, and those that are none", whole.get("data") == (260, 260, "some bytes \u00e9" * 20) and whole.get("raw") == (150, 150, ""), [whole.get("data"), whole.get("raw")])
     expect(f"{how}: a list's first items", whole.get("items", (0, 0, ""))[1] == 400 and whole["items"][2].startswith("[5000, 5001, ") and whole["items"][2].endswith(", 5299, ...]"), whole.get("items"))
     expect(f"{how}: a dict, a tuple, a deque", all(whole.get(k, (0, 0, ""))[2].startswith(v) for k, v in [("names", '{"k0": "v0", "k1": "v1", '), ("pair", '("one", 2222)'), ("queue", '["q0", "q1", "q2", ')]), [whole.get(k) for k in ("names", "pair", "queue")])
+    expect(f"{how}: a namedtuple by its names", len(rows("Named")) == 100 and all(re.fullmatch(r'one="one \d+" two=\d+', " ".join(r[1:])) for r in rows("Named")), rows("Named")[:3])
+    expect(f"{how}: a number's class, its value", rows("Number") and all(re.fullmatch(r"value=10000000000\d\d", " ".join(r[1:])) for r in rows("Number")), rows("Number")[:3])
+    expect(f"{how}: a text's class, and what else it has", len(rows("Text")) == 20 and all(re.fullmatch(r'value="text \d+" more="more"', " ".join(r[1:])) for r in rows("Text")), rows("Text")[:3])
+    expect(f"{how}: an exception, what it was made with", len(rows("Wrong")) == 20 and all(r[1].startswith("args=") for r in rows("Wrong")), rows("Wrong")[:3])
     held = {tuple(h) for h in said["H"]}
-    expect(f"{how}: who holds it, by its field", {("__main__.Node", "next", "it"), ("__main__.More", "third", "it"), ("__main__.Late", "a", "it"), ("__main__.Named", "[0]", "it")} <= held, held)
+    expect(f"{how}: who holds it, by its field", {("__main__.Node", "next", "it"), ("__main__.More", "third", "it"), ("__main__.Late", "a", "it"), ("__main__.Named", "one", "it")} <= held, held)
 shutil.rmtree(state, ignore_errors=True)
 print("; ".join(wrong)[:4000], end="")
 sys.exit(1 if wrong else 0)
