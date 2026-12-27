@@ -2343,6 +2343,10 @@ b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, 
                       unnamed ? ". 1, 2, 3: fields as they lie in memory, which may not be the source's order" : ""),
                 Paint_Comment);
         pen_newline(&pen);
+        if (about.values_told.size) {
+            pen_put(&pen, about.values_told, Paint_Comment);
+            pen_newline(&pen);
+        }
         pen_newline(&pen);
         u32 columns = 0, widths[OBJECT_COLUMNS] = { 0 };
         String8 names[OBJECT_COLUMNS] = { 0 };

@@ -1355,6 +1355,7 @@ b32 Types_About(Map *map, Arena *arena, String8 id, TypeAbout *out) {
     out->type = k->rows[row].is;
     out->holds = k->rows[row].holds;
     out->counted = k->said.counted;
+    out->values_told = k->said.values_told;
     out->holds_known = k->said.holds_known;
     u32 *node_of = PushArray(arena, u32, k->count + 1); /* (0, the program: a type without a box) */
     for (u32 i = 0; i < b->tree_count; i++)

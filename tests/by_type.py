@@ -136,6 +136,7 @@ def files(*asked):
 
 text, spans = files("type/Main.Node", "1", "values")
 rows = text.split(NL)
+expect("how its values are to be read", rows.pop(1) == "A Letter looks like a number here.", rows[:3])
 expect("the table of its objects", rows[0].startswith("1 to 100 of 43,000, as they lie in memory at this moment") and "1, 2, 3: fields as they lie in memory" in rows[0] and re.match(r"#    left +number +title +4 +bytes$", rows[2]), rows[:4])
 expect("a row: values, a link's name, what isn't computed", re.match(r'1 +Node 1 +0 +"no\. 0" +0\.5 +32$', rows[3]) and re.match(r'2 +Node 3 +1 +"no\. 1" +not computed yet +32$', rows[4]), rows[3:5])
 expect("columns under their names", len({len(r) for r in rows[3:103]}) == 1 and rows[2].index("number") == rows[3].index("0 "), rows[2:4])
@@ -161,7 +162,7 @@ expect("held by a library's cell alone: by whom that is held, up to one of the p
 text, _ = files("type/Main.Leaf", "1", "values", "panel", "o@0.0")
 expect("a cell of a page that isn't the last one written, and nothing tells it from others: said so", "can't be told" in text and "leaf" not in text, text)
 text, spans = files("type/Main.Leaf", "1", "values")
-expect("line ends and tabs in values: a row stays a row", text.split(NL)[3:7] == [f"{i + 1}  leaf {i}  last  16" for i in range(4)] and text.split(NL)[2] == "#  which   2     bytes", text)
+expect("line ends and tabs in values: a row stays a row", text.split(NL)[4:8] == [f"{i + 1}  leaf {i}  last  16" for i in range(4)] and text.split(NL)[3] == "#  which   2     bytes", text)
 expect("those that say the same are told apart on the page", [x[4] for x in spans if len(x) > 4 and x[4].startswith("o")] == ["o@77.0", "o@77.1", "o@0.0", "o@0.1"], spans)
 for cell, which in [("o@77.0", 0), ("o@77.1", 1), ("o@0.0", 2), ("f0@0.1", 3)]:
     text, _ = files("type/Main.Leaf", "1", "values", "panel", cell)

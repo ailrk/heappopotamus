@@ -149,6 +149,7 @@ internal b32 fake_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
     out->rooms = PushArray(arena, HeapRoom, out->room_count);
     MemCopy(out->rooms, rooms, sizeof(rooms));
     out->unread = 4096;
+    out->values_told = Str8Lit("A Letter looks like a number here.");
     out->told = Str8Lit("The program's own are the modules of the package main.");
     out->hint = step ? Str8(0, 0) : Str8Lit("Built with -places it says where.");
     return b_true;

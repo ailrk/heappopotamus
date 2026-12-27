@@ -382,8 +382,11 @@ typedef struct {
     u32 link_count;
     HeapRoom *rooms;
     u32 room_count;
-    u64 unread;      /* bytes in use that could not be read as objects */
-    String8 told;    /* by what a type is taken for the program's own, in a sentence */
+    u64 unread;   /* bytes in use that could not be read as objects */
+    String8 told; /* by what a type is taken for the program's own, in a sentence */
+    /* What one has to know to read its values right, in a sentence above their table: "a Char or a Float looks like an
+     * Int"; empty: nothing */
+    String8 values_told;
     b32 holds_known; /* HeapType.holds and .held were found going from object to object; else they are estimated */
     b32 counted;     /* what nobody uses any more is let go at once (Python): there are no dead ones among them */
     u64 malloc_bytes,

@@ -279,7 +279,8 @@ typedef struct {
     HeapType type;
     u64 holds;                /* bytes of the libraries' types that are held through it */
     b32 counted, holds_known; /* as in HeapTypes */
-    TypeEnd *from, *to;       /* what points to it, and what it points to: the most first */
+    String8 values_told;
+    TypeEnd *from, *to; /* what points to it, and what it points to: the most first */
     u32 from_count, to_count;
 } TypeAbout;
 b32 Types_About(Map *map, Arena *arena, String8 id, TypeAbout *out); /* false: no type of the map */
