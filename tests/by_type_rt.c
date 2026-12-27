@@ -234,9 +234,13 @@ internal void a_box(Arena *arena, u32 i, u32 step, u64 at, HeapObject *out) {
     *out =
         (HeapObject){ .addr = at + i * 32, .size = 24, .when = step, .mark = 0x99 + i, .key = Str8Lit("GHC.Types.I#") };
     out->says = Str8F(arena, "I# %u", i);
-    out->fields = PushArray(arena, ObjectField, 1);
+    out->fields = PushArray(arena, ObjectField, 4);
     out->fields[0] = (ObjectField){ .off = 8, .len = 8, .says = Str8F(arena, "%u", i) };
-    out->field_count = 1;
+    /* a record unpacked into it, and one into that */
+    out->fields[1] = (ObjectField){ .name = Str8Lit("at.x"), .says = Str8Lit("1") };
+    out->fields[2] = (ObjectField){ .name = Str8Lit("at.to.a"), .says = Str8Lit("2") };
+    out->fields[3] = (ObjectField){ .name = Str8Lit("at.to.b"), .says = Str8Lit("3") };
+    out->field_count = 4;
 }
 
 /* the first two say the same, the others nothing. Each step they are where another was before */

@@ -3023,12 +3023,131 @@ internal void panel_whole(Pen *pen, Proc *p, Runtime const *rt, Chunk const *chu
         pen_line(pen, Str8F(arena, "and %.*s more", Str8Expand(Types_Number(arena, all - letters))), Paint_Comment);
 }
 
+#define FIELD_WIDEST  60  /* of a value in the panel's table */
+#define UNFOLDED_ROWS 150 /* of the records in a record, all together */
+#define UNFOLDED_DEEP 3   /* levels of them */
+#define UNFOLDED_MS   100 /* as long as finding them takes no longer */
+
+/* the rows of an object's fields, as they are made */
+typedef struct {
+    Map *map;
+    Proc *p;
+    Runtime const *rt;
+    Chunk const *chunks;
+    u32 n;
+    FieldRow *rows;
+    u32 count, cap;
+    u64 begun;
+    u64 way[UNFOLDED_DEEP +
+            1]; /* the objects one is in, by address: one that leads back to itself isn't gone into again */
+} Unfolding;
+
+/* The object a field leads to, if its fields say more than the field does: a text or a number says itself; and so does a list,
+ * whose cells have no names for what is in them */
+internal b32 field_inside(Unfolding *u, Arena *arena, HeapObject const *of, ObjectField const *f, u32 level,
+                          HeapObject *out) {
+    if (level >= UNFOLDED_DEEP || !f->to || !f->to_key.size || f->kind == Type_Thunk || f->kind == Type_Function ||
+        Map_Clock() - u->begun > UNFOLDED_MS)
+        return b_false;
+    u8 first = f->says.size ? f->says.str[0] : 0;
+    if (first == '"' || first == '\'' || first == '-' || (first >= '0' && first <= '9'))
+        return b_false;
+    for (u32 i = 0; i <= level; i++)
+        if (u->way[i] == f->to)
+            return b_false;
+    /* (of the same moment: what a collection moved since is not looked for) */
+    if (!u->rt->value_at(u->p, u->chunks, u->n, arena, f->to_key, f->to, f->to_mark, of->when, out) ||
+        out->addr != f->to || out->when != of->when || out->data_len)
+        return b_false;
+    b32 any = b_false;
+    for (u32 i = 0; i < out->field_count; i++) {
+        if (field_aside(&out->fields[i]))
+            continue;
+        if ((first == '[' || first == '{') && !out->fields[i].name.size)
+            return b_false;
+        any = b_true;
+    }
+    return any;
+}
+
+/* how much of a field's name is the record it was unpacked from, from the `at`th letter on, with its dot (`from.` of `from.px`),
+ * if the next field is of that one, too; 0: none */
+internal usize name_group(String8 name, String8 next, usize at) {
+    usize dot = Str8FindByte(Str8Skip(name, at), '.');
+    if (dot == STR8_NOT_FOUND || !dot || at + dot + 1 >= name.size)
+        return 0;
+    return Str8HasPrefix(next, Str8Prefix(name, at + dot + 1)) ? dot + 1 : 0;
+}
+
+/* its fields, each a row; and under one that is a record itself that one's, a level further in, which the window folds
+ * away. before: the fields that led here, in a key: `0/2/`; in: how far in the rows stand */
+internal void object_fields(Unfolding *u, Arena *arena, HeapObject const *of, String8 before, String8 tail, u32 level,
+                            u32 in) {
+    enum {
+        OF_EACH = 40,
+        SHORT = 24 /* a record that is to be unfolded says no more of itself than so much, else its name alone */
+    };
+    u->way[level] = of->addr;
+    String8 group = Str8(0, 0); /* the records unpacked into this one that one is in: `first.from.` */
+    u32 groups = 0;
+    for (u32 i = 0; i < of->field_count && u->count < u->cap; i++) {
+        ObjectField const *f = &of->fields[i];
+        String8 says = field_says(u->map, arena, f), called = field_name(arena, of, i);
+        /* out of those it isn't in, and into those it is, a row for each */
+        while (group.size && !Str8HasPrefix(called, group)) {
+            usize dot = Str8FindByteRev(Str8Prefix(group, group.size - 1), '.');
+            group = dot == STR8_NOT_FOUND ? Str8(0, 0) : Str8Prefix(group, dot + 1);
+            groups--;
+        }
+        String8 next = i + 1 < of->field_count ? field_name(arena, of, i + 1) : Str8(0, 0);
+        for (usize more; f->name.size && u->count + 1 < u->cap && (more = name_group(called, next, group.size)) != 0;) {
+            TypedField *record = PushStruct(arena, TypedField);
+            *record = (TypedField){ .kind = Value_Other, .type = Str8Lit("-"), .value = Str8Lit("unpacked here") };
+            record->name = Str8Prefix(Str8Skip(called, group.size), more - 1);
+            u->rows[u->count++] =
+                (FieldRow){ .field = record, .level = in + groups, .told = b_true, .paint = Paint_Comment };
+            group = Str8Prefix(called, group.size + more);
+            groups++;
+        }
+        TypedField *shown = PushStruct(arena, TypedField);
+        *shown = (TypedField){ .off = f->off, .len = f->len, .kind = Value_Other, .path = called };
+        shown->name = Str8Skip(called, group.size);
+        FieldRow *row = &u->rows[u->count++];
+        *row = (FieldRow){ .field = shown, .level = in + groups, .told = b_true };
+        row->key = Str8F(arena, "f%.*s%u%.*s", Str8Expand(before), i, Str8Expand(tail));
+        if (level && i == OF_EACH) {
+            shown->name = Str8F(arena, "and %u more", of->field_count - i);
+            shown->len = 0;
+            shown->type = shown->value = Str8Lit("-");
+            row->paint = Paint_Comment;
+            return;
+        }
+        shown->type = f->to_key.size ? key_name(u->map, arena, f->to_key) : Str8Lit("-");
+        HeapObject inside = { 0 };
+        b32 opens = field_inside(u, arena, of, f, level, &inside);
+        if (opens && cells(says) > SHORT)
+            says = shown->type;
+        shown->value = value_short(arena, says, opens ? 0 : f->full, FIELD_WIDEST);
+        row->paint = value_paint(f, says);
+        /* (where a type is called by what made the value, as GHC's are, it says nothing that the value doesn't) */
+        if (Str8HasPrefix(says, shown->type) && (says.size == shown->type.size || says.str[shown->type.size] == ' '))
+            shown->type = Str8Lit("-");
+        row->type_note = f->to_key;
+        if (f->to && f->to_key.size)
+            row->dst = Types_ObjectId(arena, f->to, f->to_mark, of->when, f->to_key);
+        if (f->made.size)
+            row->note = Str8F(arena, "made by %.*s", Str8Expand(f->made));
+        if (opens)
+            object_fields(u, arena, &inside, Str8F(arena, "%.*s%u/", Str8Expand(before), i), tail, level + 1,
+                          in + groups + 1);
+    }
+}
+
 b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 key, String8 *text,
                String8 *spans) {
     enum {
         HOLDERS = 60,
-        BYTES = 4096, /* of itself, and of its content, on its own page */
-        FIELD_WIDEST = 60
+        BYTES = 4096 /* of itself, and of its content, on its own page */
     };
     /* which: the node's own id; or, beside its type's table, a cell's key (`f2@MARK.TWIN`), of the page as it was written */
     ObjectId of;
@@ -3095,7 +3214,7 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
 
         object_part(&pen, panel, "fields");
         u32 wide = 5, count = 0, header = object_header(&it);
-        FieldRow *fields = PushArray(arena, FieldRow, it.field_count + 2);
+        FieldRow *fields = PushArray(arena, FieldRow, it.field_count + 2 + UNFOLDED_ROWS);
         if (header) {
             TypedField *shown = PushStruct(arena, TypedField);
             *shown =
@@ -3104,27 +3223,13 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
             fields[count++] = (FieldRow){ .field = shown, .told = b_true, .paint = Paint_Comment };
             fields[0].key = Str8F(arena, "fh%.*s", Str8Expand(tail));
         }
-        for (u32 i = 0; i < it.field_count; i++) {
-            ObjectField const *f = &it.fields[i];
-            String8 says = field_says(map, arena, f), called = field_name(arena, &it, i);
-            TypedField *shown = PushStruct(arena, TypedField);
-            *shown = (TypedField){ .off = f->off, .len = f->len, .kind = Value_Other, .path = called, .name = called };
-            shown->value = value_short(arena, says, f->full, FIELD_WIDEST);
-            shown->type = f->to_key.size ? key_name(map, arena, f->to_key) : Str8Lit("-");
-            /* (where a type is called by what made the value, as GHC's are, it says nothing that the value doesn't) */
-            if (Str8HasPrefix(says, shown->type) &&
-                (says.size == shown->type.size || says.str[shown->type.size] == ' '))
-                shown->type = Str8Lit("-");
-            FieldRow *row = &fields[count++];
-            *row = (FieldRow){ .field = shown, .told = b_true, .paint = value_paint(f, says) };
-            row->type_note = f->to_key;
-            row->key = Str8F(arena, "f%u%.*s", i, Str8Expand(tail));
-            if (f->to && f->to_key.size)
-                row->dst = Types_ObjectId(arena, f->to, f->to_mark, it.when, f->to_key);
-            if (f->made.size)
-                row->note = Str8F(arena, "made by %.*s", Str8Expand(f->made));
-            wide = Max(wide, Min(cells(called), 30u));
-        }
+        Unfolding rows = {
+            map, p, rt, chunks, n, fields, count, it.field_count + 2 + UNFOLDED_ROWS, Map_Clock(), { 0 }
+        };
+        object_fields(&rows, arena, &it, Str8(0, 0), tail, 0, 0);
+        count = rows.count;
+        for (u32 i = 0; i < it.field_count; i++)
+            wide = Max(wide, Min(cells(field_name(arena, &it, i)), 30u));
         if (it.field_count)
             fields_table(&pen, map, p, fields, count, 0, b_false);
         else

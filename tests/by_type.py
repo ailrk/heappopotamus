@@ -172,7 +172,12 @@ expect("and none after it", files("type/Main.Node", "401", "values")[0] == "", "
 
 # beside a cell: the object, whole
 text, spans = files("type/Main.Node", "1", "values", "panel", "f3@5001.0")
-expect("the panel: its fields", re.search(r"^Node 1  32 bytes, only to look at: the collector moves it\n\nfields\n", text) or re.search(r"^name +offset +size +type +value\n +header .*\n +left .* - +Node 3\n +number .* - +1\n +title .* - +\"no\. 1\"\n +4 .*total, Toy\.hs:77 +not computed yet$", text, re.M), text)
+expect("the panel: its fields", re.search(r"^Node 1  32 bytes, only to look at: the collector moves it\n\nfields\n", text) or re.search(r"^name +offset +size +type +value\n +header .*\n +left .* - +Node 3\n(    +.*\n)+  number .* - +1\n  title .* - +\"no\. 1\"\n  4 .*total, Toy\.hs:77 +not computed yet$", text, re.M), text)
+inner = re.findall(r"^( +)(left|number) +0x\S+ +8 .*?(\S+(?: \d+)?)$", text, re.M)
+expect("a record in a record: its fields under it, further in, and so on for three levels", inner == [("  ", "left", "Node 3"), ("    ", "left", "Node 7"), ("      ", "left", "Node 15"), ("        ", "left", "Node 31"), ("        ", "number", "15"),
+       ("      ", "number", "them"), ("    ", "number", "3"), ("  ", "number", "1")], inner)
+keys = [x[4] for x in spans if len(x) > 4 and x[4].startswith("f0/")]
+expect("each such row by a key of its own", {"f0/1@5001.0", "f0/0/1@5001.0", "f0/0/0/1@5001.0"} <= set(keys) and all(keys.count(k) == 2 for k in keys), keys[:12])
 expect("a field's name and value are its cell's in the table", len([x for x in spans if len(x) > 4 and x[4] == "f1@5001.0"]) >= 2, spans)
 expect("the ways on are in the panel: the field's, and the object's own box", {"object/100000040.5001.0/Main.Node", "object/100000080.5003.0/Main.Node"} <= {x[6] for x in spans if len(x) > 6} or "", [x for x in spans if len(x) > 6 and x[6]])
 expect("who holds it, by which field", re.search(r"^held by\ntype +by its field +itself\nNode +left +Node 0$", text, re.M), text)
@@ -211,6 +216,7 @@ expect("what is free after them is the object's", {x[4] for x in spans if x[0] =
 expect("none can be written, none leads away", not [x for x in spans if len(x) > 6 and (x[6] or len(x) > 7 and x[7])], spans[:20])
 text, _ = files("type/GHC.Types.I#", "1", "bytes", "panel", "fh@99.0")
 expect("the panel beside a byte: its object, with the header a field", re.search(r"^  header +0x00 +8 +I#\n  1 +0x08 +8 +0$", text, re.M), text)
+expect("records unpacked into it fold away under their name, too", re.search(r"^  at +unpacked here\n    x +1\n    to +unpacked here\n      a +2\n      b +3$", text, re.M), text)
 text, _ = files("type/GHC.Types.I#", "1", "bytes", "panel", "")
 expect("and on opening the first one's", text.startswith("I# 0  24 bytes") and "\nfields\n" in text, text)
 odd = "type/odd\\tkey\\n\\\\"
