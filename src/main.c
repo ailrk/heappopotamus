@@ -278,13 +278,16 @@ internal int cmd_index(int argc, char **argv) {
     Watch *watch = Watch_Make(p, m);
     Look *look = Look_Take(watch);
     Memory *memory = Memory_Live(p);
-    Map_Build(map, look, memory, view, 0);
+    /* (asked for the types alone, the map isn't made: with every box open it takes many times what the heap has) */
+    b32 mapped = !(types || values.size) || texts || nfields;
+    if (mapped)
+        Map_Build(map, look, memory, view, 0);
     String8 trouble = Runtime_TapTrouble(p, arena);
     if (trouble.size)
         OS_EPrintF("heappopotamus: %.*s\n", Str8Expand(trouble));
     ModelStats st = Model_Stats(m);
 
-    String8 index = Map_Index(map);
+    String8 index = mapped ? Map_Index(map) : Str8(0, 0);
     OS_WriteAll(OS_STDOUT, index);
     if (texts) {
         /* every file node's text */
