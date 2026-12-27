@@ -99,6 +99,14 @@ for mode in ("none", "leak"):
         ns = {t.get(key, (0, 0, 0))[0] for t in looks}
         expect(f"{mode}: {key} is there, and as many, in every one of them", len(ns) == 1 and 0 not in ns, ns)
 
+# a big one that never rests, and one that takes its messages at once
+out, _ = ask(*["types", "wait", "100"] * 8, mode="heavy", ms=2500)
+looks = [t for t, l, r, u in counted(out)]
+visits = [t.get("desk|{visit,_,_,_}", (0, 0, 0))[0] for t in looks]
+expect("a large process that is always at work is seen as it is, not as it was", len(visits) == 8 and visits[0] > 100000 and
+       all(a < b for a, b in zip(visits, visits[1:])), visits)
+expect("one that takes messages all the time is there", all(t.get("bell|processes", (0, 0, 0))[0] == 1 for t in looks), [t.get("bell|processes") for t in looks])
+
 # ---- single ones ----
 out, _ = ask("values", "stock|{item,_,_,_}", "499", "5", "values", "shop:clerk/1|#{id, name}", "0", "1", "again", "stock|{item,_,_,_}", "held",
              "stock|{item,_,_,_}", "480", "held", "till|{sale,_,_}", "0", "values", "cutter|large binaries, a small part of them used", "99", "5",

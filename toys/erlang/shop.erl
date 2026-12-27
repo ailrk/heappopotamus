@@ -1,5 +1,6 @@
 %% A small shop on the BEAM, for the map by type: so many of each thing, all known.
-%% `erlc shop.erl && erl -noshell -s shop main`; `-s shop main leak` lets one of its processes keep more and more.
+%% `erlc shop.erl && erl -noshell -s shop main`; `-s shop main leak` lets one of its processes keep more and more;
+%% `-s shop main heavy` too, and it has 100,000 already, and `bell` takes messages as fast as they come.
 %%
 %%   stock           holds 500 items ({item, Id, Name, Price}) in a list
 %%   till            has 300 messages waiting ({sale, Id, Amount}) that it never reads
@@ -8,7 +9,7 @@
 %%   archive         holds 10 binaries of 100 KB whole
 %%   table orders    2000 rows {Id, {order, Id, Total, new}}
 -module(shop).
--export([main/0, main/1, stock/0, till/0, clerk/1, cutter/0, archive/0, desk/1, tell/0]).
+-export([main/0, main/1, stock/0, till/0, clerk/1, cutter/0, archive/0, desk/1, bell/1, tell/0]).
 
 main() -> main([none]).
 main([Mode]) ->
@@ -56,7 +57,14 @@ archive() ->
     keeper([binary:copy(<<I>>, 100000) || I <- lists:seq(1, 10)]).
 
 %% one that is at work: it makes a visit a millisecond, and keeps them only if it is to leak
+desk(heavy) ->
+    register(bell, spawn(?MODULE, bell, [0])),
+    spawn(fun Ring() -> bell ! {ring, self()}, receive heard -> Ring() end end),
+    desk(leak, 100001, [{visit, I, <<"somebody">>, [I, I + 1]} || I <- lists:seq(1, 100000)]);
 desk(Mode) -> desk(Mode, 1, []).
+
+bell(N) -> receive {ring, From} -> From ! heard, bell(N + 1) end.
+
 desk(Mode, N, Kept) ->
     timer:sleep(1),
     Visit = {visit, N, <<"somebody">>, [N, N + 1]},

@@ -815,8 +815,8 @@ internal u32 beam_lines(Chunk const *c) {
  * messages, from term to term by their tags. A process points only into its own heaps, so each is read by itself. What
  * is not reached is garbage, there until that process collects next.
  *
- * A process may run while it is read: its bounds are read again at the end, and if it did anything meanwhile, all of it
- * once more. One that never holds still keeps what was found of it last.
+ * A process may run while it is read (beam_one): what can't be read in one piece is read once more. One that collects
+ * faster than it can be read keeps what was found of it last.
  *
  * Where the fields are is the same in OTP 27 and 28 (struct process, erl_process.h): `heap` is found by its values, the
  * others lie at fixed distances from it. That each process has two atoms and an arity where its first function must be
@@ -1460,16 +1460,39 @@ internal b32 beam_quiet(Beam *b, u8 const *was, u8 const *now) {
            GetLE(was + b->heap + P_GCS, 2) == GetLE(now + b->heap + P_GCS, 2);
 }
 
-/* the terms of one process, from its roots. false: it was at work meanwhile */
-internal b32 beam_one(BeamWalk *w, u64 proc, u8 const *ps, BeamOne *out, Arena *keep) {
+/* Has it not collected since? Then what was below its heap's top is as it was: a term is never changed once it is made */
+internal b32 beam_uncollected(Beam *b, u8 const *was, u8 const *now) {
+    i32 h = b->heap;
+    return GetLE(was, 8) == GetLE(now, 8) && GetLE(was + h, 8) == GetLE(now + h, 8) &&
+           GetLE(was + h + P_OLD, 8) == GetLE(now + h + P_OLD, 8) &&
+           GetLE(was + h + P_OLD_TOP, 8) == GetLE(now + h + P_OLD_TOP, 8) &&
+           GetLE(was + h + P_GCS, 2) == GetLE(now + h + P_GCS, 2) && GetLE(was + b->top, 8) <= GetLE(now + b->top, 8) &&
+           !((u32)GetLE(now + h + P_STATE, 4) & (STATE_GC | STATE_FREE | STATE_EXITING));
+}
+
+/* The terms of one process, from its roots. What it stands on (its stack, its registers, its dictionary) is little, and is
+ * read in a moment in which it does nothing; its heaps, up to where they went then, may be read while it goes on, if it
+ * doesn't collect. false: it did. messages: those waiting are looked into; else only counted, as it takes them too fast */
+internal b32 beam_one(BeamWalk *w, u64 proc, u8 const *ps, b32 messages, BeamOne *out, Arena *keep) {
     Proc *p = w->p;
     Beam *b = w->b;
     i32 h = b->heap;
 #define FIELD(off) GetLE(ps + h + (off), 8)
     u64 heap = FIELD(0), hend = FIELD(8), top = GetLE(ps + b->top, 8), stop = GetLE(ps + b->top + 8, 8);
     u64 old = FIELD(P_OLD), old_top = FIELD(P_OLD_TOP), old_end = FIELD(P_OLD_END);
-    if (!(heap <= top && top <= stop && stop <= hend) || !beam_area_read(w, heap, top - heap) ||
-        (old && !(old <= old_top && old_top <= old_end)) || (old && !beam_area_read(w, old, old_top - old)))
+    if (!(heap <= top && top <= stop && stop <= hend) || (old && !(old <= old_top && old_top <= old_end)))
+        return b_false;
+    u64 stack_bytes = hend - stop, args = FIELD(P_ARG_REG), dict = FIELD(P_DICT);
+    u32 nargs = ps[h + P_ARITY];
+    u8 *stack = stack_bytes && stack_bytes < (1u << 30) ? Rt_ReadBytes(p, w->arena, stop, (u32)stack_bytes) : 0;
+    u8 *regs = args && nargs ? Rt_ReadBytes(p, w->arena, args, nargs * 8) : 0;
+    u8 *dh = dict ? Rt_ReadBytes(p, w->arena, dict, 24) : 0;
+    u32 slots = dh ? (u32)GetLE(dh + 4, 4) : 0;
+    u8 *data = slots && slots < (1u << 24) ? Rt_ReadBytes(p, w->arena, dict + 24, slots * 8) : 0;
+    u8 *now = Rt_ReadBytes(p, w->arena, proc, B_PROC_READ);
+    if (!now || !beam_quiet(b, ps, now))
+        return b_false;
+    if (!beam_area_read(w, heap, top - heap) || (old && !beam_area_read(w, old, old_top - old)))
         return b_false;
     u64 frags = 0, used, next;
     for (u64 at = FIELD(P_FRAGS); at && w->nareas < 3; at = next) {
@@ -1482,32 +1505,39 @@ internal b32 beam_one(BeamWalk *w, u64 proc, u8 const *ps, BeamOne *out, Arena *
         m->process = beam_type(w->c, w->module, Str8Lit("processes"), Type_Other);
     beam_count(w, m->process, 1, PROCESS_BYTES + (hend - stop)); /* its record in the runtime, and its stack */
 
-    u64 stack_bytes = hend - stop;
-    u8 *stack = stack_bytes && stack_bytes < (1u << 30) ? Rt_ReadBytes(p, w->arena, stop, (u32)stack_bytes) : 0;
+    now = Rt_ReadBytes(p, w->arena, proc, B_PROC_READ);
+    if (!now || !beam_uncollected(b, ps, now))
+        return b_false;
     for (u64 i = 0; stack && i + 8 <= stack_bytes; i += 8)
         beam_push(w, GetLE(stack + i, 8), m->process, b_false);
-    u64 args = FIELD(P_ARG_REG), dict = FIELD(P_DICT);
-    u32 nargs = ps[h + P_ARITY];
-    u8 *regs = args && nargs ? Rt_ReadBytes(p, w->arena, args, nargs * 8) : 0;
     for (u32 i = 0; regs && i < nargs; i++)
         beam_push(w, GetLE(regs + i * 8, 8), m->process, b_false);
     i32 const words[] = { P_FVALUE, P_LEADER, P_FTRACE, P_TOKEN };
     for (u32 i = 0; i < ArrayCount(words); i++)
         beam_push(w, FIELD(words[i]), m->process, b_false);
-    u8 *dh = dict ? Rt_ReadBytes(p, w->arena, dict, 24) : 0;
-    u32 slots = dh ? (u32)GetLE(dh + 4, 4) : 0;
-    u8 *data = slots && slots < (1u << 24) ? Rt_ReadBytes(p, w->arena, dict + 24, slots * 8) : 0;
     for (u32 i = 0; data && i < slots; i++)
         beam_push(w, GetLE(data + i * 8, 8), m->process, b_false);
     beam_run(w);
 
-    u32 left = w->looks ? LOOKED_AT : MSGS_MOST;
-    if (w->looks)
-        w->msgs = PushArrayNoZero(w->arena, u64, LOOKED_AT);
-    left -= beam_queue(w, FIELD(P_MSGS), left);
-    left -= beam_queue(w, FIELD(P_MSGS_MID), left);
-    left -= beam_queue(w, FIELD(P_MSGS_IN), left);
-    Unused(left);
+    u64 waiting = FIELD(P_MSGS + 24);
+    if (messages) {
+        u32 left = w->looks ? LOOKED_AT : MSGS_MOST;
+        if (w->looks)
+            w->msgs = PushArrayNoZero(w->arena, u64, LOOKED_AT);
+        left -= beam_queue(w, FIELD(P_MSGS), left);
+        left -= beam_queue(w, FIELD(P_MSGS_MID), left);
+        left -= beam_queue(w, FIELD(P_MSGS_IN), left);
+        /* one that was taken meanwhile was perhaps read when its place was another's already */
+        if (left < (w->looks ? (u32)LOOKED_AT : (u32)MSGS_MOST)) {
+            now = Rt_ReadBytes(p, w->arena, proc, B_PROC_READ);
+            if (!now || GetLE(now + h + P_MSGS, 8) != FIELD(P_MSGS) ||
+                GetLE(now + h + P_MSGS_MID, 8) != FIELD(P_MSGS_MID) ||
+                GetLE(now + h + P_MSGS_IN, 8) != FIELD(P_MSGS_IN) || GetLE(now + h + P_MSGS + 24, 8) != waiting)
+                return b_false;
+        }
+    } else if (waiting && waiting < (1ull << 40)) {
+        beam_count(w, beam_plain(w, "messages waiting"), (u32)Min(waiting, 0xffffffffull), waiting * 72);
+    }
 
     /* The large binaries it has, by the runtime's own list, which goes through its heaps: one that no term leads to is held
      * by garbage */
@@ -1521,9 +1551,6 @@ internal b32 beam_one(BeamWalk *w, u64 proc, u8 const *ps, BeamOne *out, Arena *
         at = beam_in(a, at + 16);
     }
 
-    u8 *now = Rt_ReadBytes(p, w->arena, proc, B_PROC_READ);
-    if (!now || !beam_quiet(b, ps, now))
-        return b_false;
     u64 in_heaps = (top - heap) + (old_top - old) + frags;
     *out = (BeamOne){ .id = GetLE(ps, 8),
                       .reds = FIELD(P_REDS),
@@ -2189,7 +2216,7 @@ internal b32 beam_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
     enum {
         LINKS = 1 << 17,
         BINARIES = 1 << 20,
-        TRIES = 24,
+        TRIES = 64,
         ATOM_BYTES = 56 /* its record, and its place in the tables */
     };
     Unused(chunks);
@@ -2289,7 +2316,7 @@ internal b32 beam_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
                                      (GetLE(now + b->top, 8) - GetLE(now + b->heap, 8) +
                                       GetLE(now + b->heap + P_OLD_TOP, 8) - GetLE(now + b->heap + P_OLD, 8)) /
                                          8);
-            if (beam_one(&w, procs[i], now, one, keep)) {
+            if (beam_one(&w, procs[i], now, k < TRIES / 2, one, keep)) {
                 one->reds = beam_state(b, now);
                 known = b_true;
                 had = 0;
@@ -2304,7 +2331,15 @@ internal b32 beam_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
             MemCopy(one->links, had->links, had->nlinks * sizeof(HeapTypeLink));
             MemCopy(one->holds, had->holds, had->nholds * sizeof(BeamHold));
         } else if (!known) {
-            out->unread += GetLE(ps[i] + b->top, 8) - GetLE(ps[i] + b->heap, 8);
+            /* it runs whenever it is looked at: it is there, and of what it has only how much is known */
+            u64 has = GetLE(ps[i] + b->top, 8) - GetLE(ps[i] + b->heap, 8) + GetLE(ps[i] + b->heap + P_OLD_TOP, 8) -
+                      GetLE(ps[i] + b->heap + P_OLD, 8);
+            u32 is = beam_type(c, module[i], Str8Lit("not looked into: at work all the time"), Type_Other);
+            u32 self = c->modules[module[i]].process;
+            c->types[self].count++;
+            c->types[self].bytes += PROCESS_BYTES;
+            c->types[is].count++;
+            c->types[is].bytes += has;
             continue;
         }
         nones++;
@@ -2535,7 +2570,7 @@ internal void beam_through(Proc *p, Beam *b, BeamCensus *c, Arena *work, u32 mod
             w.want = want;
             w.looks = b_true;
             BeamOne one;
-            if (beam_one(&w, procs[i], now, &one, keep)) {
+            if (beam_one(&w, procs[i], now, k < 12, &one, keep)) {
                 enough = see(ctx, &w, procs[i], now);
                 break;
             }

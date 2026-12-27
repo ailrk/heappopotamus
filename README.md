@@ -774,8 +774,8 @@ field by field:
   what is in use of each process, found from its stack, its dictionary and its
   messages as the collector finds it, in a box by its registered name or the
   function it was started with; the ETS tables; the large binaries, by who
-  keeps them and how much of them they use. A process at work the whole time
-  shows what was found of it last. A tuple of three or more is called by its
+  keeps them and how much of them they use. Of a process that never rests for a
+  moment only its size is told. A tuple of three or more is called by its
   first atom, as a record is or a type of Gleam's; of pairs only the number is
   told;
 - PHP (the Zend engine): its heap walked by its chunks and pages (no
