@@ -42,6 +42,11 @@ class Session:
         head = self.p.stdout.readline().decode().rstrip(NL).split(T)
         return self.p.stdout.read(int(head[1])).decode()
 
+    def worked(self):
+        """ms of the processor's that heappopotamus has had"""
+        f = open(f"/proc/{self.p.pid}/stat").read().rsplit(")", 1)[1].split()
+        return (int(f[11]) + int(f[12])) * 1000 // os.sysconf("SC_CLK_TCK")
+
     def look(self, scale="0.05", sel="", flags=""):
         """a new look at the program, seen from far away or near, and the whole index after it"""
         self.told = self.ask("refresh", flags + NL + T.join(["0", "0", "30000", "30000", scale, sel, "150"]))
@@ -322,7 +327,9 @@ for scale in ["0.05", "2"]:
     s.look(scale=scale)
     say(1001 if scale == "2" else 1000)
     time.sleep(1.1)
-    took = int(s.ask("refresh", NL + T.join(["0", "0", "30000", "30000", scale, "", "150"])).split(NL)[0].split(T)[1])
+    before = s.worked()  # (by the processor's time: a busy machine makes a wait of it, and no work)
+    s.ask("refresh", NL + T.join(["0", "0", "30000", "30000", scale, "", "150"]))
+    took = s.worked() - before
     s.look(scale=scale)
     expect(f"5,000 types at {scale}: {took} ms", took < 400 and (len(s.nodes) > 5000) == (scale == "2"), len(s.nodes))
     others = [n for n, (up, _) in s.nodes.items() if up == "others"]
