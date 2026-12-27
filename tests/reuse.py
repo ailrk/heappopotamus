@@ -78,7 +78,7 @@ if not edit:
     wrong.append(f"no id to write the user's age by, at {first}")
 else:
     # a number that does not fit the field is refused, not written as another (its age is an int)
-    if re.match(r"f[0-9a-f]+\.[0-9a-f]{8}(@|~|$)", edit):
+    if re.match(r"[fnr][0-9a-f]+\.[0-9a-f]{8}(@|~|$)", edit):
         for text in ["-3000000000", "4294967296", "99999999999999999999"]:
             done, _, message = write(edit, text)
             if done != "0" or tell("d 0") != "07000000":
@@ -88,7 +88,7 @@ else:
             wrong.append(f"-3 into an int: {done} {message!r}, its bytes {tell('d 0')}")
         elif len(undo) == 4:
             write(undo[1], undo[3])
-    done, undo, message = write(edit, "x:00000000" if edit[0] == "f" else "00")
+    done, undo, message = write(edit, "x:00000000" if edit[0] != "b" else "00")
     if done != "1" or len(undo) != 4 or tell("d 0")[:2] != "00":
         wrong.append(f"the age was not written: {done} {message!r}, undo {undo}")
     # freed, and another user in its place: of zeros, as the first is now
@@ -103,12 +103,12 @@ else:
         if done != "0" or "gone" not in message or tell("d 1") != "00000000":
             wrong.append(f"the undo went into another chunk: {done} {message!r}, its first bytes {tell('d 1')}")
     # a write from the page as it was read before: refused too
-    done, _, message = write(edit.replace(".07", ".00"), "x:09000000" if edit[0] == "f" else "09")
+    done, _, message = write(edit.replace(".07", ".00"), "x:09000000" if edit[0] != "b" else "09")
     if done != "0" or tell("d 1") != "00000000":
         wrong.append(f"a write from the old page went into another chunk: {done} {message!r}")
     # the page of the chunk that is there now writes it
     now = age_of(second)
-    done, _, message = write(now, "x:05000000" if now and now[0] == "f" else "05") if now else ("0", [], "no id")
+    done, _, message = write(now, "x:05000000" if now and now[0] != "b" else "05") if now else ("0", [], "no id")
     if done != "1" or tell("d 1")[:2] != "05":
         wrong.append(f"the chunk that is there now cannot be written: {done} {message!r}")
 # a program its user has stopped (SIGSTOP) is stopped still after a write, done or refused: it is stopped
@@ -125,7 +125,7 @@ for _ in range(100):
         break
     time.sleep(0.01)
 now = age_of(second)
-done, _, message = write(now, "x:06000000" if now and now[0] == "f" else "06") if now else ("0", [], "no id")
+done, _, message = write(now, "x:06000000" if now and now[0] != "b" else "06") if now else ("0", [], "no id")
 after = state(pid)
 refused, _, _ = write("b1.00", "00")
 if done != "1" or after != "T" or state(pid) != "T":

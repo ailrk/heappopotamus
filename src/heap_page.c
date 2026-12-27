@@ -10,6 +10,7 @@
 #include "heap_map.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -140,7 +141,45 @@ internal ChunkField *page_fields(Map *map, Proc *p, Arena *arena, Chunk const *c
 
 /* ---- writing what a page shows ---- */
 
-/* an id for a write: `b` (a byte) or `f` (a field, a number), where, its bytes as they are now, and
+/* how what is typed for a field is to be read, by what the page says of it: its note ends in its value, and
+ * that is one of its bytes' readings. `r`: a float or a double; `n`: a whole number; `f`: not known (then a
+ * point in what is typed says it). Taken for a whole number as it had no point, 600 typed into a double was
+ * 2.96e-321 in the program, and -3 no number at all */
+internal char edit_kind(String8 note, u8 const *bytes, u32 len) {
+    usize space = Str8FindByteRev(note, ' ');
+    String8 last = space == STR8_NOT_FOUND ? note : Str8Skip(note, space + 1);
+    char buf[64], *end = 0;
+    if (!last.size || last.size >= sizeof(buf))
+        return 'f';
+    MemCopy(buf, last.str, last.size);
+    buf[last.size] = 0;
+    b32 whole = b_true;
+    for (usize i = buf[0] == '-'; i < last.size; i++)
+        whole = whole && buf[i] >= '0' && buf[i] <= '9';
+    u64 raw = GetLE(bytes, len);
+    if (whole && last.size > (usize)(buf[0] == '-')) {
+        u64 mask = len < 8 ? (1ull << (len * 8)) - 1 : ~0ull;
+        u64 said = buf[0] == '-' ? (u64)strtoll(buf, 0, 10) : strtoull(buf, 0, 10);
+        return (said & mask) == raw ? 'n' : 'f';
+    }
+    if (len != 4 && len != 8)
+        return 'f';
+    f64 said = strtod(buf, &end), is;
+    if (end == buf || *end)
+        return 'f';
+    if (len == 4) {
+        f32 f;
+        u32 half = (u32)raw;
+        MemCopy(&f, &half, 4);
+        is = f;
+        said = (f32)said;
+    } else {
+        MemCopy(&is, &raw, 8);
+    }
+    return said == is || (said != said && is != is) ? 'r' : 'f';
+}
+
+/* an id for a write: `b` (a byte) or a field's kind (edit_kind), where, its bytes as they are now, and
  * (`of`) the chunk they are in: where it begins and when it was born, and how many programs the process
  * has been (`~EXECS`). The bytes alone do not say whose
  * they are: a chunk freed and another allocated at its address, with the same bytes there (zeros, as a
@@ -193,7 +232,8 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
     u8 was[8], now[8], want[8];
     u32 len = 0;
     char kind = edit.size ? (char)edit.str[0] : 0;
-    if ((kind != 'b' && kind != 'f') || dot == STR8_NOT_FOUND || !hex_bytes(Str8Skip(edit, dot + 1), was, &len, 8)) {
+    if ((kind != 'b' && kind != 'f' && kind != 'r' && kind != 'n') || dot == STR8_NOT_FOUND ||
+        !hex_bytes(Str8Skip(edit, dot + 1), was, &len, 8)) {
         *message = Str8Lit("not something a page gave to write");
         return b_false;
     }
@@ -216,8 +256,9 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
     } else if (text.size) {
         char buf[64], *end = 0;
         snprintf(buf, sizeof(buf), "%.*s", (int)text.size, text.str);
-        b32 real = Str8FindByte(text, '.') != STR8_NOT_FOUND ||
-                   (!Str8HasPrefix(text, Str8Lit("0x")) && Str8FindByte(text, 'e') != STR8_NOT_FOUND);
+        b32 pointed = Str8FindByte(text, '.') != STR8_NOT_FOUND ||
+                      (!Str8HasPrefix(text, Str8Lit("0x")) && Str8FindByte(text, 'e') != STR8_NOT_FOUND);
+        b32 real = kind == 'r' || (kind != 'n' && pointed);
         u64 bits = 0;
         if (real && (len == 4 || len == 8)) {
             f64 d = strtod(buf, &end);
@@ -226,6 +267,8 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
                 MemCopy(&bits, &d, 8);
             else
                 MemCopy(&bits, &f, 4);
+            if (len == 4 && isinf(f) && !isinf(d))
+                end = 0; /* (too big for it) */
         } else if (!real) {
             errno = 0;
             b32 minus = buf[0] == '-';
@@ -243,8 +286,13 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
             want[i] = (u8)(bits >> (i * 8));
         wlen = len;
         if (!read)
-            *message = Str8F(arena, "a number that fits %u byte%s (12, -3, 0x1f%s), or x: and its bytes in hex", len,
-                             len == 1 ? "" : "s", len == 4 || len == 8 ? ", 1.5" : "");
+            *message =
+                kind == 'r' ? Str8Lit("a number (600, -1.5, 2e9) that fits it, or x: and its bytes in hex")
+                : kind == 'n'
+                    ? Str8F(arena, "a whole number that fits %u byte%s (12, -3, 0x1f), or x: and its bytes in hex", len,
+                            len == 1 ? "" : "s")
+                    : Str8F(arena, "a number that fits %u byte%s (12, -3, 0x1f%s), or x: and its bytes in hex", len,
+                            len == 1 ? "" : "s", len == 4 || len == 8 ? ", 1.5" : "");
     } else {
         *message = Str8Lit("nothing to write");
     }
@@ -294,7 +342,7 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
     String8 old_hex = Str8Skip(edit, dot + 1);
     of = Str8F(arena, "%.*s%.*s", Str8Expand(of), Str8Expand(epoch));
     *undo = Str8F(arena, "write\t%.*s\t\t%s%.*s", Str8Expand(edit_id(arena, kind, addr, want, len, of)),
-                  kind == 'f' ? "x:" : "", Str8Expand(old_hex));
+                  kind != 'b' ? "x:" : "", Str8Expand(old_hex));
     return b_true;
 }
 
@@ -562,7 +610,8 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, Str
                              fd->off + fd->len <= off0 + got;
                 String8 of = Str8F(arena, "%.*s~%u", Str8Expand(edit_of(arena, ci >= 0 ? &b->look->chunks[ci] : 0)),
                                    Proc_Execs(p));
-                hex->edit = scalar ? edit_id(arena, 'f', addr + fd->off, bytes + (fd->off - off0), fd->len, of)
+                hex->edit = scalar ? edit_id(arena, edit_kind(fd->note, bytes + (fd->off - off0), fd->len),
+                                             addr + fd->off, bytes + (fd->off - off0), fd->len, of)
                                    : edit_id(arena, 'b', addr + at, &bytes[off + j], 1, of);
             }
             span_add(&sp, arena, line_no, asc0 + j + 1, 1, 0)->key = key;

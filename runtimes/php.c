@@ -445,7 +445,7 @@ internal String8 php_zval(Proc *p, Php *z, Arena *arena, u8 const *zv, u32 depth
     case Z_DOUBLE: {
         f64 d;
         MemCopy(&d, &v, 8);
-        return Str8F(arena, "float %.17g", d);
+        return Str8F(arena, "float %.*s", Str8Expand(Rt_Real(arena, d, 8)));
     }
     case Z_STRING: {
         String8 text;

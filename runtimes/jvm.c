@@ -483,13 +483,13 @@ internal String8 jvm_prim(Arena *arena, u8 c, u8 const *b) {
         u32 raw = (u32)GetLE(b, 4);
         f32 v;
         MemCopy(&v, &raw, 4);
-        return Str8F(arena, "%g", (f64)v);
+        return Rt_Real(arena, v, 4);
     }
     case 'D': {
         u64 raw = GetLE(b, 8);
         f64 v;
         MemCopy(&v, &raw, 8);
-        return Str8F(arena, "%.17g", v);
+        return Rt_Real(arena, v, 8);
     }
     }
     return Str8(0, 0);

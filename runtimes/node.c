@@ -720,7 +720,7 @@ internal String8 v8_value(V8Say *s, u64 w) {
         u64 raw = v8_word(s->p, v, w - 1 + v->hn_value, &ok);
         f64 d;
         MemCopy(&d, &raw, 8);
-        return Str8F(a, "%.17g", d);
+        return Rt_Real(a, d, 8);
     }
     if (type == (u32)v->t_oddball) {
         i64 kind = v8_smi(v, v8_word(s->p, v, w - 1 + v->odd_kind, &ok), &ok);
@@ -824,7 +824,10 @@ internal u32 v8_fields(Proc *p, Chunk const *c, PageView const *page, Arena *are
                 u64 raw = V8_W(o);
                 f64 d;
                 MemCopy(&d, &raw, 8);
-                Rt_FieldAdd(&f, arena, o, 8, Str8F(arena, "[%llu] = %.17g", (unsigned long long)(o - 16) / 8, d), 0);
+                Rt_FieldAdd(
+                    &f, arena, o, 8,
+                    Str8F(arena, "[%llu] = %.*s", (unsigned long long)(o - 16) / 8, Str8Expand(Rt_Real(arena, d, 8))),
+                    0);
             }
     } else if (v->type_cat[type] == C_JS) {
         /* an object: its properties, its elements, then its fields in it, named by its map's descriptors */

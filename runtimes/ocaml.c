@@ -291,7 +291,7 @@ internal String8 oc_line(OcCtx *c, u32 at, u64 hd, u8 const *fields, u32 have, S
         f64 v;
         u64 raw = GetLE(fields, 8);
         MemCopy(&v, &raw, 8);
-        return Str8F(c->arena, "+%04x  Double %g", at, v);
+        return Str8F(c->arena, "+%04x  Double %.*s", at, Str8Expand(Rt_Real(c->arena, v, 8)));
     }
     return Str8F(c->arena, "+%04x  %.*s", at, Str8Expand(kind));
 }
@@ -474,9 +474,9 @@ internal void oc_block_fields(OcCtx *c, RtFields *f, PageView const *page, u64 a
         case 254: {
             f64 d;
             MemCopy(&d, &v, 8);
-            note = tag == 253 ? Str8F(arena, "Double %g", d)
-                              : Str8F(arena, "Float array, float %llu of %llu: %g", (unsigned long long)i,
-                                      (unsigned long long)wo, d);
+            note = tag == 253 ? Str8F(arena, "Double %.*s", Str8Expand(Rt_Real(arena, d, 8)))
+                              : Str8F(arena, "Float array, float %llu of %llu: %.*s", (unsigned long long)i,
+                                      (unsigned long long)wo, Str8Expand(Rt_Real(arena, d, 8)));
         } break;
         case 247:
             if (i == 0) {

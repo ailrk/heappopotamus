@@ -247,7 +247,7 @@ internal String8 py_short(PyCtx *c, PyLayout *l, u8 const *o, u32 have) {
         f64 d;
         u64 raw = GetLE(o + l->float_val, 8);
         MemCopy(&d, &raw, 8);
-        return Str8F(arena, "float %.17g", d);
+        return Str8F(arena, "float %.*s", Str8Expand(Rt_Real(arena, d, 8)));
     }
     if ((Str8Match(type, Str8Lit("list")) && have >= l->list_size + 8) ||
         (Str8Match(type, Str8Lit("tuple")) && have >= l->tuple_size + 8) ||
@@ -355,7 +355,8 @@ internal void py_object_fields(PyCtx *c, PyLayout *l, RtFields *f, Chunk const *
             f64 d;
             u64 raw = WORD(l->float_val);
             MemCopy(&d, &raw, 8);
-            Rt_FieldAdd(f, arena, at + l->float_val, 8, Str8F(arena, "float %.17g", d), 0);
+            Rt_FieldAdd(f, arena, at + l->float_val, 8, Str8F(arena, "float %.*s", Str8Expand(Rt_Real(arena, d, 8))),
+                        0);
         }
     } else if (Str8Match(type, Str8Lit("str"))) {
         u32 kind = 0, data = py_str_data(l, o, have, &kind);

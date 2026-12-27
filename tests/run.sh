@@ -597,6 +597,11 @@ if command -v python3 > /dev/null; then
         out=$(python3 tests/exec.py "$hp" "$t/toy-told" 2>&1)
         check "exec: a program that became another is told, and an id from before is not written into it ($out)" '[ -z "$out" ]'
     fi
+    # what is typed is read by what the field is: 600 into a double is 600 in the program
+    if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O0 -g -fno-omit-frame-pointer -o "$t/toy-real" toys/real.c 2> /dev/null; then
+        out=$(python3 tests/real.py "$hp" "$t/toy-real" 2>&1)
+        check "edit: a double, a float, a whole number each gets what was typed, or it is refused ($out)" '[ -z "$out" ]'
+    fi
     out=$(python3 tests/edit.py "$hp" "$toy" 2>&1)
     check "edit: a page's byte written and put back by its undo; a stale write, no value, a read-only mapping refused; a field as a number ($out)" '[ -z "$out" ]'
     # what the bytes are: pointers to chunks, with their size and site; code, by its function

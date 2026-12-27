@@ -521,14 +521,14 @@ internal void go_emit(GoEmit *e, GoType *t, u64 off, String8 path, u32 depth) {
         u32 raw = (u32)GetLE(b, 4);
         f32 v;
         MemCopy(&v, &raw, 4);
-        Rt_FieldAdd(e->f, a, off, 4, Str8F(a, "%.*s = %g", Str8Expand(path), (f64)v), 0);
+        Rt_FieldAdd(e->f, a, off, 4, Str8F(a, "%.*s = %.*s", Str8Expand(path), Str8Expand(Rt_Real(a, v, 4))), 0);
         return;
     }
     case K_FLOAT64: {
         u64 raw = GetLE(b, 8);
         f64 v;
         MemCopy(&v, &raw, 8);
-        Rt_FieldAdd(e->f, a, off, 8, Str8F(a, "%.*s = %.17g", Str8Expand(path), v), 0);
+        Rt_FieldAdd(e->f, a, off, 8, Str8F(a, "%.*s = %.*s", Str8Expand(path), Str8Expand(Rt_Real(a, v, 8))), 0);
         return;
     }
     }

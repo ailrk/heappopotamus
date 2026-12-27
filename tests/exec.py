@@ -72,7 +72,7 @@ if ids:
     # refused wherever the new program's memory is; and where a user of its own is at the old address
     # (addresses come again when they are not randomized), that one is whole
     edit = ids[0]
-    out = [unescape(x) for x in ask("edit", T.join(["write", edit, "", "x:09000000" if edit[0] == "f" else "09"])).split(T)]
+    out = [unescape(x) for x in ask("edit", T.join(["write", edit, "", "x:09000000" if edit[0] != "b" else "09"])).split(T)]
     if out[0] != "0" or (slot >= 0 and tell(f"d {slot}") != "07000000"):
         wrong.append(f"an id from before an exec was written into the new program: {out[0]} {out[2:3]}" +
                      (f", its bytes {tell(f'd {slot}')}" if slot >= 0 else ""))

@@ -81,6 +81,9 @@ static inline u8 const *Rt_PageAt(PageView const *pg, u64 off) {
 /* bytes as text for a note: those that print as they are, the others (and a double quote) a dot; at
  * most max of them, "..." after if there are more */
 String8 Rt_Text(Arena *arena, u8 const *bytes, u64 len, u64 max);
+/* a float's (4 bytes) or a double's (8) value, always with its point (600.0): what a page shows of a field is
+ * how what is typed for it is read, and "600" is a whole number */
+String8 Rt_Real(Arena *arena, f64 v, u32 size);
 
 /* the chunks a walk finds, one added at a time */
 typedef struct {

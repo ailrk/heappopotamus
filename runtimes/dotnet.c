@@ -458,13 +458,13 @@ internal String8 dn_value(Arena *arena, u8 type, u8 const *b) {
         u32 raw = (u32)GetLE(b, 4);
         f32 v;
         MemCopy(&v, &raw, 4);
-        return Str8F(arena, "%g", (f64)v);
+        return Rt_Real(arena, v, 4);
     }
     case 0x0d: {
         u64 raw = GetLE(b, 8);
         f64 v;
         MemCopy(&v, &raw, 8);
-        return Str8F(arena, "%.17g", v);
+        return Rt_Real(arena, v, 8);
     }
     }
     return Str8F(arena, "0x%llx", (unsigned long long)GetLE(b, 8));

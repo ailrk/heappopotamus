@@ -311,6 +311,31 @@ void Rt_FieldAdd(RtFields *f, Arena *arena, u64 off, u32 len, String8 note, u64 
     f->ref[f->count++] = ref;
 }
 
+String8 Rt_Real(Arena *arena, f64 v, u32 size) {
+    String8 text = size == 4 ? Str8F(arena, "%.9g", v) : Str8F(arena, "%.17g", v);
+    if (size == 4) { /* the shortest that is the same float again */
+        for (int digits = 6; digits < 9; digits++) {
+            String8 less = Str8F(arena, "%.*g", digits, v);
+            if ((f32)strtod(Str8CStr(arena, less), 0) == (f32)v) {
+                text = less;
+                break;
+            }
+        }
+    } else {
+        for (int digits = 15; digits < 17; digits++) {
+            String8 less = Str8F(arena, "%.*g", digits, v);
+            if (strtod(Str8CStr(arena, less), 0) == v) {
+                text = less;
+                break;
+            }
+        }
+    }
+    for (usize k = 0; k < text.size; k++)
+        if (text.str[k] == '.' || text.str[k] == 'e' || text.str[k] == 'n' || text.str[k] == 'i')
+            return text; /* (inf and nan have none) */
+    return Str8F(arena, "%.*s.0", Str8Expand(text));
+}
+
 String8 Rt_Text(Arena *arena, u8 const *bytes, u64 len, u64 max) {
     u64 shown = Min(len, max);
     u8 *out = PushArrayNoZero(arena, u8, shown + 4);

@@ -587,7 +587,7 @@ internal String8 ghc_boxed(Arena *arena, String8 con, u64 v) {
     if (ends_with(con, Str8Lit(".D#"))) {
         f64 d;
         MemCopy(&d, &v, 8);
-        return Str8F(arena, "Double %g", d);
+        return Str8F(arena, "Double %.*s", Str8Expand(Rt_Real(arena, d, 8)));
     }
     if (ends_with(con, Str8Lit(".C#")))
         return v >= 32 && v < 127 ? Str8F(arena, "Char '%c'", (char)v)

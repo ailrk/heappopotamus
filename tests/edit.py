@@ -92,7 +92,7 @@ else:
     field = None
     for i in small[:300]:
         lines, spans = page(i)
-        got = [x for x in spans if len(x) > 7 and re.fullmatch(r"f[0-9a-f]+\.[0-9a-f]{16}(@[0-9a-f:]+)?(~[0-9]+)?", x[7])]
+        got = [x for x in spans if len(x) > 7 and re.fullmatch(r"[fnr][0-9a-f]+\.[0-9a-f]{16}(@[0-9a-f:]+)?(~[0-9]+)?", x[7])]
         if got:
             field = (i, got[0])
             break
