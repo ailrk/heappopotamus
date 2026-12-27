@@ -2247,6 +2247,16 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     b->span_hi = PushArrayNoZero(arena, u64, node_count + 1);
     b->span_name = PushArrayNoZero(arena, String8, node_count + 1);
     b->span_count = 0;
+    /* the bytes of the chunks in each bucket, and in each group: how many pages they have */
+    u64 *held = PushArray(arena, u64, node_count + 1);
+    for (u32 i = 0; i < node_count; i++) {
+        if (nodes[i].kind != N_Bucket)
+            continue;
+        for (u32 j = 0; j < nodes[i].nmembers; j++)
+            held[i] += Max(chunks[nodes[i].members[j]].size, 1ull);
+        if (nodes[i].parent != ~0u)
+            held[nodes[i].parent] += held[i];
+    }
     for (u32 i = 0; i < node_count; i++) {
         TNode *nd = &nodes[i];
         emitted++;
@@ -2271,6 +2281,9 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                 pages_say(&o, nd->id, size);
             }
         }
+        /* a block's or a region's: its chunks' bytes, one after another (a chunk of none takes one: Block) */
+        if ((nd->kind == N_Bucket || nd->kind == N_Group) && held[i])
+            pages_say(&o, nd->id, held[i]);
         if (nd->kind == N_Mapping && nd->bytes) {
             pages_say(&o, nd->id, nd->bytes);
         }

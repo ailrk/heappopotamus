@@ -35,7 +35,8 @@ wrong = []
 # (the region's box may be much wider than its one chunk, and chunks of the heap near it are shown too:
 # the big buffer is the one that is in it)
 inside = {l.split(T)[1] for l in index.split(NL) if l.startswith("n" + T) and l.split(T)[2].startswith("mmapped")}
-pages = [l.split(T) for l in index.split(NL) if T + "pages" + T in l and l.split(T)[1] in inside]
+# (its block has pages, too: of the one chunk in it, as many)
+pages = [l.split(T) for l in index.split(NL) if T + "pages" + T in l and l.split(T)[1] in inside and l.split(T)[1].startswith("0x")]
 if [f[3] for f in pages] != ["512"]:
     wrong.append(f"pages: {pages}")
 else:

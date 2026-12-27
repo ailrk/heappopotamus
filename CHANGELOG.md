@@ -13,6 +13,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   to it. The source is shown from your files. Without debug info the bytes
   are read as numbers of each size. Needs a lopan newer than 0.9.0; an
   older one shows the pages as before.
+- **Blocks, regions and call sites have pages too**, not chunks alone: the
+  bytes of all their chunks, one after another, each named.
 - Text can be written as text, and an enum by its name.
 
 ### Fixed

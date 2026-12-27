@@ -5,6 +5,8 @@
  * (heap_dwarf.c), else what anyone's bytes can be: a pointer to a chunk on the map, to code (its
  * function), into a mapping (a thread's stack, a library's variable).
  *
+ * A block or a region has pages, too: those of its chunks, one after another.
+ *
  * The same pages are a tab of lopan's editor (`ID K bytes`), and beside them stands its panel: of the cell
  * under the cursor, the object it is in with all its fields, where that is declared and was allocated, and
  * what points to it.
@@ -496,6 +498,27 @@ internal String8 spans_text(Arena *arena, Spans *sp) {
     return text;
 }
 
+/* a text being written, with what is said of its pieces */
+typedef struct {
+    Arena *arena;
+    Out out;
+    Spans spans;
+    u32 line, col; /* where the next piece goes, from 1 */
+} Pen;
+
+internal Span *pen_put(Pen *pen, String8 text, u32 cls) {
+    Span *span = span_add(&pen->spans, pen->arena, pen->line, pen->col, (u32)text.size, cls);
+    OutStr(&pen->out, text);
+    pen->col += (u32)text.size;
+    return span;
+}
+
+internal void pen_newline(Pen *pen) {
+    OutStr(&pen->out, Str8Lit("\n"));
+    pen->line++;
+    pen->col = 1;
+}
+
 /* a link to the chunk at index `to` of the look: to it (the page of it that v is in, if it is a big one), or
  * to its bucket while that shows a summary */
 internal void span_link(Build *b, Arena *arena, Span *span, i64 to, u64 v) {
@@ -575,11 +598,285 @@ internal String8 edit_whose(Build *b, Proc *p, Arena *arena, i64 chunk) {
     return Str8F(arena, "%.*s~%u", Str8Expand(edit_of(arena, chunk >= 0 ? &b->look->chunks[chunk] : 0)), Proc_Execs(p));
 }
 
+/* some bytes of a chunk (or a mapping), to be written as rows */
+typedef struct {
+    Paged const *of;
+    PageFields const *said; /* what they are */
+    u64 off0;               /* from where in it */
+    u8 const *bytes;
+    u32 got, len; /* how many could be read, of how many */
+    b32 tab;
+    String8 key_tail; /* after each cell's key: whose it is, where a page has several */
+} PageRows;
+
+/* the bytes in rows of 16, a cell for each byte or field */
+internal void page_rows(Pen *pen, Map *map, Proc *p, PageRows const *rows) {
+    Build *b = &map->builds[map->cur];
+    Arena *arena = pen->arena;
+    PageFields const *said = rows->said;
+    u8 const *bytes = rows->bytes;
+    u64 addr = rows->of->addr, size = rows->of->size, off0 = rows->off0;
+    u32 got = rows->got, len = rows->len;
+    b32 tab = rows->tab;
+    Mapping *in = Maps_Find(b->look->maps, addr + off0);
+    b32 writable = in && in->writable && got == len;
+    String8 whose = edit_whose(b, p, arena, rows->of->chunk);
+    ChunkField *fields = said->items;
+    u32 nfield = said->count;
+    u32 *field_of = PushArray(arena, u32, got + 1); /* each byte's field + 1; 0: none */
+    u8 *noted = PushArray(arena, u8, nfield + 1);   /* a field's note sent (on its first cell) */
+    for (u32 f = 0; f < nfield; f++)
+        for (u64 j = Max(fields[f].off, off0); j < fields[f].off + fields[f].len && j < off0 + got; j++)
+            if (!field_of[j - off0])
+                field_of[j - off0] = f + 1;
+
+    if (!got) {
+        pen_put(pen, Str8Lit("(not readable)"), Paint_Comment);
+        pen_newline(pen);
+    }
+    int digits = 4; /* the offsets as wide as the chunk's last, so the rows line up on every page */
+    while (digits < 16 && (size - 1) >> (4 * digits))
+        digits++;
+    /* rows of 16, the pointers to chunks on the map in their colour and named after the row */
+    u32 same = 0; /* rows like the one before, folded into one line (as hexdump does) */
+    for (u32 off = 0; off < got; off += 16) {
+        char line[176];
+        MemSet(line, ' ', sizeof(line));
+        u32 row = Min(16u, got - off);
+        b32 like = off >= 16 && row == 16 && MemMatch(bytes + off, bytes + off - 16, 16);
+        if (like && off + 16 < got) {
+            same++;
+            continue;
+        }
+        if (same) {
+            String8 fold = Str8F(arena, "*  %u rows as the one above", same + (like ? 1 : 0));
+            pen_put(pen, fold, Paint_Comment);
+            pen_newline(pen);
+            same = 0;
+            if (like)
+                continue;
+        }
+        int w0 = snprintf(line, 24, "+%0*llx", digits, (unsigned long long)(off0 + off));
+        line[w0] = ' ';
+        u32 hex0 = (u32)w0 + 2, asc0 = hex0 + 50;
+        for (u32 j = 0; j < row; j++) {
+            char hex[3];
+            snprintf(hex, 3, "%02x", bytes[off + j]);
+            u32 col = hex0 + j * 3 + (j >= 8);
+            line[col] = hex[0];
+            line[col + 1] = hex[1];
+            line[asc0 + j] = (bytes[off + j] >= 32 && bytes[off + j] < 127) ? (char)bytes[off + j] : '.';
+        }
+        u32 n = asc0 + row;
+        u32 line_no = pen->line;
+        span_add(&pen->spans, arena, line_no, 1, (u32)w0, Paint_Comment);
+        String8 tail = Str8(0, 0);
+        String8 in_ptr[2] = { 0 }; /* what each word points to, if a chunk: said with each of its bytes */
+        for (u32 w = 0; w + 8 <= row; w += 8) {
+            u64 v = GetLE(bytes + off + w, 8);
+            i64 to = v >= b->look->chunks[0].addr ? Look_ChunkAt(b->look->chunks, b->look->count, v) : -1;
+            if (to < 0)
+                continue;
+            in_ptr[w / 8] = v == b->look->chunks[to].addr
+                                ? Str8F(arena, "  in a pointer to 0x%llx", (unsigned long long)v)
+                                : Str8F(arena, "  in a pointer to 0x%llx (0x%llx +%llu)", (unsigned long long)v,
+                                        (unsigned long long)b->look->chunks[to].addr,
+                                        (unsigned long long)(v - b->look->chunks[to].addr));
+            u64 base = b->look->chunks[to].addr;
+            String8 named = Str8F(arena, "0x%llx", (unsigned long long)base);
+            /* a link over the whole pointer, and over its chunk's name after the row */
+            span_link(b, arena, span_add(&pen->spans, arena, line_no, hex0 + w * 3 + (w >= 8) + 1, 23, Paint_Type), to,
+                      v);
+            if (tab)
+                continue; /* the panel names it */
+            span_link(b, arena, span_add(&pen->spans, arena, line_no, n + (u32)tail.size + 6, (u32)named.size, 0), to,
+                      v);
+            tail = Str8F(arena, "%.*s  -> %.*s%s", Str8Expand(tail), Str8Expand(named), v == base ? "" : " (inside)");
+        }
+        /* a cell for each byte: its hex digits and its character, one key (its offset), so lopan's cursor
+         * lights both. A byte in a field has the field's key, so all of its bytes light together. The
+         * note goes once, on a key's first cell: lopan takes it for the others. A zero byte is greyed;
+         * the rest take the colour of what is over them (a pointer's, the characters') */
+        for (u32 j = 0; j < row; j++) {
+            u64 at = off0 + off + j;
+            u8 v = bytes[off + j];
+            u32 fi = field_of[off + j];
+            String8 key, note = Str8(0, 0);
+            if (fi) {
+                ChunkField *fd = &fields[fi - 1];
+                key = Str8F(arena, "f%llx%.*s", (unsigned long long)fd->off, Str8Expand(rows->key_tail));
+                if (!noted[fi - 1]) {
+                    note = Str8F(arena, "+0x%llx  %.*s", (unsigned long long)fd->off, Str8Expand(fd->note));
+                    noted[fi - 1] = 1;
+                }
+            } else {
+                key = Str8F(arena, "+%llx%.*s", (unsigned long long)at, Str8Expand(rows->key_tail));
+                String8 ch = v >= 32 && v < 127 ? Str8F(arena, " '%c'", (char)v) : Str8Lit("");
+                note = Str8F(arena, "+0x%llx = 0x%02x %u%.*s%.*s", (unsigned long long)at, v, v, Str8Expand(ch),
+                             Str8Expand(in_ptr[j / 8]));
+            }
+            Span *hex = span_add(&pen->spans, arena, line_no, hex0 + j * 3 + (j >= 8) + 1, 2, v ? 0 : Paint_Comment);
+            hex->key = key;
+            hex->note = note;
+            /* what may be written (its mapping lets it): a field of 1, 2, 4 or 8 bytes whole, as a number;
+             * any other byte alone. The id says where, and what is there now: a write is refused if it is
+             * not any more */
+            if (writable) {
+                ChunkField *fd = fi ? &fields[fi - 1] : 0;
+                b32 whole = fd && fd->off >= off0 && fd->off + fd->len <= off0 + got;
+                if (whole && (fd->len == 1 || fd->len == 2 || fd->len == 4 || fd->len == 8)) {
+                    u8 const *of_field = bytes + (fd->off - off0);
+                    hex->edit = edit_id(arena, edit_kind(fd->note, of_field, fd->len), addr + fd->off, of_field,
+                                        fd->len, whose);
+                } else {
+                    hex->edit = edit_id(arena, Write_Byte, addr + at, &bytes[off + j], 1, whose);
+                }
+            }
+            span_add(&pen->spans, arena, line_no, asc0 + j + 1, 1, 0)->key = key;
+        }
+        span_add(&pen->spans, arena, line_no, asc0 + 1, row, Paint_String);
+        OutStr(&pen->out, Str8(line, n));
+        if (tail.size) {
+            span_add(&pen->spans, arena, line_no, n + 1, (u32)tail.size, Paint_Comment);
+            OutStr(&pen->out, tail);
+        }
+        pen_newline(pen);
+    }
+    if (got && got < len) {
+        String8 more = Str8F(arena, "(the rest, %u bytes, not readable)", len - got);
+        pen_put(pen, more, Paint_Comment);
+        pen_newline(pen);
+    }
+}
+
+/* the chunks under a box that is no chunk (a block's, a region's, a call site's), by address, as one long
+ * row of bytes: each begins where the one before ends, whatever lies between them in memory */
+typedef struct {
+    u32 *chunks; /* their indexes in the look */
+    u64 *starts; /* where each begins in that row */
+    u32 count;
+    u64 total; /* how long it is (a chunk of no bytes takes one, to have a place) */
+    b32 apart; /* chunks of other boxes lie between them */
+} Block;
+
+internal b32 block_find(Build *b, Arena *arena, String8 id, Block *out) {
+    MemZero(out, sizeof(*out));
+    Look *look = b->look;
+    if (!look || !b->bucket_of || !look->count)
+        return b_false;
+    /* a bucket's id is its group's, `/`, and where it is */
+    u8 *under = PushArray(arena, u8, b->bucket_count + 1);
+    b32 any = b_false;
+    for (u32 i = 0; i < b->bucket_count; i++) {
+        String8 in = b->buckets[i].id;
+        under[i] = Str8Match(in, id) || (in.size > id.size && Str8HasPrefix(in, id) && in.str[id.size] == '/');
+        any = any || under[i];
+    }
+    if (!any)
+        return b_false;
+    out->chunks = PushArrayNoZero(arena, u32, look->count);
+    out->starts = PushArrayNoZero(arena, u64, look->count);
+    for (u32 i = 0; i < look->count; i++) {
+        if (!under[b->bucket_of[i]])
+            continue;
+        out->apart = out->apart || (out->count && out->chunks[out->count - 1] + 1 != i);
+        out->chunks[out->count] = i;
+        out->starts[out->count++] = out->total;
+        out->total += Max(look->chunks[i].size, 1ull);
+    }
+    return out->count > 0;
+}
+
+/* the last of its chunks that begins at `at` of the row or before */
+internal u32 block_at(Block const *block, u64 at) {
+    u32 after = SortedAfterKeys(block->starts, block->count, at);
+    return after ? after - 1 : 0;
+}
+
+internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32 tab, String8 *text,
+                        String8 *spans) {
+    enum {
+        GAP_SAID = 64 /* more between two chunks than malloc's own header and what it rounds up to */
+    };
+    Build *b = &map->builds[map->cur];
+    Look *look = b->look;
+    Block block;
+    if (!k || !block_find(b, arena, id, &block) || (k - 1) >= (block.total + PAGE_BYTES - 1) / PAGE_BYTES)
+        return b_false;
+    u64 from = (k - 1) * PAGE_BYTES, to = Min(from + PAGE_BYTES, block.total);
+    u32 first = block_at(&block, from), last = block_at(&block, to - 1);
+
+    Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
+    pen_put(&pen,
+            Str8F(arena, "%u chunk%s, by address%s%s", block.count, block.count == 1 ? "" : "s",
+                  block.apart ? "; others lie between them in memory" : "",
+                  paused ? "; read now, not at the pause" : ""),
+            Paint_Comment);
+    pen_newline(&pen);
+
+    /* the bytes of all of them, read at once */
+    u32 shown = last - first + 1;
+    u64 *src = PushArrayNoZero(arena, u64, shown), *offs = PushArrayNoZero(arena, u64, shown);
+    u8 **bytes = PushArrayNoZero(arena, u8 *, shown);
+    u32 *lens = PushArrayNoZero(arena, u32, shown), *got = PushArray(arena, u32, shown);
+    for (u32 i = 0; i < shown; i++) {
+        Chunk const *c = &look->chunks[block.chunks[first + i]];
+        u64 start = block.starts[first + i];
+        offs[i] = from > start ? from - start : 0;
+        lens[i] = (u32)(Min(c->size, to - start) - Min(offs[i], c->size));
+        src[i] = c->addr + offs[i];
+        bytes[i] = PushArray(arena, u8, lens[i] + 8);
+    }
+    Proc_ReadMany(p, src, bytes, lens, got, shown);
+
+    for (u32 i = 0; i < shown; i++) {
+        u32 at = block.chunks[first + i];
+        Chunk const *c = &look->chunks[at];
+        Site const *site = &look->sites[look->site[at]];
+        String8 where = Str8Match(site->name, Str8Lit("(found)")) ? Str8Lit("walked") : site->name;
+        if (first + i && block.chunks[first + i - 1] + 1 == at && !offs[i]) {
+            Chunk const *before = &look->chunks[at - 1];
+            u64 gap = c->addr - Min(before->addr + before->size, c->addr);
+            Mapping *in = Maps_Find(look->maps, c->addr);
+            if (gap > GAP_SAID && in && in->lo <= before->addr) {
+                pen_put(&pen, Str8F(arena, "%.*s with no chunk in it", Str8Expand(Map_SizeText(arena, gap))),
+                        Paint_Comment);
+                pen_newline(&pen);
+            }
+        }
+        PageFields said = { 0 };
+        if (got[i])
+            said = page_fields(map, p, arena, c, site->pc, c->addr, c->addr + c->size, offs[i], bytes[i], got[i]);
+
+        /* whose the rows under it are; it stays in sight above them (Paint_Heading) */
+        pen_put(&pen, said.type.size ? said.type : where, Paint_Heading);
+        OutStr(&pen.out, Str8Lit("  "));
+        pen.col += 2;
+        span_link(b, arena, pen_put(&pen, Str8F(arena, "0x%llx", (unsigned long long)c->addr), Paint_Type), at,
+                  c->addr);
+        String8 more = Str8F(arena, "  %.*s%s%.*s", Str8Expand(Map_SizeText(arena, c->size)),
+                             said.type.size ? ", " : "", Str8Expand(said.type.size ? where : Str8(0, 0)));
+        if (offs[i])
+            more = Str8F(arena, "%.*s, from +0x%llx on", Str8Expand(more), (unsigned long long)offs[i]);
+        pen_put(&pen, more, Paint_Comment);
+        pen_newline(&pen);
+        if (c->size) {
+            Paged of = { at, c->addr, c->size, where };
+            String8 key_tail = Str8F(arena, "@%llx", (unsigned long long)c->addr);
+            page_rows(&pen, map, p, &(PageRows){ &of, &said, offs[i], bytes[i], got[i], lens[i], tab, key_tail });
+        }
+    }
+    *text = Str8Copy(arena, OutString(&pen.out));
+    *spans = spans_text(arena, &pen.spans);
+    OutRelease(&pen.out);
+    return b_true;
+}
+
 b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32 tab, String8 *text, String8 *spans) {
     Build *b = &map->builds[map->cur];
     Paged of;
     if (!paged_find(b, id, &of))
-        return b_false;
+        return block_page(map, p, paused, arena, id, k, tab, text, spans);
     i64 ci = of.chunk;
     u64 addr = of.addr, size = of.size;
     String8 where = of.where;
@@ -596,21 +893,8 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32
     PageFields said =
         page_fields(map, p, arena, ci >= 0 ? &b->look->chunks[ci] : 0,
                     ci >= 0 ? b->look->sites[b->look->site[ci]].pc : 0, addr, addr + size, off0, bytes, got);
-    ChunkField *fields = said.items;
-    u32 nfield = said.count;
-    u32 *field_of = PushArray(arena, u32, got + 1); /* each byte's field + 1; 0: none */
-    u8 *noted = PushArray(arena, u8, nfield + 1);   /* a field's note sent (on its first cell) */
-    for (u32 f = 0; f < nfield; f++)
-        for (u64 j = Max(fields[f].off, off0); j < fields[f].off + fields[f].len && j < off0 + got; j++)
-            if (!field_of[j - off0])
-                field_of[j - off0] = f + 1;
 
-    Out out = OutMake();
-    Spans sp = { 0 };
-    u32 line_no = 0;
-    Mapping *in = Maps_Find(b->look->maps, addr + off0);
-    b32 writable = in && in->writable && got == len;
-    String8 whose = edit_whose(b, p, arena, ci);
+    Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
     String8 header = malloc_header(b, p, arena, &of);
     String8 malloc_head = header.size ? Str8F(arena, "  (%.*s)", Str8Expand(header)) : Str8(0, 0);
     if (said.type.size)
@@ -629,10 +913,9 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32
                      paused ? "; read now, not at the pause" : "");
         head_len = (u32)head.size;
     }
-    line_no++;
-    OutStr(&out, head);
-    OutStr(&out, Str8Lit("\n"));
-    span_add(&sp, arena, line_no, 1, head_len, tab ? Paint_Comment : Paint_Keyword);
+    pen_put(&pen, Str8Prefix(head, head_len), tab ? Paint_Comment : Paint_Keyword);
+    OutStr(&pen.out, Str8Skip(head, head_len));
+    pen_newline(&pen);
     /* A chunk's links to it are those found in the chunks that are shown: a pointer is known by reading
      * the chunk it is in, and only chunks in sight are read. So none shown is not none: said here, or a
      * chunk that is held reads as one that is lost */
@@ -640,165 +923,23 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32
         /* (what is not looked for is said, where silence would read as "nothing does") */
         String8 note = Str8Lit("What points to it: only looked for among the chunks on screen. A variable or a "
                                "thread's stack may hold it too: which one is not looked for.");
-        line_no++;
-        OutStr(&out, note);
-        OutStr(&out, Str8Lit("\n"));
-        span_add(&sp, arena, line_no, 1, (u32)note.size, Paint_Comment);
+        pen_put(&pen, note, Paint_Comment);
+        pen_newline(&pen);
     }
-    if (!got) {
-        line_no++;
-        OutStr(&out, Str8Lit("(not readable)\n"));
-        span_add(&sp, arena, line_no, 1, 14, Paint_Comment);
-    }
-    int digits = 4; /* the offsets as wide as the chunk's last, so the rows line up on every page */
-    while (digits < 16 && (size - 1) >> (4 * digits))
-        digits++;
-    /* rows of 16, the pointers to chunks on the map in their colour and named after the row */
-    u32 same = 0; /* rows like the one before, folded into one line (as hexdump does) */
-    for (u32 off = 0; off < got; off += 16) {
-        char line[176];
-        MemSet(line, ' ', sizeof(line));
-        u32 row = Min(16u, got - off);
-        b32 like = off >= 16 && row == 16 && MemMatch(bytes + off, bytes + off - 16, 16);
-        if (like && off + 16 < got) {
-            same++;
-            continue;
-        }
-        if (same) {
-            String8 fold = Str8F(arena, "*  %u rows as the one above", same + (like ? 1 : 0));
-            line_no++;
-            OutStr(&out, fold);
-            OutStr(&out, Str8Lit("\n"));
-            span_add(&sp, arena, line_no, 1, (u32)fold.size, Paint_Comment);
-            same = 0;
-            if (like)
-                continue;
-        }
-        int w0 = snprintf(line, 24, "+%0*llx", digits, (unsigned long long)(off0 + off));
-        line[w0] = ' ';
-        u32 hex0 = (u32)w0 + 2, asc0 = hex0 + 50;
-        for (u32 j = 0; j < row; j++) {
-            char hex[3];
-            snprintf(hex, 3, "%02x", bytes[off + j]);
-            u32 col = hex0 + j * 3 + (j >= 8);
-            line[col] = hex[0];
-            line[col + 1] = hex[1];
-            line[asc0 + j] = (bytes[off + j] >= 32 && bytes[off + j] < 127) ? (char)bytes[off + j] : '.';
-        }
-        u32 n = asc0 + row;
-        line_no++;
-        span_add(&sp, arena, line_no, 1, (u32)w0, Paint_Comment);
-        String8 tail = Str8(0, 0);
-        String8 in_ptr[2] = { 0 }; /* what each word points to, if a chunk: said with each of its bytes */
-        for (u32 w = 0; w + 8 <= row; w += 8) {
-            u64 v = GetLE(bytes + off + w, 8);
-            i64 to = v >= b->look->chunks[0].addr ? Look_ChunkAt(b->look->chunks, b->look->count, v) : -1;
-            if (to < 0)
-                continue;
-            in_ptr[w / 8] = v == b->look->chunks[to].addr
-                                ? Str8F(arena, "  in a pointer to 0x%llx", (unsigned long long)v)
-                                : Str8F(arena, "  in a pointer to 0x%llx (0x%llx +%llu)", (unsigned long long)v,
-                                        (unsigned long long)b->look->chunks[to].addr,
-                                        (unsigned long long)(v - b->look->chunks[to].addr));
-            u64 base = b->look->chunks[to].addr;
-            String8 named = Str8F(arena, "0x%llx", (unsigned long long)base);
-            /* a link over the whole pointer, and over its chunk's name after the row */
-            span_link(b, arena, span_add(&sp, arena, line_no, hex0 + w * 3 + (w >= 8) + 1, 23, Paint_Type), to, v);
-            if (tab)
-                continue; /* the panel names it */
-            span_link(b, arena, span_add(&sp, arena, line_no, n + (u32)tail.size + 6, (u32)named.size, 0), to, v);
-            tail = Str8F(arena, "%.*s  -> %.*s%s", Str8Expand(tail), Str8Expand(named), v == base ? "" : " (inside)");
-        }
-        /* a cell for each byte: its hex digits and its character, one key (its offset), so lopan's cursor
-         * lights both. A byte in a field has the field's key, so all of its bytes light together. The
-         * note goes once, on a key's first cell: lopan takes it for the others. A zero byte is greyed;
-         * the rest take the colour of what is over them (a pointer's, the characters') */
-        for (u32 j = 0; j < row; j++) {
-            u64 at = off0 + off + j;
-            u8 v = bytes[off + j];
-            u32 fi = field_of[off + j];
-            String8 key, note = Str8(0, 0);
-            if (fi) {
-                ChunkField *fd = &fields[fi - 1];
-                key = Str8F(arena, "f%llx", (unsigned long long)fd->off);
-                if (!noted[fi - 1]) {
-                    note = Str8F(arena, "+0x%llx  %.*s", (unsigned long long)fd->off, Str8Expand(fd->note));
-                    noted[fi - 1] = 1;
-                }
-            } else {
-                key = Str8F(arena, "+%llx", (unsigned long long)at);
-                String8 ch = v >= 32 && v < 127 ? Str8F(arena, " '%c'", (char)v) : Str8Lit("");
-                note = Str8F(arena, "+0x%llx = 0x%02x %u%.*s%.*s", (unsigned long long)at, v, v, Str8Expand(ch),
-                             Str8Expand(in_ptr[j / 8]));
-            }
-            Span *hex = span_add(&sp, arena, line_no, hex0 + j * 3 + (j >= 8) + 1, 2, v ? 0 : Paint_Comment);
-            hex->key = key;
-            hex->note = note;
-            /* what may be written (its mapping lets it): a field of 1, 2, 4 or 8 bytes whole, as a number;
-             * any other byte alone. The id says where, and what is there now: a write is refused if it is
-             * not any more */
-            if (writable) {
-                ChunkField *fd = fi ? &fields[fi - 1] : 0;
-                b32 whole = fd && fd->off >= off0 && fd->off + fd->len <= off0 + got;
-                if (whole && (fd->len == 1 || fd->len == 2 || fd->len == 4 || fd->len == 8)) {
-                    u8 const *of_field = bytes + (fd->off - off0);
-                    hex->edit = edit_id(arena, edit_kind(fd->note, of_field, fd->len), addr + fd->off, of_field,
-                                        fd->len, whose);
-                } else {
-                    hex->edit = edit_id(arena, Write_Byte, addr + at, &bytes[off + j], 1, whose);
-                }
-            }
-            span_add(&sp, arena, line_no, asc0 + j + 1, 1, 0)->key = key;
-        }
-        span_add(&sp, arena, line_no, asc0 + 1, row, Paint_String);
-        OutStr(&out, Str8(line, n));
-        if (tail.size) {
-            span_add(&sp, arena, line_no, n + 1, (u32)tail.size, Paint_Comment);
-            OutStr(&out, tail);
-        }
-        OutStr(&out, Str8Lit("\n"));
-    }
-    if (got && got < len) {
-        String8 more = Str8F(arena, "(the rest, %u bytes, not readable)", len - got);
-        line_no++;
-        OutStr(&out, more);
-        OutStr(&out, Str8Lit("\n"));
-        span_add(&sp, arena, line_no, 1, (u32)more.size, Paint_Comment);
-    }
-    *text = Str8Copy(arena, OutString(&out));
-    *spans = spans_text(arena, &sp);
-    OutRelease(&out);
+    page_rows(&pen, map, p, &(PageRows){ &of, &said, off0, bytes, got, len, tab, { 0 } });
+    *text = Str8Copy(arena, OutString(&pen.out));
+    *spans = spans_text(arena, &pen.spans);
+    OutRelease(&pen.out);
     return b_true;
 }
 
 /* ---- the editor's panel ---- */
-
-/* a text being written, with what is said of its pieces */
-typedef struct {
-    Arena *arena;
-    Out out;
-    Spans spans;
-    u32 line, col; /* where the next piece goes, from 1 */
-} Pen;
-
-internal Span *pen_put(Pen *pen, String8 text, u32 cls) {
-    Span *span = span_add(&pen->spans, pen->arena, pen->line, pen->col, (u32)text.size, cls);
-    OutStr(&pen->out, text);
-    pen->col += (u32)text.size;
-    return span;
-}
 
 /* on to a column (from 1), two spaces from what is before it at least */
 internal void pen_to(Pen *pen, u32 col) {
     u32 spaces = col > pen->col + 1 ? col - pen->col : 2;
     OutF(&pen->out, "%*s", (int)spaces, "");
     pen->col += spaces;
-}
-
-internal void pen_newline(Pen *pen) {
-    OutStr(&pen->out, Str8Lit("\n"));
-    pen->line++;
-    pen->col = 1;
 }
 
 /* a heading, and what is said after it on its line */
@@ -1191,7 +1332,25 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, u64 k, 
               String8 *spans) {
     Build *b = &map->builds[map->cur];
     Paged of;
-    if (!paged_find(b, id, &of) || !of.size || !k || (k - 1) * PAGE_BYTES >= of.size)
+    if (!paged_find(b, id, &of)) {
+        /* a box of several chunks: the cell's key ends in whose it is (`f18@ADDR`); no key: the page's first */
+        Block block;
+        if (!k || !block_find(b, arena, id, &block) || (k - 1) * PAGE_BYTES >= block.total)
+            return b_false;
+        usize whose_at = Str8FindByte(key, '@');
+        u32 first = block_at(&block, (k - 1) * PAGE_BYTES);
+        u64 chunk = b->look->chunks[block.chunks[first]].addr;
+        u64 off = (k - 1) * PAGE_BYTES - block.starts[first];
+        if (whose_at != STR8_NOT_FOUND && whose_at) {
+            chunk = Str8ToU64(Str8Skip(key, whose_at + 1), 16);
+            off = Str8ToU64(Str8Skip(Str8Prefix(key, whose_at), 1), 16);
+        } else if (key.size) {
+            return b_false;
+        }
+        return Map_Panel(map, p, model, arena, Str8F(arena, "0x%llx", (unsigned long long)chunk), off / PAGE_BYTES + 1,
+                         Str8F(arena, "+%llx", (unsigned long long)off), text, spans);
+    }
+    if (!of.size || !k || (k - 1) * PAGE_BYTES >= of.size)
         return b_false;
     /* the cell: a field's (`f18`) or a byte's (`+18`), from the chunk's start; none: where the page begins */
     u64 page_at = (k - 1) * PAGE_BYTES;

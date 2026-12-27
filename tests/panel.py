@@ -157,15 +157,54 @@ for field, typed, why in [
     done, _, message = t.write(edit, typed)
     expect(f"{field} = {typed[:20]!r} is refused", not done and why in message, message)
 edit = t.cell(pear, "f0", "name")[1]
-t.write(t.cell(pear, "f0", "name")[1], "quince")
+_, back_to_pear, _ = t.write(t.cell(pear, "f0", "name")[1], "quince")
 done, _, message = t.write(edit, "plum")
 expect("a text changed since is not written over", not done and "changed" in message, message)
+t.write(back_to_pear[1], back_to_pear[3])
 for broken in ["t", "t1", edit[:20], edit.replace("t", "q", 1), edit.split(".")[0] + "." + "00" * 300, "e" + edit[1:]]:
     expect(f"a broken id: {broken[:30]}", not t.write(broken, "1")[0])
 # what is asked wrongly has no text, and is answered
 for asked in [("1", "bytes", "panel", "fffffffffffffffff"), ("1", "bytes", "panel", "f9999"), ("2", "bytes", "panel", ""), ("0", "bytes"), ("1", "nothing")]:
     text, _, back = t.text(pear, *asked)
     expect(f"asked for {asked}", text == "" and back == list(asked), [text[:60], back])
+
+# a block and a region open too: their chunks' bytes one after another, each named, each cell as in its own page
+boxes = [i for i in t.tabs if i == "heap" or i.startswith("heap/")]
+expect("the heap's region and its block have the tab", len(boxes) == 2, boxes)
+for box in boxes:
+    pages = int(unescape(t.tabs[box]).split(T)[1])
+    seen, cells = {}, {}
+    for k in range(1, pages + 1):
+        text, spans, back = t.text(box, str(k), "bytes")
+        expect(f"{box}: page {k} of {pages}", text and back == [str(k), "bytes"], back)
+        now = None
+        for line in text.split(NL):
+            head = re.match(r"(\S.*?)  (0x[0-9a-f]+)  [0-9]+ [KM]?B", line)
+            if head:
+                now = head[2]
+                seen.setdefault(now, [head[1], b""])
+            row = re.match(r"\+([0-9a-f]{4})  (.{48})", line)
+            if row:
+                seen[now][1] += bytes.fromhex(row[2].replace(" ", ""))
+        for x in spans:
+            if len(x) > 7 and x[7]:
+                cells.setdefault(x[4], x[7])
+        more = t.text(box, str(k), "bytes", "panel", "")[0]
+        expect(f"{box}: page {k} has a panel with no cell under the cursor", more)
+    expect(f"{box}: no page after the last", not t.text(box, str(pages + 1), "bytes")[0])
+    ours = [c for name in ("fruit_new", "note_new", "rows_new") for c in t.chunks[name]]
+    expect(f"{box}: all its chunks, by address", set(ours) <= set(seen) and list(seen) == sorted(seen, key=lambda a: int(a, 16)), seen.keys())
+    expect(f"{box}: named by their types", seen.get(pear, [""])[0] == "Fruit" and seen.get(t.chunks["rows_new"][0], [""])[0].startswith("Row"), [v[0] for v in seen.values()])
+    expect(f"{box}: the bytes are the chunk's", seen.get(pear, ["", b""])[1] == t.bytes(pear))
+    key = "f10@" + pear[2:]
+    here, _, back = t.text(box, "1", "bytes", "panel", key)
+    expect(f"{box}: the panel is the chunk's own", here and here == t.panel(pear, "f10")[0] and back[3] == key, here[:200])
+    done, undo, message = t.write(cells[key], "7") if key in cells else (False, [], "no cell")
+    expect(f"{box}: a value written there", done and t.bytes(pear) == was[:16] + struct.pack("<d", 7) + was[24:], message)
+    if done:
+        t.write(undo[1], undo[3])
+    for key in ["f10", "f10@", "f10@1", "@", "f99999@" + pear[2:]]:
+        expect(f"{box}: a cell that is none ({key})", not t.text(box, "1", "bytes", "panel", key)[0])
 
 # the source changed since, then gone
 os.utime(source)

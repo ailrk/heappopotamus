@@ -554,6 +554,10 @@ It shows, for the byte the cursor is on:
 - the line that allocated the chunk, and the calls that led there;
 - which chunks point to it. Only the chunks on screen are looked through.
 
+A block, a region or a call site opens too. Its chunks' bytes follow one
+another by address, each under a line that names it, and the panel is
+that of the chunk the cursor is in.
+
 `e` changes the value under the cursor, in the bytes or in the panel: a
 number, text, or an enum by its name. A value that does not fit is
 refused, with a message. `u` puts the old bytes back.
