@@ -702,6 +702,9 @@ fi
     msg quit ""
 } | "$hp" serve > "$t/gwire" 2>/dev/null
 check "grains: open lists heappopotamus's own, and says it builds what is in sight" 'grep -aq "boxes-relative in-sight find${tab}site address shape" "$t/gwire"'
+check "what: each box says what it is, by address and by call site" \
+    '(for w in ".:program" "heap:region" "site-list_push:call site"; do grep -aq "^a${tab}${w%%:*}${tab}what${tab}${w#*:}$" "$t/gwire" || exit 1; done) &&
+     grep -aq "^a${tab}heap/.*${tab}what${tab}block$" "$t/gwire" && grep -aq "^a${tab}map-.*${tab}what${tab}mapping$" "$t/gwire"'
 check "news: the window is told the program was started (in refresh's answer)" 'grep -aq "^say${tab}${tab}started toy (pid" "$t/gwire"'
 check "grain: switched in place, the next index is whole and by call site" \
     'grep -aq "^full 1$" "$t/gwire" && grep -aq "^n${tab}site-list_push${tab}" "$t/gwire"'

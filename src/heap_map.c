@@ -1269,6 +1269,25 @@ internal GrowRow *grow_row(Map *map, u64 key, b32 make) {
     return row;
 }
 
+/* what a box is, in people's words (lopan's attribute `what`): its kind (`dir`, `file`) only says how it is
+ * drawn. A chunk's kind says it already */
+internal String8 what_it_is(TNode const *nd) {
+    switch (nd->kind) {
+    case N_Root:
+        return Str8Lit("program");
+    case N_Group:
+        if (Str8Match(nd->id, Str8Lit("site-(found)")))
+            return Str8Lit("chunks"); /* who allocated them is not known */
+        return Str8HasPrefix(nd->id, Str8Lit("site-")) ? Str8Lit("call site") : Str8Lit("region");
+    case N_Bucket:
+        return Str8Lit("block");
+    case N_Mapping:
+        return Str8Lit("mapping");
+    default:
+        return Str8(0, 0);
+    }
+}
+
 /* a node's bytes can be read a page at a time: in a tab of the editor's, with a panel beside it; and as
  * `pages`, for a lopan from before there were tabs. A box of chunks has their values, too */
 internal void pages_say(Out *o, String8 id, u64 bytes, u32 chunks) {
@@ -2267,6 +2286,12 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     for (u32 i = 0; i < node_count; i++) {
         TNode *nd = &nodes[i];
         emitted++;
+        String8 what = what_it_is(nd);
+        if (what.size) {
+            OutStr(&o, Str8Lit("a\t"));
+            OutField(&o, nd->id);
+            OutF(&o, "\twhat\t%.*s\n", Str8Expand(what));
+        }
         if (nd->kind == N_Mapping && Str8HasPrefix(nd->id, Str8Lit("map-"))) {
             u64 lo = Str8ToU64(Str8Skip(nd->id, 4), 16);
             b->span_lo[b->span_count] = lo;

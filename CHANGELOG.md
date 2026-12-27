@@ -7,6 +7,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ### New
 
+- In a lopan newer than 0.9.0 a box says what it is: a program, a region, a
+  call site, a block, a mapping. It was called a file or a dir.
 - Between releases `heappopotamus version` says the commit, too:
   `0.4.1+a1b2c3d`.
 - **In lopan's editor a panel says what a chunk is**: all the fields of
