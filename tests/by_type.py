@@ -383,6 +383,17 @@ expect("read in parts: how far it is", all(f"being read: {n} %" in t for n, t in
 expect("and after it, the last answer stays while the next is made", "in memory" in parts[4], parts)
 s.end()
 
+# a program that hasn't collected yet isn't empty: its own types stand by what was just made
+say(95)
+s = Session("type")
+s.look(scale="2")
+expect("nothing outlived a collection: the program's own are there, and it is said", s.nodes.get("type/Main.Node") == ("own/Main", "Node  x2,003  63 KB") and "no collection yet" in s.labels.get("type/Main.Node", "") and "type/GHC.Types.:" not in s.nodes, (s.nodes, s.labels.get("type/Main.Node")))
+time.sleep(1.1)
+say(0)
+s.look(scale="2")
+expect("from the first that did on, it is by those", s.nodes.get("type/Main.Node", ("", ""))[1].startswith("Node  x40,000  1.2 MB") and "type/Main.Leaf" in s.nodes and "type/Shop.Till.Receipt" not in s.nodes and not [i for i, layer in s.a if layer == "growing"], s.nodes)
+s.end()
+
 # at the first look it can't say yet
 say(99)
 s = Session("type")

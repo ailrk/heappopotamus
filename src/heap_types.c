@@ -90,7 +90,8 @@ typedef struct TypesKept {
     u64 *
         weighty; /* the modules (Str8Hash) that stand by themselves: once out of the box of the others, they stay out */
     u32 weighty_count, weighty_cap;
-    b32 many; /* there are more than FEW */
+    b32 many;  /* there are more than FEW */
+    b32 fresh; /* nothing of the program's own has outlived a collection: what was just made is all there is to show */
     /* the objects the reader followed last, by id, and what each says itself */
     struct {
         u64 hash;
@@ -199,7 +200,9 @@ typedef enum {
 } Shown_In;
 #define EMPTY_STAYS 5000   /* ms in its place: around a collection a type is at nothing for a moment */
 #define GONE_STAYS  120000 /* and so long among those that are gone */
-internal Shown_In shown_in(TypeRow const *row, u64 now) {
+internal Shown_In shown_in(TypesKept const *k, TypeRow const *row, u64 now) {
+    if (k->fresh && row->is.whose == Whose_Own && row->is.count)
+        return In_Place;
     if (!row->lived)
         return In_None; /* (what was only just made is in no box of its own: it may be gone by the next look) */
     if (!row->empty_ms || now - row->empty_ms < EMPTY_STAYS)
@@ -260,9 +263,22 @@ internal void rows_take(Map *map, TypesKept *k, Arena *arena) {
         row->is.held += t->held;
         row->answered = row->answered || !none;
     }
+    /* What was just made is another crowd at each look, and is told in one box. But a program that hasn't collected yet has
+     * nothing else, and would look empty: then its own types stand by those they have */
+    k->fresh = b_true;
+    for (u32 i = 0; i < k->count && k->fresh; i++)
+        k->fresh = !(k->rows[i].is.whose == Whose_Own && (k->rows[i].lived || k->rows[i].is.count));
+    for (u32 i = 0; i < k->count && k->fresh; i++) {
+        HeapType *t = &k->rows[i].is;
+        if (t->whose != Whose_Own)
+            continue;
+        t->count = t->young_count;
+        t->bytes = t->young_bytes;
+        t->young_count = t->young_bytes = 0;
+    }
     for (u32 i = 0; i < k->count; i++) {
         TypeRow *row = &k->rows[i];
-        row->lived = row->lived || row->is.count;
+        row->lived = row->lived || (row->is.count && !(k->fresh && row->is.whose == Whose_Own));
         row->empty_ms = row->is.count ? 0 : row->empty_ms ? row->empty_ms : Max(Map_Clock(), 1ull);
     }
 }
@@ -586,12 +602,15 @@ internal String8 type_name(Arena *arena, TypeRow const *row) {
 /* what is said of a type beside its name. The young ones apart: what was made since the last collection is there
  * whether anybody uses it or not. (In one digit: exact, it would be another at every look) */
 /* counted: the runtime lets go at once what nobody uses (HeapTypes.counted) */
-internal String8 type_label(Arena *arena, TypeRow const *row, HeapTypes const *said) {
+internal String8 type_label(Arena *arena, TypeRow const *row, HeapTypes const *said, b32 fresh) {
     HeapType const *t = &row->is;
     String8 says = Str8(0, 0);
     if (t->count)
         says = Str8F(arena, "%.*s each%s. ", Str8Expand(size_text(arena, t->bytes / t->count)),
-                     said->counted ? "" : ", dead ones among them until all of the heap is collected");
+                     said->counted ? ""
+                     : fresh && t->whose == Whose_Own
+                         ? ", all just made: there was no collection yet that says which of them are in use"
+                         : ", dead ones among them until all of the heap is collected");
     if (row->holds >= KB(1))
         says = Str8F(arena, "%.*s%s%.*s of the libraries' types are held through these. ", Str8Expand(says),
                      said->holds_known ? "" : "About ", Str8Expand(size_text(arena, row->holds)));
@@ -752,7 +771,7 @@ internal void tree_make(Tree *t, TypesKept *k, String8 language, u32 *item_of_ro
         TypeRow *row = &k->rows[r];
         HeapType const *is = &row->is;
         b32 own = is->whose == Whose_Own;
-        Shown_In in = shown_in(row, now);
+        Shown_In in = shown_in(k, row, now);
         item_of_row[r] = ~0u;
         if (in == In_None)
             continue;
@@ -804,7 +823,7 @@ internal void tree_make(Tree *t, TypesKept *k, String8 language, u32 *item_of_ro
             parent = runtime;
         }
         u32 at = box_add(t, parent, Str8F(arena, "type/%.*s", Str8Expand(is->key)), type_name(arena, row),
-                         kind_word(is->kind), type_label(arena, row, &k->said));
+                         kind_word(is->kind), type_label(arena, row, &k->said, k->fresh));
         Item *item = &t->items[at];
         item->leaf = b_true;
         item->row = (i32)r;
@@ -1208,9 +1227,9 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
         TNode *nd = &nodes[i];
         Item *item = &tree.items[item_of[i]];
         /* (what isn't said goes on being watched) */
-        if (i && (item->row >= 0 || !item->leaf))
+        if (i && !k->fresh && (item->row >= 0 || !item->leaf)) /* (what was just made is no growth) */
             Grow_Hold(map, &grow, nd->key, weighs[i]);
-        if (i && item->own && item->row >= 0)
+        if (i && !k->fresh && item->own && item->row >= 0)
             Grow_Hold(map, &grow, nd->key ^ alone, item->bytes);
         if (item->leaf && item->bytes) {
             MapRegion *rg = &b->regions[b->region_count++];

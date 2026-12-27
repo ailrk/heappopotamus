@@ -29,6 +29,10 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   Haskell program says it if built with `-finfo-table-map
   -fdistinct-constructor-tables`; Python with `PYTHONTRACEMALLOC=10`, and
   without it the lines that may have made one.
+- A record in a record folds out under its field, as a struct in a C struct
+  does, three levels deep.
+- By type a program that hasn't collected yet shows its own types by what was
+  just made, and says so. It had looked empty.
 - Types of which nothing is left leave the map: for two minutes they stand in
   one small box, `nothing now`.
 - By address, the generations of a Haskell heap say how far they are filled:

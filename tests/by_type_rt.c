@@ -96,6 +96,18 @@ internal b32 fake_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
         many_types(arena, 5000, step, out);
         return b_true;
     }
+    if (step == 95) { /* nothing has outlived a collection yet, and of the library's one */
+        HeapType young[] = {
+            { Str8Lit("Main.Node"), Str8Lit("Main"), Str8Lit("Node"), Str8(0, 0), Whose_Own, Type_Value, 0, 0, 2003,
+              64096 },
+            { Str8Lit("GHC.Types.:"), Str8Lit("GHC.Types"), Str8Lit(":"), Str8(0, 0), Whose_Library, Type_Value, 0, 0,
+              50000, 1200000 },
+        };
+        out->types = PushArray(arena, HeapType, 2);
+        MemCopy(out->types, young, sizeof(young));
+        out->count = 2;
+        return b_true;
+    }
     HeapType all[] = {
         { Str8Lit("Main.Node"), Str8Lit("Main"), Str8Lit("Node"), Str8Lit("insert, Toy.hs:41"), Whose_Own, Type_Value,
           40000, 1280000, 3000, 96000 },
