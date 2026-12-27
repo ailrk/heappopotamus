@@ -28,6 +28,12 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   types, how many there are of each, their fields by name, a map by its entries, a
   closure by what it holds, and who holds it: a field, a variable, a goroutine's stack.
   What is dropped and not collected yet is said apart.
+- **A .NET program's map opens by type** (.NET 8, 9 and 10): its own classes,
+  how many of each and how many bytes, with their names as C# writes them;
+  what its packages and the framework have, apart; what holds what, as the
+  collector itself follows it. An object's fields with their values, structs,
+  enums and dates among them, a List's and a Dictionary's items, and what
+  holds it.
 - **A Haskell program's map opens by type**: its own modules and in them
   their types, how many of each and how many bytes; what was put off and not
   computed yet, by the place that made it; the libraries' types and the

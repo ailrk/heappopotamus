@@ -508,6 +508,19 @@ if command -v dotnet > /dev/null && reads dotnet "$(dotnet --list-runtimes 2>/de
     check "dotnet: a page of the GC heap says what each field is, by its type's names ($out)" '[ -z "$out" ]'
     out=$(python3 tests/moves.py "$hp" "[.]NET GC heap" "$(command -v dotnet)" "$t/dotnet/out/Toy.dll" 2>&1)
     check "dotnet: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
+    # its heap by type, where the numbers are known, and single objects with their fields
+    objects_srcs=$(sed -n 's/^base *:= "\(.*\)"$/\1/p; s/^archs *:= "\(.*\)"$/\1/p' justfile; ls src/heap_*.c | grep -v bpf.bpf)
+    if cp -r toys/dotnet-types "$t/dotnet-types" &&
+        DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 dotnet build -c Release -o "$t/dotnet-types/out" "$t/dotnet-types" > "$t/dotnet.log" 2>&1 &&
+        mkdir -p "$t/objects-rt" &&
+        ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/objects.c $objects_srcs -rdynamic -ldl -lm \
+            -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/objects" 2> "$t/objects.log" &&
+        ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -fPIC -shared runtimes/dotnet.c -o "$t/objects-rt/dotnet.so" 2>> "$t/objects.log"; then
+        out=$(OBJECTS_RUNTIMES="$t/objects-rt" python3 tests/types_dotnet.py "$hp" "$t/objects" "$(command -v dotnet)" "$t/dotnet-types/out/Types.dll" "$t/dotnet-types.log" 2>&1)
+        check "dotnet: its heap by type, each counted, and the fields of single objects ($out)" '[ -z "$out" ]'
+    else
+        skip "dotnet: by type (the toy or the test did not build)"
+    fi
 else
     skip "dotnet: no .NET SDK (or the toy did not build)"
 fi
