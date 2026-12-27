@@ -125,6 +125,8 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
 - A Go program without its symbols (`-ldflags=-s`, or stripped, as docker's
   are) is known as one, and why its heap can't be read is said: it was said
   that the tap hadn't loaded. A spec can detect by a section's name.
+- By call site, by address and in `shape` strings of a Python program pointed to each other: their letters, hashes and what
+  was left in their memory read like addresses. Only what an object refers to is a line now.
 - **Attaching to a program with many threads could bring the kernel down, on
   Linux 7.3.** For now probes are put in only on 6.6, where they are known to
   be safe; elsewhere heappopotamus says so. Programs it starts itself need no

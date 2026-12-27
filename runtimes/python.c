@@ -3125,6 +3125,176 @@ internal u32 py_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 a
     return count;
 }
 
+/* ---- which words are references, for the maps by call site and by address ---- */
+
+/*
+ * There every word of a chunk that is an address in another counts as a pointer. Python's objects say more: letters and
+ * numbers are none, nor are a hash, the links of the collector's list, or what is left behind an object's end of the one
+ * before it. What a chunk is, is told by its first bytes; its class is looked up once and known for a while.
+ */
+typedef struct {
+    Proc *p;
+    Arena *arena;
+    PyCensus c; /* of it only what is known of classes: no blocks */
+    u64 at_ms;
+} PyKnown;
+
+internal PyKnown Py_Known;
+
+/* the classes as they were met; 0: none can be asked for now */
+internal PyCensus *py_known(Proc *p) {
+    enum {
+        KNOWN_MS = 10000 /* (a class may go, and another come to its place) */
+    };
+    PyKnown *k = &Py_Known;
+    if (!p || (k->arena && k->p == p && OS_NowMs() - k->at_ms < KNOWN_MS))
+        return k->arena && (!p || k->p == p) && k->c.l.version && !py_never(k->arena, &k->c.l).size ? &k->c : 0;
+    if (k->arena)
+        ArenaRelease(k->arena);
+    k->p = p;
+    k->arena = ArenaAlloc(GB(1));
+    k->c = (PyCensus){ .p = p, .arena = k->arena, .l = py_layout(p, k->arena) };
+    k->c.pool_table_cap = 64;
+    k->c.pool_table = PushArray(k->arena, u32, k->c.pool_table_cap);
+    k->c.type_at = Rt_CacheMake(k->arena, 1 << 16);
+    k->c.by_key = Rt_CacheMake(k->arena, 1 << 16);
+    k->c.names = (PyCtx){ p, k->arena, Rt_CacheMake(k->arena, 1 << 16) };
+    k->at_ms = OS_NowMs();
+    return k->c.l.version && !py_never(k->arena, &k->c.l).size ? &k->c : 0;
+}
+
+/* the class of what begins at off, from what is known, or asked for now; PY_NONE: none is there */
+internal u32 py_known_form(PyCensus *c, b32 ask, u8 const *b, u32 got, u32 off) {
+    if (off + 16 > got)
+        return PY_NONE;
+    u64 refs = GetLE(b + off, 8), type = GetLE(b + off + 8, 8);
+    if (!refs || (refs >> 32 & 0xffff) || type < 0x10000 || (type & 7) || type >> PY_ADDR_BITS)
+        return PY_NONE;
+    if (!ask) { /* (looked for without being put in, as Rt_CacheSlot does) */
+        RtCache const *t = &c->type_at;
+        u32 mask = t->cap - 1, at = (u32)((type * 0x9e3779b97f4a7c15ull) >> 40) & mask;
+        while (t->keys[at] && t->keys[at] != type)
+            at = (at + 1) & mask;
+        return t->keys[at] && t->vals[at] ? (u32)t->vals[at] - 1 : PY_NONE;
+    }
+    u32 form = py_form_at(c, type);
+    return form;
+}
+
+internal void refs_set(u64 *bits, u32 off, u32 got) {
+    if (off + 8 <= got)
+        bits[off / 512] |= 1ull << (off / 8 & 63);
+}
+
+/* a dict's table: its keys and values are references, its hashes and its index are none. false: it is no such table */
+internal b32 py_table_refs(u8 const *b, u32 got, u64 size, u64 *bits) {
+    u64 refs = got >= 32 ? GetLE(b, 8) : 0, usable = refs ? GetLE(b + 16, 8) : 0, used = refs ? GetLE(b + 24, 8) : 0;
+    u32 slots = refs ? b[8] : 0, index = refs ? b[9] : 0, kind = refs ? b[10] : 0;
+    if (!refs || refs >> 32 || slots < 3 || slots > 30 || kind > 2)
+        return b_false;
+    u32 width = slots < 8 ? 0 : slots < 16 ? 1 : slots < 32 ? 2 : 3;
+    u64 entry = kind == 0 ? 24 : 16, at = 32 + (1ull << index);
+    if (index != slots + width || usable + used != (1ull << slots << 1) / 3 || at + (usable + used) * entry > size)
+        return b_false;
+    MemZero(bits, (got / 512 + 1) * 8);
+    for (u64 i = 0; i < used && at + entry <= got; i++, at += entry) {
+        refs_set(bits, (u32)(at + entry - 16), got);
+        if (kind != 2)
+            refs_set(bits, (u32)(at + entry - 8), got);
+    }
+    return b_true;
+}
+
+/* those of an object at off, from one place in it to another */
+internal void refs_range(u64 *bits, u32 off, u32 got, u64 from, u64 to) {
+    for (u64 at = from; at < to && off + at + 8 <= got; at += 8)
+        refs_set(bits, (u32)(off + at), got);
+}
+
+internal void py_refs_of(PyCensus *c, u32 form, u8 const *b, u32 off, u32 got, ChunkRefs *out) {
+    PyForm const *f = &c->forms[form];
+    PyLayout const *l = &c->l;
+    u8 const *o = b + off;
+    u32 have = got - off, words = got / 512 + 1;
+#define WORD(at) ((at) + 8u <= have ? GetLE(o + (at), 8) : 0)
+#define REF(at)  refs_set(out->bits, off + (at), got)
+    MemZero(out->bits, words * 8);
+    /* what is before the collector's header: its dict or values. Not the weak references to it: neither holds the other */
+    if (f->before == 32)
+        refs_set(out->bits, off - 24, got);
+    REF(8); /* its class */
+    switch (f->kind) {
+    case Py_Number:
+        break;
+    case Py_Str:
+        if (have >= l->str_state + 4u && !(GetLE(o + l->str_state, 4) >> 6 & 1)) /* (no ASCII: its UTF-8, once asked) */
+            REF(l->str_ascii_size + 8);
+        if (have >= l->str_state + 4u && !(GetLE(o + l->str_state, 4) >> 5 & 1))
+            REF(l->str_ascii_size + 16); /* its letters, elsewhere */
+        break;
+    case Py_List:
+        REF(l->list_items);
+        break;
+    case Py_Tuple:
+        refs_range(out->bits, off, got, l->tuple_items, l->tuple_items + Min(WORD(l->tuple_size), (u64)have) * 8);
+        break;
+    case Py_Dict:
+        REF(l->dict_keys), REF(l->dict_values);
+        break;
+    case Py_Set:
+        REF(l->set_table);
+        for (u32 i = 0; i < 8; i++)
+            REF(l->set_table + 24 + i * 16);
+        break;
+    case Py_Deque:
+        REF(24), REF(32);
+        break;
+    case Py_Weak:
+        REF(24);
+        break; /* (what is called when it is gone) */
+    default:
+        refs_range(out->bits, off, got, 16, f->basic);
+        break;
+    }
+    if (f->kind == Py_Frame)
+        refs_range(out->bits, off, got, f->basic, have);
+    /* its own members, of a class made from one of those */
+    if (f->kind != Py_Tuple && f->kind != Py_Number && f->kind != Py_Weak)
+        refs_range(out->bits, off, got, Max(f->members, 16u), f->basic);
+    if (f->watchers >= 16 && f->watchers < f->basic && off + f->watchers + 8 <= got)
+        out->bits[(off + f->watchers) / 512] &= ~(1ull << ((off + f->watchers) / 8 & 63));
+    if (f->inline_values && f->basic + 8 <= have)
+        refs_range(out->bits, off, got, f->basic + 8, f->basic + 8 + (u64)o[f->basic] * 8);
+    /* (a long tuple goes on, and what is in a generator) */
+    out->none_after = f->kind != Py_Tuple && f->kind != Py_Frame;
+#undef WORD
+#undef REF
+#undef REFS
+}
+
+internal void py_chunk_refs(Proc *p, Chunk const *chunks, u8 *const *bytes, u32 const *got, u32 n, ChunkRefs *out) {
+    PyCensus *c = py_known(p);
+    if (!c)
+        return;
+    for (u32 i = 0; i < n; i++) {
+        u8 const *b = bytes[i];
+        /* (the allocator's checks: 16 bytes before it, or twice that) */
+        u32 pad = !py_pad_here(b, got[i])                                            ? 0
+                  : got[i] >= 2 * PY_PAD && py_pad_here(b + PY_PAD, got[i] - PY_PAD) ? 2 * PY_PAD
+                                                                                     : PY_PAD;
+        u32 form = PY_NONE, off = pad;
+        for (; off <= pad + 32 && form == PY_NONE; off += form == PY_NONE ? 16 : 0) {
+            form = py_known_form(c, p != 0, b + pad, got[i] - pad, off - pad);
+            if (form != PY_NONE && c->forms[form].before != off - pad)
+                form = PY_NONE;
+        }
+        if (form != PY_NONE)
+            py_refs_of(c, form, b, off, got[i], &out[i]);
+        else if (!pad)
+            (void)py_table_refs(b, got[i], chunks[i].size, out[i].bits);
+    }
+}
+
 internal Runtime const Runtime_Python = {
     .name = "python",
     .language = "Python",
@@ -3138,6 +3308,7 @@ internal Runtime const Runtime_Python = {
     .held_by = py_held_by,
     .places = py_places,
     .value_whole = py_value_whole,
+    .refs = py_chunk_refs,
 };
 
 HEAP_RUNTIME_EXPORT(Runtime_Python);

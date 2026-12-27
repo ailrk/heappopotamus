@@ -97,6 +97,7 @@ typedef struct {
 typedef struct {
     u32 got; /* bytes read */
     u8 *bytes;
+    ChunkRefs refs; /* which of its words may be pointers (Look_Refs); no bits: any */
     b32 late;       /* paused, and read after the pause began (not kept from before it) */
     Described desc; /* what its runtime says it is (heap_runtime.c) */
     String8 where;  /* the name its text was made with (its node's may be what it is, later) */
@@ -540,7 +541,7 @@ internal void chunk_text(Arena *arena, TextOut *t, Chunk const *chunks, u32 n, C
     u32 nptr = 0;
     for (u32 w = 0; w < words; w++) {
         u64 v = GetLE(in->bytes + w * 8, 8);
-        if (v < chunks[0].addr)
+        if (v < chunks[0].addr || !Refs_May(in->refs.bits ? &in->refs : 0, 0, w * 8))
             continue;
         i64 to = Look_ChunkAt(chunks, n, v);
         if (to < 0 || (u32)to == ci)
@@ -1288,16 +1289,17 @@ void Map_SetRelative(Map *map, b32 relative) {
  * links are to chunks and can be followed one after another, however far apart memory has them; a link
  * into a bucket not shown is to the bucket, and the chain is lost there. Its bytes are read for this
  * (the same the map reads of a chunk shown: its first kilobyte) */
-internal void links_of(Memory *memory, Chunk const *chunks, u32 n, ChunkInfo const *info, u32 ci, u32 first,
-                       u8 *linked) {
+internal void links_of(Look const *look, Memory *memory, Chunk const *chunks, u32 n, ChunkInfo const *info, u32 ci,
+                       u32 first, u8 *linked) {
     ArenaTemp t = ScratchGet(0, 0);
     u64 addr = chunks[ci].addr;
     u32 len = (u32)Min(chunks[ci].size, (u64)SCAN_MAX), got = 0, links = 0;
     u8 *bytes = PushArrayNoZero(t.arena, u8, len + 8);
     b32 late = b_false;
     memory->read(memory, &addr, &bytes, &len, &got, &late, 1);
+    ChunkRefs *refs = Look_Refs(look, memory->live, t.arena, 0, ci, &bytes, &got, 1);
     for (u32 off = 0; off + 8 <= got && links < LINKS_MAX; off += 8) {
-        i64 to = Look_ChunkAt(chunks, n, GetLE(bytes + off, 8));
+        i64 to = Refs_May(refs, 0, off) ? Look_ChunkAt(chunks, n, GetLE(bytes + off, 8)) : -1;
         if (to < 0 || info[to].bucket == info[ci].bucket || linked[info[to].bucket - first])
             continue;
         linked[info[to].bucket - first] = 1;
@@ -2275,7 +2277,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                 if (ci >= 0) {
                     sel_bucket = info[ci].bucket;
                     b->sel_addr = chunks[ci].addr;
-                    links_of(memory, chunks, n, info, (u32)ci, bucket_first, b->linked);
+                    links_of(look, memory, chunks, n, info, (u32)ci, bucket_first, b->linked);
                 }
             }
             for (u32 bi = 0; bi < bucket_total && sel_bucket < 0; bi++)
@@ -2360,8 +2362,11 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         b->read_bytes = dst;
         b->read_got = got;
         b->read_count = reads;
+        ChunkRefs *refs = Look_Refs(look, memory->live, arena, which, 0, dst, got, reads);
         for (u32 i = 0; i < reads; i++) {
             Shown *sh = &shown_of[info[which[i]].shown - 1];
+            if (refs)
+                sh->refs = refs[i];
             sh->bytes = dst[i];
             sh->got = got[i];
             sh->late = late[i];

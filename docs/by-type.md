@@ -7,7 +7,7 @@ How far each language is: [by-type-status.md](by-type-status.md).
 Haskell's is in `runtimes/ghc.c`; `tests/by_type_rt.c` is a made-up one that
 says what a test wants.
 
-There are six functions. Only the first is needed.
+There are seven functions. Only the first is needed.
 
 | function | the question | left out (0) |
 |---|---|---|
@@ -17,6 +17,7 @@ There are six functions. Only the first is needed.
 | `held_by` | what points to this object? | the part `held by` says that nothing was found |
 | `value_whole` | a value of which a field shows only the beginning | the beginning is all there is to read |
 | `places` | where in the source are objects of this type made? | the part `source` doesn't say it |
+| `refs` | which words of these chunks are references? | by call site, by address and in `shape` any word that is an address in a chunk counts as a pointer |
 
 ## When they are asked
 
@@ -141,6 +142,17 @@ Other languages leave them alone.
   An object nobody holds is a strong word: a stranger reads a leak.
 - Nothing here is written into the program. Set `moves` in your `Runtime` if
   your collector moves objects: then no grain offers to change anything.
+
+## `refs`
+
+By call site, by address and in `shape` a chunk points to another if a word
+of it is an address there. For your objects you know better: letters, hashes
+and leftovers behind an object's end are no references. You are given the
+beginnings of many chunks at once and a bit for each word, all set. Clear
+those that are none; leave a chunk alone if you can't tell what it is. It is
+asked of every chunk at every look: tell it from the bytes, and keep what
+you had to ask the program for. `p` is 0 in a pause: answer by what you know.
+A weak reference holds nothing, so it is none.
 
 ## Before you hand it over
 

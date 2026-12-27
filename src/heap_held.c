@@ -57,11 +57,12 @@ internal void pair_count(Holders *h, u32 from, u32 to) {
     }
 }
 
-/* the words of `bytes`: those that are an address in a chunk other than `self` (~0: none) mark it */
-internal void held_mark(Holders *h, u8 const *bytes, u32 got, u32 self) {
+/* the words of `bytes`: those that are an address in a chunk other than `self` (~0: none) mark it. refs: which of them may
+ * be a pointer, that of the i-th there (0: all) */
+internal void held_mark(Holders *h, u8 const *bytes, u32 got, u32 self, ChunkRefs const *refs, u32 i) {
     for (u32 off = 0; off + 8 <= got; off += 8) {
         u64 word = GetLE(bytes + off, 8);
-        if (word < h->lo || word >= h->hi)
+        if (word < h->lo || word >= h->hi || !Refs_May(refs, i, off))
             continue;
         i64 to = Look_ChunkAt(h->look->chunks, h->look->count, word);
         if (to < 0 || (u32)to == self)
@@ -90,14 +91,17 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, Sit
     for (u32 done = 0; done < n;) {
         ArenaClear(batch);
         if (chunks[done].size > HELD_SMALL) {
-            for (u64 off = 0; off < chunks[done].size; off += HELD_PIECE) {
+            b32 none = b_false; /* (a long text: behind its beginning there is none) */
+            for (u64 off = 0; off < chunks[done].size && !none; off += HELD_PIECE) {
                 ArenaClear(batch);
                 u64 at = chunks[done].addr + off;
                 u32 len = (u32)Min((u64)HELD_PIECE, chunks[done].size - off), got = 0;
                 u8 *dst = PushArrayNoZero(batch, u8, len + 8);
                 b32 late = b_false;
                 memory->read(memory, &at, &dst, &len, &got, &late, 1);
-                held_mark(&h, dst, got, done);
+                ChunkRefs *refs = off ? 0 : Look_Refs(look, memory->live, batch, 0, done, &dst, &got, 1);
+                none = refs && refs[0].none_after;
+                held_mark(&h, dst, got, done, refs, 0);
                 *all_read = *all_read && got == len;
             }
             done++;
@@ -116,8 +120,9 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, Sit
             dst[i] = PushArrayNoZero(batch, u8, len[i] + 8);
         }
         memory->read(memory, addr, dst, len, got, late, count);
+        ChunkRefs *refs = Look_Refs(look, memory->live, batch, 0, done, dst, got, count);
         for (u32 i = 0; i < count; i++) {
-            held_mark(&h, dst[i], got[i], done + i);
+            held_mark(&h, dst[i], got[i], done + i, refs, i);
             *all_read = *all_read && got[i] == len[i];
         }
         done += count;
@@ -150,7 +155,7 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, Sit
             u8 *dst = PushArrayNoZero(batch, u8, len + 8);
             b32 late = b_false;
             memory->read(memory, &at, &dst, &len, &got, &late, 1);
-            held_mark(&h, dst, got, ~0u);
+            held_mark(&h, dst, got, ~0u, 0, 0);
         }
     }
     ArenaRelease(batch);

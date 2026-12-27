@@ -377,10 +377,11 @@ internal u32 *shape_starts(Arena *arena, Look const *of, Memory *memory, u8 cons
         for (u32 done = m0; done < m1;) {
             u32 k = Min(m1 - done, (u32)SHAPE_BATCH), *got;
             u8 **dst = chunks_read(batch, memory, chunks, member + done, k, &got);
+            ChunkRefs *refs = Look_Refs(of, memory->live, batch, member + done, 0, dst, got, k);
             for (u32 i = 0; i < k; i++)
                 for (u32 off = 0; off + 8 <= got[i] && edge_count < edge_cap; off += 8) {
                     u64 word = GetLE(dst[i] + off, 8);
-                    if (word < lo || word >= hi)
+                    if (word < lo || word >= hi || !Refs_May(refs, i, off))
                         continue;
                     i64 at = Look_ChunkAt(chunks, n, word);
                     if (at < 0 || (u32)at == member[done + i] || of->site[at] != site)
@@ -546,11 +547,12 @@ walk:
             break;
         u32 count = Min(reached - done, (u32)SHAPE_BATCH), *got;
         u8 **dst = chunks_read(batch, memory, chunks, order + done, count, &got);
+        ChunkRefs *refs = Look_Refs(of, memory->live, batch, order + done, 0, dst, got, count);
         for (u32 i = 0; i < count; i++) {
             u32 ci = order[done + i], from = of->site[ci];
             for (u32 off = 0; off + 8 <= got[i]; off += 8) {
                 u64 word = GetLE(dst[i] + off, 8);
-                if (word < lo || word >= hi)
+                if (word < lo || word >= hi || !Refs_May(refs, i, off))
                     continue;
                 i64 to = Look_ChunkAt(chunks, n, word);
                 if (to < 0 || (u32)to == ci)

@@ -126,6 +126,16 @@ b32 Look_HoldsChunk(Chunk const *chunks, u32 n, u64 lo, u64 hi);
 /* the runtime that describes a chunk: its allocator's, or for one of malloc's, a runtime of the
  * program's that describes those too (Python's big objects) */
 Runtime const *Look_RuntimeOf(Look const *look, u32 allocator);
+
+/* What counts as a pointer: of count chunks (which: their indexes; 0: `first` and those after it) whose first got[i] bytes
+ * are read, the words that may be one. A runtime tells it of its objects; of all others any word may be. 0: of these
+ * chunks nothing is known, any word of each. live: the program, 0 if it can't be asked (Memory.live) */
+ChunkRefs *Look_Refs(Look const *look, Proc *live, Arena *arena, u32 const *which, u32 first, u8 *const *bytes,
+                     u32 const *got, u32 count);
+/* may the word at an offset of the i-th of them be a pointer? */
+static inline b32 Refs_May(ChunkRefs const *refs, u32 i, u32 off) {
+    return !refs || !refs[i].bits || (refs[i].bits[off / 512] >> (off / 8 & 63) & 1);
+}
 /* the runtime that can say its heap by type (Runtime.types), and which allocator it is of; 0: none can */
 Runtime const *Look_TypesOf(Look const *look, u32 *allocator);
 /* has the program one? By its files alone, before any look is taken: no chunk is counted, no helper waited for */

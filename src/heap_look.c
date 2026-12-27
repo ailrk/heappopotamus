@@ -531,3 +531,56 @@ b32 Watch_SaysTypes(Watch *w) {
     ScratchRelease(t);
     return types_of(w->runtimes, 0) != 0;
 }
+
+ChunkRefs *Look_Refs(Look const *look, Proc *live, Arena *arena, u32 const *which, u32 first, u8 *const *bytes,
+                     u32 const *got, u32 count) {
+    ChunkRefs *refs = 0;
+    u32 allocator = ~0u, *mine = 0;
+    Runtime const *rt = 0;
+    /* (a runtime's chunks at once; there are two at most, of its own and malloc's, and mostly none) */
+    for (u32 done = 0; done < count;) {
+        u32 n = 0;
+        Runtime const *asked = 0;
+        u32 from = done;
+        done = count;
+        for (u32 i = from; i < count; i++) {
+            Chunk const *c = &look->chunks[which ? which[i] : first + i];
+            if (c->allocator != allocator) {
+                allocator = c->allocator;
+                rt = Look_RuntimeOf(look, allocator);
+            }
+            if (!rt || !rt->refs || !got[i] || (refs && refs[i].bits))
+                continue;
+            if (asked && rt != asked) {
+                done = Min(done, i); /* the next time round */
+                continue;
+            }
+            if (!refs) {
+                refs = PushArray(arena, ChunkRefs, count);
+                mine = PushArrayNoZero(arena, u32, count);
+            }
+            asked = rt;
+            u32 words = got[i] / 512 + 1;
+            refs[i].bits = PushArrayNoZero(arena, u64, words);
+            for (u32 k = 0; k < words; k++)
+                refs[i].bits[k] = ~0ull;
+            mine[n++] = i;
+        }
+        if (!n)
+            break;
+        Chunk *cs = PushArrayNoZero(arena, Chunk, n);
+        u8 **bs = PushArrayNoZero(arena, u8 *, n);
+        u32 *gs = PushArrayNoZero(arena, u32, n);
+        ChunkRefs *out = PushArrayNoZero(arena, ChunkRefs, n);
+        for (u32 k = 0; k < n; k++) {
+            cs[k] = look->chunks[which ? which[mine[k]] : first + mine[k]];
+            bs[k] = bytes[mine[k]];
+            gs[k] = got[mine[k]];
+            out[k] = refs[mine[k]];
+        }
+        asked->refs(live, cs, bs, gs, n, out);
+        for (u32 k = 0; k < n; k++)
+            refs[mine[k]] = out[k];
+    }
+    return refs;
+}

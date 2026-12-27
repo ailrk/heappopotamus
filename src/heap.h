@@ -443,6 +443,12 @@ typedef struct {
     b32 by_file; /* a type's module is the file that declares it (C has no other): no part of its name */
 } HeapTypes;
 
+/* the words of a chunk that may be pointers */
+typedef struct {
+    u64 *bits;      /* bit w: the word at 8 * w */
+    b32 none_after; /* nor is any behind the bytes that were read */
+} ChunkRefs;
+
 typedef struct {
     char const *name;     /* as a spec's `describe` names it */
     char const *language; /* as people call it ("Go"), in what is said of its programs */
@@ -503,6 +509,10 @@ typedef struct {
      * object isn't there any more */
     String8 (*value_whole)(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark, u64 when,
                            u32 field, u64 most, u64 *all);
+    /* Which words of its chunks are references, told from their bytes (got[i] of each, from its beginning; n chunks at once).
+     * All bits are set when it is asked: it clears those of the words that are none. A chunk it can't tell of it leaves as it
+     * is. p 0: the program can't be asked now (a pause, it has ended): by what is known of it already */
+    void (*refs)(Proc *p, Chunk const *chunks, u8 *const *bytes, u32 const *got, u32 n, ChunkRefs *out);
 } Runtime;
 /* allocator id's runtime (its spec's `describe`), its plugin loaded the first time; 0 if none */
 Runtime const *Runtime_Of(u32 allocator);
