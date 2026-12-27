@@ -5,8 +5,6 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
-## 0.5.0
-
 Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
 
 ### New
@@ -79,6 +77,9 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   be read, the map says that it shows a part, and how many are missing.
 - **OCaml 5.0 and 5.1 are read too**, their major heap as well as the young.
   5.0 is read by its source; it has not been tried on a program.
+- A program that a wrapper script starts is always seen to be another than
+  the script. On a busy machine it could go unnoticed, for good, and the
+  shell's chunks stood over the program's memory.
 - A runtime that comes after the first look is recognised: a wrapper script
   that starts Python, Go or Node.js after a while, or a library loaded late.
 - A union in a program built by GCC has its first member shown.
