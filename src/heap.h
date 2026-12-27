@@ -20,6 +20,8 @@
  *   heap_memory the program's bytes (heap_memory.h), from wherever they
  *               come: the program as it runs, or what was read before a
  *               pause, kept
+ *   heap_search a search through all of its memory (heap_search.h): a text,
+ *               a number, bytes, or every text there is; only reads
  *   heap_map    the map of a look, as lopan's index format (nodes, boxes,
  *               edges, mentions), each bucket's text, colours and what
  *               changed in it since the look before

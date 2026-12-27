@@ -13,7 +13,7 @@ bpfhead  := if arch() == "aarch64" { "src/arch_arm64.bpf.h" } else { "src/arch_x
 base   := "src/base_arena.c src/base_string.c src/base_hash.c src/base_intern.c src/base_sort.c src/os_posix.c"
 # what differs by the machine: every machine's file, on every machine (src/arch.h)
 archs  := "src/arch.c src/arch_x86_64.c src/arch_arm64.c"
-srcs   := base + " " + archs + " src/heap_proc.c src/heap_model.c src/heap_walk.c src/heap_alloc.c src/heap_out.c src/heap_names.c src/heap_runtime.c src/heap_helper.c src/heap_bpf.c src/heap_lines.c src/heap_unwind.c src/heap_elf.c src/heap_dwarf.c src/heap_dwarf_read.c src/heap_dwarf_types.c src/heap_dwarf_find.c src/heap_dwarf_pick.c src/heap_dwarf_say.c src/heap_look.c src/heap_shape.c src/heap_order.c src/heap_held.c src/heap_memory.c src/heap_map.c src/heap_types.c src/heap_page.c src/heap_serve.c src/main.c"
+srcs   := base + " " + archs + " src/heap_proc.c src/heap_model.c src/heap_walk.c src/heap_alloc.c src/heap_out.c src/heap_names.c src/heap_runtime.c src/heap_helper.c src/heap_bpf.c src/heap_lines.c src/heap_unwind.c src/heap_elf.c src/heap_dwarf.c src/heap_dwarf_read.c src/heap_dwarf_types.c src/heap_dwarf_find.c src/heap_dwarf_pick.c src/heap_dwarf_say.c src/heap_look.c src/heap_shape.c src/heap_order.c src/heap_held.c src/heap_memory.c src/heap_search.c src/heap_map.c src/heap_types.c src/heap_page.c src/heap_serve.c src/main.c"
 libs   := "-lm -lpthread -lz $(pkg-config --libs libbpf)"
 # what the plugins need of the link, whatever the libraries are (package gives its own): the program's
 # functions exported for them to call (Proc_*, Rt_*, Str8*...), and dlopen
@@ -99,7 +99,7 @@ debug: (tap "-O0 -g") toy bpf (runtimes "-g -O0 -fsanitize=address,undefined -fn
 
 # end to end: the toy's map, and the protocol as lopan speaks it. dist/ is left as `just build` makes
 # it, passed or failed: what is looked at from there is never the sanitizers' build
-test: debug props
+test: debug props search
     #!/bin/sh
     sh tests/run.sh dist
     status=$?
@@ -113,6 +113,12 @@ props flags="-g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer":
     {{cc}} {{warn}} -Itests {{flags}} tests/props.c $(echo "{{srcs}}" | sed 's| src/main.c||') {{plugins}} {{libs}} -o dist/props
     ./dist/props
     ./dist/props golden | diff -u tests/golden/index.txt - && echo "ok    golden: a made-up world's index is as it was (tests/golden/index.txt)"
+
+# the search through a program's memory (src/heap_search.h), against the plain way of finding the same (tests/search.c)
+search flags="-g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer" rounds="60":
+    mkdir -p dist
+    {{cc}} {{warn}} {{flags}} tests/search.c $(echo "{{srcs}}" | sed 's| src/main.c||') {{plugins}} {{libs}} -o dist/search
+    ./dist/search made 1 {{rounds}}
 
 # the golden file written again, from this tree: read `git diff tests/golden` before committing it
 golden:
