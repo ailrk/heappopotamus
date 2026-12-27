@@ -5,6 +5,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+## 0.4.1
+
 Speaks protocol 3, as lopan 0.9.0 does.
 
 ### Fixed
