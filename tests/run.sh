@@ -270,6 +270,15 @@ if [ -x dist/toy-ml ]; then
         # (a pool is told of more than once: by its address, at the end of the line before)
         live=$(awk '/^a pool of [0-9]*-word blocks: [0-9]* live/ && !told[at]++ { n += $6 } { at = $NF } END { print n + 0 }' "$t/ml-old")
         check "ocaml: the major heap whole: live blocks $live, OCaml counts $(cat "$t/ml-counted")" '[ "$live" = "$(cat "$t/ml-counted")" ]'
+        check "ocaml: read whole, it is not said to be a part" 'grep -q "OCaml major heap (pools)" "$t/ml-old"'
+        # without its symbols the sizes of 5.2 on are taken: whole by them, or (5.0, 5.1) said to be a part
+        if command -v strip > /dev/null && strip -o "$t/ml-stripped" dist/toy-ml-old 2> /dev/null; then
+            timeout 2 "$t/ml-stripped" 2> "$t/ml-counted" > /dev/null
+            "$hp" index --after 1500 --texts "$t/ml-stripped" 2> /dev/null | sed 's/\\n/\n/g' > "$t/ml-part"
+            live=$(awk '/^a pool of [0-9]*-word blocks: [0-9]* live/ && !told[at]++ { n += $6 } { at = $NF } END { print n + 0 }' "$t/ml-part")
+            check "ocaml: stripped, it is whole or said to be a part ($live of $(cat "$t/ml-counted") blocks)" \
+                '[ "$live" = "$(cat "$t/ml-counted")" ] || grep -q "OCaml major heap (part of it: [0-9]* pools could not be read)" "$t/ml-part"'
+        fi
     else
         skip "ocaml, the major heap whole: build dist/toy-ml-old first (just toy-ml)"
     fi

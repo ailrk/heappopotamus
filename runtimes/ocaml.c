@@ -179,12 +179,17 @@ internal b32 oc_slots_fit(Proc *p, OcSizes const *sizes, Arena *arena, u64 base,
     return fit && blocks;
 }
 
+/* pools of the last walk that a domain says are its own, and that don't fit the sizes known: they are there, and
+ * not on the map, which has to say so (a 5.0 or 5.1 program without its symbols: OcSizes) */
+static u32 oc_unread;
+
 internal Chunk *ocaml_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
     u64 young_lo = oc_read_global(p, "caml_minor_heaps_start", 0);
     u64 young_hi = oc_read_global(p, "caml_minor_heaps_end", 0);
     RtChunks out = { 0 };
     u64 known = 0; /* a domain's state, seen to be one */
     OcSizes const *sizes = oc_sizes(p);
+    oc_unread = 0;
     oc_minor(p, allocator, arena, &out);
     enum {
         BATCH = 512
@@ -233,8 +238,10 @@ internal Chunk *ocaml_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, 
                 if (owned)
                     known = owner;
                 u64 first = base + (OC_POOL_HEAD + sizes->empty[sz]) * 8, slot = sizes->words[sz] * 8ull;
-                if (next_obj && (next_obj < first || next_obj >= base + OC_POOL || (next_obj - first) % slot))
+                if (next_obj && (next_obj < first || next_obj >= base + OC_POOL || (next_obj - first) % slot)) {
+                    oc_unread += owned;
                     continue;
+                }
                 /* its first two slots must be of its class (or free) */
                 u64 hs[2] = { first, first + slot };
                 u8 hb[2][8];
@@ -242,10 +249,16 @@ internal Chunk *ocaml_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, 
                 u32 hw[2] = { 8, 8 }, hg[2] = { 0, 0 };
                 Proc_ReadMany(p, hs, hd, hw, hg, 2);
                 if (hg[0] != 8 || hg[1] != 8 || !oc_fits(sizes, GetLE(hb[0], 8), (u32)sz) ||
-                    (oc_free(GetLE(hb[0], 8)) < 2 && !oc_fits(sizes, GetLE(hb[1], 8), (u32)sz)))
+                    (oc_free(GetLE(hb[0], 8)) < 2 && !oc_fits(sizes, GetLE(hb[1], 8), (u32)sz))) {
+                    oc_unread += owned;
                     continue;
-                if (!GetLE(hb[0], 8) && !GetLE(hb[1], 8) && !next_obj)
-                    continue; /* nothing to tell it from zeroes */
+                }
+                if (!GetLE(hb[0], 8) && !GetLE(hb[1], 8) && !next_obj) {
+                    /* nothing to tell it from zeroes. If it is a domain's, it is a pool with nothing on its free
+                     * list and slots that look free: so its slots are not where they are looked for */
+                    oc_unread += owned;
+                    continue;
+                }
                 if (!owned && !oc_slots_fit(p, sizes, arena, base, (u32)sz))
                     continue;
                 Rt_ChunkAdd(&out, arena, (Chunk){ base, OC_POOL, BORN_BEFORE, 0, (u16)allocator, (u16)(sz + 1), 0 });
@@ -671,12 +684,12 @@ internal u32 ocaml_fields(Proc *p, Chunk const *ch, PageView const *page, Arena 
 }
 
 internal String8 ocaml_region(u32 cls, Arena *arena, String8 *name) {
-    Unused(arena);
     if (cls == OC_MINOR) {
         *name = Str8Lit("OCaml minor heap (young)");
         return Str8Lit("minor");
     }
-    *name = Str8Lit("OCaml major heap (pools)");
+    *name = !oc_unread ? Str8Lit("OCaml major heap (pools)")
+                       : Str8F(arena, "OCaml major heap (part of it: %u pools could not be read)", oc_unread);
     return Str8Lit("major");
 }
 

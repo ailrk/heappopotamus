@@ -23,10 +23,12 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ### Fixed
 
-- **OCaml's major heap is read whole.** Where the system had joined its
-  pools with the young heap's memory they were passed over: in one
-  program 34 of 104 were shown. The live blocks are now as many as OCaml's
-  own collector counts (5.1 to 5.5).
+- **OCaml's major heap is read whole; 0.4.1 could miss most of it and did
+  not say so.** That its notes said "OCaml 5.2 to 5.5 are read whole" was
+  wrong: pools whose memory the system had joined with the young heap's
+  were passed over, in one program 70 of 104. The live blocks are now as
+  many as OCaml's own collector counts, on 5.1 to 5.5. Where pools can't
+  be read, the map says that it shows a part, and how many are missing.
 - **OCaml 5.0 and 5.1 are read too**, their major heap as well as the young.
   5.0 is read by its source; it has not been tried on a program.
 - A runtime that comes after the first look is recognised: a wrapper script
