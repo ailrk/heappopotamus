@@ -2170,7 +2170,10 @@ b32 Map_TypePage(Map *map, Arena *arena, String8 id, u64 k, String8 *text, Strin
                                                   : "a type";
     pen_topic(&pen, type_whole(arena, t), Str8F(arena, "%s, %s", kind, whose));
     pen_put(&pen, Types_Number(arena, t->count), Paint_Number);
-    pen_put(&pen, Str8F(arena, " outlived a collection, %.*s", Str8Expand(Types_Size(arena, t->bytes))), 0);
+    pen_put(&pen,
+            Str8F(arena, "%s, %.*s", about.counted ? " of them" : " outlived a collection",
+                  Str8Expand(Types_Size(arena, t->bytes))),
+            0);
     if (t->count)
         pen_put(&pen, Str8F(arena, ", %.*s each", Str8Expand(Types_Size(arena, t->bytes / t->count))), 0);
     pen_newline(&pen);
@@ -2182,14 +2185,14 @@ b32 Map_TypePage(Map *map, Arena *arena, String8 id, u64 k, String8 *text, Strin
                 0);
         pen_newline(&pen);
     }
-    if (t->count) {
+    if (t->count && !about.counted) {
         pen_put(&pen, Str8Lit("those that nobody uses any more are among them until all of the heap is collected"),
                 Paint_Comment);
         pen_newline(&pen);
     }
     if (about.holds) {
         pen_put(&pen,
-                Str8F(arena, "about %.*s of the libraries' types are held through these",
+                Str8F(arena, "%s%.*s of the libraries' types are held through these", about.holds_known ? "" : "about ",
                       Str8Expand(Types_Size(arena, about.holds))),
                 0);
         pen_newline(&pen);

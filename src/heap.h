@@ -338,12 +338,34 @@ typedef struct {
     u8 whose, kind;
     u64 count, bytes;             /* those that have outlived a collection */
     u64 young_count, young_bytes; /* made since: some of them nobody uses any more */
+    u64 holds, held; /* HeapTypes.holds_known: of the program's own, the others' bytes that are there through it; of the
+                      * others, those of its bytes that are so */
 } HeapType;
 /* so many pointers in objects of one type (its index) to objects of another */
 typedef struct {
     u32 from, to;
     u64 count;
 } HeapTypeLink;
+/* a single object of a runtime's heap, as a row of its type's table */
+typedef struct {
+    String8 name;    /* "userAgent"; empty: only its place is known */
+    u32 off, len;    /* where in the object, in bytes */
+    String8 says;    /* its value, short: `42`, `"Mozilla/5.0"`, `Just 3`; of what isn't computed yet nothing */
+    u8 kind;         /* TypeKind, of what it points to: Type_Thunk, not computed yet */
+    String8 made;    /* of a thunk or a function: where in the source it was made; empty if not known */
+    u64 to, to_mark; /* the object it points to, and that one's mark; 0: none, or nothing of the heap */
+    String8 to_key;  /* that one's type */
+} ObjectField;
+typedef struct {
+    u64 addr;
+    u64 mark; /* what it is known again by once it was moved: a hash of what it says itself and its fields, one step deep, by
+               * value and never by address. Two that say the same have the same. 0: nothing in it tells it from others */
+    u32 size;
+    String8 key;  /* its type */
+    String8 says; /* itself in a few words, as a field that points to it shows it */
+    ObjectField *fields;
+    u32 field_count;
+} HeapObject;
 /* memory the runtime has and no object is in: "kept for later", "not filled yet" */
 typedef struct {
     String8 name, note;
@@ -356,9 +378,13 @@ typedef struct {
     u32 link_count;
     HeapRoom *rooms;
     u32 room_count;
-    u64 unread;   /* bytes in use that could not be read as objects */
-    String8 told; /* by what a type is taken for the program's own, in a sentence */
-    String8 hint; /* where what is not computed yet is made isn't known: how it can be; empty: it is known */
+    u64 unread;      /* bytes in use that could not be read as objects */
+    String8 told;    /* by what a type is taken for the program's own, in a sentence */
+    b32 holds_known; /* HeapType.holds and .held were found going from object to object; else they are estimated */
+    b32 counted;     /* what nobody uses any more is let go at once (Python): there are no dead ones among them */
+    u64 malloc_bytes,
+        malloc_count; /* of chunks of malloc's that are counted among the types, not to be counted twice */
+    String8 hint;     /* where what is not computed yet is made isn't known: how it can be; empty: it is known */
 } HeapTypes;
 
 typedef struct {
@@ -396,9 +422,18 @@ typedef struct {
     /* its heap by type, for the map by type: what of each there is, counted in the chunks its walk gave (these n,
      * by address). false: it can't say (now) */
     b32 (*types)(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out);
-    /* the objects of one of those types (by its key), from the `skip`th on in the order of the walk, at most max:
-     * where each is and how many bytes it has. Returns how many */
-    u32 (*type_objects)(Proc *p, Chunk const *chunks, u32 n, String8 key, u64 skip, u32 max, u64 *addrs, u32 *sizes);
+    /* The objects of one of those types, by its key: from the `skip`th on in the order of the walk, at most max, with
+     * their fields, all of one reading. Returns how many. Two calls are of two moments: a collection between them
+     * changes the order */
+    u32 (*values)(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out);
+    /* one of them once more: at addr, if what is there is of that type and has that mark; else the one that has the mark,
+     * wherever it is now. false: it is gone, or not to be told from others */
+    b32 (*value_at)(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark,
+                    HeapObject *out);
+    /* what points to the object at addr, at most max of it, without their fields but for the one it is by (field_of).
+     * What holds it and is no object has no key, and says what it is ("a thread's stack"). Returns how many there are */
+    u32 (*held_by)(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 addr, u32 max, HeapObject *out,
+                   ObjectField *field_of);
 } Runtime;
 /* allocator id's runtime (its spec's `describe`), its plugin loaded the first time; 0 if none */
 Runtime const *Runtime_Of(u32 allocator);

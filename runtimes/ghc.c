@@ -1379,40 +1379,6 @@ internal b32 ghc_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
     return b_false;
 }
 
-internal u32 ghc_type_objects(Proc *p, Chunk const *chunks, u32 n, String8 key, u64 skip, u32 max, u64 *addrs,
-                              u32 *sizes) {
-    ArenaTemp t = ScratchGet(0, 0);
-    GhcCensus *c = ghc_census(p, t.arena);
-    b32 known;
-    u64 *slot = Rt_CacheSlot(&c->by_key, Str8Hash(key), &known);
-    u32 wanted = known && slot ? (u32)*slot - 1 : ~0u, found = 0;
-    if (slot && !known)
-        return ScratchRelease(t), 0;
-    usize mark = ArenaPos(t.arena);
-    for (u32 i = 0; i < n && found < max && wanted != ~0u; i++) {
-        if (chunks[i].cls == GHC_COMPACT)
-            continue;
-        ArenaPopTo(t.arena, mark);
-        u32 want = (u32)Min(GHC_COUNTED(&chunks[i]), 0xfffffff0ull), got = 0;
-        u8 *bytes = PushArrayNoZero(t.arena, u8, want + 8);
-        u64 src = chunks[i].addr;
-        Proc_ReadMany(p, &src, &bytes, &want, &got, 1);
-        GhcWalker w = ghc_walker(&c->g, &chunks[i], descriptors(p, t.arena, &chunks[i], 1), bytes, got);
-        while (found < max && ghc_next(&w)) {
-            if (census_of(c, w.info, w.gi) != wanted)
-                continue;
-            if (skip) {
-                skip--;
-                continue;
-            }
-            addrs[found] = chunks[i].addr + w.at;
-            sizes[found++] = (u32)Min(w.words * 8, 0xffffffffull);
-        }
-    }
-    ScratchRelease(t);
-    return found;
-}
-
 internal Runtime const Runtime_Ghc = {
     .name = "ghc",
     .language = "Haskell",
@@ -1424,7 +1390,6 @@ internal Runtime const Runtime_Ghc = {
     .lines_hint = ghc_lines,
     .fields = ghc_fields,
     .types = ghc_types,
-    .type_objects = ghc_type_objects,
 };
 
 HEAP_RUNTIME_EXPORT(Runtime_Ghc);

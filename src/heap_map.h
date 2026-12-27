@@ -146,7 +146,8 @@ typedef struct {
     u32 tree_count;
     MapRegion *parts; /* what its memory is made of: name, bytes, and the box it is in, if one */
     u32 part_count;
-    u64 resident; /* what the kernel says it has: they add up to it */
+    u64 resident;  /* what the kernel says it has: they add up to it */
+    u64 untouched; /* and what they come to beyond it: given out, and never written into */
 } Build;
 
 /* a site's (or a region's) bytes over the last GROW_TICKS steps of GROW_STEP ms, the least and the most of each:
@@ -275,8 +276,9 @@ typedef struct {
 } TypeEnd;
 typedef struct {
     HeapType type;
-    u64 holds;          /* bytes of the libraries' types that are held through it, about */
-    TypeEnd *from, *to; /* what points to it, and what it points to: the most first */
+    u64 holds;                /* bytes of the libraries' types that are held through it */
+    b32 counted, holds_known; /* as in HeapTypes */
+    TypeEnd *from, *to;       /* what points to it, and what it points to: the most first */
     u32 from_count, to_count;
 } TypeAbout;
 b32 Types_About(Map *map, Arena *arena, String8 id, TypeAbout *out); /* false: no type of the map */
