@@ -217,6 +217,8 @@ typedef struct {
     u64 *unheld_bytes;
     u32 unheld_sites;
     b32 unheld_partial;
+    SiteLink *site_links; /* and which site's chunks point to which other's */
+    u32 site_link_count;
     u64 unheld_at, unheld_cost; /* when it was asked last, and how long it took (ms) */
     u32 execs;                  /* Proc_Execs at the last look */
     u32 shape_addr_count;
@@ -323,7 +325,13 @@ internal void unheld_say(Session *s) {
     if (asked) {
         ArenaTemp t = ScratchGet(0, 0);
         b32 all_read = b_true;
-        u8 *held = Look_Held(t.arena, look, s->live, &all_read);
+        SiteLink *links;
+        u32 link_count;
+        u8 *held = Look_Held(t.arena, look, s->live, &all_read, &links, &link_count);
+        free(s->site_links);
+        s->site_links = (SiteLink *)malloc(((usize)link_count + 1) * sizeof(SiteLink));
+        MemCopy(s->site_links, links, (usize)link_count * sizeof(SiteLink));
+        s->site_link_count = link_count;
         free(s->unheld_chunks);
         free(s->unheld_bytes);
         s->unheld_sites = look->site_count;
@@ -350,6 +358,9 @@ internal void unheld_say(Session *s) {
     MemCopy(look->unheld_chunks, s->unheld_chunks, (usize)Min(s->unheld_sites, look->site_count) * sizeof(u32));
     MemCopy(look->unheld_bytes, s->unheld_bytes, (usize)Min(s->unheld_sites, look->site_count) * sizeof(u64));
     look->unheld_partial = s->unheld_partial;
+    look->site_links = PushArrayNoZero(look->arena, SiteLink, s->site_link_count + 1);
+    MemCopy(look->site_links, s->site_links, (usize)s->site_link_count * sizeof(SiteLink));
+    look->site_link_count = s->site_link_count;
     look->unheld_age_ms = asked ? 0 : now - s->unheld_at;
 }
 
@@ -454,6 +465,9 @@ internal void session_close(Session *s) {
     s->shaped = s->shaped_of = 0;
     free(s->unheld_chunks);
     free(s->unheld_bytes);
+    free(s->site_links);
+    s->site_links = 0;
+    s->site_link_count = 0;
     s->unheld_chunks = 0;
     s->unheld_bytes = 0;
     s->unheld_at = s->unheld_cost = 0;

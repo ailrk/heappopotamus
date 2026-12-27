@@ -21,26 +21,68 @@
 #define HELD_SMALL KB(4) /* a chunk up to this is read with others, a bigger one by itself in pieces */
 #define HELD_MOST  GB(4) /* a mapping larger than this is not looked through: then not all is known */
 
-/* the words of `bytes`: those that are an address in a chunk other than `self` mark it */
-internal void held_mark(Chunk const *chunks, u32 n, u64 lo, u64 hi, u8 const *bytes, u32 got, u32 self, u8 *held) {
-    for (u32 off = 0; off + 8 <= got; off += 8) {
-        u64 word = GetLE(bytes + off, 8);
-        if (word < lo || word >= hi)
-            continue;
-        i64 to = Look_ChunkAt(chunks, n, word);
-        if (to >= 0 && (u32)to != self)
-            held[to] = 1;
+/* what is being found out: of each chunk whether it is held, and of each two sites how often */
+typedef struct {
+    Look const *look;
+    u64 lo, hi; /* the chunks' addresses */
+    u8 *held;
+    /* pairs of sites, open addressing: count 0, none */
+    Arena *arena;
+    SiteLink *pairs;
+    u32 pair_count, pair_cap;
+} Holders;
+
+internal SiteLink *pair_slot(SiteLink *pairs, u32 cap, u32 from, u32 to) {
+    u32 at = (u32)((((u64)from << 32 | to) * 0x9e3779b97f4a7c15ull) >> 32) & (cap - 1);
+    while (pairs[at].count && (pairs[at].from != from || pairs[at].to != to))
+        at = (at + 1) & (cap - 1);
+    return &pairs[at];
+}
+
+internal void pair_count(Holders *h, u32 from, u32 to) {
+    if ((h->pair_count + 1) * 2 > h->pair_cap) {
+        u32 cap = Max(h->pair_cap * 2, 256u);
+        SiteLink *more = PushArray(h->arena, SiteLink, cap);
+        for (u32 i = 0; i < h->pair_cap; i++)
+            if (h->pairs[i].count)
+                *pair_slot(more, cap, h->pairs[i].from, h->pairs[i].to) = h->pairs[i];
+        h->pairs = more;
+        h->pair_cap = cap;
+    }
+    SiteLink *pair = pair_slot(h->pairs, h->pair_cap, from, to);
+    if (!pair->count++) {
+        pair->from = from;
+        pair->to = to;
+        h->pair_count++;
     }
 }
 
-u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read) {
+/* the words of `bytes`: those that are an address in a chunk other than `self` (~0: none) mark it */
+internal void held_mark(Holders *h, u8 const *bytes, u32 got, u32 self) {
+    for (u32 off = 0; off + 8 <= got; off += 8) {
+        u64 word = GetLE(bytes + off, 8);
+        if (word < h->lo || word >= h->hi)
+            continue;
+        i64 to = Look_ChunkAt(h->look->chunks, h->look->count, word);
+        if (to < 0 || (u32)to == self)
+            continue;
+        h->held[to] = 1;
+        if (self != ~0u && h->look->site[self] != h->look->site[to])
+            pair_count(h, h->look->site[self], h->look->site[to]);
+    }
+}
+
+u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, SiteLink **links, u32 *link_count) {
     u32 n = look->count;
     Chunk const *chunks = look->chunks;
     u8 *held = PushArray(arena, u8, n + 1);
     *all_read = b_true;
+    *links = 0;
+    *link_count = 0;
     if (!n)
         return held;
     u64 lo = chunks[0].addr, hi = chunks[n - 1].addr + Max(chunks[n - 1].size, 1ull);
+    Holders h = { .look = look, .lo = lo, .hi = hi, .held = held, .arena = arena };
     Arena *batch = ArenaAlloc(GB(1));
     /* The chunks, each whole: a table of a million pointers holds its chunks at any of its words, and
      * read by its first kilobytes alone the rest of them would be told as held by nothing. Small ones
@@ -55,7 +97,7 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read) {
                 u8 *dst = PushArrayNoZero(batch, u8, len + 8);
                 b32 late = b_false;
                 memory->read(memory, &at, &dst, &len, &got, &late, 1);
-                held_mark(chunks, n, lo, hi, dst, got, done, held);
+                held_mark(&h, dst, got, done);
                 *all_read = *all_read && got == len;
             }
             done++;
@@ -75,7 +117,7 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read) {
         }
         memory->read(memory, addr, dst, len, got, late, count);
         for (u32 i = 0; i < count; i++) {
-            held_mark(chunks, n, lo, hi, dst[i], got[i], done + i, held);
+            held_mark(&h, dst[i], got[i], done + i);
             *all_read = *all_read && got[i] == len[i];
         }
         done += count;
@@ -108,9 +150,13 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read) {
             u8 *dst = PushArrayNoZero(batch, u8, len + 8);
             b32 late = b_false;
             memory->read(memory, &at, &dst, &len, &got, &late, 1);
-            held_mark(chunks, n, lo, hi, dst, got, ~0u, held);
+            held_mark(&h, dst, got, ~0u);
         }
     }
     ArenaRelease(batch);
+    *links = PushArrayNoZero(arena, SiteLink, h.pair_count + 1);
+    for (u32 i = 0; i < h.pair_cap; i++)
+        if (h.pairs[i].count)
+            (*links)[(*link_count)++] = h.pairs[i];
     return held;
 }

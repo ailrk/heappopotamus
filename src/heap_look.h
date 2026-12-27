@@ -28,6 +28,12 @@ typedef struct {
     u32 mmaps, mmap_site; /* the program's mmaps seen in it, and the site of the first */
 } MappingSeen;
 
+/* so many pointers in the chunks of one call site to those of another */
+typedef struct {
+    u32 from, to;
+    u64 count;
+} SiteLink;
+
 struct Look {
     Arena *arena; /* all of it is in here; released with the last Look_Release */
     u32 refs;
@@ -75,6 +81,9 @@ struct Look {
     u64 *unheld_bytes;
     u64 unheld_age_ms;
     b32 unheld_partial;
+    /* and which site's chunks point to which other's, of the same asking */
+    SiteLink *site_links;
+    u32 site_link_count;
     u8 *head; /* where a structure begins: its head, or a tree's root */
     /* the links that make its structures (a chain's to the next, a tree's to its children), chunk to chunk:
      * the map says them all, for a window that draws all of a map's links */
@@ -106,8 +115,9 @@ typedef struct {
 Look *Shape_Look(Look *of, Memory *memory, ShapeFrom from);
 
 /* By chunk: something was found to point to it (heap_held.c): another chunk, or the program's memory that
- * may be written and is no chunk's (its variables, its stacks). The whole heap is read for it */
-u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read);
+ * may be written and is no chunk's (its variables, its stacks). The whole heap is read for it. *links: how many pointers
+ * there are from each call site's chunks to each other's, in no order */
+u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, SiteLink **links, u32 *link_count);
 
 /* mappings i to the one returned (not included) are one to the map: a file's mappings together, the
  * gaps without access between them skipped; any other mapping alone. *hi: where the run ends */

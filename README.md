@@ -70,8 +70,8 @@ lopan 1234 --with dist/heappopotamus     # attach to process 1234
 heappopotamus can't load its tap into a program that is already running,
 so it attaches with eBPF instead: probes on the `malloc` family of the C
 library the program has mapped, for that process only. Then it walks
-the heap for the chunks it had before (see below); those show as
-`(found)`, with no call site. Closing the map takes the probes out and
+the heap for the chunks it had before (see below); those stand in a box
+`not seen being allocated`, with no call site. Closing the map takes the probes out and
 leaves the program running.
 
 **The program stands still while its heap is walked**, once, as you
@@ -294,9 +294,11 @@ far), the map opens by type:
 - `not computed yet`: what was put off until somebody needs it, by the
   place in the source that made it, if the program was built with that
   (GHC: `-finfo-table-map`);
-- the libraries' types in one box, by module, and the runtime's own in
-  another, with the room it keeps and what C code got from malloc. Both are
-  closed until you go into them, or find something in them (`/`).
+- the libraries' types in one box, by module; the runtime's own in
+  another, with the room it keeps and what is just made; and what is not the
+  runtime's in a third: the program's file and libraries, and what C code
+  got from malloc. They are closed until you go into them, or find something
+  in them (`/`).
 
 The counts are of what outlived a garbage collection. What was made since
 is said apart, as some of it nobody uses any more; the layer `growing`
@@ -304,8 +306,18 @@ leaves it out, and the room the runtime keeps, and what gained less than
 64 KB in the last minute. The lines say which types
 point to which. `o` on a type lists them, with their numbers.
 
+A type of yours is often small, and what it holds is not: strings, lists,
+maps, all types of the libraries. `Session  x860  121 KB, holds 372 KB`
+says how much of those is there through it. It is an estimate: how many
+pointers go from one type to another is known, not which object holds
+which. The size of a box and the layer `growing` go by the two together,
+so what grows leads to your type and not to a string.
+
+If you have many modules, those with less than 16 KB stand together in one
+closed box.
+
 The first line says how much memory the program has, as `top` does, and
-what it is made of. What heappopotamus can't account for is said, too.
+what it is made of. The boxes add up to it, with one for what is not known.
 
 An object has no box of its own: there are millions, and the collector
 moves them. `g` goes to the other grains and back.
