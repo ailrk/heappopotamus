@@ -41,6 +41,7 @@ enum { /* a header's kind ((word >> 2) & 15), OTP 27 */
     H_POS_BIG = 0x2,
     H_NEG_BIG = 0x3,
     H_REF = 0x4,
+    H_FUN_REF = 0x1, /* 27: what a fun leads to its code by */
     H_FUN = 0x5,
     H_FLOAT = 0x6,
     H_HEAP_BITS = 0x8,
@@ -387,7 +388,7 @@ internal u64 beam_size(BeamRead *r, u64 at, u64 h) {
     u64 kind = (h >> 2) & 15, arity = h >> 6;
     switch (kind) {
     case H_FUN:
-        return 2 + (arity & 0xff); /* its entry, its free variables */
+        return 2 + ((h >> 16) & 0xff); /* its entry, and what it keeps (before that byte: how many arguments it has) */
     case H_MAP: {
         u64 tag = arity & 3, bitmap = (h >> 16) & 0xffff, size;
         if (tag == 0)
@@ -1024,7 +1025,7 @@ typedef struct BeamWalk {
     u32 want;
     u64 *objs;
     u32 nobjs, objs_cap;
-    u64 *msgs; /* the messages waiting */
+    u64 *msgs, *msgs_at; /* the messages waiting, and where each stands in the queue */
     u32 nmsgs;
     u64 when;     /* which collection of this process it was read after; of a table's row, which doesn't move: 0 */
     u32 rows;     /* of a table: so many were found */
@@ -1429,7 +1430,7 @@ internal u32 beam_queue(BeamWalk *w, u64 first, u32 most) {
             beam_count(w, type, 1, (data & 1 ? 80 : 40) + (data && !(data & 1) ? 40 : 0));
             u64 live = w->live;
             if (w->looks)
-                w->msgs[w->nmsgs++] = term;
+                w->msgs_at[w->nmsgs] = at, w->msgs[w->nmsgs++] = term;
             beam_push(w, term, type, b_false);
             beam_run(w);
             w->live = live; /* (its bytes are in no heap) */
@@ -1538,6 +1539,7 @@ internal b32 beam_one(BeamWalk *w, u64 proc, u8 const *ps, b32 messages, BeamOne
         u32 left = w->looks ? LOOKED_AT : MSGS_MOST;
         if (w->looks)
             w->msgs = PushArrayNoZero(w->arena, u64, LOOKED_AT);
+        w->msgs_at = PushArrayNoZero(w->arena, u64, LOOKED_AT);
         left -= beam_queue(w, FIELD(P_MSGS), left);
         left -= beam_queue(w, FIELD(P_MSGS_MID), left);
         left -= beam_queue(w, FIELD(P_MSGS_IN), left);
@@ -2241,6 +2243,7 @@ internal b32 beam_layout_known(Beam const *b) {
 typedef struct {
     u64 addr, reach;
     u32 module; /* the first that has it */
+    u64 owner;  /* the process of it, by its number; 0: a table */
     b32 shared; /* others have it, too */
     b32 used;   /* a term leads to it, somewhere */
 } BeamBinary;
@@ -2251,14 +2254,19 @@ typedef struct {
     RtCache at;
 } BeamBinaries;
 
-internal void beam_binaries_add(BeamBinaries *all, BeamHold const *holds, u32 n, u32 module) {
+enum {
+    BINARIES = 1 << 20
+};
+#define BINARIES_AMONG Str8Lit("binaries of several processes")
+
+internal void beam_binaries_add(BeamBinaries *all, BeamHold const *holds, u32 n, u32 module, u64 owner) {
     for (u32 i = 0; i < n; i++) {
         b32 found;
         u64 *slot = Rt_CacheSlot(&all->at, holds[i].addr | 1, &found);
         if (!found) {
             if (!slot || all->count == all->cap)
                 return;
-            all->items[all->count++] = (BeamBinary){ .addr = holds[i].addr, .module = module };
+            all->items[all->count++] = (BeamBinary){ .addr = holds[i].addr, .module = module, .owner = owner };
             *slot = all->count;
         }
         BeamBinary *x = &all->items[*slot - 1];
@@ -2280,7 +2288,7 @@ internal void beam_binaries_said(Proc *p, BeamCensus *c, Arena *arena, BeamBinar
                                  u32 *nlinks, u32 most) {
     if (!all->count)
         return;
-    u32 n = all->count, among = beam_module(c, Str8Lit("binaries of several processes"), 0, Whose_Library);
+    u32 n = all->count, among = beam_module(c, BINARIES_AMONG, 0, Whose_Library);
     u64 *src = PushArrayNoZero(arena, u64, n);
     u8 **dst = PushArrayNoZero(arena, u8 *, n);
     u32 *want = PushArrayNoZero(arena, u32, n), *got = PushArray(arena, u32, n);
@@ -2314,7 +2322,6 @@ internal void beam_binaries_said(Proc *p, BeamCensus *c, Arena *arena, BeamBinar
 internal b32 beam_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
     enum {
         LINKS = 1 << 17,
-        BINARIES = 1 << 20,
         TRIES = 64,
         ATOM_BYTES = 56 /* its record, and its place in the tables */
     };
@@ -2447,7 +2454,7 @@ internal b32 beam_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
         }
         nones++;
         ADD(one->seen, one->nseen, one->links, one->nlinks);
-        beam_binaries_add(&binaries, one->holds, one->nholds, one->module);
+        beam_binaries_add(&binaries, one->holds, one->nholds, one->module, 0);
         dead += one->dead;
         room += one->room;
     }
@@ -2471,7 +2478,7 @@ internal b32 beam_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
         if (tb[T_SPREAD])
             beam_table_count(p, work, tb, w.rows, &rows, &bytes);
         ADD(w.seen, w.nseen, w.links, w.nlinks);
-        beam_binaries_add(&binaries, w.holds, w.nholds, m);
+        beam_binaries_add(&binaries, w.holds, w.nholds, m, 0);
         u64 told = 0;
         for (u32 k = 0; k < w.nseen; k++)
             told += w.seen[k].bytes;
@@ -2645,10 +2652,27 @@ internal HeapObject beam_object(BeamWalk *w, Arena *arena, u64 term, u32 type, b
                     beam_field(w, arena, &o, FIELDS, name, at + 24 + i * 8, beam_in(a, at + 24 + i * 8));
             }
     } else if (kind == H_FUN) {
-        for (u64 i = 2; i < words; i++)
-            beam_field(w, arena, &o, FIELDS, Str8F(w->arena, "keeps %llu", (unsigned long long)i - 1), at + i * 8,
-                       beam_in(a, at + i * 8));
+        for (u64 i = 2, ref; i < words; i++)
+            /* (OTP 27 has a reference to the fun's code behind what it keeps) */
+            if (i + 1 < words || !beam_get(w, B_PTR(beam_in(a, at + i * 8)), &ref) ||
+                B_PRIMARY(beam_in(a, at + i * 8)) != B_BOXED || (ref & 63) != (H_FUN_REF << 2 | B_HEADER))
+                beam_field(w, arena, &o, FIELDS, Str8F(w->arena, "keeps %llu", (unsigned long long)i - 1), at + i * 8,
+                           beam_in(a, at + i * 8));
+    } else if (kind != H_MAP) { /* a number, a text: itself */
+        o.fields[o.field_count++] = (ObjectField){
+            .name = Str8Lit("value"), .says = o.says, .off = 8, .len = (u32)words * 8 - 8, .full = o.data_len
+        };
     }
+    return o;
+}
+
+/* a message that waits, as a row. Where it stands in the queue doesn't move */
+internal HeapObject beam_message_object(BeamWalk *w, Arena *arena, u32 type, u32 i) {
+    HeapObject o = { .addr = w->msgs_at[i], .size = 40, .key = w->c->types[type].key };
+    o.says = Str8Copy(arena, beam_short(w->arena, beam_says(w, w->msgs[i], 80), 80));
+    o.mark = beam_mark_of(w, w->msgs[i]);
+    o.fields = PushArray(arena, ObjectField, 1);
+    beam_field(w, arena, &o, 1, Str8Lit("message"), o.addr + 16, w->msgs[i]);
     return o;
 }
 
@@ -2739,7 +2763,10 @@ typedef struct {
     u32 type;
     String8 key;
     b32 processes; /* it is the processes themselves */
-    b32 binaries;  /* or the large binaries of one box */
+    b32 messages;  /* or the messages waiting */
+    b32 binaries;  /* or the large binaries of one box: who has them is known when all were gone through */
+    u32 module;
+    BeamBinaries held;
     u64 skip;
     u32 most, count;
     HeapObject *out;
@@ -2755,50 +2782,49 @@ internal int beam_place_cmp(void const *a, void const *b, void *ctx) {
     return x < y ? -1 : x > y;
 }
 
-/* the large binaries one process holds: each once, with how much of it its terms reach */
-internal b32 beam_pick_binaries(BeamPick *x, BeamWalk *w, u64 id) {
-    BeamBinaries all = { .cap = Max(w->nholds, 1u) };
-    all.items = PushArrayNoZero(w->arena, BeamBinary, all.cap);
-    u32 cap = 64;
-    while (cap < w->nholds * 4)
-        cap *= 2;
-    all.at = Rt_CacheMake(w->arena, cap);
-    beam_binaries_add(&all, w->holds, w->nholds, w->module);
-    for (u32 i = 0; i < all.count && x->count < x->most; i++) {
-        BeamBinary const *it = &all.items[i];
-        u8 *h = Rt_ReadBytes(w->p, w->arena, it->addr, 32);
+/* the large binaries of a box, as they are counted (beam_binaries_said): those one has alone, or those of several */
+internal void beam_pick_binaries(BeamPick *x, Proc *p, Beam *b, BeamCensus *c, Arena *work) {
+    String8 name = c->types[x->type].name;
+    b32 among = Str8Match(c->modules[x->module].name, BINARIES_AMONG);
+    for (u32 i = 0; i < x->held.count && x->count < x->most; i++) {
+        BeamBinary const *it = &x->held.items[i];
+        if (it->shared != among || (!among && it->module != x->module) || (x->one && x->addr != it->addr))
+            continue;
+        u8 *h = Rt_ReadBytes(p, work, it->addr, 32);
         u64 size = h ? GetLE(h + 24, 8) : 0, refs = h ? GetLE(h + 16, 8) : 0;
-        if (!refs || size > (1ull << 36) ||
-            Str8FindSubstr(x->key, Str8C(beam_binary_kind(it->used, it->reach, size))) == STR8_NOT_FOUND ||
-            (x->one && x->addr != it->addr))
+        if (!refs || refs > (1u << 30) || size > (1ull << 36) ||
+            !Str8Match(name, Str8C(beam_binary_kind(it->used, it->reach, size))))
             continue;
         if (x->skip) {
             x->skip--;
             continue;
         }
-        u8 *head = size ? Rt_ReadBytes(w->p, w->arena, it->addr + 32, (u32)Min(size, 40ull)) : 0;
+        u8 *head = size ? Rt_ReadBytes(p, work, it->addr + 32, (u32)Min(size, 40ull)) : 0;
         HeapObject o = { .addr = it->addr,
                          .size = (u32)Min(size + 32, 1ull << 31),
-                         .key = w->c->types[x->type].key,
+                         .key = c->types[x->type].key,
                          .mark = Hash64(it->addr) | 1 };
         o.data = it->addr + 32, o.data_len = size;
-        o.says = head ? Str8F(x->arena, "\"%.*s\"", Str8Expand(Rt_Text(w->arena, head, size, 40))) : Str8(0, 0);
+        o.says = head ? Str8F(x->arena, "\"%.*s\"", Str8Expand(Rt_Text(work, head, size, 40))) : Str8(0, 0);
         o.fields = PushArray(x->arena, ObjectField, 4);
-        String8 const names[] = { Str8Lit("bytes"), Str8Lit("of them used here"), Str8Lit("held by"),
+        String8 const names[] = { Str8Lit("bytes"), Str8Lit("of them used"), Str8Lit("held by"),
                                   Str8Lit("handles to it, everywhere") };
+        String8 const who = it->owner ? beam_pid(b, x->arena, it->owner) : c->modules[it->module].name;
         String8 const says[] = { Map_SizeText(x->arena, size), Map_SizeText(x->arena, Min(it->reach, size)),
-                                 beam_pid(w->b, x->arena, id), Str8F(x->arena, "%llu", (unsigned long long)refs) };
+                                 among ? Str8F(x->arena, "%.*s and others", Str8Expand(who)) : who,
+                                 Str8F(x->arena, "%llu", (unsigned long long)refs) };
         for (u32 k = 0; k < 4; k++)
             o.fields[o.field_count++] = (ObjectField){ .name = names[k], .says = says[k] };
         x->out[x->count++] = o;
     }
-    return x->count == x->most;
 }
 
 internal b32 beam_pick(void *ctx, BeamWalk *w, u64 proc, u8 const *ps) {
     BeamPick *x = ctx;
-    if (x->binaries)
-        return beam_pick_binaries(x, w, ps ? GetLE(ps, 8) : 0);
+    if (x->binaries) {
+        beam_binaries_add(&x->held, w->holds, w->nholds, w->module, ps ? GetLE(ps, 8) : 0);
+        return b_false;
+    }
     if (x->processes) {
         if (x->skip) {
             x->skip--;
@@ -2807,6 +2833,20 @@ internal b32 beam_pick(void *ctx, BeamWalk *w, u64 proc, u8 const *ps) {
         HeapObject o = beam_process_object(w, x->arena, x->type, proc, ps);
         if (!x->one || (proc == x->addr && o.mark == x->mark))
             x->out[x->count++] = o;
+        return x->count == x->most;
+    }
+    if (x->messages) {
+        for (u32 i = 0; i < w->nmsgs && x->count < x->most; i++) {
+            if (x->skip) {
+                x->skip--;
+                continue;
+            }
+            if (x->one && x->addr != w->msgs_at[i])
+                continue;
+            HeapObject o = beam_message_object(w, x->arena, x->type, i);
+            if (!x->one || o.mark == x->mark)
+                x->out[x->count++] = o;
+        }
         return x->count == x->most;
     }
     if (x->skip >= w->nobjs) {
@@ -2848,8 +2888,20 @@ internal u32 beam_picked(Proc *p, BeamPick *x, String8 key) {
     x->processes = c->modules[module].process == x->type;
     x->key = key;
     x->binaries = Str8HasPrefix(c->types[x->type].name, Str8Lit("large binaries"));
+    x->messages = Str8Match(c->types[x->type].name, Str8Lit("messages waiting"));
+    x->module = module;
     Arena *work = ArenaAlloc(GB(8));
-    beam_through(p, b, c, work, x->arena, module, x->type, beam_pick, x);
+    if (x->binaries) {
+        Arena *held = ArenaAlloc(GB(1));
+        x->held.cap = BINARIES;
+        x->held.items = PushArrayNoZero(held, BeamBinary, BINARIES);
+        x->held.at = Rt_CacheMake(held, 2 * BINARIES);
+        beam_through(p, b, c, work, x->arena, NONE_, x->type, beam_pick, x);
+        beam_pick_binaries(x, p, b, c, work);
+        ArenaRelease(held);
+    } else {
+        beam_through(p, b, c, work, x->arena, module, x->type, beam_pick, x);
+    }
     ArenaRelease(work);
     return x->count;
 }

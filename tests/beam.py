@@ -56,7 +56,7 @@ for key, n in (("stock|{item,_,_,_}", 500), ("till|messages waiting", 300), ("ti
 expect("a binary is as large as it is", size("cutter|large binaries, a small part of them used") == 100 * (65536 + 32) and
        size("archive|large binaries") == 10 * (100000 + 32), size("archive|large binaries"))
 # each of these has collected and then waits, so that its heap is what it holds, and its stack
-for name in ("stock", "cutter", "archive"):
+for name in ("stock", "cutter", "archive", "rules"):
     inside = sum(b for k, (n, b, w) in types.items() if k.startswith(name + "|") and "large binaries" not in k and k != name + "|processes")
     stack = size(name + "|processes") - 760
     expect(f"what {name} holds is its heap, to the word", inside == own[name]["heap"] * 8 or inside + stack == own[name]["heap"] * 8,
@@ -81,7 +81,7 @@ for pair, n in ((("stock|lists", "stock|{item,_,_,_}"), 500), (("stock|{item,_,_
     expect(f"{pair[0]} leads to {pair[1]} {n} times", links.get(pair) == n, links.get(pair))
 # ---- whose ----
 theirs = {k.split("|")[0] for k, (n, b, w) in types.items() if w == 0}
-expect("the program's own are the shop's, and no other", theirs == {"stock", "till", "shop:clerk/1", "cutter", "archive", "desk", "shop, started with a fun", "table orders"} | {f"table {k}" for k in own if k.startswith("t_")}, theirs)
+expect("the program's own are the shop's, and no other", theirs == {"stock", "till", "shop:clerk/1", "cutter", "archive", "rules", "desk", "shop, started with a fun", "table orders"} | {f"table {k}" for k in own if k.startswith("t_")}, theirs)
 expect("OTP's are a library's", types.get("kernel_sup|processes", (0, 0, 9))[2] == 1 and types.get("init|processes", (0, 0, 9))[2] == 1)
 near = lambda a, b, part: abs(a - b) <= part * b
 expect("code is about as much as Erlang says", near(rooms.get("code", 0), own["memory code"], 0.3), (rooms.get("code"), own["memory code"]))
@@ -120,7 +120,9 @@ expect("one that takes messages all the time is there", all(t.get("bell|processe
 out, _ = ask("values", "stock|{item,_,_,_}", "499", "5", "values", "shop:clerk/1|#{id, name}", "0", "1", "again", "stock|{item,_,_,_}", "again", "archive|{twin,_,_}", "again", "cutter|binaries", "held",
              "stock|{item,_,_,_}", "480", "held", "till|{sale,_,_}", "0", "values", "cutter|large binaries, a small part of them used", "99", "5",
              "values", "table orders|{order,_,_,_}", "1999", "5", "held", "table orders|floats", "0", "held", "stock|lists", "0", "values", "no|such", "0", "5",
-             "values", "shop:clerk/1|processes", "39", "5")
+             "values", "shop:clerk/1|processes", "39", "5", "values", "till|messages waiting", "299", "5", "again", "till|messages waiting",
+             "values", "table orders|floats", "0", "1", "values", "rules|large binaries", "0", "50", "values", "rules|large binaries, a small part of them used", "0", "50",
+             "values", "rules|funs of shop", "0", "100")
 for what, pattern in (("the last of 500 items, and no more after it", r"^1 of them\nstock\|\{item,_,_,_\}  40 B  \{item,500,<<\"item-500\">>,50000\}\n  1 = item\n  2 = 500\n  3 = <<\"item-500\">>  -> stock\|binaries\n  4 = 50000\n"),
                       ("a map's fields by their keys", r"\n  id = \d+\n  name = <<\"customer\">>"),
                       ("one is found again, where it is and moved, and no other is given for it", r"\nagain\tsame\tfound elsewhere\tno other given for it\n"),
@@ -128,12 +130,21 @@ for what, pattern in (("the last of 500 items, and no more after it", r"^1 of th
                       ("binaries of one length are told apart by their bytes", r"no other given for it\nagain\tsame\tfound elsewhere\tno other given for it\n(?!again)"),
                       ("a list holds its 481st, and says that it is that one", r"\nheld by 1\n  stock\|lists  8000 B  .*\n    by its 481\n"),
                       ("a message is held by the queue it waits in", r"till\|\{sale,_,_\}  32 B .*\n(  .*\n)*held by 1\n    0 B  a message waiting for <0\.\d+\.0>"),
-                      ("how much of a large binary is used", r"\n  bytes = 64 KB\n  of them used here = 100 B\n  held by = <0\.\d+\.0>\n"),
-                      ("a float as Erlang writes it, by what holds it", r"table orders\|floats  16 B  \d+\.[05]\nheld by 1\n  table orders\|\{order,_,_,_\}.*\n    by its 3\n"),
+                      ("how much of a large binary is used", r"\n  bytes = 64 KB\n  of them used = 100 B\n  held by = <0\.\d+\.0>\n"),
+                      ("a float as Erlang writes it, by what holds it", r"table orders\|floats  16 B  \d+\.[05]\n(?:  .*\n)?held by 1\n  table orders\|\{order,_,_,_\}.*\n    by its 3\n"),
                       ("a list held by its process's stack", r"held by \d\n(  .*\n)*    0 B  the stack of <0\.\d+\.0>"),
                       ("of a type that isn't there, none", r"\n0 of them\n"),
+                      ("a message waiting, the last of 300, with what it says", r"\n1 of them\ntill\|messages waiting  40 B  \{sale,300,3000\}\n  message = \{sale,300,3000\}  -> till\|\{sale,_,_\}\n"),
+                      ("and it is found again", r"\{sale,300,3000\}  -> till\|\{sale,_,_\}\nagain\tsame\t"),
+                      ("a float's value", r"\ntable orders\|floats  16 B  (\d+\.[05])\n  value = \1\n"),
+                      ("the binaries that are used whole", r"\n3 of them\n(rules\|large binaries  1032 B .*\n  bytes = 1000 B\n  of them used = 1000 B\n.*\n.*\n){3}"),
+                      ("and apart the one that isn't", r"\n1 of them\nrules\|large binaries, a small part of them used  70032 B .*\n  bytes = 68 KB\n  of them used = 100 B\n"),
                       ("a process as a row", r"shop:clerk/1\|processes  760 B  <0\.\d+\.0>\n  is in = shop:keeper/1\n  messages waiting = 0\n  heap = \d+ B\n")):
     expect(what, re.search(pattern, out), out[-2500:] if "process" in what else out[:1500])
+funs = re.findall(r"^rules\|funs of (\w+)  (\d+) B  .*\n((?:  .*\n)*)", out, re.M)
+kept = [re.findall(r"^  keeps (\d+) = (.*?)(?:  -> .*)?$", f[2], re.M) for f in funs]
+expect("a fun is told with what it keeps, and nothing that lies behind it", len(funs) == 65 and sorted(k[0][1] for k in kept if len(k) == 1) == sorted(map(str, range(1, 61))) and
+       sorted(k[1][1] for k in kept if len(k) == 2) == [f"{i}000" for i in range(1, 6)], (len(funs), kept[:70]))
 if wrong:
     print("\n".join(wrong))
     sys.exit(1)

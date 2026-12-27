@@ -7,10 +7,11 @@
 %%   clerk x 40      each holds 25 customers (#{id, name}), all started alike
 %%   cutter          holds 100 bytes each of 100 binaries of 64 KB: 6.4 MB kept for 10 KB (up to 64 bytes are copied)
 %%   archive         holds 10 binaries of 100 KB whole, and two {twin, 0, 0} that nothing tells from each other
+%%   rules           holds 60 funs of one argument that keep one number, 5 of two that keep two things, 3 binaries of 1000 bytes, and 100 bytes of one of 70,000
 %%   table orders    2000 rows {Id, {order, Id, Total, new}}
 %%   tables          one of each kind (tables/0), with rows {Id, {row, Id}}: more than fit in what a table begins with
 -module(shop).
--export([main/0, main/1, stock/0, till/0, clerk/1, cutter/0, archive/0, desk/1, bell/1, tell/0]).
+-export([main/0, main/1, stock/0, till/0, clerk/1, cutter/0, archive/0, desk/1, bell/1, rules/0, tell/0]).
 
 main() -> main([none]).
 main([Mode]) ->
@@ -22,6 +23,7 @@ main([Mode]) ->
     [spawn(?MODULE, clerk, [N]) || N <- lists:seq(1, 40)],
     register(cutter, spawn(?MODULE, cutter, [])),
     register(archive, spawn(?MODULE, archive, [])),
+    register(rules, spawn(?MODULE, rules, [])),
     register(desk, spawn(?MODULE, desk, [Mode])),
     [till ! {sale, I, I * 10} || I <- lists:seq(1, 300)],
     contend(),
@@ -52,7 +54,7 @@ tell() ->
          [{message_queue_len, Q}, {memory, M}, {total_heap_size, H}, {garbage_collection_info, G}] =
              process_info(whereis(N), [message_queue_len, memory, total_heap_size, garbage_collection_info]),
          io:format(Out, "process ~s ~p ~p ~p ~p~n", [N, Q, M, H * 8, proplists:get_value(heap_size, G)])
-     end || N <- [stock, till, cutter, archive]],
+     end || N <- [stock, till, cutter, archive, rules]],
     io:format(Out, "table orders ~p ~p~n", [ets:info(orders, size), ets:info(orders, memory) * 8]),
     [io:format(Out, "table ~s ~p ~p~n", [T, ets:info(T, size), ets:info(T, memory) * 8]) || {T, _, _} <- tables()],
     [io:format(Out, "memory ~s ~p~n", [K, erlang:memory(K)]) || K <- [atom, code, ets, binary]],
@@ -71,6 +73,10 @@ cutter() ->
 
 archive() ->
     keeper({[binary:copy(<<I>>, 100000) || I <- lists:seq(1, 10)], [{twin, I div 10, 0} || I <- lists:seq(1, 2)]}).
+
+rules() ->
+    keeper({[fun(X) -> X + I end || I <- lists:seq(1, 60)], [fun(X, Y) -> {X, Y, I, J} end || I <- lists:seq(1, 5), J <- [I * 1000]],
+            [binary:copy(<<I>>, 1000) || I <- lists:seq(1, 3)], binary:part(binary:copy(<<"9">>, 70000), 5, 100)}).
 
 %% one that is at work: it makes a visit a millisecond, and keeps them only if it is to leak
 desk(heavy) ->
