@@ -22,6 +22,19 @@ and unpack it, or build it. The download needs glibc 2.39 or newer
 program is `bin/heappopotamus`, where the commands below say
 `dist/heappopotamus`.
 
+> **In 0.4.1 and older, change a value only in what `malloc` gave out in a
+> C, C++ or Rust program, or in a global variable.** Anywhere else (the
+> heap of Haskell, Java, Python or another runtime, a variable on a
+> thread's stack) what you see may have moved or gone by the time you press
+> Enter, and the value can end up in another object. The newest source
+> refuses such a change, but not yet in Python's heap; so will the next
+> release.
+>
+> And open the program itself, not a script that starts it: 0.4.1 can take
+> it for the shell, and what it then says of the memory is wrong.
+>
+> Looking harms nothing.
+
 ```sh
 nix develop            # with flakes turned on; or: direnv allow
 just build             # makes dist/heappopotamus, dist/libheappopotamus.so, dist/toy
@@ -638,7 +651,10 @@ chunk heappopotamus sees when it is freed and another comes in its place.
 Not the heap of Haskell, Java, .NET, Node.js, OCaml or Erlang, whose
 collectors move objects while you read, nor Go's, PHP's or a thread's
 stack, where another may take the place unseen: the value would go to
-where the object was, or into another. The page says so.
+where the object was, or into another. The page says so. 0.4.1 and older
+don't refuse it: don't change values there. Nor in Python's heap, in any
+version, unless its allocator is probed (`just caps`): it isn't refused
+yet.
 
 The lines are read from the path the program's debug info names, only if
 that is a plain file whose name ends as a source's does (`.c`, `.rs`,

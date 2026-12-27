@@ -69,7 +69,13 @@
   <p>Download the archive for your system from the
     <a href="https://github.com/ailrk/heappopotamus/releases/latest">newest release</a> and unpack it.
     It needs lopan 0.9.0, glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13) and nothing else;
-    the program in it is <code>bin/heappopotamus</code>. Or build it:</p>
+    the program in it is <code>bin/heappopotamus</code>.</p>
+  <p><strong>In 0.4.1 and older, change a value only in what <code>malloc</code> gave out in a C, C++ or
+    Rust program, or in a global variable.</strong> Anywhere else (the heap of Haskell, Java, Python or
+    another runtime, a variable on a thread's stack) what you see may have moved or gone by the time you
+    press Enter, and the value can end up in another object. Open the program itself, too, not a script that starts it: 0.4.1
+    can take it for the shell, and what it then says of the memory is wrong. Looking harms nothing.</p>
+  <p>Or build it from the newest source:</p>
 <pre><code>git clone https://github.com/ailrk/heappopotamus
 cd heappopotamus
 nix develop          # with flakes turned on; or: direnv allow
