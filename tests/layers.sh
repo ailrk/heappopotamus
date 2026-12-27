@@ -11,16 +11,18 @@ rules='
 proc model walk bpf alloc names helper unwind lines out | Look_ Watch_ Map_ Types_ Dwarf_ Runtime_
 look memory held shape | Map_ Types_ Dwarf_
 dwarf runtime | Look_ Watch_ Map_ Types_
-map types order | Proc_ Model_ Dwarf_ Bpf_
-page | Proc_ Dwarf_ Bpf_ Watch_ Model_
-serve | Dwarf_ Rt_
-runtimes | Look_ Watch_ Map_ Types_ Model_ Bpf_
+dwarf_read | Proc_ Look_ Watch_ Map_ Types_ Runtime_
+dwarf_types dwarf_find dwarf_pick dwarf_say | Look_ Watch_ Map_ Types_ Runtime_
+map types order | Proc_ Model_ Dwarf_ Dw_ Bpf_
+page | Proc_ Dwarf_ Dw_ Bpf_ Watch_ Model_
+serve | Dwarf_ Dw_ Rt_
+runtimes | Look_ Watch_ Map_ Types_ Model_ Bpf_ Dw_
 '
 allowed='
 bpf Runtime_ 1
 page Dwarf_ 10
 page Model_ 2
-page Proc_ 19
+page Proc_ 21
 '
 calls() { # FILE FAMILY: how often it calls one of them, outside comments and its own definitions
     awk '{ line = $0; out = ""
