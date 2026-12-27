@@ -1027,6 +1027,15 @@ internal Mapping *mapping_of_file(Mappings maps, u64 addr) {
     return m && m->path.size && m->path.str[0] == '/' ? m : 0;
 }
 
+/* may addr, by the file's mapping m, be of its segment l? In m itself, yes. Behind it only if m is of l, too: segments lie
+ * close together in the file and apart in memory (arm64's by 64 KB), so what the program maps into the gap behind one
+ * would be reckoned to be at the next one's place in the file */
+internal b32 segment_reaches(Load const *l, Mapping const *m, u64 addr) {
+    u64 page = Arch_PageSize();
+    return addr < m->hi ||
+           ((l->offset & ~(page - 1)) <= m->offset && m->offset < AlignUpPow2(l->offset + l->filesz, page));
+}
+
 b32 Proc_FileAddress(Proc *p, Mappings maps, u64 addr, String8 *path, u64 *vaddr) {
     Mapping *m = mapping_of_file(maps, addr);
     if (!m)
@@ -1035,7 +1044,7 @@ b32 Proc_FileAddress(Proc *p, Mappings maps, u64 addr, String8 *path, u64 *vaddr
     u64 at = addr - m->lo + m->offset;
     for (u32 i = 0; i < mod->load_count; i++) {
         Load *l = &mod->loads[i];
-        if (l->offset <= at && at < l->offset + l->memsz) {
+        if (l->offset <= at && at < l->offset + l->memsz && segment_reaches(l, m, addr)) {
             *path = mod->path;
             *vaddr = at - l->offset + l->vaddr;
             return b_true;
@@ -1053,7 +1062,8 @@ b32 Proc_InFile(Proc *p, Mappings maps, u64 addr, String8 *path) {
     *path = mod->path;
     for (u32 i = 0; i < mod->load_count; i++) {
         Load *l = &mod->loads[i];
-        if (l->memsz && (l->offset & ~(page - 1)) <= at && at < AlignUpPow2(l->offset + l->memsz, page))
+        if (l->memsz && (l->offset & ~(page - 1)) <= at && at < AlignUpPow2(l->offset + l->memsz, page) &&
+            segment_reaches(l, m, addr))
             return b_true;
     }
     return b_false;
