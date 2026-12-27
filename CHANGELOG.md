@@ -48,11 +48,13 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ### Fixed
 
-- **A changed value could go to a wrong place in a Haskell, Java, .NET,
-  Node.js, OCaml or Erlang heap.** Their collectors move objects: what you
-  typed went to where the object had been, mostly to no effect, now and
-  then into another object. Nothing there can be changed any more, and the
-  page says why. In 0.4.1 and before, don't change values in such a heap.
+- **A changed value could go to a wrong place in the heap of Haskell, Java,
+  .NET, Node.js, OCaml, Erlang, Go or PHP, or on a thread's stack.** Where
+  the object had been moved or freed meanwhile, what you typed went to where
+  it had been: mostly to no effect, now and then into another object.
+  Nothing there can be changed any more, and the page says why. What malloc
+  gave out can be, as before. In 0.4.1 and older, don't change values in
+  those.
 - **A block you selected or are reading stays on the map** while there is a
   chunk in it. A block was cut in two for one chunk more, and the
   selection was gone with it. One that nobody looks at is cut later now, at

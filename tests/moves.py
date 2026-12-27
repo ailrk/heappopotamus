@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""moves.py HEAPPOPOTAMUS WORD PROGRAM [ARG...]: in a heap whose collector moves its objects nothing is offered to be
-changed, on no page, in no tab and no panel, that is said on the page, and a write asked for all the same is refused.
+"""moves.py HEAPPOPOTAMUS WORD PROGRAM [ARG...]: in a heap whose collector moves its objects, or where another may
+take the place of one unseen (Go's, PHP's, a thread's stack), nothing is offered to be changed, on no page, in no tab and no panel, that is said on the page, and a write asked for all the same is refused.
 WORD (a pattern) is in the names of that heap's regions ("^V8 heap: ", ".NET GC heap"). What is malloc's can still be changed. Prints
 what is wrong; exits 1 if anything is."""
 import os, re, subprocess, sys, tempfile, time
@@ -55,7 +55,7 @@ for node in some:
     text, edits = read(node, "1", "bytes")
     if edits:
         wrong.append(f"{node}: its page offers {edits[0]}")
-    if "the collector moves" not in text.split(NL)[0]:
+    if "not to be changed here" not in text.split(NL)[0]:
         wrong.append(f"{node}: that is not said: {text.split(NL)[0][:120]!r}")
     for tab in [("1",), ("1", "bytes", "panel", "+0"), ("1", "bytes", "panel", "+8")]:
         edits = [e for e in read(node, *tab)[1] if not e.startswith("as:")]
@@ -77,7 +77,7 @@ if heap:
         done, _, why = [unescape(x) for x in ask("edit", T.join(["write", f"f{at:x}.{was.hex()}~{execs}", "", "x:" + was.hex()])).split(T)][:3]
         if "(exec)" not in why:
             break
-    if done != "0" or "collector moves" not in why:
+    if done != "0" or "not to be changed" not in why:
         wrong.append(f"a write into it: {done} {why!r}")
 if malloc and not any(read(node, "1", "bytes")[1] for node in malloc[:20]):
     wrong.append("nothing of malloc's can be changed")
