@@ -14,12 +14,22 @@ if [ "${1:-}" != inside ]; then
         --command sh tools/runtimes.sh inside
 fi
 
-just build
-just toy-hs
-just toy-ml
-
 said=$(mktemp)
 trap 'rm -f "$said"' EXIT
+# a step's own words, if it fails: on GitHub a note on the run, as anybody can read those and not the log
+step() {
+    "$@" > "$said" 2>&1 && return
+    cat "$said"
+    [ -z "${GITHUB_ACTIONS:-}" ] || echo "::error title=$* ($(uname -m))::$(tail -c 1500 "$said" | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
+    exit 1
+}
+for tool in ghc ocamlopt javac php erl; do
+    step command -v $tool
+done
+step just build
+step just toy-hs
+step just toy-ml
+
 status=0
 { sh tests/run.sh dist || echo "the suite failed"; } | tee "$said"
 grep -qx "the suite failed" "$said" && status=1
