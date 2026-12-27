@@ -54,7 +54,9 @@ jobs:
           merge-multiple: true
       - name: the notes, from CHANGELOG.md
         run: sh tools/notes.sh "$(cat VERSION)" > notes.md && cat notes.md
+      - name: checksums
+        run: cd out && sha256sum heappopotamus-*.tar.gz > SHA256SUMS && cat SHA256SUMS
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${GITHUB_REF_NAME}" out/*.tar.gz --title "heappopotamus $(cat VERSION)" --notes-file notes.md
+        run: gh release create "${GITHUB_REF_NAME}" out/*.tar.gz out/SHA256SUMS --title "heappopotamus $(cat VERSION)" --notes-file notes.md
