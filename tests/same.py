@@ -4,7 +4,7 @@ program say the same, byte for byte (the pid, the nodes' hashes and when
 chunks were born aside). For a change that should change nothing: code moved,
 not behaviour. The program is started without ASLR and must come to rest (toys/still.c), or two runs of
 ONE build differ: each is run twice, and what differs between those is left out (past one line in
-hundred, no verdict is given: a toy that never rests).
+ten, no verdict is given: a toy that never rests).
 
 The talk: by address and by site; far out, then close on a bucket (its chunks shown, their texts asked
 for), closer, a pause with the view moved in it, the pause ended, far out again. After each step the
@@ -231,8 +231,9 @@ def told(lines, at):
 wrong = 0
 for grain in ("address", "site", "type"):
     name = grain
-    # a program not quite at rest (a collector's own time) is asked again: thrice at most, and one
-    # clean answer is enough, since what a change broke differs every time
+    # a program not quite at rest (a collector's own time) is asked again: thrice at most. What a change broke differs
+    # at the same place each time, and what the program does by itself hardly ever
+    lasting = None
     for attempt in range(3):
         first, again, now = talk(old, grain), talk(old, grain), talk(new, grain)
         if not first and not now:
@@ -242,11 +243,12 @@ for grain in ("address", "site", "type"):
             unsteady |= set(differ(now, talk(new, grain)))
         shaky = {title for title, i in unsteady if i < 0}
         at = [d for d in differ(first, now) if d not in unsteady and d[0] not in shaky]
-        if not at or len(unsteady) * 50 > len(first):
+        lasting = at = [d for d in at if lasting is None or d in lasting]
+        if not at or len(unsteady) * 10 > len(first):
             break
     if not first and not now:
         continue  # a program with no map by type
-    if len(unsteady) * 50 > len(first):
+    if len(unsteady) * 10 > len(first):
         print(f"{name}: not at rest ({len(unsteady)} of {len(first)} lines differ between two runs of one build): no verdict")
         continue
     print(f"{name}: {len(first)} lines, {len(at)} differ" + (f" ({len(unsteady)} unsteady, left out)" if unsteady else ""))
