@@ -1314,6 +1314,7 @@ internal u32 ghc_type_objects(Proc *p, Chunk const *chunks, u32 n, String8 key, 
 internal Runtime const Runtime_Ghc = {
     .name = "ghc",
     .language = "Haskell",
+    .moves = b_true,
     .read_max = GHC_READ,
     .walk = ghc_walk,
     .describe = ghc_describe,

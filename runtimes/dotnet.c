@@ -682,6 +682,7 @@ internal String8 dotnet_mapping(Proc *p, Mapping const *m, Arena *arena) {
 internal Runtime const Runtime_Dotnet = {
     .name = "dotnet",
     .language = ".NET",
+    .moves = b_true,
     .mapping = dotnet_mapping,
     .mapping_fields = dotnet_mapping_fields,
 };

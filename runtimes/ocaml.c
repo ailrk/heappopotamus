@@ -711,6 +711,7 @@ internal u32 ocaml_lines(Chunk const *c) {
 internal Runtime const Runtime_OCaml = {
     .name = "ocaml",
     .language = "OCaml",
+    .moves = b_true,
     .read_max = OC_POOL,
     .walk = ocaml_walk,
     .describe = ocaml_describe,

@@ -882,6 +882,7 @@ internal u32 v8_fields(Proc *p, Chunk const *c, PageView const *page, Arena *are
 internal Runtime const Runtime_Node = {
     .name = "node",
     .language = "JavaScript",
+    .moves = b_true,
     .read_max = 256,
     .walk = v8_walk,
     .describe = v8_describe,

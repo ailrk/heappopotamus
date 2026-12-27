@@ -787,6 +787,7 @@ internal u32 beam_lines(Chunk const *c) {
 internal Runtime const Runtime_Beam = {
     .name = "beam",
     .language = "Erlang",
+    .moves = b_true,
     .read_max = 64,
     .walk = beam_walk,
     .describe = beam_describe,

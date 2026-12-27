@@ -607,6 +607,11 @@ fields; the panel has the rest.
 number, text, or an enum by its name. A value that does not fit is
 refused, with a message. `u` puts the old bytes back.
 
+Nothing can be changed in the heap of Haskell, Java, .NET, Node.js, OCaml
+or Erlang: their collectors move objects while you read, and a value would
+go to where an object was. The page says so. What C code of such a program
+got from malloc can be changed as in any other.
+
 The lines are read from the path the program's debug info names, only if
 that is a plain file whose name ends as a source's does (`.c`, `.rs`,
 `.go`...). They are then on your screen for whoever sees it.

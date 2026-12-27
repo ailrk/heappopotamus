@@ -767,6 +767,7 @@ internal u32 jvm_mapping_fields(Proc *p, u64 lo, u64 hi, PageView const *view, A
 internal Runtime const Runtime_Jvm = {
     .name = "jvm",
     .language = "Java",
+    .moves = b_true,
     .mapping_fields = jvm_mapping_fields,
 };
 

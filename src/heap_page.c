@@ -253,7 +253,35 @@ internal b32 hex_bytes(String8 s, u8 *out, u32 *len, u32 max) {
     return digits == 0 && n > 0;
 }
 
-b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 text, String8 *undo, String8 *message) {
+/* Is this in a heap whose collector moves things (Runtime.moves)? An address says nothing of what is there then:
+ * between a page and what is typed on it a collection goes by, the old bytes still stand where the object was, or
+ * another's do, and a write goes there. chunk -1: a mapping without chunks, which may be such a heap (the Java heap) */
+internal b32 in_moving_heap(Build const *b, i64 chunk, u64 addr) {
+    if (chunk >= 0) {
+        u32 allocator = b->look->chunks[chunk].allocator;
+        Runtime const *rt = allocator ? Look_RuntimeOf(b->look, allocator) : 0;
+        return rt && rt->moves;
+    }
+    Mapping *in = Maps_Find(b->look->maps, addr);
+    for (u32 id = 1; id < Alloc_Count() && id < 64 && in; id++) {
+        /* (one that gives no chunks has its heap in mappings, and some of it may come from a file: the JVM's archive) */
+        Runtime const *rt = b->look->runtimes >> id & 1 ? Runtime_Of(id) : 0;
+        if (rt && rt->moves && (!in->path.size || !rt->walk))
+            return b_true;
+    }
+    return b_false;
+}
+
+/* may what is there be changed from here? */
+internal b32 may_change(Build const *b, i64 chunk, u64 addr) {
+    Mapping *in = Maps_Find(b->look->maps, addr);
+    return in && in->writable && !in_moving_heap(b, chunk, addr);
+}
+
+#define MOVES_SAID "not to be changed here: the collector moves what is in it"
+
+b32 Map_PageWrite(Map *map, Proc *p, Model *model, Arena *arena, String8 edit, String8 text, String8 *undo,
+                  String8 *message) {
     *undo = *message = Str8(0, 0);
     /* the id: KIND ADDR . BYTES-AS-THEY-WERE [@ CHUNK : BORN] ~ EXECS [= NAME : VALUE , ...] */
     usize equals = Str8FindByte(edit, '=');
@@ -392,6 +420,13 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
     if (epoch.size < 2 || Str8ToU64(Str8Skip(epoch, 1), 10) != Proc_Execs(p)) {
         *message = Str8Lit("the program has started another in its place since the page was read (exec): nothing "
                            "was written. Read the page again");
+        return b_false;
+    }
+    /* (no page offers it; asked for all the same, by one from before the heap was known to be such a one) */
+    Build const *b = &map->builds[map->cur];
+    if (b->look && in_moving_heap(b, Look_ChunkAt(b->look->chunks, b->look->count, addr), addr)) {
+        *message = Str8Lit("nothing was written: this heap's collector moves its objects, and which one is at this "
+                           "address by now can't be known");
         return b_false;
     }
     /* still what the page showed, in a mapping that may be written */
@@ -669,8 +704,7 @@ internal void page_rows(Pen *pen, Map *map, Proc *p, PageRows const *rows) {
     u64 addr = rows->of->addr, off0 = rows->off0;
     u32 got = rows->got, len = rows->len;
     b32 tab = rows->tab;
-    Mapping *in = Maps_Find(b->look->maps, addr + off0);
-    b32 writable = in && in->writable && got == len;
+    b32 writable = got == len && may_change(b, rows->of->chunk, addr + off0);
     String8 whose = edit_whose(b, p, arena, rows->of->chunk);
     ChunkField *fields = said->items;
     u32 nfield = said->count;
@@ -862,11 +896,12 @@ internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id,
     u32 first = block_at(&block, from), last = block_at(&block, to - 1);
 
     Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
-    pen_put(&pen,
-            Str8F(arena, "%u chunk%s, by address%s%s", block.count, block.count == 1 ? "" : "s",
-                  block.apart ? "; others lie between them in memory" : "",
-                  paused ? "; read now, not at the pause" : ""),
-            Paint_Comment);
+    pen_put(
+        &pen,
+        Str8F(arena, "%u chunk%s, by address%s%s%s", block.count, block.count == 1 ? "" : "s",
+              block.apart ? "; others lie between them in memory" : "", paused ? "; read now, not at the pause" : "",
+              in_moving_heap(b, block.chunks[first], look->chunks[block.chunks[first]].addr) ? "; " MOVES_SAID : ""),
+        Paint_Comment);
     pen_newline(&pen);
 
     /* the bytes of all of them, read at once */
@@ -976,6 +1011,8 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32
         head = Str8F(arena, "%.*s, %.*s at 0x%llx%s%.*s%s", Str8Expand(what), Str8Expand(Map_SizeText(arena, size)),
                      (unsigned long long)addr, header.size ? "; " : "", Str8Expand(header),
                      paused ? "; read now, not at the pause" : "");
+        if (in_moving_heap(b, ci, addr))
+            head = Str8F(arena, "%.*s; " MOVES_SAID, Str8Expand(head));
         head_len = (u32)head.size;
     }
     pen_put(&pen, Str8Prefix(head, head_len), tab ? Paint_Comment : Paint_Keyword);
@@ -1267,12 +1304,11 @@ internal void panel_fields(Pen *pen, Map *map, Proc *p, Paged const *of, TypedOb
         followed++;
         Chunk const *c = &look->chunks[chunk];
         Paged its = { chunk, c->addr, c->size, look->sites[look->site[chunk]].name };
-        Mapping *in = Maps_Find(look->maps, c->addr);
         String8 tail = Str8F(arena, "@%llx", (unsigned long long)c->addr), its_whose = edit_whose(b, p, arena, chunk);
         for (u32 k = 0; k < target->field_count && k < OF_EACH && count < cap; k++) {
             TypedField const *t = &target->fields[k];
             if (!t->level) /* what is directly in it, and no deeper */
-                rows[count++] = (FieldRow){ t, its, f->level + 1, in && in->writable, tail, its_whose };
+                rows[count++] = (FieldRow){ t, its, f->level + 1, may_change(b, chunk, c->addr), tail, its_whose };
         }
     }
 
@@ -1831,7 +1867,6 @@ internal void values_table(Pen *pen, Map *map, Proc *p, ValueRow *rows, u32 coun
         String8 where = Str8Match(site->name, Str8Lit("(found)")) ? Str8Lit("walked") : site->name;
         Paged of = { row->chunk, c->addr, c->size, where };
         String8 whose = edit_whose(b, p, arena, row->chunk);
-        Mapping *in = Maps_Find(look->maps, c->addr);
 
         /* the chunk is a link; as a cell it is the object's first byte, and has its panel */
         Span *name = pen_put(pen, Str8F(arena, "0x%llx", (unsigned long long)c->addr), Paint_Type);
@@ -1844,7 +1879,7 @@ internal void values_table(Pen *pen, Map *map, Proc *p, ValueRow *rows, u32 coun
         for (u32 k = 0; k < columns; k++) {
             TypedField *f = &row->object.fields[k];
             pen_to(pen, col);
-            Span *cell = pen_field(pen, map, p, &of, f, in && in->writable, whose, WIDEST);
+            Span *cell = pen_field(pen, map, p, &of, f, may_change(b, row->chunk, c->addr), whose, WIDEST);
             if (f->len)
                 cell->key = Str8F(arena, "f%llx@%llx", (unsigned long long)f->off, (unsigned long long)c->addr);
             String8 more = f->leads.size ? f->leads : cell->note.size ? cell->note : f->value;
@@ -1990,8 +2025,7 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
         return b_false;
 
     Look *look = b->look;
-    Mapping *in = Maps_Find(look->maps, of.addr + at);
-    b32 writable = in && in->writable;
+    b32 writable = may_change(b, of.chunk, of.addr + at);
     String8 whose = edit_whose(b, p, arena, of.chunk);
     Chunk const *c = of.chunk >= 0 ? &look->chunks[of.chunk] : 0;
     u64 site_pc = c ? look->sites[look->site[of.chunk]].pc : 0;

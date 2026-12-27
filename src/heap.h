@@ -378,7 +378,10 @@ typedef struct {
     /* the region of its chunks of a kind (Chunk.cls, as its walk set it): a key and a name, so its
      * heap is shown in parts (GHC's generations); 0: its chunks are one region */
     String8 (*region)(u32 cls, Arena *arena, String8 *name);
-    b32 also_malloc;   /* describe glibc's chunks too (Python's big objects come from malloc) */
+    b32 also_malloc; /* describe glibc's chunks too (Python's big objects come from malloc) */
+    /* its collector moves objects, or puts another where one was, as the program runs: an address and the bytes there
+     * don't say which object it is, and nothing in its heap is offered to be changed */
+    b32 moves;
     b32 regions_first; /* its regions before the others on the map, whatever their addresses (the stacks) */
     /* the most lines a chunk's text can have: its box is that tall from the first, open or not, full or
      * not, so nothing moves when it opens or fills (0 or none: guessed, as any chunk's) */
@@ -632,7 +635,8 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
  * bytes, what they were then, and how to read what is typed), text what to make of them (a byte: its hex
  * digits; a field: a number, a name of its enum, letters, or `x:` and its bytes in hex). Done only if the bytes are still what the page showed and their mapping
  * may be written. *undo: the `write` that puts them back; *message: why not, when not */
-b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 text, String8 *undo, String8 *message);
+b32 Map_PageWrite(Map *map, Proc *p, Model *model, Arena *arena, String8 edit, String8 text, String8 *undo,
+                  String8 *message);
 /* An edit whose id is of a type the reader picks (Map_IsChoice): what a chunk, or all of a call site's, is read as
  * from now on (Dwarf_Choose). Nothing in the program is changed by it */
 b32 Map_IsChoice(String8 edit);
