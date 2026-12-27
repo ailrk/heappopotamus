@@ -86,6 +86,10 @@ String8 Rt_Text(Arena *arena, u8 const *bytes, u64 len, u64 max);
 /* a float's (4 bytes) or a double's (8) value, always with its point (600.0): what a page shows of a field is
  * how what is typed for it is read, and "600" is a whole number */
 String8 Rt_Real(Arena *arena, f64 v, u32 size);
+String8 Rt_SizeText(Arena *arena, u64 n); /* bytes as the map writes them: 24 B, 108 KB */
+/* what the machine has left, in bytes (MemAvailable); 0: not known. Whoever copies much of a program's memory takes a quarter
+ * of it at most. (A file in /proc says that it is empty: OS_FileRead believes it) */
+u64 Rt_MemoryFree(void);
 
 /* the chunks a walk finds, one added at a time */
 typedef struct {

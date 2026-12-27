@@ -38,8 +38,10 @@ the answer is of one moment, work on it for that long, and answer `false`
 with `working`, how many hundredths are done. You are asked again at the next
 look and go on. The map says how far you are, or shows your last answer. The
 copy lies on the machine of whoever looks, beside the program: take no more
-than a quarter of the memory that is available (`MemAvailable`), and say so
-if that isn't enough.
+than a quarter of the memory that is available (`Rt_MemoryFree`), and say so
+if that isn't enough. Everything that belongs together is read in one go, and
+again if a collection ended meanwhile, or had begun and wasn't through: that
+their number is the same before and after isn't enough.
 
 If you see that you never will be able to answer for this program (a version
 you don't know, a build without what you need), say why in `never` and

@@ -2691,7 +2691,7 @@ internal HeapObject beam_process_object(BeamWalk *w, Arena *arena, u32 type, u64
     } const all[] = {
         { "is in", is },
         { "messages waiting", Str8F(arena, "%lld", (long long)GetLE(f + P_MSGS + 24, 8)) },
-        { "heap", Map_SizeText(arena, hend - heap + GetLE(f + P_OLD_END, 8) - GetLE(f + P_OLD, 8)) },
+        { "heap", Rt_SizeText(arena, hend - heap + GetLE(f + P_OLD_END, 8) - GetLE(f + P_OLD, 8)) },
         { "reductions", Str8F(arena, "%llu", (unsigned long long)GetLE(f + P_REDS, 8)) },
     };
     for (u32 i = 0; i < ArrayCount(all); i++)
@@ -2810,7 +2810,7 @@ internal void beam_pick_binaries(BeamPick *x, Proc *p, Beam *b, BeamCensus *c, A
         String8 const names[] = { Str8Lit("bytes"), Str8Lit("of them used"), Str8Lit("held by"),
                                   Str8Lit("handles to it, everywhere") };
         String8 const who = it->owner ? beam_pid(b, x->arena, it->owner) : c->modules[it->module].name;
-        String8 const says[] = { Map_SizeText(x->arena, size), Map_SizeText(x->arena, Min(it->reach, size)),
+        String8 const says[] = { Rt_SizeText(x->arena, size), Rt_SizeText(x->arena, Min(it->reach, size)),
                                  among ? Str8F(x->arena, "%.*s and others", Str8Expand(who)) : who,
                                  Str8F(x->arena, "%llu", (unsigned long long)refs) };
         for (u32 k = 0; k < 4; k++)

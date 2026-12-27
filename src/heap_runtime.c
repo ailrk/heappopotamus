@@ -24,6 +24,7 @@
 #include "heap_rt.h"
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -309,6 +310,32 @@ void Rt_FieldAdd(RtFields *f, Arena *arena, u64 off, u32 len, String8 note, u64 
     }
     f->items[f->count] = (ChunkField){ off, len, note };
     f->ref[f->count++] = ref;
+}
+
+String8 Rt_SizeText(Arena *arena, u64 n) {
+    if (n < 10 * 1024)
+        return Str8F(arena, "%llu B", (unsigned long long)n);
+    if (n < 10 * 1024 * 1024)
+        return Str8F(arena, "%llu KB", (unsigned long long)(n / 1024));
+    return Str8F(arena, "%llu MB", (unsigned long long)(n / (1024 * 1024)));
+}
+
+u64 Rt_MemoryFree(void) {
+    i32 fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    ArenaTemp t = ScratchGet(0, 0);
+    String8 all = OS_ReadAll(t.arena, fd), key = Str8Lit("MemAvailable:");
+    close(fd);
+    usize at = Str8FindSubstr(all, key);
+    u64 kb = 0;
+    if (at != STR8_NOT_FOUND) {
+        String8 rest = Str8Trim(Str8Skip(all, at + key.size));
+        for (usize i = 0; i < rest.size && rest.str[i] >= '0' && rest.str[i] <= '9'; i++)
+            kb = kb * 10 + (rest.str[i] - '0');
+    }
+    ScratchRelease(t);
+    return kb * 1024;
 }
 
 String8 Rt_Real(Arena *arena, f64 v, u32 size) {

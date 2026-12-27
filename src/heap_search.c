@@ -7,6 +7,7 @@
  */
 #define _GNU_SOURCE
 #include "heap_search.h"
+#include "heap_rt.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -696,20 +697,6 @@ internal String8 ask_bytes(HeapSearch *s, String8 what) {
     return Str8(0, 0);
 }
 
-internal u64 memory_free(void) {
-    ArenaTemp t = ScratchGet(0, 0);
-    String8 all = OS_FileRead(t.arena, Str8Lit("/proc/meminfo")), key = Str8Lit("MemAvailable:");
-    usize at = Str8FindSubstr(all, key);
-    u64 kb = 0;
-    if (at != STR8_NOT_FOUND) {
-        String8 rest = Str8Trim(Str8Skip(all, at + key.size));
-        for (usize i = 0; i < rest.size && rest.str[i] >= '0' && rest.str[i] <= '9'; i++)
-            kb = kb * 10 + (rest.str[i] - '0');
-    }
-    ScratchRelease(t);
-    return kb ? kb * 1024 : GB(1);
-}
-
 internal void letters_make(HeapSearch *s) {
     for (u32 c = 0; c < 256; c++)
         s->never[c] = c < 0x80 ? !letter_shown(c) : c == 0xc0 || c == 0xc1 || c > 0xf4;
@@ -719,7 +706,7 @@ internal void letters_make(HeapSearch *s) {
 }
 
 HeapSearch *Search_Begin(Memory *mem, Mappings maps, SearchAsk ask, String8 *wrong) {
-    u64 most = ask.most_memory ? ask.most_memory : Min(memory_free() / 4, MB(256));
+    u64 most = ask.most_memory ? ask.most_memory : Min((Rt_MemoryFree() ? Rt_MemoryFree() : GB(1)) / 4, MB(256));
     most = Max(most, MB(8));
     Arena *arena = ArenaAlloc(most + MB(8) + maps.count * sizeof(Region));
     HeapSearch *s = PushStruct(arena, HeapSearch);

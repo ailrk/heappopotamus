@@ -37,6 +37,7 @@
 #include <time.h>
 
 #include "heap_map.h"
+#include "heap_rt.h"
 
 global char const *g_kind_words[] = { "", "grew", "shrank", "new", "removed", "written", "busy" };
 
@@ -115,11 +116,7 @@ typedef struct {
 } Group;
 
 String8 Map_SizeText(Arena *arena, u64 n) {
-    if (n < 10 * 1024)
-        return Str8F(arena, "%llu B", (unsigned long long)n);
-    if (n < 10 * 1024 * 1024)
-        return Str8F(arena, "%llu KB", (unsigned long long)(n / 1024));
-    return Str8F(arena, "%llu MB", (unsigned long long)(n / (1024 * 1024)));
+    return Rt_SizeText(arena, n);
 }
 
 /* the addresses a bucket is of, from its id (`…/LO+SPAN`, in hex): LO and the first past them */
