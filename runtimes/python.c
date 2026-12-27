@@ -648,6 +648,7 @@ typedef enum {
     Py_Dict,
     Py_Set,
     Py_Deque,
+    Py_Array, /* numpy's: its elements are a block of numbers, or of references */
     Py_Weak,  /* a weak reference: it doesn't hold what it leads to */
     Py_Frame, /* a generator, a coroutine: the variables of its function are behind its members */
 } PyKind;
@@ -788,7 +789,8 @@ internal u32 py_kind(PyCensus *c, u64 type, u64 flags, u32 *basic) {
     } const named[] = {
         { "float", Py_Number },          { "complex", Py_Number },          { "set", Py_Set },
         { "frozenset", Py_Set },         { "generator", Py_Frame },         { "coroutine", Py_Frame },
-        { "async_generator", Py_Frame }, { "collections.deque", Py_Deque }, { "weakref.ReferenceType", Py_Weak }
+        { "async_generator", Py_Frame }, { "collections.deque", Py_Deque },
+                        { "numpy.ndarray", Py_Array }, { "weakref.ReferenceType", Py_Weak }
     };
     u64 flag = 0;
     u32 kind = Py_Plain;
@@ -1335,6 +1337,23 @@ internal void py_refs(PyCensus *c, u32 object) {
             at = GetLE(block + 65 * 8, 8);
         }
     } break;
+    case Py_Array: {
+        /* its elements, how many dimensions, how long each is; whose elements they are if not its own; their type, by
+         * whose letter O they are references */
+        u64 data = WORD(16), nd = WORD(24) & 0xffffffff, dims = WORD(32), base = WORD(48), n = 1;
+        u8 const *each = nd && nd <= 64 ? py_bytes(c, dims, (u32)nd * 8) : 0;
+        u8 const *descr = WORD(56) ? py_bytes(c, WORD(56), 32) : 0;
+        py_ref(c, base);
+        py_ref(c, WORD(56));
+        py_part(c, dims);
+        if (base)
+            break;
+        py_part(c, data);
+        for (u64 i = 0; each && i < nd; i++)
+            n = n > MB(64) ? n : n * Min(GetLE(each + i * 8, 8), MB(64));
+        if (each && descr && descr[24] == 'O')
+            py_ref_array(c, data, Min(n, MB(32)), 8);
+    } break;
     case Py_Weak:
         py_ref(c, WORD(24));
         break; /* (what is called when it is gone) */
@@ -1346,7 +1365,7 @@ internal void py_refs(PyCensus *c, u32 object) {
     }
     u32 from = Max(form->members, 16u);
     /* (its members alone, then: a tuple's or a number's are of any length, and what comes behind them is none) */
-    if (form->kind != Py_Tuple && form->kind != Py_Number && form->kind != Py_Frame) {
+    if (form->kind != Py_Tuple && form->kind != Py_Number && form->kind != Py_Frame && form->kind != Py_Array) {
         for (u32 at = from; at + 8 <= form->basic; at += 8) {
             if (at == form->watchers)
                 continue;
