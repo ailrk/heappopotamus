@@ -104,6 +104,7 @@ typedef struct {
 typedef struct {
     String8 key, name;
     u64 bytes;
+    u64 used; /* how much of them is filled, where their runtime says it (Chunk.used); 0: it doesn't */
     u32 count;
     u64 first_addr;
     u32 *chunks; /* in address order */
@@ -2040,6 +2041,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         for (u32 i = 0; i < n; i++) {
             Group *g = &groups[info[i].group];
             g->chunks[g->n++] = i;
+            g->used += Min(chunks[i].used, chunks[i].size);
         }
         if (view == View_Address)
             mapping_groups(arena, look, groups, &group_count);
@@ -2107,10 +2109,16 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         gn->id = view == View_Site ? Str8F(arena, "site-%.*s", Str8Expand(gr->key)) : gr->key;
         gn->key = Str8Hash(gn->id);
         gn->bytes = gr->bytes;
+        /* how far, in tenths: a nursery fills all the time, and exact it would be another name at every look */
+        u64 tenths = view == View_Address && gr->used ? (gr->used * 10 + gr->bytes / 2) / gr->bytes : 0;
+        String8 filled = tenths >= 10 ? Str8Lit(", full")
+                         : tenths     ? Str8F(arena, ", about %llu0%% filled", (unsigned long long)tenths)
+                         : view == View_Address && gr->used ? Str8Lit(", hardly filled")
+                                                            : Str8(0, 0);
         gn->name = gr->mapping ? gr->name
                                /* (the size first: a small box cuts its name, and the size says the most) */
-                               : Str8F(arena, "%.*s  %.*s, %u %s", Str8Expand(gr->name),
-                                       Str8Expand(Map_SizeText(arena, gr->bytes)), gr->count,
+                               : Str8F(arena, "%.*s  %.*s%.*s, %u %s", Str8Expand(gr->name),
+                                       Str8Expand(Map_SizeText(arena, gr->bytes)), Str8Expand(filled), gr->count,
                                        gr->count == 1 ? "chunk" : "chunks");
         if (look->site_note && !gr->mapping && gr->site != ~0u && look->site_note[gr->site].size)
             gn->name = Str8F(arena, "%.*s  %.*s", Str8Expand(gn->name), Str8Expand(look->site_note[gr->site]));
