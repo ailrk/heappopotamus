@@ -36,6 +36,7 @@ enum {
     T_reference = 0x10,
     T_compile_unit = 0x11,
     T_struct = 0x13,
+    T_function = 0x15, /* the type of one (subroutine_type) */
     T_typedef = 0x16,
     T_union = 0x17,
     T_inheritance = 0x1c,
@@ -59,10 +60,10 @@ typedef struct {
     u8 decl; /* a declaration only (an incomplete struct) */
     u8 c;    /* in a C unit: its structs are "struct X" (C++'s, Rust's are "X") */
     String8 name;
-    u32 type;            /* its type's offset; 0 none */
-    u32 origin;          /* abstract_origin or specification's offset */
-    u64 size;            /* byte_size; ~0 none */
-    i64 value;           /* a member's offset (-1 none, a bit field too); a subrange's count; an enumerator's value */
+    u32 type;   /* its type's offset; 0 none */
+    u32 origin; /* abstract_origin or specification's offset */
+    u64 size;   /* byte_size; ~0 none */
+    i64 value; /* a type's: Go's own description of it (go_type), -1 none; a member's offset (-1 none, a bit field too); a subrange's count; an enumerator's value */
     u64 low, high, addr; /* a function's range; a global's address */
     u32 encoding;
     u8 loc; /* where it is: a function's frame base (L_cfa, L_fp); a variable's place from it (L_frame: value) */
@@ -78,9 +79,10 @@ typedef struct {
 
 enum {
     L_none,
-    L_cfa,   /* the frame base is the canonical frame address (GCC's) */
-    L_fp,    /* ... the frame pointer (clang's) */
-    L_frame, /* a variable at the frame base and an offset (DW_OP_fbreg), the offset in value */
+    L_cfa,     /* the frame base is the canonical frame address (GCC's) */
+    L_fp,      /* ... the frame pointer (clang's) */
+    L_frame,   /* a variable at the frame base and an offset (DW_OP_fbreg), the offset in value */
+    L_closure, /* one that a Go closure holds (DW_AT_go_closure_offset), its offset in value */
 };
 
 /* a type a reader can pick, and its size, worked out once */
@@ -402,6 +404,7 @@ internal b32 tag_kept(u32 tag) {
     case T_reference:
     case T_compile_unit:
     case T_struct:
+    case T_function:
     case T_typedef:
     case T_union:
     case T_inlined:
@@ -616,6 +619,14 @@ internal b32 dw_read(Arena *a, String8 path, DwFile *df) {
                             d.addr = addrx(&cu, uleb(v.block, v.block_len, &z));
                         }
                         break;
+                    case 0x2904: /* go_runtime_type */
+                        if (ab->tag != T_member && ab->tag != T_subrange && ab->tag != T_enumerator)
+                            d.value = (i64)v.u;
+                        break;
+                    case 0x2907: /* go_closure_offset */
+                        d.value = (i64)v.u;
+                        d.loc = L_closure;
+                        break;
                     case 0x37: /* count */
                         d.value = (i64)v.u;
                         break;
@@ -757,6 +768,8 @@ internal String8 dw_name(Arena *arena, DwFile *df, i64 i) {
             return d->c ? Str8F(arena, "struct %.*s", Str8Expand(d->name)) : d->name;
         case T_class:
             return d->name.size ? d->name : Str8Lit("class");
+        case T_function: /* (not by what it returns: `int *` for a pointer to one) */
+            return d->name.size ? d->name : Str8Lit("function");
         case T_union:
             if (!d->name.size)
                 return Str8Lit("union");
@@ -2181,4 +2194,237 @@ u32 Dwarf_FrameFields(Proc *p, Mappings maps, u64 pc, u64 fp, u64 frame, PageVie
     }
     *out = e.f.items;
     return e.f.count;
+}
+
+/* ---- the variables and the types, as a tree ---- */
+
+typedef struct {
+    DwFile *df;
+    Arena *arena;
+    DwGlobals *out;
+    u32 cap;
+    u32 *die_of;     /* of each type taken, its die */
+    RtCache at;      /* a die + 1 -> its place + 1 */
+    RtCache defined; /* a struct's name -> the die that defines it + 1: made when one is only declared */
+    b32 defined_made;
+} TypeTree;
+
+/* the definition of a struct that is only declared here (dw_complete looks through the whole file each time) */
+internal i64 tree_complete(TypeTree *t, i64 i) {
+    DwFile *df = t->df;
+    if (i < 0 || !df->dies[i].decl || !df->dies[i].name.size)
+        return i;
+    if (!t->defined_made) {
+        u32 count = 0, cap = 64;
+        for (u32 k = 0; k < df->count; k++)
+            count += (df->dies[k].tag == T_struct || df->dies[k].tag == T_class || df->dies[k].tag == T_union) &&
+                     !df->dies[k].decl && df->dies[k].name.size;
+        while (cap < count * 2 + 16)
+            cap *= 2;
+        t->defined = Rt_CacheMake(t->arena, cap);
+        t->defined_made = b_true;
+        for (u32 k = 0; k < df->count; k++) {
+            Die *d = &df->dies[k];
+            b32 found;
+            u64 *slot = (d->tag == T_struct || d->tag == T_class || d->tag == T_union) && !d->decl && d->name.size
+                            ? Rt_CacheSlot(&t->defined, Str8Hash(d->name) ^ d->tag, &found)
+                            : 0;
+            if (slot && !found)
+                *slot = k + 1;
+        }
+    }
+    b32 found;
+    u64 *slot = Rt_CacheSlot(&t->defined, Str8Hash(df->dies[i].name) ^ df->dies[i].tag, &found);
+    return found && slot && *slot ? (i64)*slot - 1 : i;
+}
+
+/* a type's place in the tree; it is filled in by tree_grow */
+internal u32 tree_type(TypeTree *t, i64 die) {
+    if (die < 0)
+        return DW_NONE;
+    b32 found;
+    u64 *slot = Rt_CacheSlot(&t->at, (u64)die + 1, &found);
+    if (found && slot && *slot)
+        return (u32)*slot - 1;
+    DwGlobals *out = t->out;
+    if (out->type_count == t->cap) {
+        u32 cap = Max(t->cap * 2, 256u);
+        DwType *types = PushArray(t->arena, DwType, cap);
+        u32 *dies = PushArrayNoZero(t->arena, u32, cap);
+        if (out->type_count) {
+            MemCopy(types, out->types, out->type_count * sizeof(DwType));
+            MemCopy(dies, t->die_of, out->type_count * sizeof(u32));
+        }
+        out->types = types;
+        t->die_of = dies;
+        t->cap = cap;
+    }
+    t->die_of[out->type_count] = (u32)die;
+    if (slot)
+        *slot = out->type_count + 1;
+    return out->type_count++;
+}
+
+internal i64 die_type(DwFile *df, Die const *d) {
+    return d->type ? dw_at(df, d->type) : -1;
+}
+
+/* the types from `from` on, filled in; those they lead to come behind them and are filled in in turn */
+internal void tree_grow(TypeTree *t, u32 from) {
+    DwFile *df = t->df;
+    for (u32 at = from; at < t->out->type_count; at++) {
+        i64 die = t->die_of[at], core = die;
+        DwType is = { .element = DW_NONE, .bare = at };
+        for (u32 guard = 0; core >= 0 && guard < 32; guard++) {
+            Die *d = &df->dies[core];
+            b32 through = d->tag == T_typedef || d->tag == T_const || d->tag == T_volatile || d->tag == T_restrict ||
+                          d->tag == T_atomic;
+            if (!is.go_type && d->value > 0 && d->tag != T_array)
+                is.go_type = (u64)d->value;
+            if (!is.decl_line)
+                is.decl_line = d->decl_line;
+            if (!through)
+                break;
+            core = die_type(df, d);
+        }
+        core = tree_complete(t, core);
+        is.name = dw_name(t->arena, df, die);
+        if (core >= 0) {
+            Die *d = &df->dies[core];
+            if (core != die)
+                is.bare = tree_type(t, core);
+            if (!is.go_type && d->value > 0 && d->tag != T_array)
+                is.go_type = (u64)d->value;
+            is.size = dw_size(df, core);
+            switch (d->tag) {
+            case T_base:
+                is.kind = d->encoding == 0x04                                                 ? DwType_Real
+                          : d->encoding == 0x02                                               ? DwType_Bool
+                          : d->encoding == 0x06 || d->encoding == 0x08 || d->encoding == 0x10 ? DwType_Letter
+                          : d->encoding == 0x05 || d->encoding == 0x07 || d->encoding == 0x01 ? DwType_Number
+                                                                                              : DwType_Other;
+                is.is_signed = d->encoding == 0x05 || d->encoding == 0x06;
+                break;
+            case T_function:
+                is.kind = DwType_Function;
+                break;
+            case T_enum:
+                is.kind = DwType_Enum;
+                break;
+            case T_pointer:
+            case T_reference:
+            case T_rvalue_ref:
+                is.kind = DwType_Pointer;
+                is.element = tree_type(t, die_type(df, d));
+                break;
+            case T_array:
+                is.kind = DwType_Array;
+                is.element = tree_type(t, die_type(df, d));
+                is.count = dw_count(df, core);
+                break;
+            case T_struct:
+            case T_class:
+            case T_union: {
+                is.kind = d->tag == T_union ? DwType_Union : DwType_Struct;
+                u32 count = 0;
+                for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth; k++)
+                    count += df->dies[k].depth == d->depth + 1 &&
+                             (df->dies[k].tag == T_member || df->dies[k].tag == T_inheritance);
+                is.fields = PushArray(t->arena, DwField, count + 1);
+                for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth; k++) {
+                    Die *m = &df->dies[k];
+                    if (m->depth != d->depth + 1 || (m->tag != T_member && m->tag != T_inheritance))
+                        continue;
+                    /* (a union's members may have no place said: they begin where it does) */
+                    is.fields[is.field_count++] = (DwField){ .name = m->name,
+                                                             .off = m->value >= 0 ? (u64)m->value : 0,
+                                                             .type = tree_type(t, die_type(df, m)),
+                                                             .bits = m->value < 0 && d->tag != T_union,
+                                                             .base = m->tag == T_inheritance };
+                }
+                break;
+            }
+            default:
+                break;
+            }
+        }
+        t->out->types[at] = is; /* (after: a type taken meanwhile may have moved them all) */
+    }
+}
+
+b32 Dwarf_Globals(Proc *p, Mappings maps, String8 path, Arena *arena, DwGlobals *out) {
+    MemZero(out, sizeof(*out));
+    DwFile *df = dw_file(p, dw_state(p), path);
+    if (!df)
+        return b_false;
+    u32 cap = 1 << 10;
+    while (cap < df->count && cap < 1 << 22)
+        cap *= 2;
+    TypeTree t = { .df = df, .arena = arena, .out = out, .at = Rt_CacheMake(arena, cap * 2) };
+    out->globals = PushArray(arena, DwGlobal, df->global_count + 1);
+    u64 bias = 0;
+    b32 biased = b_false;
+    for (u32 i = 0; i < df->global_count; i++) {
+        Die *d = &df->dies[df->globals[i]];
+        /* (one file is moved as a whole: how far, asked once) */
+        if (!biased) {
+            u64 at = Proc_RuntimeAddress(p, maps, path, d->addr);
+            if (!at)
+                continue;
+            bias = at - d->addr;
+            biased = b_true;
+        }
+        /* a C++ variable's name and type may be with its declaration */
+        i64 of = !d->type && d->origin ? dw_at(df, d->origin) : -1;
+        Die *said = of >= 0 ? &df->dies[of] : d;
+        out->globals[out->global_count++] = (DwGlobal){ .name = d->name.size ? d->name : said->name,
+                                                        .addr = d->addr + bias,
+                                                        .type = tree_type(&t, die_type(df, said)) };
+    }
+    tree_grow(&t, 0);
+    return b_true;
+}
+
+u32 Dwarf_GoClosure(Proc *p, Mappings maps, u64 pc, Arena *arena, DwGlobals *types, DwField **vars) {
+    String8 path;
+    u64 vaddr;
+    DwFile *df = Proc_FileAddress(p, maps, pc, &path, &vaddr) ? dw_file(p, dw_state(p), path) : 0;
+    i64 fn = df ? dw_function(df, vaddr) : -1;
+    *vars = 0;
+    if (fn < 0 || df->dies[fn].low != vaddr)
+        return 0;
+    u32 count = 0;
+    for (u32 k = (u32)fn + 1; k < df->count && df->dies[k].depth > df->dies[fn].depth; k++)
+        count += df->dies[k].loc == L_closure;
+    if (!count)
+        return 0;
+    /* (a tree of its own behind the types there are: one of them may come twice, and `bare` doesn't join the two) */
+    DwGlobals own = { 0 };
+    TypeTree t = { .df = df, .arena = arena, .out = &own, .at = Rt_CacheMake(arena, 1 << 14) };
+    *vars = PushArray(arena, DwField, count);
+    u32 n = 0;
+    for (u32 k = (u32)fn + 1; k < df->count && df->dies[k].depth > df->dies[fn].depth; k++)
+        if (df->dies[k].loc == L_closure)
+            (*vars)[n++] = (DwField){ .name = df->dies[k].name,
+                                      .off = (u64)df->dies[k].value,
+                                      .type = tree_type(&t, die_type(df, &df->dies[k])) };
+    tree_grow(&t, 0);
+    DwType *all = PushArrayNoZero(arena, DwType, types->type_count + own.type_count + 1);
+    MemCopy(all, types->types, types->type_count * sizeof(DwType));
+    u32 first = types->type_count;
+#define MOVED(i) ((i) == DW_NONE ? DW_NONE : (i) + first)
+    for (u32 i = 0; i < own.type_count; i++) {
+        DwType is = own.types[i];
+        is.bare = MOVED(is.bare);
+        is.element = MOVED(is.element);
+        for (u32 f = 0; f < is.field_count; f++)
+            is.fields[f].type = MOVED(is.fields[f].type);
+        all[first + i] = is;
+    }
+    for (u32 i = 0; i < n; i++)
+        (*vars)[i].type = MOVED((*vars)[i].type);
+#undef MOVED
+    types->types = all;
+    types->type_count += own.type_count;
+    return n;
 }

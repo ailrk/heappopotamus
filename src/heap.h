@@ -539,6 +539,62 @@ u32 Dwarf_FrameFields(Proc *p, Mappings maps, u64 pc, u64 fp, u64 frame, PageVie
  * members' own ("state.s") */
 u64 Dwarf_Layout(Proc *p, String8 path, String8 type, char const *const *members, u32 n, i64 *offs, u32 *sizes);
 
+/* ---- a file's variables and types, for whoever goes from them through a heap ---- */
+
+#define DW_NONE 0xffffffffu
+typedef enum {
+    DwType_Other,  /* not known, or nothing one can say of it (void, a function) */
+    DwType_Number, /* a whole number; `is_signed` */
+    DwType_Real,
+    DwType_Bool,
+    DwType_Letter, /* char, and the like: one byte or more */
+    DwType_Enum,
+    DwType_Pointer, /* a reference, too: `element` is what it points to; DW_NONE: void */
+    DwType_Array,   /* `count` of `element`, all dimensions together; count 0: not said (a flexible one) */
+    DwType_Struct,  /* a class, too: `fields` */
+    DwType_Union,
+    DwType_Function, /* in C behind a pointer, of size 0; in Go a pointer itself: to a closure, that begins with its code's address */
+} DwTypeKind;
+typedef struct {
+    String8 name; /* empty: it has none. A base class's: its type's name */
+    u64 off;
+    u32 type; /* its place in DwGlobals.types; DW_NONE: not known */
+    b32 bits; /* a bit field: `off` is of the first byte it is in, as far as that is said */
+    b32 base; /* no member but what it inherits from (or, in Go, embeds) */
+} DwField;
+typedef struct {
+    String8 name; /* as the source calls it: "struct node", "main.Person", a typedef's; empty: it has none */
+    u64 size;     /* 0: not known */
+    u8 kind;      /* DwTypeKind, seen through typedefs and qualifiers */
+    b32 is_signed;
+    u32 bare; /* the same without typedefs and qualifiers: two names of one type have one */
+    u32 element;
+    u64 count;
+    DwField *fields;
+    u32 field_count;
+    u64 go_type; /* Go's DW_AT_go_runtime_type, as it stands in the file (since 1.2x an offset from runtime.types); 0: none */
+    u32 decl_line; /* where it is declared; 0: not said */
+} DwType;
+typedef struct {
+    String8 name;
+    u64 addr; /* in the program as it runs */
+    u32 type;
+} DwGlobal;
+typedef struct {
+    DwType *types;
+    u32 type_count;
+    DwGlobal *globals;
+    u32 global_count;
+} DwGlobals;
+/* the variables of a file of the program's (its own: Proc_Program) that have a place of their own, `static` ones in
+ * functions too, and every type one gets to from them. Types refer to each other by their place, and may go in circles.
+ * The first asking reads the file's debug info, which may take a while; it is kept. The answer is made anew each time:
+ * keep it. false: no debug info */
+b32 Dwarf_Globals(Proc *p, Mappings maps, String8 path, Arena *arena, DwGlobals *out);
+/* the variables that a closure of a Go function holds (DW_AT_go_closure_offset): by the function's address in the program;
+ * `off` is from the closure's beginning, where its code pointer is. Their types are added to `types`. Returns how many */
+u32 Dwarf_GoClosure(Proc *p, Mappings maps, u64 pc, Arena *arena, DwGlobals *types, DwField **vars);
+
 /* a spec's helper: a program of the user's, run every few seconds with the pid (its last argument) */
 typedef struct Helper Helper;
 typedef struct {

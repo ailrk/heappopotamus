@@ -787,6 +787,33 @@ if [ -x dist/toy-go ]; then
         'grep -aq "^say${tab}\.${tab}shown \*\*by address\*\*" "$t/fwire" && ! grep -aq "^n${tab}site-" "$t/fwire"'
 fi
 
+# a program's variables and their types, as its debug info has them (Dwarf_Globals), for C and, if there is a go, for Go
+globals_srcs=$(sed -n 's/^base *:= "\(.*\)"$/\1/p; s/^archs *:= "\(.*\)"$/\1/p' justfile; ls src/heap_*.c | grep -v bpf.bpf)
+if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/globals.c $globals_srcs -rdynamic -ldl -lm \
+    -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/globals" 2> "$t/globals.log"; then
+    ${CC:-cc} -g -O1 tests/globals/a.c tests/globals/b.c -o "$t/globals-c"
+    "$t/globals" "$t/globals-c" > "$t/globals.out" 2> "$t/globals.err"
+    for line in 'counted Count:number/8 = 4711' 'table short[3][4]:array/24[12] of (short:number/2-)' 'chosen function *:pointer/8 of (function:function/0)' \
+        'far struct hidden *:pointer/8 of (struct hidden:struct/24 { secret@0 int:number/4-, more@8 struct hidden *[2]:array/16[2] })' \
+        'head Node *:pointer/8 of (Node:struct/32 { next@0 struct Node *:pointer/8, name@8 char *:pointer/8, weight@16 double:real/8, flags(bits)@0 unsigned int:number/4 })'; do
+        check "globals: $line" 'grep -qxF -- "$line" "$t/globals.out"'
+    done
+    check "globals: one inside a function, and nothing wrong ($(grep WRONG "$t/globals.out"; head -3 "$t/globals.err"))" \
+        'grep -q "^turns long:number/8- = " "$t/globals.out" && ! grep -q "WRONG\|BEYOND" "$t/globals.out" && ! grep -q ERROR "$t/globals.err"'
+    if command -v go > /dev/null; then
+        mkdir -p "$t/globals-go" && cp tests/globals/main.go "$t/globals-go/" && printf 'module toy\ngo 1.22\n' > "$t/globals-go/go.mod"
+        (cd "$t/globals-go" && GOCACHE="$t/gocache" GOTELEMETRY=off go build -o ../globals-gotoy .) 2> "$t/go.log"
+        "$t/globals" "$t/globals-gotoy" closures > "$t/globals.out" 2> "$t/globals.err"
+        check "globals: Go's, with its own names of types and what a closure holds" \
+            'grep -q "^main.one main.Person:struct/56!go { Name@0 string:struct/16!go, Age@16 int:number/8-!go, Home@24 \*main.Address:pointer/8!go" "$t/globals.out" &&
+             grep -q "closure who@24 \*main.Person:pointer/8!go" "$t/globals.out" && ! grep -q "WRONG\|BEYOND" "$t/globals.out"'
+    else
+        skip "globals: Go's (no go)"
+    fi
+else
+    skip "globals: it could not be built ($(grep -m1 error "$t/globals.log"))"
+fi
+
 # the grain and the selection changed a hundred times at random: every answer comes, and it ends with 0
 # (under the sanitizers: nothing made for a grain or a selection leaks, or is used after the next)
 if command -v python3 > /dev/null; then
