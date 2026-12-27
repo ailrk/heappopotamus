@@ -7,13 +7,6 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-# (and nixpkgs' gcc: OCaml links with the first `gcc` there is, and a program linked by the system's, against an
-# older C library, can't load the tap)
-if [ "${1:-}" != inside ]; then
-    exec nix shell --inputs-from . nixpkgs#gcc nixpkgs#ghc nixpkgs#ocaml nixpkgs#jdk21_headless nixpkgs#php nixpkgs#erlang \
-        --command sh tools/runtimes.sh inside
-fi
-
 said=$(mktemp)
 trap 'rm -f "$said"' EXIT
 # a step's own words, if it fails: on GitHub a note on the run, as anybody can read those and not the log
@@ -23,6 +16,17 @@ step() {
     [ -z "${GITHUB_ACTIONS:-}" ] || echo "::error title=$* ($(uname -m))::$(tail -c 1500 "$said" | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
     exit 1
 }
+
+# (and nixpkgs' gcc: OCaml links with the first `gcc` there is, and a program linked by the system's, against an
+# older C library, can't load the tap)
+if [ "${1:-}" != inside ]; then
+    for name in gcc ghc ocaml jdk21_headless php erlang; do
+        step nix build --no-link --inputs-from . "nixpkgs#$name"
+    done
+    exec nix shell --inputs-from . nixpkgs#gcc nixpkgs#ghc nixpkgs#ocaml nixpkgs#jdk21_headless nixpkgs#php nixpkgs#erlang \
+        --command sh tools/runtimes.sh inside
+fi
+
 for tool in ghc ocamlopt javac php erl; do
     step command -v $tool
 done
@@ -37,6 +41,7 @@ grep -qx "the suite failed" "$said" && status=1
 for language in ghc ocaml jvm php erlang; do
     if grep "^skip  $language[:,]" "$said"; then
         echo "FAIL  $language was to be tried here, and was skipped"
+        [ -z "${GITHUB_ACTIONS:-}" ] || echo "::error title=$language skipped ($(uname -m))::$(grep "^skip  $language[:,]" "$said" | head -1)"
         status=1
     fi
 done
