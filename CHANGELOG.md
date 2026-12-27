@@ -7,6 +7,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ### New
 
+- Between releases `heappopotamus version` says the commit, too:
+  `0.4.1+a1b2c3d`.
 - **In lopan's editor a panel says what a chunk is**: all the fields of
   its struct with their values, what its pointers lead to, where the
   struct is declared, the line that allocated the chunk, and what points

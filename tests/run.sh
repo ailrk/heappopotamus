@@ -83,7 +83,24 @@ check "source: what differs by the machine is asked of arch.h alone ($out)" '[ -
 said=$(printf 'hello\t1\n3' | "$hp" serve 2> /dev/null | tail -1 | cut -f1)
 version=$("$hp" version)
 check "version: with lopan's protocol, the one hello answers ($version; hello: $said)" \
-    '[ "$version" = "heappopotamus $(cat VERSION) (lopan protocol $said)" ]'
+    '[ "$version" = "heappopotamus $(sh tools/version.sh) (lopan protocol $said)" ]'
+# what it calls itself: the number alone at its tag and in an archive, with the commit between releases
+if command -v git > /dev/null; then
+    vt=$t/version
+    mkdir -p "$vt/tools" && cp tools/version.sh "$vt/tools/" && echo 1.2.3 > "$vt/VERSION"
+    calls_itself() { env -u HEAPPOPOTAMUS_VERSION sh "$vt/tools/version.sh"; }
+    by_git() { git -C "$vt" -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c tag.gpgsign=false -c core.hooksPath=/dev/null "$@" > /dev/null 2>&1; }
+    git init -q "$t" 2> /dev/null # (an archive unpacked in somebody's repository is still an archive)
+    archive=$(calls_itself)
+    rm -rf "$t/.git"
+    by_git init && by_git add . && by_git commit -m one
+    between=$(calls_itself)
+    by_git tag v1.2.2 && other=$(calls_itself)
+    by_git tag -a v1.2.3 -m v1.2.3 && tagged=$(calls_itself)
+    one=$(git -C "$vt" rev-parse --short=7 HEAD)
+    check "version: $archive from an archive, $between between releases, $tagged at its tag" \
+        '[ "$archive $between $other $tagged" = "1.2.3 1.2.3+$one 1.2.3+$one 1.2.3" ]'
+fi
 
 # ---- the index ----
 # (again, later, if the toy was not done making its heap yet: its worker is the last to)

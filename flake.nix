@@ -9,13 +9,19 @@
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAll = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
       # the version, in one place: VERSION
-      version = nixpkgs.lib.removeSuffix "\n" (builtins.readFile ./VERSION);
+      number = nixpkgs.lib.removeSuffix "\n" (builtins.readFile ./VERSION);
+      # Between releases it is said with the commit (tools/version.sh). A flake doesn't see the tags, so the
+      # changelog tells: at a release nothing stands under "Unreleased"
+      released = nixpkgs.lib.hasInfix "## Unreleased\n\n## ${number}\n" (builtins.readFile ./CHANGELOG.md);
+      commit = self.shortRev or self.dirtyShortRev or "";
+      version = if released || commit == "" then number else "${number}+${commit}";
     in
     {
       packages = forAll (pkgs: rec {
         heappopotamus = pkgs.clangStdenv.mkDerivation {
           pname = "heappopotamus";
           inherit version;
+          HEAPPOPOTAMUS_VERSION = version;
           src = pkgs.lib.cleanSource ./.;
           nativeBuildInputs = [ pkgs.just pkgs.pkg-config ];
           buildInputs = [ pkgs.libbpf pkgs.elfutils pkgs.zlib ];

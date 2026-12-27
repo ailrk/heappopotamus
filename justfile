@@ -1,6 +1,6 @@
 cc     := env_var_or_default("CC", "clang")
-# the version, in one place: VERSION
-version := `cat VERSION`
+# the version, in one place: VERSION; between releases with the commit
+version := `sh tools/version.sh`
 warn   := "-std=c11 -Wall -Wextra -Wshadow -Wno-unused-function -Isrc -Idist -DHEAP_VERSION=\\\"" + version + "\\\""
 # the probes are compiled for the BPF machine: clang (unwrapped under nix), with libbpf's and the kernel's headers
 bpfcc    := env_var_or_default("BPF_CC", "clang")
