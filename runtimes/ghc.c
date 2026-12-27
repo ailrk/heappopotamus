@@ -55,8 +55,8 @@ enum {
 internal u32 ghc_class(u32 gen, u32 flags) {
     if (flags & GHC_BF_COMPACT)
         return GHC_COMPACT;
-    if (flags & GHC_BF_NONMOVING)
-        return GHC_NONMOVING;
+    if ((flags & GHC_BF_NONMOVING) && !(flags & GHC_BF_LARGE))
+        return GHC_NONMOVING; /* a segment of small ones; a big object of that collector's is one as any */
     if (flags & GHC_BF_PINNED)
         return GHC_PINNED;
     if (flags & GHC_BF_LARGE)
@@ -131,6 +131,8 @@ internal Chunk *ghc_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u3
                     u32 gen = (u32)GetLE(bd + 40, 2), flags = (u32)GetLE(bd + 46, 2);
                     /* how full: a nursery block is filled and emptied in place, its set of blocks the same */
                     u64 used = free > start && free <= start + size ? free - start : 0;
+                    if (ghc_class(gen, flags) == GHC_NONMOVING)
+                        used = size; /* (it keeps something else in `free`) */
                     Rt_ChunkAdd(
                         &out, arena,
                         (Chunk){ start, size, BORN_BEFORE, 0, (u16)allocator, (u16)ghc_class(gen, flags), used });
@@ -311,6 +313,8 @@ internal u64 ghc_size(GhcInfo *gi, u8 const *b, u32 got, u32 at) {
         return 2; /* MUT_VAR */
     case 49:
         return 6; /* WEAK */
+    case 54:
+        return 51; /* TREC_CHUNK: header, the one before, an index, 16 entries of 3 */
     case 53:
         return 3 + (Rt_WordAt(b, got, at + 8) & 0xffffffff); /* STACK: header, size, sp, the stack */
     case 59:
@@ -320,6 +324,17 @@ internal u64 ghc_size(GhcInfo *gi, u8 const *b, u32 got, u32 at) {
         return 2 + Rt_WordAt(b, got, at + 8); /* SMALL_MUT_ARR_PTRS: header, ptrs */
     }
     return 0;
+}
+
+/* The same; and for one whose size isn't said (a thread's object, which every GHC has another size of, a continuation)
+ * as far as the next info pointer. Without that all that follows in the block was left out. Up to `end`, in bytes */
+internal u64 ghc_extent(GhcCtx *g, GhcInfo *gi, u8 const *b, u32 got, u64 at, u64 end) {
+    u64 words = ghc_size(gi, b, got, (u32)at);
+    if (words)
+        return words;
+    for (words = 2; at + words * 8 + 8 <= Min(end, (u64)got) && !ghc_info(g, GetLE(b + at + words * 8, 8));)
+        words++;
+    return Min(words, (end - at) / 8);
 }
 
 /* "main:Main.Person" -> "Main.Person"; "ghc-internal:GHC.Internal.Types.:" -> "GHC.Types.:" */
@@ -400,7 +415,7 @@ internal void ghc_describe(Proc *p, Chunk const *chunks, u8 *const *bytes, u32 c
             for (u32 at = 0; at + 8 <= end;) {
                 u64 info = GetLE(bytes[i] + at, 8);
                 GhcInfo *gi = ghc_info(&g, info);
-                u64 words = gi ? ghc_size(gi, bytes[i], got[i], at) : 0;
+                u64 words = gi ? ghc_extent(&g, gi, bytes[i], got[i], at, used) : 0;
                 if (!gi) {
                     /* slop: what is left of a closure overwritten by a smaller one (a thunk by its
                      * BLACKHOLE or IND), not marked in an optimized runtime. The next closure is the
@@ -714,7 +729,7 @@ internal u32 ghc_fields(Proc *p, Chunk const *ch, PageView const *page, Arena *a
         for (u64 at = 0; at + 8 <= Min((u64)got, used) && at < to;) {
             u64 info = GetLE(bytes + at, 8);
             GhcInfo *gi = ghc_info(&g, info);
-            u64 words = gi ? ghc_size(gi, bytes, got, (u32)at) : 0;
+            u64 words = gi ? ghc_extent(&g, gi, bytes, got, at, used) : 0;
             if (!gi) {
                 /* slop: the rest of a closure overwritten by a smaller one; the next is the next info pointer */
                 u64 skip = 8;
@@ -787,9 +802,38 @@ typedef struct {
     u64 info, words;
     GhcInfo *gi;
     u64 passed; /* bytes passed over that were no closure */
+    /* a segment of the collector that doesn't move (--nonmoving-gc): slots of one size, each with a mark; 0: a block */
+    u32 slot, slots, at_slot;
+    u64 slots_from;
 } GhcWalker;
 
+/* is a slot of a segment in use: marked by the last collection, or before the next free one, and so given out since */
+internal b32 slot_used(GhcWalker const *w, u32 i) {
+    return i < GetLE(w->bytes + 16, 2) || w->bytes[18 + i];
+}
+
+internal b32 ghc_next_slot(GhcWalker *w) {
+    for (; w->at_slot < w->slots; w->at_slot++) {
+        u64 at = w->slots_from + (u64)w->at_slot * w->slot;
+        if (!slot_used(w, w->at_slot) || at + w->slot > w->got)
+            continue;
+        w->info = GetLE(w->bytes + at, 8);
+        w->gi = ghc_info(w->g, w->info);
+        w->words = w->gi ? ghc_extent(w->g, w->gi, w->bytes, (u32)w->got, at, at + w->slot) : 0;
+        if (!w->words || w->words * 8 > w->slot) {
+            w->passed += w->slot;
+            continue;
+        }
+        w->at = at;
+        w->at_slot++;
+        return b_true;
+    }
+    return b_false;
+}
+
 internal b32 ghc_next(GhcWalker *w) {
+    if (w->slot)
+        return ghc_next_slot(w);
     u64 end = Min(w->got, w->used);
     for (u64 at = w->next; at + 8 <= end; at += 8) {
         w->info = GetLE(w->bytes + at, 8);
@@ -800,14 +844,59 @@ internal b32 ghc_next(GhcWalker *w) {
             continue;
         }
         w->at = at;
-        w->words = ghc_size(w->gi, w->bytes, (u32)Min(w->got, 0xfffffff0ull), (u32)at);
-        if (!w->words || at + w->words * 8 > w->used)
-            return b_false;
+        w->words = ghc_extent(w->g, w->gi, w->bytes, (u32)Min(w->got, 0xfffffff0ull), at, w->used);
+        if (!w->words || at + w->words * 8 > w->used) {
+            w->passed += 8; /* (it only looked like one) */
+            continue;
+        }
         w->next = at + w->words * 8;
         return b_true;
     }
     w->at = w->next = end;
     return b_false;
+}
+
+/* A walker over what was read of a block group; desc: its descriptor. Of a segment that says how big its slots are, by
+ * a number that means one thing since GHC 9.8 (the 16 smallest sizes a word apart, then doubled ones) and the size's
+ * logarithm before: taken is the one by which more of its slots hold a closure that fits them */
+internal GhcWalker ghc_walker(GhcCtx *g, Chunk const *c, u8 const *desc, u8 const *bytes, u64 got) {
+    enum {
+        HEAD = 24,
+        DENSE = 16
+    };
+    GhcWalker w = { .g = g, .bytes = bytes, .got = got, .used = c->used };
+    if (c->cls != GHC_NONMOVING || got < c->size)
+        return w;
+    u32 number = (u32)GetLE(desc + 8, 2), best = 0;
+    u32 sizes[2] = { number < DENSE       ? 8 * (number + 1)
+                     : number < DENSE + 7 ? 256u << (number - DENSE)
+                                          : 0,
+                     (number & 0xff) >= 3 && (number & 0xff) < 13 ? 1u << (number & 0xff) : 0 };
+    GhcWalker found = w;
+    found.got = 0; /* (neither: nothing of it is read) */
+    if (GetLE(desc + 8, 8) == c->addr || GetLE(desc + 8, 8) == c->addr + c->size)
+        found.slot = 8; /* a segment kept for later: it has no size yet, and nothing in it (`slots` is 0) */
+    for (u32 k = 0; k < 2; k++) {
+        if (!sizes[k])
+            continue;
+        GhcWalker try = w;
+        try.slot = sizes[k];
+        try.slots = (u32)((c->size - HEAD) / (sizes[k] + 1));
+        try.slots_from = (HEAD + try.slots + 7) & ~7ull;
+        GhcWalker count = try;
+        u32 hits = 0, used = 0;
+        while (used < try.slots && !slot_used(&try, used))
+            used++;
+        if (used == try.slots && !best)
+            found = try; /* nothing in it yet: any size says so */
+        while (ghc_next_slot(&count))
+            hits++;
+        if (hits > best) {
+            best = hits;
+            found = try;
+        }
+    }
+    return found;
 }
 
 /* GHC's names in a program's symbols: `Main_zdwinsert_info` is $winsert of Main */
@@ -1115,7 +1204,9 @@ internal u8 *descriptors(Proc *p, Arena *arena, Chunk const *chunks, u32 n) {
  * or half moved */
 internal b32 still_there(Chunk const *c, u8 const *before, u8 const *now, b32 young) {
     u64 free = GetLE(now + 8, 8);
-    b32 emptied = !young && c->cls != GHC_NONMOVING && !(GetLE(now + 46, 2) & GHC_BF_EVACUATED);
+    if (c->cls == GHC_NONMOVING)
+        return GetLE(now, 8) == c->addr && GetLE(now + 40, 8) == GetLE(before + 40, 8);
+    b32 emptied = !young && !(GetLE(now + 46, 2) & GHC_BF_NONMOVING) && !(GetLE(now + 46, 2) & GHC_BF_EVACUATED);
     return GetLE(now, 8) == c->addr && free != ~0ull && free >= c->addr + c->used &&
            GetLE(now + 40, 4) == GetLE(before + 40, 4) && !emptied;
 }
@@ -1156,11 +1247,12 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
     for (u32 i = 0; i < n; i++) {
         src[i] = chunks[i].addr;
         want[i] = (u32)Min(GHC_COUNTED(&chunks[i]), 0xfffffff0ull);
-        young[i] = GetLE(before + (usize)i * GHC_BDESCR, 8) == chunks[i].addr &&
-                   GetLE(before + (usize)i * GHC_BDESCR + 40, 4) == 0;
+        u8 const *desc = before + (usize)i * GHC_BDESCR;
+        young[i] = GetLE(desc, 8) == chunks[i].addr && GetLE(desc + 40, 4) == 0 &&
+                   !(GetLE(desc + 46, 2) & GHC_BF_EVACUATED); /* (with one generation all that is old is so, too) */
     }
 
-    u64 room_young = 0, room_old = 0, sizes = 0, old = 0, lost = 0;
+    u64 room_young = 0, room_old = 0, room_slots = 0, sizes = 0, old = 0, lost = 0;
     Arena *data = ArenaAlloc((linked ? total + (u64)n * 24 : (u64)MB(64)) + GB(5));
     /* (all of it read before any is counted, where it is all held: the less time between, the less moves) */
     for (u32 from = 0; from < n;) {
@@ -1199,16 +1291,22 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
                 c->types[compact].bytes += b->used;
                 continue;
             }
-            GhcWalker w = { .g = &c->g, .bytes = read.bytes[i], .got = read.got[i], .used = b->used };
-            while (b->cls != GHC_NONMOVING && ghc_next(&w)) {
+            GhcWalker w = ghc_walker(&c->g, b, before + (usize)i * GHC_BDESCR, read.bytes[i], read.got[i]);
+            u64 counted = 0;
+            while (ghc_next(&w)) {
+                counted += w.words * 8;
                 u32 of = census_of(c, w.info, w.gi); /* (before c->types is looked at: it may move them) */
                 HeapType *type = &c->types[of];
                 *(young[i] ? &type->young_count : &type->count) += 1;
                 *(young[i] ? &type->young_bytes : &type->bytes) += w.words * 8;
             }
             /* (the nursery is garbage for the most part, and what could not be read of it is nothing missed) */
-            if (!young[i])
+            if (b->cls == GHC_NONMOVING && w.slot) {
+                room_slots += b->size - counted - w.passed;
+                out->unread += w.passed;
+            } else if (!young[i]) {
                 out->unread += w.passed + (b->used > w.next ? b->used - w.next : 0);
+            }
         }
         from = to;
     }
@@ -1230,8 +1328,8 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
             for (u64 at = 0; at < chunks[i].size; at += GHC_BLOCK)
                 read.group[(chunks[i].addr + at - lo) / GHC_BLOCK] = i + 1;
         for (u32 i = 0; i < n; i++) {
-            GhcWalker w = { .g = &c->g, .bytes = read.bytes[i], .got = read.got[i], .used = chunks[i].used };
-            while (chunks[i].cls != GHC_NONMOVING && chunks[i].cls != GHC_COMPACT && ghc_next(&w))
+            GhcWalker w = ghc_walker(&c->g, &chunks[i], before + (usize)i * GHC_BDESCR, read.bytes[i], read.got[i]);
+            while (chunks[i].cls != GHC_COMPACT && ghc_next(&w))
                 closure_links(c, &read, &w, census_of(c, w.info, w.gi), &links);
         }
     }
@@ -1239,11 +1337,15 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
 
     u64 all = heap->mblocks * GHC_MBLOCK;
     u64 tables = all / GHC_MBLOCK * GHC_FIRST_BLOCK * GHC_BLOCK;
-    out->rooms = PushArray(arena, HeapRoom, 4);
+    out->rooms = PushArray(arena, HeapRoom, 5);
     out->rooms[out->room_count++] = (HeapRoom){ Str8Lit("the nursery, not filled yet"),
                                                 Str8Lit("where new objects go until the next collection"), room_young };
     out->rooms[out->room_count++] =
         (HeapRoom){ Str8Lit("the ends of blocks"), Str8Lit("in blocks of 4 KB that are not full"), room_old };
+    if (room_slots)
+        out->rooms[out->room_count++] =
+            (HeapRoom){ Str8Lit("free slots"), Str8Lit("in the segments of the collector that doesn't move objects"),
+                        room_slots };
     if (all > sizes + tables)
         out->rooms[out->room_count++] =
             (HeapRoom){ Str8Lit("free blocks GHC keeps"),
@@ -1288,14 +1390,14 @@ internal u32 ghc_type_objects(Proc *p, Chunk const *chunks, u32 n, String8 key, 
         return ScratchRelease(t), 0;
     usize mark = ArenaPos(t.arena);
     for (u32 i = 0; i < n && found < max && wanted != ~0u; i++) {
-        if (chunks[i].cls == GHC_NONMOVING || chunks[i].cls == GHC_COMPACT)
+        if (chunks[i].cls == GHC_COMPACT)
             continue;
         ArenaPopTo(t.arena, mark);
         u32 want = (u32)Min(GHC_COUNTED(&chunks[i]), 0xfffffff0ull), got = 0;
         u8 *bytes = PushArrayNoZero(t.arena, u8, want + 8);
         u64 src = chunks[i].addr;
         Proc_ReadMany(p, &src, &bytes, &want, &got, 1);
-        GhcWalker w = { .g = &c->g, .bytes = bytes, .got = got, .used = chunks[i].used };
+        GhcWalker w = ghc_walker(&c->g, &chunks[i], descriptors(p, t.arena, &chunks[i], 1), bytes, got);
         while (found < max && ghc_next(&w)) {
             if (census_of(c, w.info, w.gi) != wanted)
                 continue;
