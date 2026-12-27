@@ -637,6 +637,13 @@ if command -v python3 > /dev/null; then
         command -v "${compiler%% *}" > /dev/null || continue
         case " $panel_tried " in *" $compiler "*) continue ;; esac
         panel_tried="$panel_tried $compiler"
+        # (a compiler from outside nix builds for the system's C library, and one older than the tap's cannot load it)
+        echo 'int main(void) { return 0; }' > "$t/loads.c"
+        if $compiler -o "$t/loads" "$t/loads.c" 2> /dev/null &&
+            ! LD_PRELOAD="$(realpath "$dist")/libheappopotamus.so" "$t/loads" > "$t/loads.log" 2>&1 || [ -s "$t/loads.log" ]; then
+            skip "panel ($compiler): its programs cannot load the tap: $(head -c 200 "$t/loads.log")"
+            continue
+        fi
         rm -rf "$t/panel" && mkdir "$t/panel"
         out=$(python3 tests/panel.py "$hp" toys "$compiler" "$t/panel" 2>/dev/null) || out="${out:-it ended with an error}"
         check "panel ($compiler): fields, where declared and allocated; each kind of value written and undone; a source newer or gone ($out)" '[ -z "$out" ]'
