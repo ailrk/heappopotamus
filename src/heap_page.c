@@ -260,7 +260,7 @@ internal b32 hex_bytes(String8 s, u8 *out, u32 *len, u32 max) {
  * walking (Go's objects, PHP's, a stack's frames), or what lies in memory without chunks, nobody says when one went and
  * another, often with the same bytes, took its place. (Python's bigger objects: malloc's, where only Python's own
  * allocator is watched.) Writes went there, and into others' objects. chunk -1: in no chunk */
-internal String8 not_to_change(Build const *b, i64 chunk, u64 addr) {
+internal String8 not_to_change(Proc *p, Build const *b, i64 chunk, u64 addr) {
     String8 moves = Str8Lit("the collector moves what is in it"),
             again = Str8Lit("another may have taken its place, and that can't be told");
     if (chunk >= 0) {
@@ -268,35 +268,31 @@ internal String8 not_to_change(Build const *b, i64 chunk, u64 addr) {
         Runtime const *rt = allocator ? Look_RuntimeOf(b->look, allocator) : 0;
         return rt && rt->moves ? moves : rt && rt->walk ? again : Str8(0, 0);
     }
-    Mapping *in = Maps_Find(b->look->maps, addr), *before = in ? Maps_Find(b->look->maps, in->lo - 1) : 0;
-    if (!in)
-        return again;
-    /* the file it is of: a file's zeroed variables have no name of their own, and lie right behind it */
-    String8 file = !in->path.size && before ? before->path : in->path;
-    b32 variables = file.size && file.str[0] == '/';
-    if (Str8FindSubstr(file, Str8Lit("heappopotamus")) != STR8_NOT_FOUND && variables) {
-        String8 name = Str8PathBase(file);
-        if (Str8HasPrefix(name, Str8Lit("memfd:heappopotamus")) || Str8HasPrefix(name, Str8Lit("libheappopotamus.so")))
-            return Str8Lit("it is heappopotamus' own, by which it watches the program");
-    }
+    /* a variable, by the file's own word. (That a mapping lies right behind a file's says nothing: Python's pool did,
+     * behind libffi, and the Java heap does, behind its archive) */
+    Mapping *in = Maps_Find(b->look->maps, addr);
+    String8 file = Str8(0, 0);
+    b32 variable = Proc_InFile(p, b->look->maps, addr, &file);
+    String8 name = Str8PathBase(variable ? file : in ? in->path : file);
+    if (Str8HasPrefix(name, Str8Lit("memfd:heappopotamus")) || Str8HasPrefix(name, Str8Lit("libheappopotamus.so")))
+        return Str8Lit("it is heappopotamus' own, by which it watches the program");
     for (u32 id = 1; id < Alloc_Count() && id < 64; id++) {
-        /* (one that gives no chunks has its heap in mappings, and some of it may come from a file: the JVM's archive) */
         Runtime const *rt = b->look->runtimes >> id & 1 ? Runtime_Of(id) : 0;
-        if (rt && rt->moves && (!variables || (in->path.size && !rt->walk)))
+        if (rt && rt->moves && !variable)
             return moves;
     }
-    return variables ? Str8(0, 0) : again;
+    return variable ? Str8(0, 0) : again;
 }
 
 /* may what is there be changed from here? */
-internal b32 may_change(Build const *b, i64 chunk, u64 addr) {
+internal b32 may_change(Proc *p, Build const *b, i64 chunk, u64 addr) {
     Mapping *in = Maps_Find(b->look->maps, addr);
-    return in && in->writable && !not_to_change(b, chunk, addr).size;
+    return in && in->writable && !not_to_change(p, b, chunk, addr).size;
 }
 
 /* the same for a page's first line; empty if it may */
-internal String8 change_said(Arena *arena, Build const *b, i64 chunk, u64 addr) {
-    String8 why = not_to_change(b, chunk, addr);
+internal String8 change_said(Arena *arena, Proc *p, Build const *b, i64 chunk, u64 addr) {
+    String8 why = not_to_change(p, b, chunk, addr);
     return why.size ? Str8F(arena, "; not to be changed here: %.*s", Str8Expand(why)) : why;
 }
 
@@ -444,7 +440,10 @@ b32 Map_PageWrite(Map *map, Proc *p, Model *model, Arena *arena, String8 edit, S
     }
     /* (no page offers it; asked for all the same, by one from before the heap was known to be such a one) */
     Build const *b = &map->builds[map->cur];
-    String8 why = b->look ? not_to_change(b, Look_ChunkAt(b->look->chunks, b->look->count, addr), addr) : Str8(0, 0);
+    String8 why = Str8(0, 0);
+    u64 ends[2] = { addr, addr + Max(len, 1u) - 1 }; /* (a long one may begin in a variable and end past the last) */
+    for (u32 i = 0; i < 2 && !why.size && b->look; i++)
+        why = not_to_change(p, b, Look_ChunkAt(b->look->chunks, b->look->count, ends[i]), ends[i]);
     if (why.size) {
         *message = Str8F(arena, "nothing was written: this is not to be changed from here: %.*s", Str8Expand(why));
         return b_false;
@@ -745,7 +744,7 @@ internal void page_rows(Pen *pen, Map *map, Proc *p, PageRows const *rows) {
     u32 got = rows->got, len = rows->len;
     b32 tab = rows->tab;
     b32 told = rows->keys != 0;
-    b32 writable = !told && got == len && may_change(b, rows->of->chunk, addr + off0);
+    b32 writable = !told && got == len && may_change(p, b, rows->of->chunk, addr + off0);
     String8 whose = told ? Str8(0, 0) : edit_whose(b, p, arena, rows->of->chunk);
     ChunkField *fields = said->items;
     u32 nfield = said->count;
@@ -944,7 +943,7 @@ internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id,
             Str8F(arena, "%u chunk%s, by address%s%s%.*s", block.count, block.count == 1 ? "" : "s",
                   block.apart ? "; others lie between them in memory" : "",
                   paused ? "; read now, not at the pause" : "",
-                  Str8Expand(change_said(arena, b, block.chunks[first], look->chunks[block.chunks[first]].addr))),
+                  Str8Expand(change_said(arena, p, b, block.chunks[first], look->chunks[block.chunks[first]].addr))),
             Paint_Comment);
     pen_newline(&pen);
 
@@ -1066,7 +1065,7 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32
         head = Str8F(arena, "%.*s, %.*s at 0x%llx%s%.*s%s", Str8Expand(what), Str8Expand(Map_SizeText(arena, size)),
                      (unsigned long long)addr, header.size ? "; " : "", Str8Expand(header),
                      paused ? "; read now, not at the pause" : "");
-        head = Str8F(arena, "%.*s%.*s", Str8Expand(head), Str8Expand(change_said(arena, b, ci, addr)));
+        head = Str8F(arena, "%.*s%.*s", Str8Expand(head), Str8Expand(change_said(arena, p, b, ci, addr)));
         head_len = (u32)head.size;
     }
     pen_put(&pen, Str8Prefix(head, head_len), tab ? Paint_Comment : Paint_Keyword);
@@ -1448,7 +1447,7 @@ internal void panel_fields(Pen *pen, Map *map, Proc *p, Paged const *of, TypedOb
                 rows[count++] = (FieldRow){ .field = t,
                                             .of = its,
                                             .level = f->level + 1,
-                                            .writable = may_change(b, chunk, c->addr),
+                                            .writable = may_change(p, b, chunk, c->addr),
                                             .key_tail = tail,
                                             .whose = its_whose };
         }
@@ -2005,7 +2004,7 @@ internal void values_table(Pen *pen, Map *map, Proc *p, ValueRow *rows, u32 coun
         for (u32 k = 0; k < columns; k++) {
             TypedField *f = &row->object.fields[k];
             pen_to(pen, col);
-            Span *cell = pen_field(pen, map, p, &of, f, may_change(b, row->chunk, c->addr), whose, WIDEST);
+            Span *cell = pen_field(pen, map, p, &of, f, may_change(p, b, row->chunk, c->addr), whose, WIDEST);
             cell->dst = Str8(0, 0);
             cell->page = cell->tab_page = 0;
             cell->key =
@@ -2156,7 +2155,7 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
         return b_false;
 
     Look *look = b->look;
-    b32 writable = may_change(b, of.chunk, of.addr + at);
+    b32 writable = may_change(p, b, of.chunk, of.addr + at);
     String8 whose = edit_whose(b, p, arena, of.chunk);
     b32 column = key.size && key.str[0] == 'h'; /* the head of one, in the table of values */
     Chunk const *c = of.chunk >= 0 ? &look->chunks[of.chunk] : 0;

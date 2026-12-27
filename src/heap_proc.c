@@ -6,6 +6,7 @@
  */
 
 #define _GNU_SOURCE
+#include "arch.h"
 #include "heap.h"
 
 #include <elf.h>
@@ -991,11 +992,18 @@ Symbol Proc_DataSymbol(Proc *p, Mappings maps, u64 addr, Arena *arena) {
     return s;
 }
 
-b32 Proc_FileAddress(Proc *p, Mappings maps, u64 addr, String8 *path, u64 *vaddr) {
+/* the file's mapping that addr is in, or is right behind: zeroed data past the file's is an anonymous one after its last.
+ * 0: none. (Whether it is the file's, its headers say) */
+internal Mapping *mapping_of_file(Mappings maps, u64 addr) {
     Mapping *m = Maps_Find(maps, addr);
     while (m && !m->path.size && m > maps.maps && m[-1].hi == m->lo && m[-1].path.size)
-        m--; /* zeroed data past the file's: the anonymous mapping right after its last */
-    if (!m || !m->path.size || m->path.str[0] != '/')
+        m--;
+    return m && m->path.size && m->path.str[0] == '/' ? m : 0;
+}
+
+b32 Proc_FileAddress(Proc *p, Mappings maps, u64 addr, String8 *path, u64 *vaddr) {
+    Mapping *m = mapping_of_file(maps, addr);
+    if (!m)
         return b_false;
     Module *mod = module_of(p, m);
     u64 at = addr - m->lo + m->offset;
@@ -1006,6 +1014,21 @@ b32 Proc_FileAddress(Proc *p, Mappings maps, u64 addr, String8 *path, u64 *vaddr
             *vaddr = at - l->offset + l->vaddr;
             return b_true;
         }
+    }
+    return b_false;
+}
+
+b32 Proc_InFile(Proc *p, Mappings maps, u64 addr, String8 *path) {
+    Mapping *m = mapping_of_file(maps, addr);
+    if (!m)
+        return b_false;
+    Module *mod = module_of(p, m);
+    u64 at = addr - m->lo + m->offset, page = Arch_PageSize();
+    *path = mod->path;
+    for (u32 i = 0; i < mod->load_count; i++) {
+        Load *l = &mod->loads[i];
+        if (l->memsz && (l->offset & ~(page - 1)) <= at && at < AlignUpPow2(l->offset + l->memsz, page))
+            return b_true;
     }
     return b_false;
 }

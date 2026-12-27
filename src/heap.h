@@ -175,6 +175,9 @@ Symbol Proc_SymbolAfter(Proc *p, Mappings maps, u64 addr, Arena *arena);
 /* where an address of the program's is in its file: the file's path and the address the file gives it
  * (its symbols', its debug info's); false if in no file */
 b32 Proc_FileAddress(Proc *p, Mappings maps, u64 addr, String8 *path, u64 *vaddr);
+/* is it in a page that a file's code or variables have, those of zeros, too? By the file's own headers: that a mapping lies
+ * right behind the file's doesn't say so. *path: the file */
+b32 Proc_InFile(Proc *p, Mappings maps, u64 addr, String8 *path);
 /* the other way: where the program has a file's address (0 if the file is not mapped) */
 u64 Proc_RuntimeAddress(Proc *p, Mappings maps, String8 path, u64 vaddr);
 /* the variable (a sized data symbol) addr is in, as Proc_Symbol says a function; its name empty if none */

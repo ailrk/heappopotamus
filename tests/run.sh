@@ -212,8 +212,9 @@ names=$("$hp" name _ZN2os6mallocEm8MEMFLAGSRK15NativeCallStack)\|$("$hp" name _Z
 check "names: C++ and Rust demangled, the compiler's clones' suffixes dropped ($names)" \
     '[ "$names" = "os::malloc|AnyObj::operator new|new_keys_object|__rustc::__rust_alloc|node::cares_wrap::QueryWrap::ParseError|v8_inspector::V8DebuggerId::V8DebuggerId" ]'
 if py=$(command -v python3); then
-    # what its own allocator gives out lies in memory it maps, where nobody watches it
-    out=$(python3 tests/moves.py "$hp" "^mapped by .*allocate_from_new_pool" "$(readlink -f "$py")" toys/toy.py 2>&1)
+    # what its own allocator gives out lies in memory it maps, where nobody watches it (by which function, a Python
+    # without all its symbols doesn't say: Ubuntu's)
+    out=$(python3 tests/moves.py "$hp" "^mapped by " "$(readlink -f "$py")" toys/toy.py 2>&1)
     check "python: nothing its own allocator gave out unseen can be changed, and that is said ($out)" '[ -z "$out" ]'
     printf 'import time\nclass Person:\n    pass\npeople = [Person() for i in range(500)]\ntime.sleep(90)\n' > "$t/toy.py"
     for after in 1500 6000 20000; do
