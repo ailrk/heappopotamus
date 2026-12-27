@@ -304,7 +304,21 @@ The counts are of what outlived a garbage collection. What was made since
 is said apart, as some of it nobody uses any more; the layer `growing`
 leaves it out, and the room the runtime keeps, and what gained less than
 64 KB in the last minute. The lines say which types
-point to which. `o` on a type lists them, with their numbers.
+point to which.
+
+`o` on a type opens its objects as a table, a row each, a hundred on a
+page: the fields as columns, a number, a text or what isn't computed yet
+as what it is, another object as a link. (GHC keeps no names of fields:
+they are 1, 2, 3.) Stand on a cell, and beside it is the whole object: its
+fields; who holds it, and by which field; where in the source what is put
+off was made; its bytes. Follow a link, and that object gets a box of its
+own in its type's, for as long as you are with it. So one gets from a
+thunk that piles up to the `Session` that keeps it.
+
+This is to look at, not to change: a collector moves the objects as you
+read. One that has moved is found again by what is in it; if it is gone,
+or several say the same, the page says so. The tab `type` has how many
+there are, and which types point to it.
 
 A type of yours is often small, and what it holds is not: strings, lists,
 maps, all types of the libraries. `Session  x860  121 KB, holds 372 KB`

@@ -124,9 +124,64 @@ expect("a type in a closed box is found by its name", "libraries/Data.Map.Intern
 text, spans = [unescape(x) for x in s.ask("files", "type/Main.Leaf" + T + "1" + T + "type").rstrip(NL).split(T)[2:4]]
 expect("a type's page: what points to it", text.startswith("Main.Leaf  a type, the program's own" + NL + "41,000 outlived a collection, 641 KB, 16 B each" + NL + "those that nobody uses any more are among them until all of the heap is collected" + NL + "about 6.0 MB of the libraries' types are held through these" + NL) and re.search(r"^pointed to by\ntype +pointers +of these +bytes\nMain\.Node +41,000 +43,000 +1\.3 MB$", text, re.M) and re.search(r"^points to\ntype .*\nGHC\.Types\.: +500 ", text, re.M), text)
 expect("with a way there", any(x.split(T)[5:7] == ["", "type/Main.Node"] for x in spans.split(NL)), spans)
-expect("the tab is said", s.a.get(("type/Main.Leaf", "tabs")) == "type\t1\t\ttint", s.a.get(("type/Main.Leaf", "tabs")))
+expect("the tabs are said: its values first", s.a.get(("type/Main.Leaf", "tabs")) == "values\t410\t\tpanel tint parts\ntype\t1\t\ttint", s.a.get(("type/Main.Leaf", "tabs")))
 for asked in ["type/Main.Leaf" + T + "2" + T + "type", "own/Main" + T + "1" + T + "type", "type/none" + T + "1" + T + "type", "type/Main.Leaf" + T + "1" + T + "bytes", "type/Main.Leaf" + T + "1"]:
     expect(f"no page: {asked}", s.ask("files", asked).split(T)[2] == "", asked)
+
+# its objects, a row each, a hundred on a page
+def files(*asked):
+    back = s.ask("files", T.join(asked)).rstrip(NL).split(T)
+    return unescape(back[2]), [[unescape(f) for f in x.split(T)] for x in unescape(back[3]).split(NL) if x]
+
+
+text, spans = files("type/Main.Node", "1", "values")
+rows = text.split(NL)
+expect("the table of its objects", rows[0].startswith("1 to 100 of 43,000, as they lie in memory at this moment") and re.match(r"#    left +number +title +4 +bytes$", rows[2]), rows[:4])
+expect("a row: values, a link's name, what isn't computed", re.match(r'1 +Node 1 +0 +"no\. 0" +0\.5 +32$', rows[3]) and re.match(r'2 +Node 3 +1 +"no\. 1" +not computed yet +32$', rows[4]), rows[3:5])
+expect("columns under their names", len({len(r) for r in rows[3:103]}) == 1 and rows[2].index("number") == rows[3].index("0 "), rows[2:4])
+expect("a long value is cut", '"a title that is much longer th...' in rows[6], rows[6])
+cells = {x[4]: x for x in spans if len(x) > 4 and x[4]}
+expect("cells known by the mark, wherever the object is", "f1@5001.0" in cells and "o@5001.0" in cells, list(cells)[:6])
+expect("a pointer leads to its object", cells["f0@5000.0"][6] == "object/100000040.5001.0/Main.Node", cells["f0@5000.0"])
+expect("what is put off says who made it", "made by total, Toy.hs:77" in cells["f3@5001.0"][5], cells["f3@5001.0"])
+text, _ = files("type/Main.Node", "400", "values")
+expect("the last page", text.startswith("39,901 to 40,000 of ") and text.rstrip().split(NL)[-1].startswith("40,000 "), text[-120:])
+expect("and none after it", files("type/Main.Node", "401", "values")[0] == "", "")
+
+# beside a cell: the object, whole
+text, spans = files("type/Main.Node", "1", "values", "panel", "f3@5001.0")
+expect("the panel: its fields", re.search(r"^Node 1  32 bytes, only to look at: the collector moves it\n\nfields\nfield +value +type\nleft +Node 3 +Node\nnumber +1 +-\ntitle +\"no\. 1\" +-\n4 +not computed yet +total, Toy\.hs:77$", text, re.M) or re.search(r"^left +Node 3 +Node$", text, re.M), text)
+expect("who holds it, by which field", re.search(r"^held by\ntype +by its field +itself\nNode +left +Node 0$", text, re.M), text)
+expect("where what is put off was made", re.search(r"^source\n4 +total, Toy\.hs:77$", text, re.M), text)
+expect("a way to the holder", [x for x in spans if len(x) > 6 and x[6] == "object/100000020.5000.0/Main.Node"], spans)
+text, _ = files("type/Main.Node", "1", "values", "panel", "o@5000.0")
+expect("what holds it and is no object", re.search(r"^held by\n.*\na thread's stack$", text, re.M), text)
+text, _ = files("type/Main.Leaf", "1", "values", "panel", "o@0.0")
+expect("a cell of a page that isn't the last one written, and nothing tells it from others: said so", "can't be told" in text and "leaf" not in text, text)
+text, spans = files("type/Main.Leaf", "1", "values")
+expect("line ends and tabs in values: a row stays a row", text.split(NL)[3:7] == [f"{i + 1}  leaf {i}  16" for i in range(4)] and text.split(NL)[2] == "#  which   bytes", text)
+expect("those that say the same are told apart on the page", [x[4] for x in spans if len(x) > 4 and x[4].startswith("o")] == ["o@77.0", "o@77.1", "o@0.0", "o@0.1"], spans)
+for cell, which in [("o@77.0", 0), ("o@77.1", 1), ("o@0.0", 2), ("f0@0.1", 3)]:
+    text, _ = files("type/Main.Leaf", "1", "values", "panel", cell)
+    expect(f"beside {cell} it is that one", f"leaf {which} " in text, text)
+text, _ = files("type/Main.Leaf", "1", "values", "panel", "o@0.0")
+expect("one that says nothing, held by nothing", text.startswith("Leaf  16 bytes") and "nothing was found that holds it" in text, text)
+
+# an object followed: a box of its own in its type's, for as long as one is with it
+one = "object/100000040.5001.0/Main.Node"
+before = dict(s.boxes)
+s.look(sel=one)
+expect("followed, it is on the map, and called what it says", s.nodes.get(one) == ("type/Main.Node", "Node 1") and s.a.get((one, "tabs")) == "value\t1\t\t", s.nodes.get(one))
+expect("inside its type's box, which is where it was", all(s.boxes[n] == before[n] for n in before) and s.boxes[one][0] + s.boxes[one][2] <= s.boxes["type/Main.Node"][2] and s.boxes[one][1] + s.boxes[one][3] <= s.boxes["type/Main.Node"][3], s.boxes[one])
+text, _ = files(one, "1", "value")
+expect("its page", text.startswith("Node 1  32 bytes") and "held by" in text, text)
+s.look(sel="object/9020.0.0/Main.Leaf")
+expect("one that says nothing is called so", s.nodes.get("object/9020.0.0/Main.Leaf") == ("type/Main.Leaf", "this one"), s.nodes.get("object/9020.0.0/Main.Leaf"))
+s.look(sel="object/1.2.0/Main.Nothing")
+expect("one of a type there isn't: nothing, and no harm", not [n for n in s.nodes if n.startswith("object/1.2.")], s.nodes)
+files("type/Main.Leaf", "1", "type")
+s.look()
+expect("and goes when one leaves it", not [n for n in s.nodes if n.startswith("object/")], s.nodes)
 
 
 def change(n):
@@ -163,6 +218,18 @@ change(3)
 change(99)
 s.look()
 expect("when it can't say, what it said last stays", name("type/Main.Leaf") == "Leaf  x41,005  641 KB, holds 6.0 MB", s.nodes)
+
+# the collector was there: all have moved, and the one followed is found again; two that say the same are not
+text, _ = files(one, "1", "value")
+expect("moved, and found again", text.startswith("Node 1  32 bytes"), text)
+text, _ = files("object/9020.0.0/Main.Leaf", "1", "value")
+expect("one that can't be told from others is not guessed, though there is another at its address", "can't be told" in text and "leaf" not in text, text)
+text, _ = files("object/9000.77.0/Main.Leaf", "1", "value")
+expect("nor one of two that say the same", "several that say the same" in text and "leaf" not in text, text)
+say(98)
+text, _ = files("type/Main.Node", "1", "values")
+expect("while it is collected", "none could be read just now" in text, text)
+say(99)
 
 # paused, the map is as it was; and the other grains are as ever
 say(2)

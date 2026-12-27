@@ -90,7 +90,17 @@ typedef struct TypesKept {
     u64 *
         weighty; /* the modules (Str8Hash) that stand by themselves: once out of the box of the others, they stay out */
     u32 weighty_count, weighty_cap;
-    b32 many;      /* there are more than FEW */
+    b32 many; /* there are more than FEW */
+    /* the objects the reader followed last, by id, and what each says itself */
+    struct {
+        u64 hash;
+        u8 text[96];
+        u32 len;
+    } said_of[4];
+    u32 said_of_next;
+    ObjectRow page[OBJECTS_ROWS]; /* the last page of objects */
+    u32 page_count;
+    u64 page_of;   /* its type's id and its number, hashed */
     f64 own_scale; /* how much bigger the program's own boxes are drawn */
 } TypesKept;
 
@@ -896,6 +906,15 @@ internal int item_order(void const *a, void const *b, void *ctx) {
 /* ---- what is closed ---- */
 
 internal u32 node_find(Build const *b, String8 id) {
+    /* (an object that isn't there yet: its type's box) */
+    ObjectId object;
+    if (Types_ObjectOf(id, &object)) {
+        for (u32 i = 0; i < b->tree_count; i++)
+            if (b->tree[i].kind == N_Type && Str8HasPrefix(b->tree[i].id, Str8Lit("type/")) &&
+                Str8Match(Str8Skip(b->tree[i].id, 5), object.key))
+                return i;
+        return ~0u;
+    }
     for (u32 i = 0; i < b->tree_count && id.size; i++)
         if (Str8Match(b->tree[i].id, id))
             return i;
@@ -924,8 +943,22 @@ b32 Types_ViewChanges(Build const *b, Visible const *vis) {
     ArenaTemp t = ScratchGet(0, 0);
     u8 *said = said_nodes(t.arena, b, vis);
     b32 differs = b_false;
-    for (u32 i = 0; i < b->tree_count && !differs; i++)
+    u32 wanted = 0, there = 0;
+    for (u32 way = 0; way < 2; way++) {
+        String8 id = way ? vis->read : vis->sel;
+        ObjectId object;
+        if (!Types_ObjectOf(id, &object) || node_find(b, id) == ~0u || (way && Str8Match(id, vis->sel)))
+            continue;
+        wanted++;
+        for (u32 i = 0; i < b->tree_count; i++)
+            there += b->tree[i].kind == N_Object && Str8Match(b->tree[i].id, id);
+    }
+    u32 objects = 0;
+    for (u32 i = 0; i < b->tree_count && !differs; i++) {
+        objects += b->tree[i].kind == N_Object;
         differs = said[i] != b->tree[i].promoted;
+    }
+    differs = differs || wanted != there || objects != there;
     ScratchRelease(t);
     return differs;
 }
@@ -1015,7 +1048,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
 
     /* its nodes: each one's children side by side, in their order */
     u32 count = tree.count;
-    TNode *nodes = PushArray(arena, TNode, count + 1);
+    TNode *nodes = PushArray(arena, TNode, count + 3); /* (and the objects the reader is with) */
     u32 *item_of = PushArrayNoZero(aside.arena, u32, count + 1), *kids = PushArrayNoZero(aside.arena, u32, count + 1);
     u32 filled = 1;
     item_of[0] = 0;
@@ -1084,7 +1117,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
      * One of which only those are others is no news; nor is what came into sight or went out of it */
     b32 compare = prev->by_type && prev->tree_count && k->since;
     b->marks = PushArray(arena, Mark, count + 1);
-    b->sight = PushArrayNoZero(arena, u64, count + 1);
+    b->sight = PushArrayNoZero(arena, u64, count + 8);
     for (u32 i = 0; i < count; i++) {
         Mark *was = compare ? Mark_Find(prev->marks, prev->mark_count, nodes[i].key) : 0;
         u8 kind = Kind_None;
@@ -1101,6 +1134,53 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
         b->marks[b->mark_count++] = (Mark){ nodes[i].key, bytes[i], kind };
     }
     Sort(b->marks, b->mark_count, sizeof(Mark), Mark_Cmp, 0);
+    /* the objects the reader is with: each in its type's box, which is open then */
+    u32 *with = PushArray(aside.arena, u32, count + 1); /* by node: it has one */
+    for (u32 way = 0; way < 2 && vis; way++) {
+        String8 id = way ? vis->read : vis->sel;
+        ObjectId object;
+        u32 in = Types_ObjectOf(id, &object) && !(way && Str8Match(id, vis->sel)) ? node_find(b, id) : ~0u;
+        if (in == ~0u || in >= count || !said[in])
+            continue;
+        TNode *nd = &nodes[b->tree_count++], *box = &nodes[in];
+        nd->kind = N_Object;
+        nd->parent = in;
+        nd->id = Str8Copy(arena, id);
+        nd->key = Str8Hash(nd->id);
+        nd->type = box->type;
+        nd->promoted = b_true;
+        nd->name = Str8Lit("this one");
+        /* what it says itself: asked once, when it first comes */
+        b32 asked = b_false;
+        for (u32 i = 0; i < ArrayCount(k->said_of); i++)
+            asked = asked || k->said_of[i].hash == nd->key;
+        if (!asked && rt && rt->value_at && memory->live) {
+            Chunk *chunks;
+            u32 chunk_count;
+            HeapObject one = { 0 };
+            (void)Types_Runtime(aside.arena, look, &chunks, &chunk_count);
+            b32 there = rt->value_at(memory->live, chunks, chunk_count, aside.arena, object.key, object.addr,
+                                     object.mark, object.when, &one);
+            Types_ObjectSays(map, nd->id, there ? one.says : Str8(0, 0));
+        }
+        for (u32 i = 0; i < ArrayCount(k->said_of); i++)
+            if (k->said_of[i].hash == nd->key && k->said_of[i].len)
+                nd->name = Str8Copy(arena, Str8(k->said_of[i].text, k->said_of[i].len));
+        nd->hash = hash_text(arena, nd->name, nd->id, Str8(0, 0));
+        nd->w = box->w * 0.44;
+        nd->h = box->h * 0.5;
+        nd->rx = box->w * (with[in] ? 0.52 : 0.04);
+        nd->ry = box->h * 0.4;
+        nd->x = box->x + nd->rx;
+        nd->y = box->y + nd->ry;
+        with[in]++;
+        b->sight[b->sight_count++] = nd->key;
+        b->sight[b->sight_count++] = box->key;
+    }
+    /* (and those it was with before go without a word) */
+    for (u32 i = 0; i < prev->tree_count && prev->by_type; i++)
+        if (prev->tree[i].kind == N_Object && b->sight_count < count + 7)
+            b->sight[b->sight_count++] = prev->tree[i].key;
     Sort(b->sight, b->sight_count, sizeof(u64), number_cmp, 0);
 
     /* the index */
@@ -1135,7 +1215,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
         OutStr(&o, Str8Lit("\t"));
         if (i)
             OutField(&o, nodes[nd->parent].id);
-        OutF(&o, "\t%s\t%.*s\t0\t0\t", item->leaf ? "file" : "dir", Str8Expand(nd->hash));
+        OutF(&o, "\t%s\t%.*s\t0\t0\t", item->leaf && !with[i] ? "file" : "dir", Str8Expand(nd->hash));
         OutField(&o, nd->name);
         OutStr(&o, Str8Lit("\na\t"));
         OutField(&o, nd->id);
@@ -1150,7 +1230,10 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
         f64 x = i ? (map->relative ? nd->rx : nd->x) : 0, y = i ? (map->relative ? nd->ry : nd->y) : 0;
         OutStr(&o, Str8Lit("b\t"));
         OutField(&o, nd->id);
-        OutF(&o, "\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t0\t0\n", x, y, nd->w, nd->h, item->leaf ? 0 : nd->head);
+        OutF(&o, "\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t0\t0\n", x, y, nd->w, nd->h,
+             with[i]      ? nd->h * 0.3
+             : item->leaf ? 0
+                          : nd->head);
         if (!i)
             continue;
         if (bytes[i] + holds[i]) {
@@ -1170,8 +1253,30 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
         if (item->row >= 0) {
             OutStr(&o, Str8Lit("a\t"));
             OutField(&o, nd->id);
-            OutStr(&o, Str8Lit("\ttabs\t" TAB_TYPE "\\t1\\t\\ttint\n"));
+            HeapType const *is = &k->rows[item->row].is;
+            OutStr(&o, Str8Lit("\ttabs\t"));
+            if (rt && rt->values && is->count)
+                OutF(&o, TAB_VALUES "\\t%llu\\t\\tpanel tint parts\\n",
+                     (unsigned long long)((is->count + OBJECTS_ROWS - 1) / OBJECTS_ROWS));
+            OutStr(&o, Str8Lit(TAB_TYPE "\\t1\\t\\ttint\n"));
         }
+    }
+    for (u32 i = count; i < b->tree_count; i++) {
+        TNode const *nd = &nodes[i];
+        OutStr(&o, Str8Lit("n\t"));
+        OutField(&o, nd->id);
+        OutStr(&o, Str8Lit("\t"));
+        OutField(&o, nodes[nd->parent].id);
+        OutF(&o, "\tfile\t%.*s\t0\t0\t", Str8Expand(nd->hash));
+        OutField(&o, nd->name);
+        OutStr(&o, Str8Lit("\na\t"));
+        OutField(&o, nd->id);
+        OutStr(&o, Str8Lit("\twhat\tone object\na\t"));
+        OutField(&o, nd->id);
+        OutStr(&o, Str8Lit("\ttabs\t" TAB_OBJECT "\\t1\\t\\t\nb\t"));
+        OutField(&o, nd->id);
+        OutF(&o, "\t%.2f\t%.2f\t%.2f\t%.2f\t0.00\t0\t0\n", map->relative ? nd->rx : nd->x,
+             map->relative ? nd->ry : nd->y, nd->w, nd->h);
     }
     OutStr(&o,
            Str8Lit("a\t.\tlayer:memory\ttint\n"
@@ -1286,6 +1391,80 @@ String8 Types_Number(Arena *arena, u64 n) {
 
 String8 Map_TypesNever(Map *map) {
     return map->types ? map->types->never : Str8(0, 0);
+}
+
+Runtime const *Types_Runtime(Arena *arena, Look const *look, Chunk **chunks, u32 *count) {
+    u32 id = 0;
+    Runtime const *rt = look ? Look_TypesOf(look, &id) : 0;
+    *count = 0;
+    if (!rt)
+        return 0;
+    *chunks = PushArrayNoZero(arena, Chunk, look->count + 1);
+    for (u32 i = 0; i < look->count; i++)
+        if (look->chunks[i].allocator == id || (rt->also_malloc && !look->chunks[i].allocator))
+            (*chunks)[(*count)++] = look->chunks[i];
+    return rt;
+}
+
+String8 Types_ObjectId(Arena *arena, u64 addr, u64 mark, u64 when, String8 key) {
+    return Str8F(arena, "object/%llx.%llx.%llx/%.*s", (unsigned long long)addr, (unsigned long long)mark,
+                 (unsigned long long)when, Str8Expand(key));
+}
+
+b32 Types_ObjectOf(String8 id, ObjectId *out) {
+    if (!Str8HasPrefix(id, Str8Lit("object/")))
+        return b_false;
+    String8 rest = Str8Skip(id, 7);
+    usize slash = Str8FindByte(rest, '/');
+    if (slash == STR8_NOT_FOUND)
+        return b_false;
+    String8 numbers = Str8Prefix(rest, slash);
+    u32 dots = 0;
+    for (usize i = 0; i < numbers.size; i++)
+        dots += numbers.str[i] == '.';
+    if (dots != 2)
+        return b_false;
+    out->addr = Str8ToU64(Str8Eat(&numbers, '.'), 16);
+    out->mark = Str8ToU64(Str8Eat(&numbers, '.'), 16);
+    out->when = Str8ToU64(numbers, 16);
+    out->key = Str8Skip(rest, slash + 1);
+    return b_true;
+}
+
+void Types_PageKeep(Map *map, String8 id, u64 k, ObjectRow const *rows, u32 count) {
+    TypesKept *kept = map->types;
+    if (!kept)
+        return;
+    kept->page_count = Min(count, (u32)OBJECTS_ROWS);
+    MemCopy(kept->page, rows, kept->page_count * sizeof(ObjectRow));
+    kept->page_of = Str8Hash(id) + k;
+}
+
+ObjectRow const *Types_PageRow(Map *map, String8 id, u64 k, u64 mark, u32 twin) {
+    TypesKept const *kept = map->types;
+    if (!kept || kept->page_of != Str8Hash(id) + k)
+        return 0;
+    for (u32 i = 0; i < kept->page_count; i++)
+        if (kept->page[i].mark == mark && kept->page[i].twin == twin)
+            return &kept->page[i];
+    return 0;
+}
+
+void Types_ObjectSays(Map *map, String8 id, String8 says) {
+    TypesKept *k = map->types;
+    if (!k)
+        return;
+    u64 hash = Str8Hash(id);
+    u32 at = 0;
+    while (at < ArrayCount(k->said_of) && k->said_of[at].hash != hash)
+        at++;
+    if (at == ArrayCount(k->said_of))
+        at = k->said_of_next++ % ArrayCount(k->said_of);
+    k->said_of[at].hash = hash;
+    k->said_of[at].len = (u32)Min(says.size, sizeof(k->said_of[at].text));
+    while (k->said_of[at].len && k->said_of[at].len < says.size && (says.str[k->said_of[at].len] & 0xc0) == 0x80)
+        k->said_of[at].len--; /* (not through the middle of a letter) */
+    MemCopy(k->said_of[at].text, says.str, k->said_of[at].len);
 }
 
 void Types_Release(Map *map) {

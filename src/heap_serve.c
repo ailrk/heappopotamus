@@ -878,8 +878,8 @@ internal void serve_index_delta(Session *s, String8 have, Out *o) {
                 continue;
             /* no change to call one (shown): in or out of sight only (a bucket the view opened), or moved */
             b32 moved = was && s->owners.content[was - s->owners.vals] == now.content[i];
-            b32 quiet = moved || Map_InSight(s->map, now.keys[i]);
-            String8 kind = quiet ? Str8(0, 0) : Map_Kind(s->map, now.keys[i]);
+            b32 quiet = moved || Map_InSight(s->map, Str8Unescape(t.arena, now.keys[i]));
+            String8 kind = quiet ? Str8(0, 0) : Map_Kind(s->map, Str8Unescape(t.arena, now.keys[i]));
             mark[marks++] = kind.size ? Str8F(t.arena, "node\t%.*s\t%.*s", Str8Expand(now.keys[i]), Str8Expand(kind))
                                       : Str8F(t.arena, "node\t%.*s%s", Str8Expand(now.keys[i]), quiet ? "\tshown" : "");
         }
@@ -894,7 +894,7 @@ internal void serve_index_delta(Session *s, String8 have, Out *o) {
             u64 *was = owners_at(&s->owners, now.keys[i], b_false);
             if (!was || *was != now.vals[i])
                 continue;
-            String8 kind = Map_Kind(s->map, now.keys[i]);
+            String8 kind = Map_Kind(s->map, Str8Unescape(t.arena, now.keys[i]));
             if (kind.size) {
                 mark[marks++] = Str8F(t.arena, "node\t%.*s\t%.*s", Str8Expand(now.keys[i]), Str8Expand(kind));
                 resend[resends++] = Str8Hash(now.keys[i]);
@@ -904,7 +904,7 @@ internal void serve_index_delta(Session *s, String8 have, Out *o) {
         for (u32 i = 0; i < s->owners.cap; i++)
             if (s->owners.keys[i].str && !owners_at(&now, s->owners.keys[i], b_false))
                 mark[marks++] = Str8F(t.arena, "drop\t%.*s%s", Str8Expand(s->owners.keys[i]),
-                                      Map_InSight(s->map, s->owners.keys[i]) ? "\thidden" : "");
+                                      Map_InSight(s->map, Str8Unescape(t.arena, s->owners.keys[i])) ? "\thidden" : "");
         Sort(mark, marks, sizeof(String8), mark_cmp, 0);
         u64 from = s->version;
         if (marks)
@@ -1080,6 +1080,12 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
                     spans = Str8(0, 0);
                 } else if (!tab.size)
                     known = Map_Page(s->map, s->proc, s->paused, arena, id, k, b_false, &text, &spans);
+                else if (Str8HasPrefix(id, Str8Lit("type/")) && values)
+                    known = panel.size ? Map_Object(s->map, s->proc, s->paused, arena, id, k, key, &text, &spans)
+                                       : Map_Objects(s->map, s->proc, s->paused, arena, id, k, &text, &spans);
+                else if (Str8Match(tab, Str8Lit(TAB_OBJECT)))
+                    known = !panel.size && k == 1 &&
+                            Map_Object(s->map, s->proc, s->paused, arena, id, k, Str8(0, 0), &text, &spans);
                 else if (Str8Match(tab, Str8Lit(TAB_TYPE)))
                     known = !panel.size && Map_TypePage(s->map, arena, id, k, &text, &spans);
                 else if (!values && !Str8Match(tab, Str8Lit(TAB_BYTES)))

@@ -154,5 +154,116 @@ internal b32 fake_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
     return b_true;
 }
 
-internal Runtime const Runtime_Fake = { .name = "fake", .language = "Fake", .types = fake_types };
+/* Its objects: of Node 40,000 in a tree, of Leaf two that say the same and are not to be told apart. All of them are
+ * elsewhere at each step, as after a collection */
+#define NODES 40000u
+internal u64 node_addr(u32 i, u32 step) {
+    return 0x100000000ull * (step + 1) + (u64)(i + 1) * 32;
+}
+internal u64 node_mark(u32 i) {
+    return 0x5000 + i;
+}
+
+internal void a_node(Arena *arena, u32 i, u32 step, HeapObject *out) {
+    MemZero(out, sizeof(*out));
+    out->addr = node_addr(i, step);
+    out->mark = node_mark(i);
+    out->when = step;
+    out->size = 32;
+    out->key = Str8Lit("Main.Node");
+    out->says = Str8F(arena, "Node %u", i);
+    out->field_count = 4;
+    out->fields = PushArray(arena, ObjectField, 4);
+    b32 inner = i < NODES / 2;
+    out->fields[0] = (ObjectField){ .name = Str8Lit("left"),
+                                    .off = 8,
+                                    .len = 8,
+                                    .says = inner ? Str8F(arena, "Node %u", i * 2 + 1) : Str8Lit("Leaf"),
+                                    .to = inner ? node_addr(i * 2 + 1, step) : 0,
+                                    .to_mark = inner ? node_mark(i * 2 + 1) : 0,
+                                    .to_key = inner ? Str8Lit("Main.Node") : Str8(0, 0) };
+    out->fields[1] = (ObjectField){ .name = Str8Lit("number"), .off = 16, .len = 8, .says = Str8F(arena, "%u", i) };
+    out->fields[2] =
+        (ObjectField){ .name = Str8Lit("title"),
+                       .off = 24,
+                       .len = 4,
+                       .says = i == 3 ? Str8Lit("\"a title that is much longer than its column is wide, \xc3\xa9\"")
+                                      : Str8F(arena, "\"no. %u\"", i) };
+    out->fields[3] = (ObjectField){ .off = 28,
+                                    .len = 4,
+                                    .kind = i % 2 ? Type_Thunk : Type_Value,
+                                    .made = i % 2 ? Str8Lit("total, Toy.hs:77") : Str8(0, 0),
+                                    .says = i % 2 ? Str8(0, 0) : Str8Lit("0.5"),
+                                    .to = i % 2 ? 0x7000 : 0,
+                                    .to_key = i % 2 ? Str8Lit("thunk/Main/0") : Str8(0, 0) };
+}
+
+/* the first two say the same, the others nothing. Each step they are where another was before */
+internal void a_leaf(Arena *arena, u32 i, u32 step, HeapObject *out) {
+    *out = (HeapObject){ .addr = 0x9000 + (i + step) % 4 * 16,
+                         .size = 16,
+                         .when = step,
+                         .mark = i < 2 ? 0x77 : 0,
+                         .key = Str8Lit("Main.Leaf"),
+                         .says = i < 2 ? Str8Lit("two\nlines\tand a tab") : Str8(0, 0) };
+    out->fields = PushArray(arena, ObjectField, 1);
+    out->fields[0] =
+        (ObjectField){ .name = Str8Lit("which\n"), .off = 8, .len = 8, .says = Str8F(arena, "leaf\n%u", i) };
+    out->field_count = 1;
+}
+
+internal u32 fake_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 skip, u32 max,
+                         HeapObject *out) {
+    Unused(p), Unused(chunks), Unused(n);
+    u32 step = step_now(), count = 0;
+    if (step == 98)
+        return 0; /* it is being collected */
+    if (Str8Match(key, Str8Lit("Main.Node")))
+        for (u64 i = skip; i < NODES && count < max; i++)
+            a_node(arena, (u32)i, step, &out[count++]);
+    /* (two that say the same, with one mark; and two that say nothing) */
+    if (Str8Match(key, Str8Lit("Main.Leaf")))
+        for (u64 i = skip; i < 4 && count < max; i++)
+            a_leaf(arena, (u32)i, step, &out[count++]);
+    return count;
+}
+
+internal b32 fake_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark, u64 when,
+                           HeapObject *out) {
+    Unused(p), Unused(chunks), Unused(n);
+    if (Str8Match(key, Str8Lit("Main.Node")) && mark >= node_mark(0) && mark < node_mark(NODES)) {
+        a_node(arena, (u32)(mark - node_mark(0)), step_now(), out);
+        return b_true;
+    }
+    if (Str8Match(key, Str8Lit("Main.Leaf")) && when == step_now())
+        for (u32 i = 0; i < 4; i++) {
+            a_leaf(arena, i, (u32)when, out);
+            if (out->addr == addr && out->mark == mark)
+                return b_true;
+        }
+    return b_false;
+}
+
+internal u32 fake_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 addr, u32 max, HeapObject *out,
+                          ObjectField *field_of) {
+    Unused(p), Unused(chunks), Unused(n), Unused(max);
+    u32 step = step_now(), i = (u32)((addr & 0xffffffff) / 32) - 1;
+    if (addr < 0x100000000ull)
+        return 0;
+    if (!i) { /* the tree's root */
+        out[0] = (HeapObject){ .says = Str8Lit("a thread's stack") };
+        return 1;
+    }
+    a_node(arena, (i - 1) / 2, step, &out[0]);
+    field_of[0] = out[0].fields[0];
+    return 1;
+}
+
+internal Runtime const Runtime_Fake = { .name = "fake",
+                                        .language = "Fake",
+                                        .types = fake_types,
+                                        .values = fake_values,
+                                        .value_at = fake_value_at,
+                                        .held_by = fake_held_by,
+                                        .moves = b_true };
 HEAP_RUNTIME_EXPORT(Runtime_Fake);

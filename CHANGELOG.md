@@ -11,6 +11,11 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
 
 ### New
 
+- **A type opens its values**: a table of its objects, the fields as columns;
+  beside a row who holds that very one, and where what isn't computed yet
+  was made. A link leads from object to object. Read only.
+- Types of which nothing is left leave the map: for two minutes they stand in
+  one small box, `nothing now`.
 - **A Haskell program's map opens by type**: its own modules and in them
   their types, how many of each and how many bytes; what was put off and not
   computed yet, by the place that made it; the libraries' types and the

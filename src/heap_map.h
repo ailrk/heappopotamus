@@ -187,7 +187,8 @@ typedef enum {
     N_Bucket,
     N_Chunk,
     N_Mapping, /* a mapping without chunks: its stack, a library, what it mapped itself; a leaf */
-    N_Type     /* by type: a type, or a room; a leaf, of the size it comes with (heap_types.c) */
+    N_Type,    /* by type: a type, or a room; a leaf, of the size it comes with (heap_types.c) */
+    N_Object   /* by type: the one object of a type that the reader follows, in its type's box */
 } NodeKind;
 
 typedef struct TNode {
@@ -285,3 +286,21 @@ b32 Types_About(Map *map, Arena *arena, String8 id, TypeAbout *out); /* false: n
 String8 Types_Size(Arena *arena, u64 bytes);                         /* `1.2 MB` */
 String8 Types_Number(Arena *arena, u64 n);                           /* `40,000` */
 void Types_Release(Map *map);
+/* the runtime that says the heap by type, and the chunks it is asked with, for its single objects; 0: none */
+Runtime const *Types_Runtime(Arena *arena, Look const *look, Chunk **chunks, u32 *count);
+/* an object as a node, `object/ADDR.MARK.WHEN/KEY` (hex): there while the reader is with it, in its type's box */
+typedef struct {
+    u64 addr, mark, when; /* as in HeapObject */
+    String8 key;          /* its type's */
+} ObjectId;
+String8 Types_ObjectId(Arena *arena, u64 addr, u64 mark, u64 when, String8 key);
+b32 Types_ObjectOf(String8 id, ObjectId *out); /* false: no object's */
+/* The rows of the page of a type's table that was written last. A cell is asked for by what stays the same when the objects
+ * move, its row's mark (and which of those with that mark on the page it is): where the object was, and when, is here */
+typedef struct {
+    u64 addr, mark, when;
+    u32 twin; /* the how manyeth of its mark on the page */
+} ObjectRow;
+void Types_PageKeep(Map *map, String8 id, u64 k, ObjectRow const *rows, u32 count);
+ObjectRow const *Types_PageRow(Map *map, String8 id, u64 k, u64 mark, u32 twin); /* 0: not on that page */
+void Types_ObjectSays(Map *map, String8 id, String8 says); /* what it is called from the next build on */
