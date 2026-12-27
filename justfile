@@ -99,7 +99,7 @@ debug: (tap "-O0 -g") toy bpf (runtimes "-g -O0 -fsanitize=address,undefined -fn
 
 # end to end: the toy's map, and the protocol as lopan speaks it. dist/ is left as `just build` makes
 # it, passed or failed: what is looked at from there is never the sanitizers' build
-test: debug props search
+test: debug props search asked
     #!/bin/sh
     sh tests/run.sh dist
     status=$?
@@ -119,6 +119,11 @@ search flags="-g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer" round
     mkdir -p dist
     {{cc}} {{warn}} {{flags}} tests/search.c $(echo "{{srcs}}" | sed 's| src/main.c||') {{plugins}} {{libs}} -o dist/search
     ./dist/search made 1 {{rounds}}
+
+# what a runtime answers by type, asked without the map (tests/asked.c): dist/asked PID beam types
+asked flags="-g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer":
+    mkdir -p dist
+    {{cc}} {{warn}} {{flags}} tests/asked.c $(echo "{{srcs}}" | sed 's| src/main.c||') {{plugins}} {{libs}} -o dist/asked
 
 # the golden file written again, from this tree: read `git diff tests/golden` before committing it
 golden:
