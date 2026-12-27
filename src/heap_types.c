@@ -154,8 +154,12 @@ internal u64 type_bytes(HeapType const *t) {
 internal int type_biggest(void const *a, void const *b, void *ctx) {
     HeapType const *types = (HeapType const *)ctx;
     HeapType const *x = &types[*(u32 const *)a], *y = &types[*(u32 const *)b];
-    u64 p = type_bytes(x), q = type_bytes(y);
-    return p != q ? (p > q ? -1 : 1) : Str8Cmp(x->key, y->key);
+    /* (by what outlived a collection: the young ones are another crowd at each look) */
+    if (x->bytes != y->bytes)
+        return x->bytes > y->bytes ? -1 : 1;
+    if (x->young_bytes != y->young_bytes)
+        return x->young_bytes > y->young_bytes ? -1 : 1;
+    return Str8Cmp(x->key, y->key);
 }
 
 /* the answer, into the rows: a type's text is copied when it first comes, or is another */
@@ -256,6 +260,7 @@ typedef struct {
     b32 shut;  /* closed until the reader goes into it */
     b32 own;   /* drawn at the size of the program's own */
     u64 bytes; /* that outlived a collection, or are no type's */
+    b32 young; /* there are some made since */
     f64 w, h;
     u32 first_kid, next; /* + 1 */
     u32 node;            /* its TNode */
@@ -473,8 +478,9 @@ internal void tree_make(Tree *t, TypesKept *k, String8 language, u32 *item_of_ro
         item->row = (i32)r;
         item->own = own;
         item->bytes = is->bytes;
+        item->young = is->young_count != 0;
         if (row->answered || row->step < 0) /* (one that is gone keeps its size, too: it may come back) */
-            row->step = size_step(row->step, type_bytes(is));
+            row->step = size_step(row->step, is->bytes);
         item_size(item, row->step);
         item_of_row[r] = at;
     }
@@ -707,16 +713,21 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
     }
     /* bytes and names from the types up: a box says what is in it */
     u64 *bytes = PushArray(aside.arena, u64, count + 1);
-    u32 *types = PushArray(aside.arena, u32, count + 1);
+    u64 *of_types = PushArray(aside.arena, u64, count + 1); /* the same without the rooms and what is C's */
+    b32 *young = PushArray(aside.arena, b32, count + 1);
     for (u32 i = count; i-- > 0;) {
         Item *item = &tree.items[item_of[i]];
         TNode *nd = &nodes[i];
         bytes[i] += item->bytes;
-        types[i] += item->row >= 0;
+        of_types[i] += item->row >= 0 ? item->bytes : 0;
+        young[i] |= item->young;
         if (i)
-            bytes[nd->parent] += bytes[i], types[nd->parent] += types[i];
+            bytes[nd->parent] += bytes[i], of_types[nd->parent] += of_types[i], young[nd->parent] |= young[i];
         if (i && !item->leaf)
-            nd->name = Str8F(arena, "%.*s  %.*s", Str8Expand(item->name), Str8Expand(size_text(aside.arena, bytes[i])));
+            nd->name = Str8F(arena, "%.*s  %.*s", Str8Expand(item->name),
+                             Str8Expand(bytes[i]   ? size_text(aside.arena, bytes[i])
+                                        : young[i] ? Str8Lit("just made")
+                                                   : Str8Lit("none now")));
         nd->hash = hash_text(arena, nd->name, item->label, Str8(0, 0));
     }
 
@@ -772,7 +783,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
         Item *item = &tree.items[item_of[i]];
         /* (what isn't said goes on being watched) */
         if (i && (item->row >= 0 || !item->leaf))
-            Grow_Hold(map, &grow, nd->key, bytes[i]);
+            Grow_Hold(map, &grow, nd->key, of_types[i]);
         if (item->leaf && item->bytes) {
             MapRegion *rg = &b->regions[b->region_count++];
             rg->id = nodes[stands_for(b, i)].id;

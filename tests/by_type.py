@@ -168,6 +168,17 @@ s.look()
 expect("and back", "own/Main" in s.nodes, list(s.nodes)[:9])
 s.end()
 
+# a leak, a nursery that fills and a room that is kept, all for a while: only the leak is said to be growing
+say(10)
+s = Session("type")
+s.look()
+for n in range(11, 24):
+    change(n)
+s.look()
+growing = {i for (i, layer) in s.a if layer == "growing"}
+expect("growing: the leak and its module, no room, nothing young", growing == {"type/Main.Leaf", "own/Main"}, growing)
+s.end()
+
 # thousands of types: laid out and told in a moment, near (all of it said) as from far away
 say(1000)
 s = Session("type")

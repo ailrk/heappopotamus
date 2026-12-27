@@ -82,6 +82,8 @@ internal b32 fake_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
         all[0].young_count += 1000 * step, all[0].young_bytes += 32000 * step; /* a nursery fills: no news */
     if (step == 2)
         all[1].count += 10000, all[1].bytes += 160000; /* a leak */
+    if (step >= 10)
+        all[1].count += (step - 10) * 20000, all[1].bytes += (step - 10) * 320000;
     if (step == 3)
         all[2] = all[1], all[2].key = Str8Lit("Main.Leaf"), all[2].count = 5,
         all[2].bytes = 80; /* a key twice; Item gone */
@@ -96,7 +98,8 @@ internal b32 fake_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
     out->link_count = ArrayCount(links);
     out->links = PushArray(arena, HeapTypeLink, out->link_count);
     MemCopy(out->links, links, sizeof(links));
-    HeapRoom rooms[] = { { Str8Lit("kept for later"), Str8Lit("what the last collection gave back"), 3000000 },
+    u64 more = step >= 10 ? (step - 10) * 5000000ull : 0;
+    HeapRoom rooms[] = { { Str8Lit("kept for later"), Str8Lit("what the last collection gave back"), 3000000 + more },
                          { Str8Lit("not filled yet"), Str8Lit("the nursery's rest"), 1000000 } };
     out->room_count = ArrayCount(rooms);
     out->rooms = PushArray(arena, HeapRoom, out->room_count);

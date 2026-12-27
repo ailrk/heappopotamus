@@ -44,8 +44,8 @@ just run                                                              # the toy,
 The map starts by call site: each box is a function, with the chunks it
 allocated (`list_push  62 KB, 2000 chunks`). Some chunks have no known call
 site: those allocated before you attached, and the heaps of runtimes
-such as Go's or Haskell's. When most are so, the map starts by address,
-and the log says so. Press `g` to switch.
+such as Go's. When most are so, the map starts by address, and the log says
+so. A Haskell program's map starts by type (below). Press `g` to switch.
 
 The program's output goes to `~/.local/state/heappopotamus/NAME.log`.
 When it ends it waits there (with its memory) until you close the map,
@@ -147,7 +147,8 @@ the program (pid 1234)  560 KB, 11503 chunks
   `site-list_push`), a mapping `map-` and its first address.
 - **Grains**: lopan's `g` picker offers heappopotamus's own: `site`
   (call sites, the first met), `address` (regions of memory) and `shape`
-  (a structure, below); `lopan PROGRAM --with dist/heappopotamus --grain
+  (a structure, below), and `type` before them where the program's runtime
+  can say its types; `lopan PROGRAM --with dist/heappopotamus --grain
   address` starts by address. Switching keeps the
   connection, so an attached program stays attached and nothing learned
   about it is lost.
@@ -281,6 +282,32 @@ fastbins are taken out too. Big chunks are found by their own mappings.
 walks its heap, and compares. On the toy, every one of the tap's 11,477
 chunks is found, and the walk finds 7 more: what was allocated before
 the tap was loaded.
+
+### By type
+
+In a language with a runtime, who allocated says little: it is always the
+runtime. Where the runtime can say what its heap is made of (Haskell, so
+far), the map opens by type:
+
+- the program's own modules, a box each, and in them their types: `Node
+  x40,000  1.2 MB`;
+- `not computed yet`: what was put off until somebody needs it, by the
+  place in the source that made it, if the program was built with that
+  (GHC: `-finfo-table-map`);
+- the libraries' types in one box, by module, and the runtime's own in
+  another, with the room it keeps and what C code got from malloc. Both are
+  closed until you go into them, or find something in them (`/`).
+
+The counts are of what outlived a garbage collection. What was made since
+is said apart, as some of it nobody uses any more; the layer `growing`
+leaves it out, and the room the runtime keeps. The lines say which types
+point to which. `o` on a type lists them, with their numbers.
+
+The first line says how much memory the program has, as `top` does, and
+what it is made of. What heappopotamus can't account for is said, too.
+
+An object has no box of its own: there are millions, and the collector
+moves them. `g` goes to the other grains and back.
 
 ### A structure's shape
 
@@ -675,6 +702,7 @@ src/
   heap_model.c         the live chunks
   heap_look.c          a look at the program: what was there, as plain values (the only place that asks it)
   heap_memory.c        the program's bytes, from wherever they come: as it runs, or kept for a pause
+  heap_types.c         the map by type (the grain `type`), as a runtime says it
   heap_shape.c         the structure a chunk is in: a look of the chunks it reaches (the grain `shape`)
   heap_order.c         where a shape's chunks are drawn: chains, trees, bands, a table's cells
   heap_held.c          which chunks something points to, asked of all the program's memory
