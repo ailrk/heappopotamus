@@ -1143,6 +1143,13 @@ internal GhcCon ghc_con(String8 whole) {
     return con;
 }
 
+/* a constructor that has nothing but bytes: a Text, a ByteString, long or short */
+internal b32 ghc_is_bytes(String8 module, String8 name) {
+    b32 text = Str8HasPrefix(module, Str8Lit("Data.Text")), bytes = Str8HasPrefix(module, Str8Lit("Data.ByteString"));
+    return (text && Str8Match(name, Str8Lit("Text"))) ||
+           (bytes && (Str8Match(name, Str8Lit("BS")) || Str8Match(name, Str8Lit("SBS"))));
+}
+
 /* what type the closures of an info pointer are of: its place in the census */
 internal u32 census_of(GhcCensus *c, u64 info, GhcInfo const *gi) {
     b32 found;
@@ -1156,7 +1163,7 @@ internal u32 census_of(GhcCensus *c, u64 info, GhcInfo const *gi) {
         type = (HeapType){ .key = gi->name,
                            .module = con.module,
                            .name = con.name,
-                           .kind = Type_Value,
+                           .kind = ghc_is_bytes(con.module, con.name) ? Type_Bytes : Type_Value,
                            .whose = ghc_own(c->g.p, con.unit) ? Whose_Own : Whose_Library };
         if (Str8HasPrefix(type.module, Str8Lit("GHC.Internal.")))
             type.module = Str8F(c->arena, "GHC.%.*s", Str8Expand(Str8Skip(type.module, 13)));
@@ -1172,7 +1179,7 @@ internal u32 census_of(GhcCensus *c, u64 info, GhcInfo const *gi) {
                : t == 27 || t == 38 ? ghc_plain("what is left of an evaluated thunk", Whose_Runtime, Type_Other)
                : t == 39 || t == 40 ? ghc_plain("MVar", Whose_Library, Type_Other)
                : t == 41            ? ghc_plain("TVar", Whose_Library, Type_Other)
-               : t == 42            ? ghc_plain("ByteArray", Whose_Library, Type_Array)
+               : t == 42            ? ghc_plain("ByteArray", Whose_Library, Type_Bytes)
                : t >= 43 && t <= 46 ? ghc_plain("Array", Whose_Library, Type_Array)
                : t == 47 || t == 48 ? ghc_plain("IORef, STRef (MutVar)", Whose_Library, Type_Other)
                : t == 49            ? ghc_plain("weak pointer", Whose_Library, Type_Other)
@@ -1718,6 +1725,20 @@ internal void say_text(GhcMoment *m, Out *o, u8 const *bytes, u64 n, u64 whole) 
 
 internal void say(GhcMoment *m, Out *o, u64 pointer, u32 deep);
 
+internal b32 is_tuple(String8 name) {
+    return name.size >= 3 && name.str[0] == '(' && name.str[1] == ',';
+}
+
+/* how many fields a constructor's closure has. One without, as `Nothing`, is a constant of the program, with a word that
+ * GHC needs for itself and that its table counts: an address in the program's file, not always in the part the constant is
+ * in */
+internal u32 fields_of(GhcMoment *m, GhcAt const *at) {
+    b32 one = at->gi->ptrs == 0 && at->gi->nptrs == 1;
+    Mapping const *own = one ? Maps_Find(m->c->g.maps, at->addr) : 0;
+    Mapping const *there = own ? Maps_Find(m->c->g.maps, word_of(at, 1)) : 0;
+    return there && own->path.size && Str8Match(there->path, own->path) ? 0 : at->gi->ptrs + at->gi->nptrs;
+}
+
 /* a number by the constructor it is in, or would be in: `I#` 37, `C#` 'x'; false: it is none of those */
 internal b32 say_boxed(GhcMoment *m, Out *o, String8 box, u64 v) {
     char const *signed_ones[] = { "I#", "I64#", "I32#", "I16#", "I8#", "IS" };
@@ -1785,6 +1806,91 @@ internal b32 say_field(GhcMoment *m, Out *o, GhcAt const *at, u32 type, GhcField
     if (!certain)
         say_word(m, o, type, word - 1 - at->gi->ptrs, v);
     return certain;
+}
+
+/* the bytes that a closure is, or keeps elsewhere: a Text's, a ByteString's, a ByteArray's */
+typedef struct {
+    u64 at, n;
+    u8 const *read; /* the first `got` of them; 0: not read */
+    u64 got;
+} GhcBytes;
+
+/* false: it is no such thing. most: so many are read */
+internal b32 bytes_of(GhcMoment *m, GhcAt const *at, u64 most, GhcBytes *out) {
+    *out = (GhcBytes){ 0 };
+    GhcAt array = *at;
+    u64 from = 0;
+    if (at->gi->type != 42) {
+        u32 ptrs = at->gi->ptrs, nptrs = at->gi->nptrs;
+        String8 name = constructor(m, at), module = in_module(m, at);
+        b32 chunk =
+            Str8Match(name, Str8Lit("Chunk")) && ptrs == 2 && nptrs == 2; /* of a lazy one: its rest beside it */
+        b32 text = Str8HasPrefix(module, Str8Lit("Data.Text"));
+        if (!chunk && !ghc_is_bytes(module, name))
+            return b_false;
+        if (!text && nptrs == 2) { /* what keeps the bytes; where they are, how many */
+            out->at = word_of(at, 1 + ptrs);
+            out->n = word_of(at, 2 + ptrs);
+        } else {
+            array = closure_at(m, word_of(at, 1));
+            if (!array.gi || array.gi->type != 42)
+                return b_false;
+            /* (a Text: from where in the array, and how many) */
+            from = nptrs == 2 ? word_of(at, 1 + ptrs) : 0;
+            out->n = nptrs == 2 ? word_of(at, 2 + ptrs) : word_of(&array, 1);
+        }
+    } else {
+        out->n = word_of(at, 1);
+    }
+    if (!out->at) {
+        u64 room = word_of(&array, 1);
+        if (from > room || out->n > room - from)
+            return b_false;
+        out->at = array.addr + 16 + from;
+        if (16 + from + Min(out->n, most) <= array.got)
+            out->read = array.bytes + 16 + from;
+    }
+    out->got = Min(out->n, most);
+    if (!out->read && out->got)
+        out->read = Rt_ReadBytes(m->p, m->t.arena, out->at, (u32)Min(out->got, 0x7fffffffull));
+    if (!out->read)
+        out->got = 0;
+    return b_true;
+}
+
+/* the next closure of a list, or of a lazy text's or ByteString's chunks; gi 0: that was the last. *open: what comes then
+ * isn't computed yet, or can't be read */
+internal GhcAt list_next(GhcMoment *m, GhcAt const *at, b32 *open) {
+    String8 own = constructor(m, at);
+    GhcAt next = closure_at(m, word_of(at, 2));
+    *open = !next.gi || !next.gi->name.size;
+    if (!*open && !Str8Match(constructor(m, &next), own))
+        next.gi = 0;
+    if (*open)
+        next.gi = 0;
+    return next;
+}
+
+internal b32 is_list(GhcMoment *m, GhcAt const *at) {
+    return at->gi->ptrs == 2 && Str8Match(constructor(m, at), Str8Lit(":"));
+}
+internal b32 is_letter(GhcMoment *m, GhcAt const *at) {
+    return at->gi && Str8Match(constructor(m, at), Str8Lit("C#"));
+}
+/* a Map's node, or a Set's: its size, then left and right the last two of its pointers */
+internal b32 is_map(GhcMoment *m, GhcAt const *at) {
+    String8 module = in_module(m, at);
+    u32 ptrs = at->gi->ptrs;
+    return at->gi->nptrs == 1 && Str8Match(constructor(m, at), Str8Lit("Bin")) &&
+           ((ptrs == 4 && Str8HasPrefix(module, Str8Lit("Data.Map"))) ||
+            (ptrs == 3 && Str8HasPrefix(module, Str8Lit("Data.Set"))));
+}
+
+internal u64 letters_in(u8 const *bytes, u64 n) {
+    u64 letters = 0;
+    for (u64 i = 0; i < n; i++)
+        letters += (bytes[i] & 0xc0) != 0x80;
+    return letters;
 }
 
 /* a list: a String its text, another its first ones and how many there are */
@@ -1861,36 +1967,20 @@ internal void say(GhcMoment *m, Out *o, u64 pointer, u32 deep) {
         say_list(m, o, at, deep);
         return;
     }
-    if (Str8Match(name, Str8Lit("Text")) && Str8HasPrefix(module, Str8Lit("Data.Text")) && at.gi->ptrs == 1 &&
-        at.gi->nptrs == 2) {
-        /* an array of bytes, from where in it, how many (text 2: UTF-8) */
-        GhcAt array = closure_at(m, word_of(&at, 1));
-        u64 from = word_of(&at, 2), n = word_of(&at, 3), shown = Min(n, (u64)SAYS_MOST);
-        if (array.gi && array.gi->type == 42 && from <= word_of(&array, 1) && n <= word_of(&array, 1) - from &&
-            16 + from + shown <= array.got)
-            say_text(m, o, array.bytes + 16 + from, shown, n);
+    GhcBytes b;
+    if (bytes_of(m, &at, SAYS_MOST, &b)) {
+        b32 chunk = Str8Match(name, Str8Lit("Chunk")), more = b_false;
+        if (chunk && b.n <= SAYS_MOST) /* (of a lazy one: is there another after it?) */
+            more = list_next(m, &at, &more).gi || more;
+        if (b.got || !b.n)
+            say_text(m, o, b.read, b.got, more ? b.n + 1 : b.n);
         else
-            OutF(o, "a Text of %llu bytes", (unsigned long long)n);
+            OutF(o, "%s of %llu bytes", Str8HasPrefix(module, Str8Lit("Data.Text")) ? "a Text" : "a ByteString",
+                 (unsigned long long)b.n);
         return;
     }
-    if (Str8Match(name, Str8Lit("BS")) && Str8HasPrefix(module, Str8Lit("Data.ByteString")) && at.gi->ptrs == 1 &&
-        at.gi->nptrs == 2) {
-        /* what keeps the bytes; where they are, how many */
-        u64 n = word_of(&at, 3), shown = Min(n, (u64)SAYS_MOST);
-        u8 const *there = shown ? Rt_ReadBytes(m->p, m->t.arena, word_of(&at, 2), (u32)shown) : (u8 const *)"";
-        if (there)
-            say_text(m, o, there, shown, n);
-        else
-            OutF(o, "a ByteString of %llu bytes", (unsigned long long)n);
-        return;
-    }
-    b32 tuple = name.size >= 3 && name.str[0] == '(' && name.str[1] == ',';
-    u32 fields = at.gi->ptrs + at.gi->nptrs;
-    /* (one without fields, as `Nothing`, is a constant of the program, with a word that GHC needs for itself and that its
-     * table counts: an address in the program's file, not always in the part the constant is in) */
-    Mapping const *own = one ? Maps_Find(m->c->g.maps, at.addr) : 0, *there = own ? Maps_Find(m->c->g.maps, v) : 0;
-    if (there && own->path.size && Str8Match(there->path, own->path))
-        fields = 0;
+    b32 tuple = is_tuple(name);
+    u32 fields = fields_of(m, &at);
     if (!tuple)
         OutStr(o, name);
     if (!fields)
@@ -1933,6 +2023,237 @@ internal String8 said_of(GhcMoment *m, u64 pointer, u32 deep) {
     String8 said = n < text.size ? Str8F(m->arena, "%.*s...", (int)n, text.str) : Str8Copy(m->arena, text);
     OutRelease(&o);
     return said;
+}
+
+/* how long the value is that a pointer leads to, if what is said of it in a few words is only its beginning; else 0. A list
+ * is counted up to a thousand */
+internal u64 full_of(GhcMoment *m, u64 pointer) {
+    enum {
+        COUNTED = 1000
+    };
+    GhcAt at = closure_at(m, pointer);
+    GhcBytes b;
+    if (!at.gi)
+        return 0;
+    if (is_map(m, &at))
+        return word_of(&at, 1 + at.gi->ptrs);
+    if (is_list(m, &at)) {
+        GhcAt head = closure_at(m, word_of(&at, 1));
+        u64 n = 0, shown = is_letter(m, &head) ? SAYS_MOST / 4 - 1 : 3; /* (a letter has four bytes at most) */
+        b32 open = b_false;
+        for (; at.gi && n <= COUNTED; n++)
+            at = list_next(m, &at, &open);
+        return n > COUNTED || open || n <= shown ? 0 : n;
+    }
+    if (at.gi->type == 42 || !bytes_of(m, &at, MB(1), &b) || b.n <= SAYS_MOST ||
+        Str8Match(constructor(m, &at), Str8Lit("Chunk")))
+        return 0;
+    b32 text = Str8HasPrefix(in_module(m, &at), Str8Lit("Data.Text"));
+    return !text ? b.n : b.got == b.n ? letters_in(b.read, b.n) : 0;
+}
+
+/* bytes as the text they are, at most *most letters, taken off it; false: they are none (text: they are said to be) */
+internal b32 whole_text(Out *o, GhcBytes const *b, b32 text, u64 *most) {
+    u64 i = 0;
+    while (i < b->got && *most) {
+        u32 size = letter_size(b->read + i, b->got - i);
+        u8 c = b->read[i];
+        if (!size && b->got < b->n && i + 4 > b->got)
+            break; /* (cut through at the end of what was read) */
+        b32 good = size && (c >= 32 || c == '\n' || c == '\t' || c == '\r') && c != 127;
+        if (!good && !text)
+            return b_false;
+        OutStr(o, good ? Str8((u8 *)b->read + i, size) : Str8Lit("."));
+        i += Max(size, 1u);
+        --*most;
+    }
+    return b_true;
+}
+
+/* What a pointer leads to, with only what tells something by itself: texts, numbers, and what has such in it. No `Nothing`,
+ * no constructor alone, no `_`: of a record with many fields that was most of it. Empty: nothing in it tells anything */
+internal String8 telling(GhcMoment *m, u64 pointer, u32 deep, b32 inside) {
+    enum {
+        FIELDS = 32
+    };
+    String8 none = Str8(0, 0);
+    Arena *arena = m->t.arena;
+    GhcAt at = closure_at(m, pointer);
+    GhcBytes b;
+    if (!at.gi)
+        return none;
+    u32 t = at.gi->type;
+    String8 name = constructor(m, &at);
+    b32 plain = (t >= 43 && t <= 46) || (t >= 59 && t <= 62);
+    b32 bytes = bytes_of(m, &at, SAYS_MOST, &b);
+    if (is_map(m, &at))
+        return Str8F(arena, "a %s of %llu", at.gi->ptrs == 4 ? "Map" : "Set",
+                     (unsigned long long)word_of(&at, 1 + at.gi->ptrs));
+    if (bytes && !Str8HasPrefix(in_module(m, &at), Str8Lit("Data.Text"))) { /* a picture, a key: dots say nothing */
+        Out as = OutMake();
+        u64 most = SAYS_MOST;
+        b32 text = name.size && whole_text(&as, &b, b_false, &most);
+        OutRelease(&as);
+        if (b.n && !text)
+            return Str8F(arena, "%llu bytes", (unsigned long long)b.n);
+    }
+    if (bytes && !b.n)
+        return none;
+    if (!name.size && !plain && !bytes)
+        return none;
+    Out o = OutMake();
+    b32 tells = plain || bytes || is_list(m, &at);
+    if (!tells && at.gi->ptrs == 0 && at.gi->nptrs == 1)
+        tells = say_boxed(m, &o, name, word_of(&at, 1));
+    else if (tells)
+        say(m, &o, pointer, deep);
+    u32 fields = tells ? 0 : fields_of(m, &at);
+    b32 tuple = is_tuple(name);
+    if (fields && deep) {
+        GhcNames const *names = ghc_names(&m->c->g, at.info, GHC_DEEP);
+        u32 type = census_of(m->c, at.info, at.gi);
+        OutStr(&o, tuple ? Str8Lit("(") : inside ? Str8Lit("(") : none);
+        OutStr(&o, tuple ? none : name);
+        for (u32 i = 0; i < Min(fields, (u32)FIELDS) && OutString(&o).size <= SAYS_MOST; i++) {
+            String8 gap = tuple ? (i ? Str8Lit(", ") : none) : Str8Lit(" ");
+            if (i < at.gi->ptrs) {
+                String8 one = telling(m, word_of(&at, 1 + i), deep - 1, !tuple);
+                tells = tells || one.size;
+                if (one.size || tuple) { /* (a tuple keeps its places) */
+                    OutStr(&o, gap);
+                    OutStr(&o, one.size ? one : Str8Lit("_"));
+                }
+                continue;
+            }
+            u32 end = (2 + i) * 8;
+            GhcField const *f = ghc_field_in(names, end - 8, end);
+            tells = b_true;
+            OutStr(&o, gap);
+            if (!f)
+                say_word(m, &o, type, i - at.gi->ptrs, word_of(&at, 1 + i));
+            for (; f; f = ghc_field_in(names, f->off + 1, end)) {
+                if (f->off % 8)
+                    OutStr(&o, Str8Lit(" "));
+                say_field(m, &o, &at, type, f);
+            }
+        }
+        OutStr(&o, tuple || inside ? Str8Lit(")") : none);
+    }
+    String8 text = tells ? Str8Copy(arena, OutString(&o)) : none;
+    OutRelease(&o);
+    return text;
+}
+
+/* the same, no longer than a cell. field: something is said in any case, `Nothing` if that is what it is */
+internal String8 told_of(GhcMoment *m, u64 pointer, u32 deep, b32 field) {
+    String8 text = telling(m, pointer, deep, b_false);
+    if (!text.size)
+        return field ? said_of(m, pointer, deep) : text;
+    usize n = Min(text.size, (usize)SAYS_MOST);
+    while (n < text.size && n && (text.str[n] & 0xc0) == 0x80)
+        n--;
+    return n < text.size ? Str8F(m->arena, "%.*s...", (int)n, text.str) : Str8Copy(m->arena, text);
+}
+
+/* an item of a list or a map */
+internal void whole_item(GhcMoment *m, Out *o, u64 pointer) {
+    OutStr(o, told_of(m, pointer, 2, b_true));
+}
+
+/* A value whole: a String, a Text, a ByteString that is text; the first items of a list, a Map, a Set. *all: how many
+ * letters a text has; of the others the text itself says how many there are */
+internal String8 whole_of(GhcMoment *m, u64 pointer, u64 most, u64 *all) {
+    enum {
+        ITEMS = 300,
+        COUNTED = 1000000,
+        DEEP = 64
+    };
+    *all = 0;
+    GhcAt at = closure_at(m, pointer);
+    if (!at.gi || !at.gi->name.size)
+        return Str8(0, 0);
+    Out o = OutMake();
+    b32 good = b_false, open = b_false;
+    u64 n = 0, left = most;
+    GhcAt head = is_list(m, &at) ? closure_at(m, word_of(&at, 1)) : (GhcAt){ 0 };
+    if (is_letter(m, &head)) {
+        for (; at.gi && n < COUNTED; n++, at = list_next(m, &at, &open)) {
+            GhcAt c = closure_at(m, word_of(&at, 1));
+            u8 one[4];
+            if (!is_letter(m, &c)) {
+                open = b_true;
+                break;
+            }
+            if (n < most)
+                OutStr(&o, Str8(one, letter(one, (u32)word_of(&c, 1))));
+        }
+        *all = open || n >= COUNTED ? 0 : n;
+        good = b_true;
+    } else if (is_list(m, &at)) {
+        u64 shown = 0;
+        for (; at.gi && n < COUNTED; n++, at = list_next(m, &at, &open)) {
+            if (n >= ITEMS || OutString(&o).size > most)
+                continue;
+            OutStr(&o, n ? Str8Lit(",\n ") : Str8Lit("["));
+            whole_item(m, &o, word_of(&at, 1));
+            shown++;
+        }
+        if (n > shown || open)
+            OutF(&o, ",\n ... %llu%s", (unsigned long long)n,
+                 open    ? ", and more not computed yet"
+                 : at.gi ? " or more"
+                         : " in all");
+        OutStr(&o, Str8Lit("]"));
+        good = b_true;
+    } else if (is_map(m, &at)) {
+        /* (in the order of its keys: down the left side, what is still to come kept) */
+        GhcAt up[DEEP];
+        u32 deep = 0;
+        u64 size = word_of(&at, 1 + at.gi->ptrs);
+        for (b32 down = b_true; (down || deep) && n < ITEMS && OutString(&o).size <= most;) {
+            if (down) {
+                if (deep == DEEP)
+                    break;
+                up[deep++] = at;
+                at = closure_at(m, word_of(&at, at.gi->ptrs - 1));
+                down = at.gi && is_map(m, &at);
+                continue;
+            }
+            GhcAt node = up[--deep];
+            OutStr(&o, n++ ? Str8Lit("\n") : Str8(0, 0));
+            whole_item(m, &o, word_of(&node, 1));
+            if (node.gi->ptrs == 4) {
+                OutStr(&o, Str8Lit(" -> "));
+                whole_item(m, &o, word_of(&node, 2));
+            }
+            at = closure_at(m, word_of(&node, node.gi->ptrs));
+            down = at.gi && is_map(m, &at);
+        }
+        if (n < size)
+            OutF(&o, "\n... %llu in all", (unsigned long long)size);
+        good = b_true;
+    } else {
+        GhcBytes b;
+        b32 text = Str8HasPrefix(in_module(m, &at), Str8Lit("Data.Text"));
+        b32 chunks = Str8Match(constructor(m, &at), Str8Lit("Chunk"));
+        good = bytes_of(m, &at, MB(16), &b);
+        for (u32 k = 0; good && at.gi && k < COUNTED; k++) {
+            if (!bytes_of(m, &at, MB(16), &b) || b.got < b.n) {
+                open = b_true; /* (not all of it was read) */
+                if (!b.got)
+                    break;
+            }
+            good = whole_text(&o, &b, text, &left);
+            n += letters_in(b.read, b.got);
+            if (!chunks)
+                break;
+            at = list_next(m, &at, &open);
+        }
+        *all = open ? 0 : n;
+    }
+    String8 whole = good ? Str8Copy(m->arena, OutString(&o)) : Str8(0, 0);
+    OutRelease(&o);
+    return whole;
 }
 
 /* does what is there change while the program runs (an IORef, an MVar)? */
@@ -2000,7 +2321,11 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
                          .mark = mark_of(m, &at),
                          .size = (u32)Min(at.words * 8, 0xffffffffull),
                          .key = Str8Copy(m->arena, m->c->types[type].key),
-                         .says = said_of(m, addr, 1) };
+                         .says = told_of(m, addr, 2, b_false),
+                         .full = full_of(m, addr) };
+    GhcBytes b;
+    if (bytes_of(m, &at, 0, &b) && m->c->types[type].kind == Type_Bytes)
+        out->data = b.at, out->data_len = b.n;
     if (m->c->types[type].kind == Type_Thunk)
         out->says = Str8(0, 0);
     GhcIpe const *ipe = ghc_ipe(&m->c->g, at.info);
@@ -2064,7 +2389,7 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
         if (put_off)
             f->kind = Type_Thunk;
         else
-            f->says = said_of(m, v, 1);
+            f->says = told_of(m, v, 1, b_true), f->full = full_of(m, v);
         /* (a constant of the program is in no block of the heap) */
         if (read_at(&m->reading.read, to.addr, 8)) {
             f->to = to.addr;
@@ -2136,31 +2461,63 @@ internal u32 ghc_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, Strin
     return count;
 }
 
+/* an object again: where it is now; 0: it isn't there any more, or can't be told from others */
+internal u64 object_again(GhcMoment *m, String8 key, u64 addr, u64 mark, u64 when) {
+    u32 type = type_by_key(m->c, key);
+    if (type == ~0u)
+        return 0;
+    if (when && when == m->when) {
+        /* nothing has moved. (Its mark may be another, though, as what it holds was computed) */
+        GhcAt at = closure_at(m, addr);
+        b32 there =
+            at.gi && at.addr == addr && census_of(m->c, at.info, at.gi) == type && read_at(&m->reading.read, addr, 8);
+        return there ? addr : 0;
+    }
+    if (!mark)
+        return 0;
+    GhcOf of = { .m = m, .type = type };
+    u64 there, one = 0;
+    u32 same = 0;
+    while (same < 2 && of_next(&of, &there)) {
+        GhcAt at = closure_at(m, there);
+        if (at.gi && at.addr == there && mark_own(&at) >> 48 == mark >> 48 && mark_of(m, &at) == mark)
+            one = there, same++;
+    }
+    return same == 1 ? one : 0;
+}
+
 internal b32 ghc_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark, u64 when,
                           HeapObject *out) {
     GhcMoment m;
     if (!moment_begin(&m, p, chunks, n, arena))
         return b_false;
-    b32 found = b_false;
-    u32 type = type_by_key(m.c, key);
-    if (type != ~0u && when && when == m.when) {
-        /* nothing has moved. (Its mark may be another, though, as what it holds was computed) */
-        GhcAt at = closure_at(&m, addr);
-        found = at.gi && at.addr == addr && census_of(m.c, at.info, at.gi) == type &&
-                read_at(&m.reading.read, addr, 8) && object_make(&m, addr, b_true, out);
-    } else if (type != ~0u && mark) {
-        GhcOf of = { .m = &m, .type = type };
-        u64 there, one = 0;
-        u32 same = 0;
-        while (same < 2 && of_next(&of, &there)) {
-            GhcAt at = closure_at(&m, there);
-            if (at.gi && at.addr == there && mark_own(&at) >> 48 == mark >> 48 && mark_of(&m, &at) == mark)
-                one = there, same++;
-        }
-        found = same == 1 && object_make(&m, one, b_true, out);
-    }
+    u64 at = object_again(&m, key, addr, mark, when);
+    b32 found = at && object_make(&m, at, b_true, out);
     moment_end(&m);
     return found;
+}
+
+/* a text, a list or a map whole: the object itself, or what a field of it leads to */
+internal String8 ghc_value_whole(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark,
+                                 u64 when, u32 field, u64 most, u64 *all) {
+    String8 whole = Str8(0, 0);
+    *all = 0;
+    GhcMoment m;
+    if (!moment_begin(&m, p, chunks, n, arena))
+        return whole;
+    HeapObject x;
+    u64 at = object_again(&m, key, addr, mark, when), to = at;
+    if (at && field != ~0u) {
+        GhcAt of = closure_at(&m, at);
+        /* (a field that leads somewhere has the type there) */
+        to = object_make(&m, at, b_true, &x) && field < x.field_count && x.fields[field].to_key.size
+                 ? word_of(&of, x.fields[field].off / 8)
+                 : 0;
+    }
+    if (to)
+        whole = whole_of(&m, to, most, all);
+    moment_end(&m);
+    return whole;
 }
 
 /* does the closure (in the block group that begins at `base`) hold a pointer to addr; by which word. 0: it doesn't */
@@ -2441,6 +2798,7 @@ internal Runtime const Runtime_Ghc = {
     .value_at = ghc_value_at,
     .held_by = ghc_held_by,
     .places = ghc_places,
+    .value_whole = ghc_value_whole,
 };
 
 HEAP_RUNTIME_EXPORT(Runtime_Ghc);

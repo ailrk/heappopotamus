@@ -134,7 +134,8 @@ internal void index_fields(Map *map, Proc *p, Arena *arena, String8 index, Strin
 
 /* `--values TYPE` (`Main.Node`): the first objects of a runtime's type: `value SAYS SIZE MARKED`, their fields, `field NAME
  * SAYS KIND TO MADE`, whether each is found again (`again 1`), by its mark alone, too (`marked 1`); and of the first what
- * holds it: `held-by SAYS TYPE OFFSET` */
+ * holds it: `held-by SAYS TYPE OFFSET`; and its values of which only the beginning is said, whole: `whole NAME FULL ALL TEXT`;
+ * where its own bytes are, if it is some: `data LENGTH` */
 internal void index_values(Look *look, Proc *p, Arena *arena, String8 named) {
     enum {
         SHOWN = 20
@@ -185,6 +186,23 @@ internal void index_values(Look *look, Proc *p, Arena *arena, String8 named) {
             ObjectField where;
             OutF(&o, "holders\t%u\n", rt->held_by ? rt->held_by(p, its, n, arena, x->addr, 1, &one, &where) : 0);
         }
+        for (u32 k = 0; count && rt->value_whole && k <= found[0].field_count; k++) {
+            /* (the last: the object itself) */
+            HeapObject const *x = &found[0];
+            b32 itself = k == x->field_count;
+            String8 says = itself ? x->says : x->fields[k].says;
+            u64 full = itself ? x->full : x->fields[k].full, all = 0;
+            if (!full && (says.size < 3 || !Str8Match(Str8Skip(says, says.size - 3), Str8Lit("..."))))
+                continue;
+            String8 whole =
+                rt->value_whole(p, its, n, arena, key, x->addr, x->mark, x->when, itself ? ~0u : k, 20000, &all);
+            OutF(&o, "whole\t%.*s\t%llu\t%llu\t", Str8Expand(itself ? Str8(0, 0) : x->fields[k].name),
+                 (unsigned long long)full, (unsigned long long)all);
+            OutField(&o, whole);
+            OutStr(&o, Str8Lit("\n"));
+        }
+        if (count && found[0].data_len)
+            OutF(&o, "data\t%llu\n", (unsigned long long)found[0].data_len);
         u64 t2 = OS_NowMs();
         HeapObject *by = PushArray(arena, HeapObject, SHOWN);
         ObjectField *at = PushArray(arena, ObjectField, SHOWN);

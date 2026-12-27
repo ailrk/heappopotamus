@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """types.py HEAPPOPOTAMUS TOY [MAPPED]: a Haskell heap by type, where the numbers are known (toys/hs/Types.hs; MAPPED: the
 same built with -finfo-table-map, which says where a thunk is made). Prints what is wrong; exits 1 if anything is."""
-import os, subprocess, sys
+import os, re, subprocess, sys
 
 hp = sys.argv[1]
 wrong = []
@@ -33,11 +33,12 @@ for toy, options in ways:
     types, holds, rooms = heap(toy, *options)
     program = " ".join([os.path.basename(toy), *options])
     # words of each: its header and its fields. (40,000 nodes, each a left, a right and a number)
-    for name, count, words in [("Main.Node", 40000, 4), ("Main.Account", 3000, 4), ("Main.Lazy", 5000, 2), ("Data.Map.Internal.Bin", 3000, 6)]:
+    for name, count, words in [("Main.Node", 40000, 4), ("Main.Account", 3100, 4), ("Main.Lazy", 5000, 2), ("Data.Map.Internal.Bin", 3100, 6)]:
         t = types.get(name, {})
         whose = "own" if name.startswith("Main") else "library"
         expect(f"{program}: {name}", (t.get("count"), t.get("bytes"), t.get("whose"), t.get("kind")) == (count, count * words * 8, whose, "value"), t)
-    thunks = [t for n, t in types.items() if t["kind"] == "thunk" and t["count"] == 5000 and n.startswith("Main.")]
+    # (without the table the one of Long's is told from them by nothing)
+    thunks = [t for n, t in types.items() if t["kind"] == "thunk" and t["count"] == (5000 if mapped else 5001) and n.startswith("Main.")]
     expect(f"{program}: what was put off", len(thunks) == 1 and thunks[0]["whose"] == "own", thunks)
     if mapped:
         expect(f"{program}: where it is made", thunks and "Types.hs:" in thunks[0]["made"], thunks)
@@ -61,6 +62,8 @@ def values(program, named):
             rows[-1]["fields"].append(f)
         elif f[0] in ("again", "marked", "holders"):
             rows[-1][f[0]] = int(f[1])
+        elif f[0] == "whole":
+            rows[0].setdefault("whole", {})[f[1]] = (int(f[2]), int(f[3]), re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t", "r": "\r"}.get(m[1], m[1]), f[4]))
         elif f[0] == "held-by":
             held.append(f)
     return rows, held
@@ -72,13 +75,29 @@ expect("accounts", len(rows) == 20 and all(r["size"] == 32 and len(r["fields"]) 
 # (made as Account "somebody" i (i / 4): the pointer first, then the two numbers)
 expect("an account's fields", all(float(r["fields"][2][2]) == int(r["fields"][1][2]) / 4 for r in rows), rows[:1])
 expect("an account again", all(r["again"] and r["marked"] and r["holders"] == 1 for r in rows), [(r["again"], r["marked"], r["holders"]) for r in rows])
-expect("what holds an account", len(held) == 1 and held[0][1].startswith("Bin ") and held[0][2].endswith("Data.Map.Internal.Bin"), held)
+expect("what holds an account", len(held) == 1 and held[0][1].startswith("a Map of ") and held[0][2].endswith("Data.Map.Internal.Bin"), held)
 rows, held = values(toy, "Main.Lazy")
-expect("what isn't computed yet", len(rows) == 20 and all(r["says"] == "Lazy _" and r["fields"][0][3] == "1" and r["fields"][0][2] == "" for r in rows), rows[:1])
+expect("what isn't computed yet", len(rows) == 20 and all(r["says"] == "" and r["fields"][0][3] == "1" and r["fields"][0][2] == "" for r in rows), rows[:1])
 if len(sys.argv) > 3:
     expect("and where it is made", rows and "Types.hs:" in rows[0]["fields"][0][5], rows[:1])
 expect("nothing tells one from another: found by its address only", all(r["again"] and not r["marked"] for r in rows), rows[:2])
 rows, held = values(toy, "Main.Node")
 expect("a node again among 40,000", len(rows) == 20 and all(r["again"] and r["marked"] and r["holders"] == 1 for r in rows), rows[:2])
+# values of which a cell has the beginning only, whole; and what tells nothing isn't said of an object
+rows, held = values(toy, "Main.Long")
+expect("a long one", len(rows) == 1, rows)
+if rows:
+    whole, cells = rows[0].get("whole", {}), {f[1]: f[2] for f in rows[0]["fields"]}
+    note = "".join(f"line {i} \u00e9\n" for i in range(1, 101))
+    for name, full, text in [("note", len(note), note), ("body", 800, "wort \u00e4\u20ac\n" * 100), ("raw", 1600, "GET / HTTP/1.1\r\n" * 100)]:
+        expect(f"{name} whole", whole.get(name) == (full, len(text), text), whole.get(name))
+    expect("a lazy Text whole", whole.get("pages", (0, 0, ""))[1:] == (1200, "abc " * 300), whole.get("pages"))
+    items = whole.get("items", (0, 0, ""))
+    expect("a list's items", items[0] == 1000 and items[2].startswith("[1,\n 2,\n 3,") and items[2].endswith("300,\n ... 1000 in all]"), items[2][-60:])
+    table = whole.get("table", (0, 0, ""))
+    expect("a Map, in the order of its keys", table[0] == 100 and table[2].split("\n") == [f'{i} -> Account "guest" {i} {i / 4}' for i in range(1, 101)], table[2][:200])
+    expect("what is no text has none", cells.get("picture") == "400 bytes" and whole.get("picture", (0, 0, ""))[2] == "", (cells.get("picture"), whole.get("picture")))
+    expect("a field says what it is", (cells.get("nobody"), cells.get("somebody"), cells.get("nothing"), cells.get("table")) == ("Nothing", "Just 100", "()", "a Map of 100"), cells)
+    expect("an object only what tells something", not re.search(r"Nothing|_|\(\)", rows[0]["says"]), rows[0]["says"])
 print("; ".join(wrong), end="")
 sys.exit(1 if wrong else 0)
