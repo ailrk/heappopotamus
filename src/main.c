@@ -34,12 +34,53 @@
 
 internal void usage(void) {
     OS_EPrintF("usage: heappopotamus serve\n"
-               "       heappopotamus index [--after MS] [--site] [--texts] [--fields NAME] PROG [ARGS...]\n"
-               "       heappopotamus index [--after MS] [--site] [--texts] [--fields NAME] --pid PID\n"
+               "       heappopotamus index [--after MS] [--site] [--texts] [--types] [--fields NAME] PROG [ARGS...]\n"
+               "       heappopotamus index [--after MS] [--site] [--texts] [--types] [--fields NAME] --pid PID\n"
                "       heappopotamus walkcheck [--after MS] PROG [ARGS...]\n"
                "       heappopotamus allocators [PROG]\n"
                "       heappopotamus runtimes\n"
                "       heappopotamus version\n");
+}
+
+/* `--types`: a runtime's heap by type, a line each: `type WHOSE KIND COUNT BYTES YOUNG BYTES KEY MADE`, then its
+ * links and rooms */
+internal void index_types(Look *look, Proc *p, Arena *arena) {
+    static char const *const whose[] = { "own", "library", "runtime" };
+    static char const *const kinds[] = { "value", "thunk", "function", "array", "other" };
+    for (u32 id = 1; id < Alloc_Count() && id < 64; id++) {
+        Runtime const *rt = look->runtimes >> id & 1 ? Runtime_Of(id) : 0;
+        if (!rt || !rt->types)
+            continue;
+        Chunk *its = PushArrayNoZero(arena, Chunk, look->count + 1);
+        u32 n = 0;
+        for (u32 i = 0; i < look->count; i++)
+            if (look->chunks[i].allocator == id)
+                its[n++] = look->chunks[i];
+        HeapTypes heap;
+        u64 begun = OS_NowMs();
+        if (!rt->types(p, its, n, arena, &heap))
+            continue;
+        u64 took = OS_NowMs() - begun;
+        for (u32 i = 0; i < heap.count; i++) {
+            HeapType *t = &heap.types[i];
+            if (!t->count && !t->young_count)
+                continue;
+            OS_WriteAll(OS_STDOUT,
+                        Str8F(arena, "type\t%s\t%s\t%llu\t%llu\t%llu\t%llu\t%.*s\t%.*s\t%.*s\t%.*s\n", whose[t->whose],
+                              kinds[t->kind], (unsigned long long)t->count, (unsigned long long)t->bytes,
+                              (unsigned long long)t->young_count, (unsigned long long)t->young_bytes,
+                              Str8Expand(t->module), Str8Expand(t->name), Str8Expand(t->made), Str8Expand(t->key)));
+        }
+        for (u32 i = 0; i < heap.link_count; i++)
+            OS_WriteAll(OS_STDOUT, Str8F(arena, "holds\t%llu\t%.*s\t%.*s\n", (unsigned long long)heap.links[i].count,
+                                         Str8Expand(heap.types[heap.links[i].from].key),
+                                         Str8Expand(heap.types[heap.links[i].to].key)));
+        for (u32 i = 0; i < heap.room_count; i++)
+            OS_WriteAll(OS_STDOUT, Str8F(arena, "room\t%llu\t%.*s\n", (unsigned long long)heap.rooms[i].bytes,
+                                         Str8Expand(heap.rooms[i].name)));
+        OS_WriteAll(OS_STDOUT, Str8F(arena, "types of %s: %u chunks, %llu bytes not read, %llu ms\n", rt->language, n,
+                                     (unsigned long long)heap.unread, (unsigned long long)took));
+    }
 }
 
 /* what each field is of the chunks named so (their pages' cells' notes), a line each */
@@ -78,7 +119,7 @@ internal int cmd_index(int argc, char **argv) {
     Arena *arena = ArenaAlloc(GB(1));
     u64 after = 500;
     ViewKind view = View_Address;
-    b32 texts = b_false;
+    b32 texts = b_false, types = b_false;
     String8 fields[8];
     u32 nfields = 0;
     i32 pid = 0;
@@ -91,6 +132,8 @@ internal int cmd_index(int argc, char **argv) {
             view = View_Site;
         else if (Str8Match(a, Str8Lit("--texts")))
             texts = b_true;
+        else if (Str8Match(a, Str8Lit("--types")))
+            types = b_true;
         else if (Str8Match(a, Str8Lit("--fields")) && i + 1 < argc && nfields < ArrayCount(fields))
             fields[nfields++] = Str8C(argv[++i]);
         else if (Str8Match(a, Str8Lit("--pid")) && i + 1 < argc)
@@ -182,6 +225,8 @@ internal int cmd_index(int argc, char **argv) {
     }
     for (u32 k = 0; k < nfields; k++)
         index_fields(map, p, arena, index, fields[k]);
+    if (types)
+        index_types(look, p, arena);
     OS_EPrintF("heappopotamus: %u chunks, %u nodes, %llu events (%llu allocs, %llu frees, %llu unknown frees, "
                "%llu waits), built in %llu ms\n",
                Map_Chunks(map), Map_Nodes(map), (unsigned long long)st.events, (unsigned long long)st.allocs,

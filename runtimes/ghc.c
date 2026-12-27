@@ -85,7 +85,15 @@ internal String8 ghc_region(u32 cls, Arena *arena, String8 *name) {
     return Str8F(arena, "gen%u", gen);
 }
 
+/* what the last walk saw of the heap as a whole */
+typedef struct {
+    u64 mblocks; /* megablocks GHC has: in use or kept */
+} GhcHeap;
+
 internal Chunk *ghc_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
+    b32 fresh;
+    GhcHeap *heap = Rt_Kept(p, "ghc heap", sizeof(GhcHeap), &fresh);
+    heap->mblocks = 0;
     /* the megablocks: in the program's anonymous writable mappings, on 1 MB boundaries */
     RtChunks out = { 0 };
     ArenaTemp t = ScratchGet(&arena, 1);
@@ -128,6 +136,7 @@ internal Chunk *ghc_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u3
                 }
                 k += Min(blocks, 256 - k);
             }
+            heap->mblocks += (next - base) / GHC_MBLOCK;
             base = next;
         }
     }
@@ -480,6 +489,7 @@ internal u32 ghc_lines(Chunk const *c) {
 
 typedef struct {
     String8 ty, label, where; /* its type ("Tree Int"), its binding ("go"), "Toy.hs:12:5-20" */
+    String8 unit, module;     /* the package and the module it was compiled in */
 } GhcIpe;
 
 typedef struct {
@@ -505,6 +515,8 @@ internal void ghc_ipe_node(Proc *p, Arena *a, GhcIpes *ipes, u64 node) {
         GhcIpe *ipe = PushStruct(a, GhcIpe);
         ipe->ty = STR(GetLE(ent + 8, 4));
         ipe->label = STR(GetLE(ent + 12, 4));
+        ipe->unit = STR(GetLE(n + 64, 4));
+        ipe->module = STR(GetLE(n + 68, 4));
         String8 file = STR(GetLE(ent + 16, 4)), span = STR(GetLE(ent + 20, 4));
         ipe->where = file.size ? Str8F(a, "%.*s:%.*s", Str8Expand(file), Str8Expand(span)) : Str8(0, 0);
         b32 found;
@@ -522,21 +534,29 @@ internal GhcIpes *ghc_ipes(Proc *p) {
     if (!fresh)
         return ipes;
     Arena *a = Rt_KeptArena(p);
-    ipes->by_info = Rt_CacheMake(a, 1 << 16);
     /* the nodes: from the list while it has them, else where each module's is */
+    enum {
+        NODES = 1 << 16
+    };
+    ArenaTemp t = ScratchGet(&a, 1);
+    u64 *nodes = PushArrayNoZero(t.arena, u64, NODES);
+    u32 n = 0;
     b32 ok;
-    u32 walked = 0;
     u64 head = Proc_SymbolAddress(p, Str8Lit("ipeBufferList"));
-    for (u64 node = head ? Rt_ReadWord(p, head, &ok) : 0; node && walked < 65536; walked++) {
-        ghc_ipe_node(p, a, ipes, node);
-        node = Rt_ReadWord(p, node, &ok);
-    }
-    if (!walked) {
-        u64 nodes[4096];
-        u32 n = Proc_SymbolsEnding(p, Str8Lit("_ipe_buf"), nodes, ArrayCount(nodes));
-        for (u32 i = 0; i < n; i++)
-            ghc_ipe_node(p, a, ipes, nodes[i]);
-    }
+    for (u64 node = head ? Rt_ReadWord(p, head, &ok) : 0; node && n < NODES; node = Rt_ReadWord(p, node, &ok))
+        nodes[n++] = node;
+    if (!n)
+        n = Proc_SymbolsEnding(p, Str8Lit("_ipe_buf"), nodes, NODES);
+    u64 places = 0;
+    for (u32 i = 0; i < n; i++)
+        places += Min(Rt_ReadWord(p, nodes[i] + 16, &ok), 1ull << 20);
+    u32 cap = 1024;
+    while (cap < 2 * places + 2 && cap < (1u << 23))
+        cap *= 2;
+    ipes->by_info = Rt_CacheMake(a, cap);
+    for (u32 i = 0; i < n; i++)
+        ghc_ipe_node(p, a, ipes, nodes[i]);
+    ScratchRelease(t);
     return ipes;
 }
 
@@ -755,6 +775,474 @@ internal u32 ghc_fields(Proc *p, Chunk const *ch, PageView const *page, Arena *a
     return f.count;
 }
 
+/* ---- the heap by type ---- */
+
+/* one closure after another in what was read of a block group (bytes: its first `got`, filled up to `used`) */
+typedef struct {
+    GhcCtx *g;
+    u8 const *bytes;
+    u64 got, used;
+    u64 at, next; /* the closure's place, and where the one after it begins */
+    u64 info, words;
+    GhcInfo *gi;
+    u64 passed; /* bytes passed over that were no closure */
+} GhcWalker;
+
+internal b32 ghc_next(GhcWalker *w) {
+    u64 end = Min(w->got, w->used);
+    for (u64 at = w->next; at + 8 <= end; at += 8) {
+        w->info = GetLE(w->bytes + at, 8);
+        w->gi = ghc_info(w->g, w->info);
+        if (!w->gi) {
+            /* the rest of a closure overwritten by a smaller one; in the nursery also what was begun and not made */
+            w->passed += 8;
+            continue;
+        }
+        w->at = at;
+        w->words = ghc_size(w->gi, w->bytes, (u32)Min(w->got, 0xfffffff0ull), (u32)at);
+        if (!w->words || at + w->words * 8 > w->used)
+            return b_false;
+        w->next = at + w->words * 8;
+        return b_true;
+    }
+    w->at = w->next = end;
+    return b_false;
+}
+
+/* GHC's names in a program's symbols: `Main_zdwinsert_info` is $winsert of Main */
+internal String8 ghc_zdecode(Arena *arena, String8 z) {
+    static struct {
+        char code[3];
+        char const *is;
+    } const codes[] = { { "zz", "z" }, { "zi", "." }, { "zd", "$" }, { "zu", "_" },  { "zq", "'" },
+                        { "zm", "-" }, { "zp", "+" }, { "zt", "*" }, { "zs", "/" },  { "zv", "%" },
+                        { "zc", "^" }, { "ze", "=" }, { "zg", ">" }, { "zl", "<" },  { "zn", "!" },
+                        { "zh", "#" }, { "za", "&" }, { "zb", "|" }, { "zr", "\\" }, { "ZZ", "Z" },
+                        { "ZC", ":" }, { "ZL", "(" }, { "ZR", ")" }, { "ZM", "[" },  { "ZN", "]" } };
+    u8 *out = PushArrayNoZero(arena, u8, z.size + 1);
+    usize n = 0;
+    for (usize i = 0; i < z.size; i++) {
+        char const *is = 0;
+        for (u32 c = 0; c < ArrayCount(codes) && i + 1 < z.size && (z.str[i] == 'z' || z.str[i] == 'Z') && !is; c++)
+            if (z.str[i] == (u8)codes[c].code[0] && z.str[i + 1] == (u8)codes[c].code[1])
+                is = codes[c].is;
+        out[n++] = is ? (u8)*is : z.str[i];
+        i += is != 0;
+    }
+    return Str8(out, n);
+}
+
+/* a package as it is called: "containers" of "containers-0.7" and of "aeson-2.2.3.0-9JqX..." */
+internal String8 ghc_package(String8 unit) {
+    for (usize i = 0; i + 1 < unit.size; i++)
+        if (unit.str[i] == '-' && unit.str[i + 1] >= '0' && unit.str[i + 1] <= '9')
+            return Str8Prefix(unit, i);
+    return unit;
+}
+
+#define GHC_TOLD                                                                                                       \
+    "The program's own: what is of the package `main`, of one built in place (cabal, stack), or of one called as the " \
+    "program is"
+
+/* is a package the program's own (GHC_TOLD)? */
+internal b32 ghc_own(Proc *p, String8 unit) {
+    String8 program = Proc_Program(p), package = ghc_package(unit);
+    usize slash = Str8FindByteRev(program, '/');
+    if (slash != STR8_NOT_FOUND)
+        program = Str8Skip(program, slash + 1);
+    return Str8Match(unit, Str8Lit("main")) || Str8FindSubstr(unit, Str8Lit("-inplace")) != STR8_NOT_FOUND ||
+           Str8Match(package, program);
+}
+
+/* The types met so far, kept from look to look: what an info pointer is of does not change while the program runs, and
+ * its symbols and places are slow to ask. Their counts are of the last look */
+typedef struct {
+    GhcCtx g; /* its arena is the kept one */
+    Arena *arena;
+    HeapType *types;
+    u32 count, cap;
+    RtCache by_key;  /* a key's hash -> its place in `types` + 1 */
+    RtCache by_info; /* an info pointer -> the same */
+} GhcCensus;
+
+internal u32 census_type(GhcCensus *c, HeapType type) {
+    b32 found;
+    u64 *slot = Rt_CacheSlot(&c->by_key, Str8Hash(type.key), &found);
+    if (found)
+        return (u32)*slot - 1;
+    if (!slot)
+        return 0; /* more types than are kept: the first has them (`other`) */
+    if (c->count == c->cap) {
+        u32 cap = c->cap * 2;
+        HeapType *more = PushArrayNoZero(c->arena, HeapType, cap);
+        MemCopy(more, c->types, c->count * sizeof(HeapType));
+        c->types = more;
+        c->cap = cap;
+    }
+    c->types[c->count++] = type;
+    *slot = c->count;
+    return c->count - 1;
+}
+
+internal HeapType ghc_plain(char const *name, TypeWhose whose, TypeKind kind) {
+    return (HeapType){ .key = Str8C(name), .name = Str8C(name), .whose = (u8)whose, .kind = (u8)kind };
+}
+
+/* a thunk's or a function's: named by the table of places if the program has one, else by its symbol */
+internal HeapType ghc_code_type(GhcCensus *c, u64 info, TypeKind kind) {
+    Arena *arena = c->arena;
+    char const *what = kind == Type_Thunk ? "thunk" : "function";
+    HeapType type = { .kind = (u8)kind, .whose = Whose_Library };
+    GhcIpe *ipe = ghc_ipe(&c->g, info);
+    if (ipe && ipe->module.size) {
+        type.module = ipe->module;
+        type.whose = ghc_own(c->g.p, ipe->unit) ? Whose_Own : Whose_Library;
+        type.name = ipe->label.size ? ipe->label : Str8C(what);
+        type.made =
+            ipe->where.size ? Str8F(arena, "%.*s, %.*s", Str8Expand(type.name), Str8Expand(ipe->where)) : Str8(0, 0);
+        type.key = Str8F(arena, "%s %.*s:%.*s %.*s", what, Str8Expand(type.module), Str8Expand(type.name),
+                         Str8Expand(ipe->where));
+        return type;
+    }
+    /* The first symbol from here on: this one's, if it has any; else (it is local, or inside another function) that of
+     * what comes after it, which is of the same module, GHC laying a module's code in one piece, and tells no more.
+     * [PACKAGE_]Module_name_info, each written so that it has no `_` of its own; the package `main` is left out */
+    Symbol sym = Proc_SymbolAfter(c->g.p, c->g.maps, info, arena);
+    String8 end = Str8Lit("_info"), rest = sym.written, part[4];
+    if (ends_with(rest, end))
+        rest = Str8Prefix(rest, rest.size - end.size);
+    u32 parts = 0;
+    while (rest.size && parts < ArrayCount(part))
+        part[parts++] = ghc_zdecode(arena, Str8Eat(&rest, '_'));
+    b32 itself = sym.written.size && Proc_SymbolAddress(c->g.p, sym.written) == info;
+    b32 packaged = parts >= 3 && part[0].size && !(part[0].str[0] >= 'A' && part[0].str[0] <= 'Z');
+    b32 own = parts >= 2 && !packaged && part[0].size && part[0].str[0] >= 'A' && part[0].str[0] <= 'Z';
+    if (Str8HasPrefix(sym.written, Str8Lit("stg_")) || (!packaged && !own)) {
+        type.whose = Whose_Runtime;
+        type.name = itself ? sym.written : Str8F(arena, "a %s without a name", what);
+    } else {
+        type.module = part[packaged ? 1 : 0];
+        type.whose = own || ghc_own(c->g.p, part[0]) ? Whose_Own : Whose_Library;
+        type.name = itself ? part[packaged ? 2 : 1] : Str8F(arena, "a %s without a name", what);
+    }
+    if (Str8HasPrefix(type.module, Str8Lit("GHC.Internal.")))
+        type.module = Str8F(arena, "GHC.%.*s", Str8Expand(Str8Skip(type.module, 13)));
+    type.key = Str8F(arena, "%s %.*s:%.*s", what, Str8Expand(type.module), Str8Expand(type.name));
+    return type;
+}
+
+/* what type the closures of an info pointer are of: its place in the census */
+internal u32 census_of(GhcCensus *c, u64 info, GhcInfo const *gi) {
+    b32 found;
+    u64 *slot = Rt_CacheSlot(&c->by_info, info, &found);
+    if (found)
+        return (u32)*slot - 1;
+    u32 t = gi->type;
+    HeapType type;
+    if (gi->name.size) {
+        /* a constructor: PACKAGE:Module.Name, the name an operator's perhaps (`:|`, `.:`) */
+        String8 rest = gi->name, unit = Str8Eat(&rest, ':');
+        usize dot = STR8_NOT_FOUND;
+        for (usize i = 0; i < rest.size && rest.str[i] >= 'A' && rest.str[i] <= 'Z';) {
+            while (i < rest.size && rest.str[i] != '.')
+                i++;
+            if (i + 1 >= rest.size)
+                break;
+            dot = i++;
+        }
+        b32 has = dot != STR8_NOT_FOUND;
+        type = (HeapType){ .key = gi->name,
+                           .module = has ? Str8Prefix(rest, dot) : Str8(0, 0),
+                           .name = has ? Str8Skip(rest, dot + 1) : rest,
+                           .kind = Type_Value,
+                           .whose = ghc_own(c->g.p, unit) ? Whose_Own : Whose_Library };
+        if (Str8HasPrefix(type.module, Str8Lit("GHC.Internal.")))
+            type.module = Str8F(c->arena, "GHC.%.*s", Str8Expand(Str8Skip(type.module, 13)));
+    } else if (t >= 8 && t <= 14) {
+        type = ghc_code_type(c, info, Type_Function);
+    } else if (t >= 15 && t <= 21) {
+        type = ghc_code_type(c, info, Type_Thunk);
+    } else {
+        type = t == 22              ? ghc_plain("one field of a value, not taken yet", Whose_Library, Type_Thunk)
+               : t == 24            ? ghc_plain("a function applied, not computed yet", Whose_Library, Type_Thunk)
+               : t == 25            ? ghc_plain("a function with some of its arguments", Whose_Library, Type_Function)
+               : t == 26            ? ghc_plain("a computation that was broken off", Whose_Runtime, Type_Thunk)
+               : t == 27 || t == 38 ? ghc_plain("what is left of an evaluated thunk", Whose_Runtime, Type_Other)
+               : t == 39 || t == 40 ? ghc_plain("MVar", Whose_Library, Type_Other)
+               : t == 41            ? ghc_plain("TVar", Whose_Library, Type_Other)
+               : t == 42            ? ghc_plain("ByteArray", Whose_Library, Type_Array)
+               : t >= 43 && t <= 46 ? ghc_plain("Array", Whose_Library, Type_Array)
+               : t == 47 || t == 48 ? ghc_plain("IORef, STRef (MutVar)", Whose_Library, Type_Other)
+               : t == 49            ? ghc_plain("weak pointer", Whose_Library, Type_Other)
+               : t >= 59 && t <= 62 ? ghc_plain("SmallArray", Whose_Library, Type_Array)
+               : t == 52            ? ghc_plain("a Haskell thread", Whose_Runtime, Type_Other)
+               : t == 53            ? ghc_plain("a Haskell thread's stack", Whose_Runtime, Type_Other)
+                                    : ghc_plain(ghc_type_name(t), Whose_Runtime, Type_Other);
+    }
+    u32 at = census_type(c, type);
+    if (slot)
+        *slot = at + 1;
+    return at;
+}
+
+/* The closure's pointers, for what it holds: where they are from its start, in words. Those of a kind whose layout isn't
+ * by its info table (a stack, a thread) are left out */
+internal void ghc_pointers(GhcWalker const *w, u64 *first, u64 *count) {
+    u32 t = w->gi->type;
+    *first = t >= 15 && t <= 22 ? 2 : 1;
+    *count = 0;
+    if (t <= 22 || t == 50 || t == 51)
+        *count = w->gi->ptrs;
+    else if (t >= 43 && t <= 46)
+        *first = 3, *count = Rt_WordAt(w->bytes, (u32)Min(w->got, 0xfffffff0ull), (u32)w->at + 8);
+    else if (t >= 59 && t <= 62)
+        *first = 2, *count = Rt_WordAt(w->bytes, (u32)Min(w->got, 0xfffffff0ull), (u32)w->at + 8);
+    else if (t == 47 || t == 48 || t == 27 || t == 38)
+        *count = 1;
+    else if (t >= 39 && t <= 41)
+        *count = 3;
+    else if (t == 25)
+        *first = 2, *count = 1; /* the function; its arguments may be numbers */
+    u64 have = w->got > w->at ? (w->got - w->at) / 8 : 0;
+    *count = *first >= Min(have, w->words) ? 0 : Min(*count, Min(have, w->words) - *first);
+}
+
+/* what is read of a block group to count it: a big object's beginning says what it is, and what it holds */
+#define GHC_COUNTED(c) ((c)->cls == GHC_LARGE ? Min((c)->used, (u64)KB(256)) : (c)->used)
+
+internal GhcCensus *ghc_census(Proc *p, Arena *arena) {
+    enum {
+        INFOS = 1 << 17,
+        TYPES = 1 << 15
+    };
+    b32 fresh;
+    GhcCensus *c = Rt_Kept(p, "ghc types", sizeof(GhcCensus), &fresh);
+    RtCache infos = c->g.by_info;
+    c->g = ghc_ctx(p, arena); /* (its mappings are of now) */
+    c->g.arena = c->arena = Rt_KeptArena(p);
+    c->g.by_info = infos;
+    if (fresh) {
+        c->cap = 256;
+        c->g.by_info = Rt_CacheMake(c->arena, INFOS);
+        c->by_info = Rt_CacheMake(c->arena, INFOS);
+        c->by_key = Rt_CacheMake(c->arena, TYPES);
+        c->types = PushArrayNoZero(c->arena, HeapType, c->cap);
+        census_type(c, ghc_plain("other", Whose_Runtime, Type_Other));
+    }
+    return c;
+}
+
+/* links counted: from type and to type -> how many */
+typedef struct {
+    RtCache by_pair;
+    HeapTypeLink *items;
+    u32 count, cap;
+} GhcLinks;
+
+internal void link_add(GhcLinks *l, u32 from, u32 to) {
+    b32 found;
+    u64 *slot = Rt_CacheSlot(&l->by_pair, ((u64)from << 32 | to) + 1, &found);
+    if (!found) {
+        if (!slot || l->count == l->cap)
+            return;
+        l->items[l->count++] = (HeapTypeLink){ from, to, 0 };
+        *slot = l->count;
+    }
+    l->items[*slot - 1].count++;
+}
+
+/* the block groups as they were read, found by an address in them */
+typedef struct {
+    Chunk const *chunks;
+    u8 **bytes;
+    u32 *got;
+    u64 lo, blocks;
+    u32 *group; /* by 4 KB block from lo on: the chunk it is in + 1 */
+} GhcRead;
+
+internal u8 const *read_at(GhcRead const *r, u64 addr, u64 len) {
+    u64 block = (addr - r->lo) / GHC_BLOCK;
+    u32 k = addr >= r->lo && block < r->blocks ? r->group[block] : 0;
+    if (!k)
+        return 0;
+    u64 off = addr - r->chunks[k - 1].addr;
+    return off + len <= r->got[k - 1] ? r->bytes[k - 1] + off : 0;
+}
+
+/* what a closure's pointers lead to, by type; one to what is left of an evaluated thunk leads on to its value */
+internal void closure_links(GhcCensus *c, GhcRead const *r, GhcWalker const *w, u32 from, GhcLinks *links) {
+    u64 first, count;
+    ghc_pointers(w, &first, &count);
+    for (u64 k = 0; k < count; k++) {
+        u64 to = GetLE(w->bytes + w->at + (first + k) * 8, 8) & ~7ull;
+        for (u32 hop = 0; hop < 2; hop++) {
+            u8 const *there = read_at(r, to, 16);
+            u64 info = there ? GetLE(there, 8) : 0;
+            GhcInfo *gi = there ? ghc_info(&c->g, info) : 0;
+            if (!gi)
+                break; /* (a constant of the program's, not on the heap) */
+            if (!hop && (gi->type == 27 || gi->type == 38)) {
+                to = GetLE(there + 8, 8) & ~7ull;
+                continue;
+            }
+            link_add(links, from, census_of(c, info, gi));
+            break;
+        }
+    }
+}
+
+internal b32 ghc_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
+    enum {
+        BATCH = 1024,
+        LINKS = 1 << 16
+    };
+    MemZero(out, sizeof(*out));
+    if (!n)
+        return b_false;
+    u64 total = 0;
+    for (u32 i = 0; i < n; i++)
+        total += GHC_COUNTED(&chunks[i]);
+    u64 lo = chunks[0].addr & ~(GHC_BLOCK - 1), hi = chunks[n - 1].addr + chunks[n - 1].size;
+    GhcRead read = { .chunks = chunks, .lo = lo, .blocks = (hi - lo) / GHC_BLOCK + 1 };
+    /* held whole while it is counted, for what points to what; a heap past that is counted without its links */
+    b32 linked = total <= MB(512) && read.blocks <= (1u << 24);
+
+    ArenaTemp t = ScratchGet(&arena, 1);
+    GhcCensus *c = ghc_census(p, arena);
+    for (u32 i = 0; i < c->count; i++)
+        c->types[i].count = c->types[i].bytes = c->types[i].young_count = c->types[i].young_bytes = 0;
+    u32 compact = census_type(c, ghc_plain("a compact region", Whose_Library, Type_Other));
+    read.bytes = PushArray(t.arena, u8 *, n);
+    read.got = PushArray(t.arena, u32, n);
+    u32 *want = PushArray(t.arena, u32, n);
+    u64 *src = PushArrayNoZero(t.arena, u64, n);
+    u8 *young = PushArray(t.arena, u8, n);
+    /* What is new: a block of the nursery, or a big object since the last collection. Both say in their descriptor (gen_no
+     * at 40, dest_no at 42) that they are of generation 0 and go to generation 0 next; what a collection has kept goes on
+     * to 1, though it be in 0 for one more */
+    u64 *of = PushArrayNoZero(t.arena, u64, n);
+    u8 **desc = PushArrayNoZero(t.arena, u8 *, n), *descs = PushArray(t.arena, u8, (usize)n * 8);
+    u32 *eight = PushArrayNoZero(t.arena, u32, n), *had = PushArray(t.arena, u32, n);
+    for (u32 i = 0; i < n; i++) {
+        u64 base = chunks[i].addr & ~(GHC_MBLOCK - 1);
+        of[i] = base + (chunks[i].addr - base) / GHC_BLOCK * GHC_BDESCR + 40;
+        desc[i] = descs + (usize)i * 8;
+        eight[i] = 8;
+        src[i] = chunks[i].addr;
+        want[i] = (u32)Min(GHC_COUNTED(&chunks[i]), 0xfffffff0ull);
+    }
+    Proc_ReadMany(p, of, desc, eight, had, n);
+    for (u32 i = 0; i < n; i++)
+        young[i] = had[i] == 8 && GetLE(desc[i], 4) == 0;
+
+    u64 room_young = 0, room_old = 0, sizes = 0;
+    Arena *data = ArenaAlloc((linked ? total + (u64)n * 24 : (u64)MB(64)) + GB(5));
+    for (u32 from = 0; from < n;) {
+        u32 to = from;
+        u64 batch = 0;
+        if (!linked)
+            ArenaClear(data);
+        while (to < n && to - from < BATCH && (to == from || batch + want[to] <= MB(16))) {
+            read.bytes[to] = PushArrayNoZero(data, u8, want[to] + 8);
+            batch += want[to++];
+        }
+        Proc_ReadMany(p, src + from, read.bytes + from, want + from, read.got + from, to - from);
+        for (u32 i = from; i < to; i++) {
+            Chunk const *b = &chunks[i];
+            sizes += b->size;
+            *(young[i] ? &room_young : &room_old) += b->size - Min(b->used, b->size);
+            if (b->cls == GHC_COMPACT) {
+                c->types[compact].count++;
+                c->types[compact].bytes += b->used;
+                continue;
+            }
+            GhcWalker w = { .g = &c->g, .bytes = read.bytes[i], .got = read.got[i], .used = b->used };
+            while (b->cls != GHC_NONMOVING && ghc_next(&w)) {
+                HeapType *type = &c->types[census_of(c, w.info, w.gi)];
+                *(young[i] ? &type->young_count : &type->count) += 1;
+                *(young[i] ? &type->young_bytes : &type->bytes) += w.words * 8;
+            }
+            /* (the nursery is garbage for the most part, and what could not be read of it is nothing missed) */
+            if (!young[i])
+                out->unread += w.passed + (b->used > w.next ? b->used - w.next : 0);
+        }
+        from = to;
+    }
+
+    GhcLinks links = { .cap = LINKS };
+    if (linked) {
+        links.by_pair = Rt_CacheMake(t.arena, 2 * LINKS);
+        links.items = PushArrayNoZero(arena, HeapTypeLink, LINKS);
+        read.group = PushArray(t.arena, u32, read.blocks);
+        for (u32 i = 0; i < n; i++)
+            for (u64 at = 0; at < chunks[i].size; at += GHC_BLOCK)
+                read.group[(chunks[i].addr + at - lo) / GHC_BLOCK] = i + 1;
+        for (u32 i = 0; i < n; i++) {
+            GhcWalker w = { .g = &c->g, .bytes = read.bytes[i], .got = read.got[i], .used = chunks[i].used };
+            while (chunks[i].cls != GHC_NONMOVING && chunks[i].cls != GHC_COMPACT && ghc_next(&w))
+                closure_links(c, &read, &w, census_of(c, w.info, w.gi), &links);
+        }
+    }
+    ArenaRelease(data);
+
+    b32 fresh;
+    u64 all = ((GhcHeap *)Rt_Kept(p, "ghc heap", sizeof(GhcHeap), &fresh))->mblocks * GHC_MBLOCK;
+    u64 tables = all / GHC_MBLOCK * GHC_FIRST_BLOCK * GHC_BLOCK;
+    out->rooms = PushArray(arena, HeapRoom, 4);
+    out->rooms[out->room_count++] = (HeapRoom){ Str8Lit("the nursery, not filled yet"),
+                                                Str8Lit("where new objects go until the next collection"), room_young };
+    out->rooms[out->room_count++] =
+        (HeapRoom){ Str8Lit("the ends of blocks"), Str8Lit("in blocks of 4 KB that are not full"), room_old };
+    if (all > sizes + tables)
+        out->rooms[out->room_count++] =
+            (HeapRoom){ Str8Lit("free blocks GHC keeps"),
+                        Str8Lit("for the copies of the next collection (+RTS -F, --disable-delayed-os-memory-return)"),
+                        all - sizes - tables };
+    out->rooms[out->room_count++] = (HeapRoom){ Str8Lit("GHC's lists of its blocks"), Str8(0, 0), tables };
+    out->types = PushArrayNoZero(arena, HeapType, c->count + 1);
+    MemCopy(out->types, c->types, c->count * sizeof(HeapType));
+    out->count = c->count;
+    out->links = links.items;
+    out->link_count = links.count;
+    out->told = Str8Lit(GHC_TOLD);
+    ScratchRelease(t);
+    return b_true;
+}
+
+internal u32 ghc_type_objects(Proc *p, Chunk const *chunks, u32 n, String8 key, u64 skip, u32 max, u64 *addrs,
+                              u32 *sizes) {
+    ArenaTemp t = ScratchGet(0, 0);
+    GhcCensus *c = ghc_census(p, t.arena);
+    b32 known;
+    u64 *slot = Rt_CacheSlot(&c->by_key, Str8Hash(key), &known);
+    u32 wanted = known && slot ? (u32)*slot - 1 : ~0u, found = 0;
+    if (slot && !known)
+        return ScratchRelease(t), 0;
+    usize mark = ArenaPos(t.arena);
+    for (u32 i = 0; i < n && found < max && wanted != ~0u; i++) {
+        if (chunks[i].cls == GHC_NONMOVING || chunks[i].cls == GHC_COMPACT)
+            continue;
+        ArenaPopTo(t.arena, mark);
+        u32 want = (u32)Min(GHC_COUNTED(&chunks[i]), 0xfffffff0ull), got = 0;
+        u8 *bytes = PushArrayNoZero(t.arena, u8, want + 8);
+        u64 src = chunks[i].addr;
+        Proc_ReadMany(p, &src, &bytes, &want, &got, 1);
+        GhcWalker w = { .g = &c->g, .bytes = bytes, .got = got, .used = chunks[i].used };
+        while (found < max && ghc_next(&w)) {
+            if (census_of(c, w.info, w.gi) != wanted)
+                continue;
+            if (skip) {
+                skip--;
+                continue;
+            }
+            addrs[found] = chunks[i].addr + w.at;
+            sizes[found++] = (u32)Min(w.words * 8, 0xffffffffull);
+        }
+    }
+    ScratchRelease(t);
+    return found;
+}
+
 internal Runtime const Runtime_Ghc = {
     .name = "ghc",
     .language = "Haskell",
@@ -764,6 +1252,8 @@ internal Runtime const Runtime_Ghc = {
     .region = ghc_region,
     .lines_hint = ghc_lines,
     .fields = ghc_fields,
+    .types = ghc_types,
+    .type_objects = ghc_type_objects,
 };
 
 HEAP_RUNTIME_EXPORT(Runtime_Ghc);

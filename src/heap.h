@@ -169,6 +169,9 @@ typedef struct {
     String8 module;  /* the file's base name */
 } Symbol;
 Symbol Proc_Symbol(Proc *p, Mappings maps, u64 addr, Arena *arena);
+/* the first function that begins at addr or after it, in the same file: for code without a symbol, laid before the
+ * function it is part of (GHC's) */
+Symbol Proc_SymbolAfter(Proc *p, Mappings maps, u64 addr, Arena *arena);
 /* where an address of the program's is in its file: the file's path and the address the file gives it
  * (its symbols', its debug info's); false if in no file */
 b32 Proc_FileAddress(Proc *p, Mappings maps, u64 addr, String8 *path, u64 *vaddr);

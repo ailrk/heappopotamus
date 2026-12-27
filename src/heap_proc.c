@@ -1033,3 +1033,29 @@ Symbol Proc_Symbol(Proc *p, Mappings maps, u64 addr, Arena *arena) {
     s.written = Str8Copy(arena, best->name);
     return s;
 }
+
+Symbol Proc_SymbolAfter(Proc *p, Mappings maps, u64 addr, Arena *arena) {
+    Symbol s = { 0 };
+    Mapping *m = Maps_Find(maps, addr);
+    if (!m || !m->path.size || m->path.str[0] != '/')
+        return s;
+    Module *mod = module_of(p, m);
+    s.module = Str8Copy(arena, mod->base);
+    u64 at = addr - m->lo + m->offset, vaddr = 0;
+    for (u32 i = 0; i < mod->load_count && !vaddr; i++)
+        if (mod->loads[i].offset <= at && at < mod->loads[i].offset + mod->loads[i].filesz)
+            vaddr = at - mod->loads[i].offset + mod->loads[i].vaddr;
+    u32 lo = 0, hi = mod->sym_count;
+    while (lo < hi) {
+        u32 mid = lo + (hi - lo) / 2;
+        if (mod->syms[mid].addr < vaddr)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (!vaddr || lo == mod->sym_count)
+        return s;
+    s.name = Sym_Readable(arena, mod->syms[lo].name);
+    s.written = Str8Copy(arena, mod->syms[lo].name);
+    return s;
+}
