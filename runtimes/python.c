@@ -686,6 +686,7 @@ typedef struct {
     RtCache type_at; /* a type object's address -> its form's place + 1; 0: it is none */
     RtCache by_key;
     PyCtx names;
+    String8 program; /* the installed package that is the program (py_installed); empty: none */
 } PyCensus;
 
 /* where the pool at an address stands in the table, or would */
@@ -1169,6 +1170,7 @@ internal void py_whose(PyCensus *c) {
         if ((found && slot && *slot) || (program.size && Str8Match(py_package(c->types[i].is.module), program)))
             c->types[i].is.whose = Whose_Own;
     }
+    c->program = program;
 }
 
 /* a word that is a reference: noted, if what is there is an object that was read (None and what else is in the
@@ -1835,6 +1837,756 @@ internal HeapObject py_object(PyCensus *c, Arena *arena, u32 block, u64 only, u3
     return out;
 }
 
+/* ---- who made them ---- */
+
+/*
+ * Python keeps nowhere which line made an object, but for tracemalloc, if the program turned it on: a table by the
+ * address of each allocation, with the frames it was made in. It is read from outside, as it stands.
+ *
+ * Without it there is the code itself, which is in memory as long as something may run it: its instructions say which
+ * lines call a class of the program's. That a line makes such objects is known then, and not which, or how many.
+ */
+
+typedef struct {
+    u64 dict; /* its names; also what its functions have as their globals */
+    String8 name, file;
+    b32 own;
+} PyModule;
+
+typedef struct {
+    u64 addr;
+    u32 module; /* its place + 1; 0: not known */
+    u32 first;  /* the line it begins on */
+    String8 file, name;
+} PyCode;
+
+typedef struct {
+    PyCensus *c;
+    PyModule *modules;
+    u32 module_count, module_cap;
+    PyCode *items;
+    u32 count, cap;
+    RtCache seen; /* the code objects that are there already */
+} PyCodes;
+
+/* a code object's members: the same in 3.12, 3.13 and 3.14 */
+enum {
+    PY_CODE_CONSTS = 24,
+    PY_CODE_NAMES = 32,
+    PY_CODE_FIRST = 68,
+    PY_CODE_FILE = 112,
+    PY_CODE_NAME = 128, /* with those it is in: "Shop.load" */
+    PY_CODE_LINES = 136,
+    PY_FUNCTION_GLOBALS = 16,
+    PY_FUNCTION_CODE = 48,
+};
+
+/* the object at an address, if it is one of a built-in type of that name */
+internal b32 py_is(PyCensus *c, u64 addr, char const *name) {
+    u32 at = py_object_at(c, addr);
+    if (at == PY_NONE)
+        return b_false;
+    HeapType const *is = &c->types[c->blocks[at].type].is;
+    return Str8Match(is->module, Str8Lit("builtins")) && Str8Match(is->name, Str8C(name));
+}
+
+/* a tuple's items: how many, and where they are */
+internal u64 py_tuple_at(PyCensus *c, u64 addr, u64 *items) {
+    u8 const *head = addr && !(addr & 7) ? py_bytes(c, addr, c->l.tuple_items) : 0;
+    *items = addr + c->l.tuple_items;
+    u64 n = head ? GetLE(head + c->l.tuple_size, 8) : 0;
+    return n > MB(1) ? 0 : n;
+}
+
+internal void py_code_add(PyCodes *k, u64 addr, u32 module, u32 depth) {
+    PyCensus *c = k->c;
+    b32 found;
+    if (!py_is(c, addr, "code") || !Rt_CacheSlot(&k->seen, addr, &found) || found)
+        return;
+    u8 const *code = py_bytes(c, addr, PY_CODE_LINES + 8);
+    if (!code)
+        return;
+    if (k->count == k->cap) {
+        k->cap = Max(k->cap * 2, 1024u);
+        PyCode *more = PushArrayNoZero(c->arena, PyCode, k->cap);
+        if (k->count)
+            MemCopy(more, k->items, k->count * sizeof(PyCode));
+        k->items = more;
+    }
+    k->items[k->count++] = (PyCode){ .addr = addr,
+                                     .module = module,
+                                     .first = (u32)GetLE(code + PY_CODE_FIRST, 4),
+                                     .file = py_str_at(c, GetLE(code + PY_CODE_FILE, 8)),
+                                     .name = py_str_at(c, GetLE(code + PY_CODE_NAME, 8)) };
+    /* the functions, classes and lambdas in it are among its constants */
+    u64 items, n = py_tuple_at(c, GetLE(code + PY_CODE_CONSTS, 8), &items);
+    for (u64 i = 0; i < n && depth < 32; i++) {
+        u8 const *item = py_bytes(c, items + i * 8, 8);
+        if (item)
+            py_code_add(k, GetLE(item, 8), module, depth + 1);
+    }
+}
+
+/* does a file as its code calls it ("toys/heap.py") name the one a module says ("/home/me/toys/heap.py")? */
+internal b32 py_same_file(String8 said, String8 whole) {
+    return said.size && (Str8Match(said, whole) || (said.str[0] != '/' && whole.size > said.size &&
+                                                    Str8Match(Str8Skip(whole, whole.size - said.size), said) &&
+                                                    whole.str[whole.size - said.size - 1] == '/'));
+}
+
+/* the modules, and all code there is, each with the module it is of */
+internal PyCodes py_codes(PyCensus *c) {
+    PyCodes k = { .c = c, .seen = Rt_CacheMake(c->arena, 1 << 18) };
+    RtCache by_dict = Rt_CacheMake(c->arena, 1 << 16);
+    b32 found;
+    for (u32 i = 0; i < c->block_count; i++) {
+        u64 addr = c->blocks[i].used && c->blocks[i].type != PY_NONE ? py_addr(c, i) : 0;
+        if (!addr || !py_is(c, addr, "module"))
+            continue;
+        u8 const *o = py_bytes(c, addr, 24);
+        u64 dict = o ? GetLE(o + 16, 8) : 0;
+        PyModule m = { .dict = dict,
+                       .name = py_str_at(c, py_dict_get(c, dict, Str8Lit("__name__"))),
+                       .file = py_str_at(c, py_dict_get(c, dict, Str8Lit("__file__"))) };
+        u64 *slot = m.name.size ? Rt_CacheSlot(&by_dict, dict, &found) : 0;
+        if (!slot || found)
+            continue;
+        m.own = Str8Match(m.name, Str8Lit("__main__")) || py_own_file(m.file) ||
+                (c->program.size && Str8Match(py_package(m.name), c->program));
+        if (k.module_count == k.module_cap) {
+            k.module_cap = Max(k.module_cap * 2, 256u);
+            PyModule *more = PushArrayNoZero(c->arena, PyModule, k.module_cap);
+            if (k.module_count)
+                MemCopy(more, k.modules, k.module_count * sizeof(PyModule));
+            k.modules = more;
+        }
+        k.modules[k.module_count++] = m;
+        *slot = k.module_count;
+    }
+    for (u32 i = 0; i < c->block_count; i++) {
+        u64 addr = c->blocks[i].used && c->blocks[i].type != PY_NONE ? py_addr(c, i) : 0;
+        if (!addr || !py_is(c, addr, "function"))
+            continue;
+        u8 const *o = py_bytes(c, addr, PY_FUNCTION_CODE + 8);
+        u64 *slot = o ? Rt_CacheSlot(&by_dict, GetLE(o + PY_FUNCTION_GLOBALS, 8), &found) : 0;
+        if (slot)
+            py_code_add(&k, GetLE(o + PY_FUNCTION_CODE, 8), found ? (u32)*slot : 0, 0);
+    }
+    /* what is of no function: a module's own lines while they run (the program's main ones do as long as it does) */
+    for (u32 i = 0; i < c->block_count; i++) {
+        u64 addr = c->blocks[i].used && c->blocks[i].type != PY_NONE ? py_addr(c, i) : 0;
+        if (!addr || !py_is(c, addr, "code"))
+            continue;
+        u8 const *o = py_bytes(c, addr, PY_CODE_FILE + 8);
+        String8 file = o ? py_str_at(c, GetLE(o + PY_CODE_FILE, 8)) : Str8(0, 0);
+        u32 module = 0;
+        for (u32 m = 0; m < k.module_count && !module; m++)
+            if (py_same_file(file, k.modules[m].file))
+                module = m + 1;
+        if (module)
+            py_code_add(&k, addr, module, 0);
+    }
+    return k;
+}
+
+/* a code's table of lines, read from its beginning on: which instructions are of which line (3.11 on: the
+ * interpreter's Objects/locations.md) */
+typedef struct {
+    u8 const *at, *end;
+    u32 line;        /* of the last ones read; 0: of none */
+    u32 from, count; /* those: 2 bytes each */
+    i64 now;
+} PyLines;
+
+internal u32 py_varint(PyLines *l) {
+    u32 v = 0;
+    for (u32 shift = 0; l->at < l->end && shift < 32; shift += 6) {
+        u8 b = *l->at++;
+        v |= (u32)(b & 63) << shift;
+        if (!(b & 64))
+            break;
+    }
+    return v;
+}
+
+internal i64 py_varint_signed(PyLines *l) {
+    u32 v = py_varint(l);
+    return v & 1 ? -(i64)(v >> 1) : (i64)(v >> 1);
+}
+
+internal PyLines py_lines(PyCensus *c, PyCode const *code) {
+    PyLines l = { .now = code->first };
+    u8 const *o = py_bytes(c, code->addr, PY_CODE_LINES + 8);
+    u64 table = o ? GetLE(o + PY_CODE_LINES, 8) : 0;
+    u8 const *head = py_is(c, table, "bytes") ? py_bytes(c, table, c->l.bytes_data) : 0;
+    u64 n = head ? GetLE(head + c->l.bytes_size, 8) : 0;
+    l.at = n && n < MB(16) ? py_bytes(c, table + c->l.bytes_data, (u32)n) : 0;
+    l.end = l.at ? l.at + n : 0;
+    return l;
+}
+
+internal b32 py_lines_next(PyLines *l) {
+    if (l->at >= l->end)
+        return b_false;
+    u8 b = *l->at++;
+    u32 kind = b >> 3 & 15;
+    l->from += l->count;
+    l->count = (b & 7u) + 1;
+    if (kind == 15) {
+        l->line = 0;
+        return b_true;
+    }
+    if (kind == 14) { /* the line, where it ends, the columns */
+        l->now += py_varint_signed(l);
+        py_varint(l), py_varint(l), py_varint(l);
+    } else if (kind == 13) {
+        l->now += py_varint_signed(l);
+    } else if (kind >= 10) {
+        l->now += kind - 10;
+        l->at += 2;
+    } else {
+        l->at++;
+    }
+    l->line = l->now > 0 ? (u32)l->now : 0;
+    return b_true;
+}
+
+/* the innermost function whose code has a line */
+internal PyCode const *py_code_of(PyCodes *k, String8 file, u32 line) {
+    PyCode const *best = 0;
+    for (u32 i = 0; i < k->count; i++) {
+        PyCode const *code = &k->items[i];
+        if (code->first > line || (best && code->first < best->first) || !Str8Match(code->file, file))
+            continue;
+        PyLines l = py_lines(k->c, code);
+        b32 has = b_false;
+        while (!has && py_lines_next(&l))
+            has = l.line == line;
+        if (has)
+            best = code;
+    }
+    return best;
+}
+
+/* What is known of a version's instructions, 2 bytes each: how many of them after each are none, but room the interpreter
+ * keeps notes in; and those that get a name, also as the interpreter rewrites them when they have run a while. (Of
+ * Python's own `opcode` and `_opcode_metadata`.) */
+typedef struct {
+    u32 version; /* the upper half: 0x030e */
+    char const *skip;
+    u8 extended, push_null, load_name, by_name[3], attr[2], attr_plain; /* attr: from, to */
+} PyOps;
+
+internal PyOps const Py_Ops[] = {
+    { 0x030e,
+      "0005000000000000000000000000000000000013000050000000300311000000000000100001000090000000000040001000111100100040"
+      "000000"
+      "0100000000055555555555555333333333333333333333331111111111199999999999990044110144411333333111000000000000000000"
+      "000000"
+      "01000111100001330101",
+      69,
+      33,
+      93,
+      { 92, 192, 193 },
+      { 177, 189 },
+      80 },
+    { 0x030d,
+      "0001010000000000000000000000000000000001300001000000030000110000000000101000010000900000000401000111100010004000"
+      "000001"
+      "0000000000000000000000000000000011111111111133333333333333333333111111111999999999999441101444113333331110000000"
+      "000000"
+      "00000011300001111100",
+      71,
+      34,
+      92,
+      { 91, 203, 204 },
+      { 191, 202 },
+      82 },
+    { 0x030c,
+      "0000001110100110101111133100330000300033333333333000000031111011111100909900999999900000000011040000000000910004"
+      "440040"
+      "0000110000000000000000010000004000040000011100001110030000000000000000000000000000000000000000000000000000000000"
+      "000000"
+      "01000300000010000000",
+      144,
+      2,
+      101,
+      { 116, 111, 112 },
+      { 70, 82 },
+      106 },
+};
+
+/* a class by the name it has in a module (its own, or as it was imported) */
+typedef struct {
+    u64 dict, name; /* the module's; the name, a str object: there is one of each name (they are interned) */
+} PyAlias;
+
+/* what a name leads to in a module; 0: nothing */
+internal u64 py_global(PyCensus *c, u64 dict, u64 name) {
+    String8 text = py_str_at(c, name);
+    return text.size ? py_dict_get(c, dict, text) : 0;
+}
+
+/* the lines of a code that call one of the classes: `Order(...)`, or `shop.Order(...)` */
+internal u32 py_calls(PyCodes *k, PyOps const *ops, PyCode const *code, PyAlias const *alias, u32 alias_count,
+                      u32 *lines, u32 max) {
+    PyCensus *c = k->c;
+    u64 globals = code->module ? k->modules[code->module - 1].dict : 0, names;
+    u32 at = py_object_at(c, code->addr);
+    u8 const *head = globals && at != PY_NONE ? py_bytes(c, code->addr, PY_CODE_LINES + 8) : 0;
+    if (!head)
+        return 0;
+    u64 name_count = py_tuple_at(c, GetLE(head + PY_CODE_NAMES, 8), &names);
+    u8 const *name = name_count ? py_bytes(c, names, (u32)(name_count * 8)) : 0;
+    /* (most code names none of them) */
+    b32 any = b_false;
+    for (u64 i = 0; name && i < name_count && !any; i++)
+        for (u32 a = 0; a < alias_count && !any; a++)
+            any = GetLE(name + i * 8, 8) == alias[a].name;
+    u64 n = GetLE(head + 16, 8);
+    u8 const *op =
+        any && n && n < MB(8) ? py_bytes(c, code->addr + c->forms[c->blocks[at].form].basic, (u32)(n * 2)) : 0;
+    if (!op)
+        return 0;
+    PyLines l = py_lines(c, code);
+    u64 module = 0; /* the names of the module that was got last */
+    u32 arg = 0, count = 0;
+    u32 before = 0, before_that = 0; /* the instructions before this one */
+    for (u64 i = 0; i < n;) {
+        u32 what = op[i * 2];
+        arg |= op[i * 2 + 1];
+        if (what == ops->extended) {
+            arg <<= 8;
+            i++;
+            continue;
+        }
+        u64 next = i + 1 + (u64)(ops->skip[what] - '0');
+        b32 name_of = what == ops->by_name[0] || what == ops->by_name[1] || what == ops->by_name[2];
+        b32 attr = what == ops->attr_plain || (what >= ops->attr[0] && what <= ops->attr[1]),
+            plain = what == ops->load_name;
+        b32 hit = b_false;
+        u64 from = 0;
+        if (name_of || attr || plain) {
+            u32 which = plain ? arg : arg >> 1;
+            u64 text = which < name_count ? GetLE(name + which * 8, 8) : 0;
+            for (u32 a = 0; a < alias_count && !hit; a++)
+                hit = text && alias[a].name == text && alias[a].dict == (attr ? module : globals);
+            if (hit) {
+                /* called: with room made for it, at once (the lowest bit), after it, or (3.12) before it */
+                b32 after = next < n && op[next * 2] == ops->push_null;
+                hit = (!plain && arg & 1) ||
+                      (ops->version >= 0x030d ? after
+                                              : before == ops->push_null || (attr && before_that == ops->push_null));
+            } else if (text && !attr) {
+                u64 value = py_global(c, globals, text);
+                u8 const *o = py_is(c, value, "module") ? py_bytes(c, value, 24) : 0;
+                from = o ? GetLE(o + 16, 8) : 0;
+            }
+        }
+        module = from;
+        if (hit) {
+            while (l.from + l.count <= i && py_lines_next(&l))
+                ;
+            b32 there = !l.line || l.from > i;
+            for (u32 q = 0; q < count && !there; q++)
+                there = lines[q] == l.line;
+            if (!there && count < max)
+                lines[count++] = l.line;
+        }
+        before_that = before;
+        before = what;
+        arg = 0;
+        i = next;
+    }
+    return count;
+}
+
+/* ---- tracemalloc's table ---- */
+
+/* where an object was made: a file's name (a str object) and a line; 0: not known */
+typedef struct {
+    u64 file;
+    u32 line;
+} PySite;
+
+/* one of the interpreter's own hash tables: how many are in it, how many lists, and where these begin. 0 if it is none */
+internal u64 py_table_at(PyCensus *c, u64 addr, u64 *lists, u64 *count) {
+    u8 const *t = addr > 0x10000 && !(addr >> 47) && !(addr & 7) ? Rt_ReadBytes(c->p, c->arena, addr, 32) : 0;
+    if (!t)
+        return 0;
+    *count = GetLE(t, 8);
+    *lists = GetLE(t + 8, 8);
+    u64 first = GetLE(t + 16, 8);
+    b32 is = *lists >= 16 && *lists <= (1ull << 28) && !(*lists & (*lists - 1)) && *count <= *lists * 4 &&
+             first > 0x10000 && !(first >> 47) && !(first & 7);
+    return is ? first : 0;
+}
+
+/* are a table's entries allocations? Some of the first: by where a block begins that was read, each leads to its size and to
+ * frames, and a frame to the name of a file, a str */
+internal b32 py_table_is_traces(PyCensus *c, u64 begins, u64 lists) {
+    u32 n = (u32)Min(lists, 512ull), tried = 0;
+    u8 const *heads = Rt_ReadBytes(c->p, c->arena, begins, n * 8);
+    for (u32 i = 0; heads && i < n && tried < 16; i++) {
+        u64 at = GetLE(heads + i * 8, 8), start = 0;
+        u8 const *entry = at > 0x10000 && !(at >> 47) ? Rt_ReadBytes(c->p, c->arena, at, 32) : 0;
+        u64 key = entry ? GetLE(entry + 16, 8) : 0, value = entry ? GetLE(entry + 24, 8) : 0;
+        if (!entry)
+            continue;
+        tried++;
+        if (key < 0x10000 || key >> 47 || value < 0x10000 || value >> 47 || py_block_at(c, key, &start) == PY_NONE ||
+            start != key)
+            continue; /* (it may have been freed since) */
+        u8 const *trace = Rt_ReadBytes(c->p, c->arena, value, 16);
+        u64 frames = trace ? GetLE(trace + 8, 8) : 0;
+        u8 const *frame = frames > 0x10000 && !(frames >> 47) ? Rt_ReadBytes(c->p, c->arena, frames, 24) : 0;
+        if (frame && GetLE(frame + 8, 2) && py_str_at(c, GetLE(frame + 12, 8)).size)
+            return b_true;
+    }
+    return b_false;
+}
+
+/* The frames of an allocation, the latest first: the nearest one in the program's own code, else the latest */
+internal PySite py_trace_site(PyCensus *c, RtCache *own, u8 const *frames, u32 got) {
+    u32 n = got >= 12 ? (u32)GetLE(frames + 8, 2) : 0;
+    PySite first = { 0 };
+    for (u32 i = 0; i < n && 12 + (i + 1) * 12 <= got; i++) {
+        PySite s = { GetLE(frames + 12 + i * 12, 8), (u32)GetLE(frames + 20 + i * 12, 4) };
+        b32 found;
+        u64 *slot = Rt_CacheSlot(own, s.file, &found);
+        if (slot && !found)
+            *slot = py_own_file(py_str_at(c, s.file)) + 1; /* (py_files_own knows more) */
+        if (slot && *slot == 2)
+            return s;
+        if (!i)
+            first = s;
+    }
+    return first;
+}
+
+/* Where the blocks that are asked for (want, by block) were made: into sites, by block. false: tracemalloc is off. own: by a
+ * file's name (its address) whether it is the program's, 2, or not, 1 */
+internal b32 py_traced(PyCensus *c, RtCache *own, u8 const *want, PySite *sites) {
+    enum {
+        BATCH = 1024,
+        FRAMES = 16,
+        ENTRY = 32,
+        FRAME_BYTES = 12 + FRAMES * 12
+    };
+    u64 runtime = Proc_SymbolAddress(c->p, Str8Lit("_PyRuntime")), lists = 0, first = 0, count = 0;
+    u8 *r = 0;
+    u32 have = KB(1024);
+    while (runtime && !r && have >= KB(16)) {
+        r = Rt_ReadBytes(c->p, c->arena, runtime, have);
+        if (!r)
+            have /= 2;
+    }
+    /* it has a table of its own among the interpreter's: the one whose entries lead to frames */
+    for (u32 at = 0; r && at + 8 <= have && !first; at += 8) {
+        u64 begins = py_table_at(c, GetLE(r + at, 8), &lists, &count);
+        if (begins && count && py_table_is_traces(c, begins, lists))
+            first = begins;
+    }
+    if (!first || !count)
+        return b_false;
+    /* the first of each list, all at once; then each one's next, till there are none */
+    u64 *next = PushArrayNoZero(c->arena, u64, lists + 1);
+    u32 left = 0;
+    for (u64 from = 0; from < lists; from += KB(64)) {
+        u32 n = (u32)Min((u64)KB(64), lists - from) * 8, got = 0;
+        u64 at = first + from * 8;
+        u8 *dst = PushArrayNoZero(c->arena, u8, n);
+        Proc_ReadMany(c->p, &at, &dst, &n, &got, 1);
+        for (u32 i = 0; i + 8 <= got; i += 8)
+            if (GetLE(dst + i, 8))
+                next[left++] = GetLE(dst + i, 8);
+    }
+    u8 *room = PushArrayNoZero(c->arena, u8, BATCH * FRAME_BYTES), *dst[BATCH];
+    u64 src[BATCH];
+    u32 len[BATCH], got[BATCH], block[BATCH];
+    /* (what the frames of a trace say, by where they are: many allocations have the same) */
+    RtCache known = Rt_CacheMake(c->arena, 1 << 18);
+    typedef struct {
+        u64 value;
+        u32 block;
+    } Wanted;
+    Wanted *traces = PushArrayNoZero(c->arena, Wanted, c->block_count + 1);
+    u32 trace_count = 0;
+    for (u32 round = 0; left && round < 64; round++) {
+        u32 kept = 0;
+        for (u32 from = 0; from < left; from += BATCH) {
+            u32 n = Min((u32)BATCH, left - from);
+            for (u32 i = 0; i < n; i++)
+                dst[i] = room + i * ENTRY, len[i] = ENTRY;
+            Proc_ReadMany(c->p, next + from, dst, len, got, n);
+            for (u32 i = 0; i < n; i++) {
+                /* the next one, its key's hash, its key (where the block is), its value */
+                u64 key = got[i] == ENTRY ? GetLE(dst[i] + 16, 8) : 0, start = 0;
+                if (!key)
+                    continue;
+                u32 at = py_block_at(c, key, &start);
+                if (at != PY_NONE && start == key && want[at] && trace_count < c->block_count)
+                    traces[trace_count++] = (Wanted){ GetLE(dst[i] + 24, 8), at };
+                if (GetLE(dst[i], 8))
+                    next[kept++] = GetLE(dst[i], 8);
+            }
+        }
+        left = kept;
+    }
+    for (u32 from = 0; from < trace_count; from += BATCH) {
+        u32 n = Min((u32)BATCH, trace_count - from), reads = 0;
+        for (u32 i = 0; i < n; i++)
+            src[i] = traces[from + i].value, dst[i] = room + i * 16, len[i] = 16;
+        Proc_ReadMany(c->p, src, dst, len, got, n);
+        /* its size, then its frames */
+        for (u32 i = 0; i < n; i++) {
+            u64 frames = got[i] == 16 ? GetLE(dst[i] + 8, 8) : 0;
+            u32 at = traces[from + i].block;
+            b32 found = b_false;
+            u64 *slot = frames ? Rt_CacheSlot(&known, frames, &found) : 0;
+            if (!frames)
+                continue;
+            if (slot && found) {
+                sites[at] = *(PySite *)*slot;
+                continue;
+            }
+            src[reads] = frames; /* (behind this one: i is never less than reads) */
+            block[reads++] = at;
+            if (slot)
+                *slot = (u64)&sites[at]; /* filled in below, for those after it in this batch as well */
+        }
+        for (u32 i = 0; i < reads; i++)
+            dst[i] = room + i * FRAME_BYTES, len[i] = FRAME_BYTES;
+        Proc_ReadMany(c->p, src, dst, len, got, reads);
+        for (u32 i = 0; i < reads; i++)
+            sites[block[i]] = py_trace_site(c, own, dst[i], got[i]);
+        /* (those that had the frames of one of this batch's before they were read) */
+        for (u32 i = 0; i < n; i++) {
+            u32 at = traces[from + i].block;
+            u8 value[16], *one = value;
+            u32 sixteen = 16, have16 = 0;
+            if (sites[at].file)
+                continue;
+            Proc_ReadMany(c->p, &traces[from + i].value, &one, &sixteen, &have16, 1);
+            b32 found = b_false;
+            u64 *slot = have16 == 16 && GetLE(value + 8, 8) ? Rt_CacheSlot(&known, GetLE(value + 8, 8), &found) : 0;
+            if (slot && found)
+                sites[at] = *(PySite *)*slot;
+        }
+    }
+    return b_true;
+}
+
+/* of the files whose modules are known, whether they are the program's: an installed program's lie with the others */
+internal RtCache py_files_own(PyCodes *k) {
+    RtCache own = Rt_CacheMake(k->c->arena, 1 << 16);
+    for (u32 i = 0; i < k->count; i++) {
+        PyCode const *code = &k->items[i];
+        u8 const *o = code->module ? py_bytes(k->c, code->addr, PY_CODE_FILE + 8) : 0;
+        b32 found;
+        u64 *slot = o ? Rt_CacheSlot(&own, GetLE(o + PY_CODE_FILE, 8), &found) : 0;
+        if (slot && (!found || k->modules[code->module - 1].own))
+            *slot = (u64)k->modules[code->module - 1].own + 1;
+    }
+    return own;
+}
+
+internal String8 py_file_name(String8 path) {
+    usize cut = Str8FindByteRev(path, '/');
+    return cut == STR8_NOT_FOUND ? path : Str8Skip(path, cut + 1);
+}
+
+/* a place in a few words: "Shop.load, shop.py:41" */
+internal String8 py_place_said(Arena *arena, String8 in, String8 file, u32 line) {
+    return Str8F(arena, "%.*s%s%.*s:%u", Str8Expand(in), in.size ? ", " : "", Str8Expand(py_file_name(file)), line);
+}
+
+/* the places that made objects which have been read, where tracemalloc says it */
+internal void py_objects_made(PyCensus *c, Arena *arena, HeapObject *objects, u32 count) {
+    u8 *want = PushArray(c->arena, u8, c->block_count + 1);
+    for (u32 i = 0; i < count; i++) {
+        u32 at = py_object_at(c, objects[i].addr);
+        if (at != PY_NONE)
+            want[at] = 1;
+    }
+    PySite *sites = PushArray(c->arena, PySite, c->block_count + 1);
+    PyCodes codes = py_codes(c);
+    RtCache own = py_files_own(&codes);
+    if (!py_traced(c, &own, want, sites))
+        return;
+    for (u32 i = 0; i < count; i++) {
+        u32 at = py_object_at(c, objects[i].addr);
+        if (at == PY_NONE || !sites[at].file)
+            continue;
+        String8 file = py_str_at(c, sites[at].file);
+        PyCode const *in = py_code_of(&codes, file, sites[at].line);
+        objects[i].made = py_place_said(arena, in ? in->name : Str8(0, 0), file, sites[at].line);
+    }
+}
+
+internal int py_place_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    HeapPlace const *x = a, *y = b;
+    if (x->bytes != y->bytes)
+        return x->bytes > y->bytes ? -1 : 1;
+    if (x->count != y->count)
+        return x->count > y->count ? -1 : 1;
+    if (x->whose != y->whose)
+        return x->whose < y->whose ? -1 : 1;
+    int order = Str8Cmp(x->file, y->file);
+    return order ? order : x->line < y->line ? -1 : x->line > y->line;
+}
+
+typedef struct {
+    PyCodes *codes;
+    Arena *arena;
+    HeapPlace *items;
+    u32 count, cap;
+} PyPlaces;
+
+internal HeapPlace *py_place_add(PyPlaces *l, String8 key, PyCode const *code, String8 file, u32 line, b32 own) {
+    if (l->count == l->cap) {
+        l->cap = Max(l->cap * 2, 256u);
+        HeapPlace *more = PushArray(l->codes->c->arena, HeapPlace, l->cap);
+        if (l->count)
+            MemCopy(more, l->items, l->count * sizeof(HeapPlace));
+        l->items = more;
+    }
+    String8 module = code && code->module ? l->codes->modules[code->module - 1].name : Str8(0, 0);
+    l->items[l->count] = (HeapPlace){ .key = key,
+                                      .module = module,
+                                      .in = code ? code->name : Str8(0, 0),
+                                      .file = file,
+                                      .line = line,
+                                      .whose = own ? Whose_Own : Whose_Library };
+    return &l->items[l->count++];
+}
+
+/* counted, by what tracemalloc keeps. How many of the objects it says nothing of, in *before; false: it is off */
+internal b32 py_places_traced(PyPlaces *l, String8 key, u64 *before) {
+    PyCensus *c = l->codes->c;
+    u8 *want = PushArray(c->arena, u8, c->block_count + 1);
+    for (u32 i = 0; i < c->block_count; i++)
+        want[i] = c->blocks[i].used && c->blocks[i].type != PY_NONE &&
+                  (!key.size || Str8Match(c->types[c->blocks[i].type].is.key, key));
+    PySite *sites = PushArray(c->arena, PySite, c->block_count + 1);
+    RtCache own = py_files_own(l->codes), places = Rt_CacheMake(c->arena, 1 << 18);
+    if (!py_traced(c, &own, want, sites))
+        return b_false;
+    for (u32 i = 0; i < c->block_count; i++) {
+        if (!want[i])
+            continue;
+        if (!sites[i].file) {
+            ++*before;
+            continue;
+        }
+        b32 found;
+        u64 of[3] = { sites[i].file, sites[i].line, c->blocks[i].type }, size;
+        u32 got;
+        u64 *slot = Rt_CacheSlot(&places, Str8Hash(Str8((u8 *)of, sizeof(of))) | 1, &found);
+        if (!slot)
+            continue;
+        if (!found) {
+            String8 file = py_str_at(c, sites[i].file);
+            b32 known;
+            u64 *is = Rt_CacheSlot(&own, sites[i].file, &known);
+            (void)py_place_add(l, c->types[c->blocks[i].type].is.key, 0, file, sites[i].line, is && *is == 2);
+            *slot = l->count;
+        }
+        HeapPlace *place = &l->items[*slot - 1];
+        (void)py_block_bytes(c, i, &size, &got);
+        place->count++;
+        place->bytes += size;
+    }
+    return b_true;
+}
+
+/* not counted: the lines that call the class, in the code there is */
+internal void py_places_called(PyPlaces *l, String8 key) {
+    enum {
+        LINES = 256
+    };
+    PyCodes *k = l->codes;
+    PyCensus *c = k->c;
+    PyOps const *ops = 0;
+    for (u32 i = 0; i < ArrayCount(Py_Ops); i++)
+        if (Py_Ops[i].version == c->l.version >> 16)
+            ops = &Py_Ops[i];
+    if (!ops)
+        return;
+    /* the class by each name a module has for it */
+    PyAlias *alias = PushArrayNoZero(c->arena, PyAlias, LINES);
+    u32 alias_count = 0, lines[LINES];
+    for (u32 m = 0; m < k->module_count; m++) {
+        u8 const *d = py_bytes(c, k->modules[m].dict, c->l.dict_values + 8);
+        u64 keys = d ? GetLE(d + c->l.dict_keys, 8) : 0;
+        u8 const *head = keys && !(keys & 7) ? py_bytes(c, keys, 32) : 0;
+        u64 used = head ? GetLE(head + 24, 8) : 0, step = head && head[10] ? 16 : 24;
+        u8 const *e =
+            used && used < MB(1) && head[9] < 30 ? py_bytes(c, keys + 32 + (1ull << head[9]), (u32)(used * step)) : 0;
+        for (u64 i = 0; e && i < used && alias_count < LINES; i++) {
+            u64 value = GetLE(e + i * step + step - 8, 8);
+            u32 form = py_is(c, value, "type") || py_object_at(c, value) != PY_NONE ? py_form_at(c, value) : PY_NONE;
+            if (form != PY_NONE && Str8Match(c->types[c->forms[form].type].is.key, key))
+                alias[alias_count++] = (PyAlias){ k->modules[m].dict, GetLE(e + i * step + step - 16, 8) };
+        }
+    }
+    for (u32 i = 0; i < k->count && alias_count; i++) {
+        PyCode const *code = &k->items[i];
+        u32 n = py_calls(k, ops, code, alias, alias_count, lines, LINES);
+        for (u32 q = 0; q < n; q++)
+            (void)py_place_add(l, key, code, code->file, lines[q], k->modules[code->module - 1].own);
+    }
+}
+
+internal u32 py_places(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u32 max, HeapPlace *out,
+                       String8 *told) {
+    Arena *aside = ArenaAlloc(GB(64));
+    PyCensus c;
+    PyPlaces l = { .arena = arena };
+    u64 before = 0;
+    *told = Str8(0, 0);
+    if (py_census(&c, p, aside, chunks, n)) {
+        py_whose(&c);
+        PyCodes codes = py_codes(&c);
+        l.codes = &codes;
+        if (py_places_traced(&l, key, &before)) {
+            *told =
+                before
+                    ? Str8F(arena,
+                            "Said by tracemalloc, which the program has on; %llu were made before it was, or by C code",
+                            (unsigned long long)before)
+                    : Str8Lit("Said by tracemalloc, which the program has on");
+        } else {
+            b32 of_code = key.size && c.l.version;
+            if (of_code)
+                py_places_called(&l, key);
+            *told = l.count ? Str8Lit("The lines that call the class. Which of them made an object, Python keeps only "
+                                      "with tracemalloc on: "
+                                      "PYTHONTRACEMALLOC=10 at the start (slower). Not found: cls(...), pickle, a "
+                                      "library's own ways")
+                            : Str8Lit("Python keeps who made an object only with tracemalloc on: PYTHONTRACEMALLOC=10 "
+                                      "at the start (slower)");
+        }
+        Sort(l.items, l.count, sizeof(HeapPlace), py_place_cmp, 0);
+        for (u32 i = 0; i < l.count && i < max; i++) {
+            HeapPlace place = l.items[i];
+            if (!place.in.size) {
+                PyCode const *in = py_code_of(&codes, place.file, place.line);
+                place.in = in ? in->name : Str8(0, 0);
+                place.module = in && in->module ? codes.modules[in->module - 1].name : Str8(0, 0);
+            }
+            place.key = Str8Copy(arena, place.key);
+            place.module = Str8Copy(arena, place.module);
+            place.in = Str8Copy(arena, place.in);
+            place.file = Str8Copy(arena, place.file);
+            out[i] = place;
+        }
+    }
+    ArenaRelease(aside);
+    return l.count;
+}
+
 internal u32 py_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 skip, u32 max,
                        HeapObject *out) {
     Arena *aside = ArenaAlloc(GB(64));
@@ -1850,6 +2602,7 @@ internal u32 py_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String
             else
                 out[found++] = py_object(&c, arena, i, 0, PY_ROW);
         }
+        py_objects_made(&c, arena, out, found);
     }
     ArenaRelease(aside);
     return found;
@@ -1867,8 +2620,10 @@ internal b32 py_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, Stri
         u32 at = py_object_at(&c, addr);
         there =
             at != PY_NONE && Str8Match(c.types[c.blocks[at].type].is.key, key) && (!mark || py_mark(&c, addr) == mark);
-        if (there)
+        if (there) {
             *out = py_object(&c, arena, at, 0, PY_ROW);
+            py_objects_made(&c, arena, out, 1);
+        }
     }
     ArenaRelease(aside);
     return there;
@@ -1999,6 +2754,7 @@ internal Runtime const Runtime_Python = {
     .values = py_values,
     .value_at = py_value_at,
     .held_by = py_held_by,
+    .places = py_places,
 };
 
 HEAP_RUNTIME_EXPORT(Runtime_Python);

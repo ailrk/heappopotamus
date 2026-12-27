@@ -37,7 +37,22 @@ internal b32 told_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
         fprintf(f, "L\t%.*s\t%.*s\t%llu\n", Str8Expand(out->types[l->from].key), Str8Expand(out->types[l->to].key),
                 (unsigned long long)l->count);
     }
-    String8 rest = Str8C(ask ? ask : "");
+    String8 rest = Str8C(getenv("PY_PLACES") ? getenv("PY_PLACES") : "");
+    while (rest.size) {
+        String8 key = Str8Eat(&rest, '\n'), said;
+        HeapPlace *places = PushArray(arena, HeapPlace, 100);
+        u32 count = py_places(p, chunks, n, arena, key, 100, places, &said);
+        fprintf(f, "S\t%.*s\t%u\t%.*s\n", Str8Expand(key), count, Str8Expand(said));
+        for (u32 i = 0; i < count && i < 100; i++)
+            fprintf(f, "P\t%.*s\t%.*s\t%.*s\t%.*s\t%u\t%u\t%llu\t%llu\n", Str8Expand(places[i].key),
+                    Str8Expand(places[i].module), Str8Expand(places[i].in), Str8Expand(places[i].file), places[i].line,
+                    places[i].whose, (unsigned long long)places[i].count, (unsigned long long)places[i].bytes);
+        HeapObject *made = PushArray(arena, HeapObject, 3);
+        u32 some = key.size ? py_values(p, chunks, n, arena, key, 0, 3, made) : 0;
+        for (u32 i = 0; i < some; i++)
+            fprintf(f, "M\t%.*s\t%.*s\n", Str8Expand(key), Str8Expand(made[i].made));
+    }
+    rest = Str8C(ask ? ask : "");
     while (rest.size) {
         String8 line = Str8Eat(&rest, '\n'), key = Str8Eat(&line, ' ');
         HeapObject *objects = PushArray(arena, HeapObject, 100), again, by[8];
