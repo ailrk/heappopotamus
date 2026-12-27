@@ -66,6 +66,7 @@ toy:
     {{cc}} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer toys/toy.c -lpthread -o dist/toy
     {{cc}} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer toys/still.c -o dist/toy-still
     {{cc}} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer toys/shape.c -o dist/toy-shape
+    {{cc}} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer toys/typed.c -o dist/toy-typed
 
 # a Haskell program to look at, if GHC is there (the tests use it when it is built) -> dist/toy-hs
 toy-hs ghc="ghc":
@@ -128,10 +129,14 @@ same rev="HEAD": build
     git archive {{rev}} | tar -x -C "$old"
     (cd "$old" && just cc={{cc}} build > /dev/null 2>&1) || { echo "{{rev}} does not build"; exit 1; }
     bad=0
-    for toy in toy-still toy toy-hs toy-ml toy-go; do
-        [ -x dist/$toy ] || continue
-        echo "$toy:"
-        python3 tests/same.py "$old/dist/heappopotamus" dist/heappopotamus "$(realpath dist/$toy)" | sed 's/^/  /' || bad=1
+    # (each with its arguments; toy-typed has a chunk of every kind of field, the Haskell one a heap by type)
+    for toy in "toy-typed many" toy-still toy toy-shape toy-hs toy-hs-types-map toy-ml toy-go; do
+        set -- $toy
+        [ -x dist/$1 ] || continue
+        echo "$1:"
+        at=$(realpath dist/$1); shift
+        python3 tests/same.py "$old/dist/heappopotamus" dist/heappopotamus "$at" "$@" > "$old/said" || bad=1
+        sed 's/^/  /' "$old/said"
     done
     exit $bad
 
