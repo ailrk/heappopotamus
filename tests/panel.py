@@ -172,10 +172,49 @@ for field, typed, shown, at, now in [
         t.write(undo[1], undo[3])
         expect(f"{field}: and put back", t.bytes(pear) == was)
 
+# seldom ones: texts in an array are each their own; what is behind a text's 0 stays; letters that are not ASCII
+o = t.chunks["odd_new"][0]
+text, _, _ = t.panel(o, "f0")
+for says in [r'^> names\[0\] +"ann" +char\[6\]$', r'^  names\[1\] +"bob" +char\[6\]$', r'^  names\[2\] +"cyd"', r"^  grid\[1\]\[2\] +12 +int$", r'^  spare +"abc" ',
+             r'^  accent +"été" +char\[10\]$', r"^  wide +not read: 16 bytes wide +long double$", r"^  many +Nbbbbbbbbbb1 "]:
+    expect(f"the panel does not say {says}", re.search(says, text, re.M), text)
+types = [l.rindex("  ") for l in text.split(NL) if re.match("  (names|spare|accent)", l)]
+expect("letters of two bytes take one place", len(set(types)) == 1, types)
+was_odd = t.bytes(o)
+for field, typed, at, now in [("names[0]", "zed", 0, b"zed\0"), ("names[1]", "x", 6, b"x\0b\0"), ("grid[1][2]", "-1", 38, None), ("spare", "z", None, None),
+                              ("accent", "déjà", None, None), ("many", "12", None, None)]:
+    edit = t.cell(o, "f0", field)[1]
+    done, undo, message = t.write(edit, typed) if edit else (False, [], "no id")
+    expect(f"{field} = {typed}", done and typed.strip() in (t.cell(o, "f0", field)[0] or "") or (field == "many" and done), message)
+    b = t.bytes(o)
+    if now:
+        expect(f"{field} = {typed}: its own bytes alone", b == was_odd[:at] + now + was_odd[at + len(now):], b[:24])
+    if field == "spare":
+        expect("what is behind a text's 0 stays", b"z\0c\0de\0\0" in b, b[40:60])
+    if done:
+        t.write(undo[1], undo[3])
+    expect(f"{field}: put back", t.bytes(o) == was_odd)
+done, _, message = t.write(t.cell(o, "f0", "many")[1], "Nbbbbbbbbbb2")
+expect("names too many for an id: it says a number", not done and message.startswith("a number"), message)
+for c in (o, pear):
+    for x in t.panel(c, "f0")[1]:
+        expect("an id lopan takes", len(x) < 8 or len(x[7]) < 1024, len(x[7]) if len(x) > 7 else 0)
+# a text cut to its column has no id: what is typed is meant for all of it
+cut = [x for x in t.text("heap", "1", "values")[1] if len(x) > 4 and x[4].endswith("@" + o[2:]) and "a title that" in x[5]]
+expect("a cut text is not to be written, but in the panel", cut and all(len(x) < 8 or not x[7] for x in cut) and t.cell(o, "f0", "title")[1], cut)
+# a struct of thousands: those around the cursor, and that there are more
+b = t.chunks["big_new"][0]
+text, _, _ = t.panel(b, f"f{64 + 8 * 2000:x}")
+shown = re.findall(r"^[> ] slot\[(\d+)\] +0x", text, re.M)
+expect("of thousands of fields those around the cursor", "> slot[2000]" in text and len(shown) == 120 and "1941 fields before" in text and "more fields after" in text, [shown[:2], len(shown), text[:80]])
+expect("and at the start", "fields before" not in t.panel(b, "f0")[0] and "more fields after" in t.panel(b, "f0")[0])
+values = t.text("heap", "1", "values")[0]
+expect("the table has the first of them", "Big, 1 row; its first fields" in values and "slot[22]" in values and "slot[23]" not in values)
+
 # what is no such value is refused, and nothing is written
 for field, typed, why in [
-    ("count", "3000000000000", "fits"), ("count", "1.5", "whole"), ("weight", "heavy", "a number"), ("weight", "", ""), ("price", "1e300", "fits"), ("state", "SOUR", "RAW, RIPE, ROTTEN"),
-    ("sold", "maybe", "false, true"), ("name", "twelve chars", "too long"), ("name", "x" * 5000, "too long"),
+    ("count", "3000000000000", "fits"), ("count", "1.5", "whole"), ("weight", "heavy", "a number"), ("weight", "", ""), ("price", "1e300", "fits"), ("state", "SOUR", "RAW, RIPE, ROTTEN"), ("state", "1.5", "a whole number"),
+    ("sold", "maybe", "false or true"), ("sold", "2", "false or true"), ("name", "twelve chars", "too long"), ("name", "x" * 5000, "too long"),
 ]:
     edit = t.cell(pear, "f0", field)[1]
     done, _, message = t.write(edit, typed)
@@ -268,6 +307,13 @@ expect("a newer source is told", "newer than the program" in t.panel(pear, "f0")
 os.remove(source)
 text = t.panel(pear, "f0")[0]
 expect("a source that is gone is told, its line still said", "not on this machine" in text and "declared  typed.c:" in text, text)
+# a program names its sources itself: another file of the user's is not shown for it
+os.mkdir(os.path.join(folder, "other"))
+open(os.path.join(folder, "other", "notes.txt"), "w").write("my own words\n" * 200)
+os.symlink(os.path.join(folder, "other", "notes.txt"), source)
+text = t.panel(pear, "f0")[0]
+expect("a file that is no source is not shown", "my own words" not in text and "not a source file" in text, text)
+os.remove(source)
 os.mkfifo(source)
 expect("a pipe in its place is not read", "not a source file" in t.panel(pear, "f0")[0])
 os.remove(source)

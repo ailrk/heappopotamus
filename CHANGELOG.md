@@ -24,6 +24,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - A union in a program built by GCC has its first member shown.
 - An enum's value below zero is shown by its name, not as 4294967295; an
   `unsigned char` of 200 is 200, not -56.
+- An array of texts (`char names[3][6]`) is shown as its texts, and not as
+  one of 18 letters. Other arrays of arrays have both indexes.
 - When a program has started another in its place, a page no longer shows
   the new one's bytes under the old one's names until the next refresh.
 

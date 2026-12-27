@@ -1037,9 +1037,20 @@ typedef struct {
     u32 decl_line;       /* of the struct's own member the field is in */
     Chunk const *chunks; /* to follow a pointer into, one step (0: none is followed) */
     u32 chunk_count;
+    /* and of those only some, by their number in the object: what is not wanted isn't read or written out (a
+     * struct may have thousands) */
+    u32 seen;               /* how many came by */
+    u32 keep_from, keep_to; /* the ones wanted */
+    b32 finding;            /* none is wanted yet: only which one is at `at` */
+    u64 at;
+    u32 under; /* that one's number; NO_FIELD: not found */
 } Emit;
 
+#define NO_FIELD (~0u)
+
 internal void emit_add(Emit *e, u64 off, u32 len, String8 note) {
+    if (e->typed)
+        return; /* in parts, not as notes */
     Rt_FieldAdd(&e->f, e->arena, off, len, note, 0);
 }
 
@@ -1055,8 +1066,28 @@ internal TypedField *emit_part(Emit *e, ValueKind kind, u64 off, u32 len, String
     if (path.size && path.str[0] == '.')
         path = Str8Skip(path, 1); /* the struct itself has no name there */
     TypedField *part = &e->parts[e->part_count++];
-    *part = (TypedField){ off, len, kind, path, value, type, { 0 }, { 0 }, e->decl_line };
+    b32 read = len && e->pg && Rt_PageHas(e->pg, off, len);
+    *part =
+        (TypedField){ off, len, kind, path, value, type, { 0 }, { 0 }, e->decl_line, read ? Rt_PageAt(e->pg, off) : 0 };
     return part;
+}
+
+/* a field comes by, asked for in parts: is it to be passed over? */
+internal b32 emit_skips(Emit *e, u64 off, u64 len) {
+    if (!e->typed)
+        return b_false;
+    u32 number = e->seen++;
+    if (e->finding && e->at >= off && e->at < off + len)
+        e->under = number;
+    return e->finding || number < e->keep_from || number >= e->keep_to;
+}
+
+/* none that comes after is wanted (one more than wanted has come by: so there are more, which is all that
+ * is to be known of them) */
+internal b32 emit_done(Emit *e) {
+    if (!e->typed)
+        return b_false;
+    return e->finding ? e->under != NO_FIELD : e->seen > e->keep_to;
 }
 
 internal b32 emit_in(Emit *e, u64 off, u64 len) {
@@ -1120,7 +1151,7 @@ internal b32 emit_go(Emit *e, i64 core, u64 off, String8 path) {
         return b_false;
     if (Str8Match(d->name, Str8Lit("string")) && d->size == 16 && dw_member(df, core, "str") >= 0 &&
         dw_member(df, core, "len") >= 0) {
-        if (!emit_in(e, off, 16))
+        if (!emit_in(e, off, 16) || emit_skips(e, off, 16))
             return b_true;
         u8 const *b = Rt_PageAt(e->pg, off);
         u64 ptr = GetLE(b, 8), len = GetLE(b + 8, 8);
@@ -1140,7 +1171,7 @@ internal b32 emit_go(Emit *e, i64 core, u64 off, String8 path) {
     }
     if (Str8HasPrefix(d->name, Str8Lit("[]")) && d->size == 24 && dw_member(df, core, "array") >= 0 &&
         dw_member(df, core, "len") >= 0 && dw_member(df, core, "cap") >= 0) {
-        if (!emit_in(e, off, 24))
+        if (!emit_in(e, off, 24) || emit_skips(e, off, 24))
             return b_true;
         u8 const *b = Rt_PageAt(e->pg, off);
         u64 len = GetLE(b + 8, 8), cap = GetLE(b + 16, 8);
@@ -1167,7 +1198,7 @@ internal void emit_base_part(Emit *e, Die *d, u64 off, u64 size, String8 path, S
     if (real) {
         emit_part(e, Value_Real, off, (u32)size, path, emit_base(e, d, b), type);
     } else if (yes_no) {
-        TypedField *part = emit_part(e, Value_Enum, off, (u32)size, path, emit_base(e, d, b), type);
+        TypedField *part = emit_part(e, Value_Bool, off, (u32)size, path, emit_base(e, d, b), type);
         part->names = Str8Lit("false:0,true:1");
     } else if (letter) {
         String8 shown = b[0] >= 32 && b[0] < 127 ? Str8F(e->arena, "%.*s '%c'", Str8Expand(type), b[0]) : type;
@@ -1178,6 +1209,30 @@ internal void emit_base_part(Emit *e, Die *d, u64 off, u64 size, String8 path, S
     }
 }
 
+/* bytes that are letters, all of them (UTF-8, none of them a control's) */
+internal b32 is_text(u8 const *b, u64 n) {
+    for (u64 i = 0; i < n;) {
+        u8 c = b[i], next = i + 1 < n ? b[i + 1] : 0;
+        u32 len = c < 0x80 ? 1 : c >= 0xc2 && c < 0xe0 ? 2 : (c & 0xf0) == 0xe0 ? 3 : c >= 0xf0 && c < 0xf5 ? 4 : 0;
+        b32 control = c < 32 || c == 127 || (c == 0xc2 && next < 0xa0);
+        /* written longer than it has to be, a surrogate, past the last there is */
+        b32 wrong = (c == 0xe0 && next < 0xa0) || (c == 0xed && next >= 0xa0) || (c == 0xf0 && next < 0x90) ||
+                    (c == 0xf4 && next >= 0x90);
+        if (!len || i + len > n || control || wrong)
+            return b_false;
+        for (u32 k = 1; k < len; k++)
+            if ((b[i + k] & 0xc0) != 0x80)
+                return b_false;
+        i += len;
+    }
+    return b_true;
+}
+
+/* n bytes for a reader: as they are if they are text, else with dots for what isn't */
+internal String8 text_shown(Arena *arena, u8 const *b, u64 n) {
+    return is_text(b, n) ? Str8Copy(arena, Str8((u8 *)b, n)) : Rt_Text(arena, b, n, n);
+}
+
 /* n chars at off (b: the `len` of them that were read), in parts: a text, to be written as one if all of it is shown */
 internal void emit_letters(Emit *e, u8 const *b, u64 off, u64 n, u64 len, String8 path) {
     enum {
@@ -1186,12 +1241,26 @@ internal void emit_letters(Emit *e, u8 const *b, u64 off, u64 n, u64 len, String
     u64 text = 0;
     while (text < len && b[text])
         text++;
-    b32 whole = len == n && text <= TEXT_SHOWN;
+    b32 whole = len == n && text <= TEXT_SHOWN && is_text(b, text);
     for (u64 i = 0; i < text && whole; i++)
-        whole = b[i] >= 32 && b[i] < 127 && b[i] != '"';
+        whole = b[i] != '"';
+    u64 shown = Min(text, (u64)TEXT_SHOWN);
+    while (shown < text && shown && (b[shown] & 0xc0) == 0x80)
+        shown--; /* not through the middle of a letter */
     emit_part(e, whole ? Value_Text : Value_Other, off, (u32)len, path,
-              Str8F(e->arena, "\"%.*s\"", Str8Expand(Rt_Text(e->arena, b, text, TEXT_SHOWN))),
+              Str8F(e->arena, "\"%.*s\"%s", Str8Expand(text_shown(e->arena, b, shown)), shown < text ? "..." : ""),
               Str8F(e->arena, "char[%llu]", (unsigned long long)n));
+}
+
+/* `path` and the element's indexes, `[1][2]`: number i of an array of so many dimensions */
+internal String8 index_path(Arena *arena, String8 path, u64 const *dims, u32 count, u64 i) {
+    for (u32 d = 0; d < count; d++) {
+        u64 under = 1; /* elements in one step of this dimension */
+        for (u32 k = d + 1; k < count; k++)
+            under *= dims[k];
+        path = Str8F(arena, "%.*s[%llu]", Str8Expand(path), (unsigned long long)(i / under % dims[d]));
+    }
+    return path;
 }
 
 internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth);
@@ -1202,7 +1271,8 @@ internal String8 pointer_leads(Emit *e, i64 pointee, u64 to) {
     enum {
         FIRST = 3,
         TEXT_MAX = 48,
-        READ_MAX = 1024
+        READ_MAX = 1024,
+        LOOKED_AT = 64 /* fields: the first may all be pointers */
     };
     i64 core = dw_strip(e->df, pointee), in = chunk_holding(e->chunks, e->chunk_count, to);
     u64 size = dw_size(e->df, pointee);
@@ -1221,10 +1291,15 @@ internal String8 pointer_leads(Emit *e, i64 pointee, u64 to) {
         u64 len = 0;
         while (len < want && bytes[len])
             len++;
-        return Str8F(e->arena, "\"%.*s\"%s", Str8Expand(Rt_Text(e->arena, bytes, len, len)), len == want ? "..." : "");
+        b32 cut = len == want;
+        while (cut && len > 1 && (bytes[len - 1] & 0xc0) == 0x80)
+            len--;
+        if (cut && len && bytes[len - 1] >= 0xc0)
+            len--; /* (its last letter may be cut through) */
+        return Str8F(e->arena, "\"%.*s\"%s", Str8Expand(text_shown(e->arena, bytes, len)), cut ? "..." : "");
     }
     PageView view = { bytes, want, 0, 0, want };
-    Emit there = { .p = e->p, .df = e->df, .arena = e->arena, .pg = &view, .typed = b_true };
+    Emit there = { .p = e->p, .df = e->df, .arena = e->arena, .pg = &view, .typed = b_true, .keep_to = LOOKED_AT };
     emit_type(&there, pointee, 0, Str8(0, 0), 0);
     String8 says = Str8(0, 0);
     u32 said = 0, left = 0;
@@ -1239,14 +1314,15 @@ internal String8 pointer_leads(Emit *e, i64 pointee, u64 to) {
         says = Str8F(e->arena, "%.*s%s%.*s", Str8Expand(says), said ? ", " : "", Str8Expand(part->value));
         said++;
     }
-    return said && (left || size > want) ? Str8F(e->arena, "%.*s, ...", Str8Expand(says)) : says;
+    return said && (left || size > want || there.seen > LOOKED_AT) ? Str8F(e->arena, "%.*s, ...", Str8Expand(says))
+                                                                   : says;
 }
 
 /* an enum's names and their values, "CHECKING:0,SAVINGS:1": for one to be written by name. Empty if they
  * are too many to be carried along */
 internal String8 enum_names(Arena *arena, DwFile *df, i64 core) {
     enum {
-        NAMES_MAX = 1024
+        NAMES_MAX = 900 /* the whole id has to be shorter than 1,024 bytes, for lopan */
     };
     String8 names = Str8(0, 0);
     for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > df->dies[core].depth; k++) {
@@ -1264,7 +1340,7 @@ internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
     DwFile *df = e->df;
     i64 core = dw_strip(df, t);
     u64 size = dw_size(df, t);
-    if (core < 0 || depth > 12 || off >= e->pg->to || (size && off + size <= e->pg->from))
+    if (emit_done(e) || core < 0 || depth > 12 || off >= e->pg->to || (size && off + size <= e->pg->from))
         return;
     Die *d = &df->dies[core];
     switch (d->tag) {
@@ -1279,10 +1355,12 @@ internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
                 continue;
             if (depth == 0)
                 e->decl_line = m->decl_line;
-            if (m->value == -2 && e->typed)
+            if (m->value == -2 && e->typed && !emit_skips(e, off, 0))
                 emit_part(e, Value_Other, off, 0, Str8F(e->arena, "%.*s.%.*s", Str8Expand(path), Str8Expand(m->name)),
                           Str8Lit("not read: a bit field"), dw_name(e->arena, df, dw_at(df, m->type)));
-            i64 place = d->tag == T_union && m->value == -1 ? 0 : m->value; /* (GCC says none of a union's) */
+            i64 place = d->tag == T_union && m->value == -1 && !m->decl
+                            ? 0
+                            : m->value; /* (GCC says none of a union's; a declared one is C++'s static) */
             if (place < 0)
                 continue; /* a bit field, or a static member */
             if (m->tag == T_inheritance) {
@@ -1308,32 +1386,42 @@ internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
         u64 es = el >= 0 ? dw_size(df, el) : 0, n = dw_count(df, core);
         if (!es || !n)
             break;
-        if (ec >= 0 && df->dies[ec].tag == T_base && es == 1 &&
-            (df->dies[ec].encoding == 0x06 || df->dies[ec].encoding == 0x08)) {
-            /* chars: its text */
-            if (!emit_in(e, off, 1))
-                break;
-            u8 const *b = Rt_PageAt(e->pg, off);
-            u64 len = Min(n, e->pg->base + e->pg->got - off), text = 0;
-            while (text < len && b[text])
-                text++; /* to its end, or its 0 */
-            if (e->typed)
-                emit_letters(e, b, off, n, len, path);
-            emit_add(e, off, (u32)len,
-                     Str8F(e->arena, "%.*s = \"%.*s\" (char[%llu])", Str8Expand(path),
-                           Str8Expand(Rt_Text(e->arena, b, text, 80)), (unsigned long long)n));
+        /* its dimensions: `char names[3][6]` is three texts, and not one of 18 letters */
+        u64 dims[8];
+        u32 dim_count = 0;
+        for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth && dim_count < 8; k++)
+            if (df->dies[k].tag == T_subrange && df->dies[k].depth == d->depth + 1)
+                dims[dim_count++] = (u64)df->dies[k].value;
+        b32 letters = ec >= 0 && df->dies[ec].tag == T_base && es == 1 &&
+                      (df->dies[ec].encoding == 0x06 || df->dies[ec].encoding == 0x08);
+        if (letters) {
+            u64 each = dims[dim_count - 1];
+            for (u64 i = 0; i < n / each && off + i * each < e->pg->to && !emit_done(e); i++) {
+                u64 at = off + i * each;
+                if (!emit_in(e, at, 1) || emit_skips(e, at, each))
+                    continue;
+                u8 const *b = Rt_PageAt(e->pg, at);
+                u64 len = Min(each, e->pg->base + e->pg->got - at), text = 0;
+                while (text < len && b[text])
+                    text++; /* to its end, or its 0 */
+                String8 name = index_path(e->arena, path, dims, dim_count - 1, i);
+                if (e->typed)
+                    emit_letters(e, b, at, each, len, name);
+                emit_add(e, at, (u32)len,
+                         Str8F(e->arena, "%.*s = \"%.*s\" (char[%llu])", Str8Expand(name),
+                               Str8Expand(Rt_Text(e->arena, b, text, 80)), (unsigned long long)each));
+            }
             break;
         }
         u64 first = off < e->pg->from ? (e->pg->from - off) / es : 0;
-        for (u64 i = first; i < n && off + i * es < e->pg->to && i < first + 4096; i++)
-            emit_type(e, el, off + i * es, Str8F(e->arena, "%.*s[%llu]", Str8Expand(path), (unsigned long long)i),
-                      depth + 1);
+        for (u64 i = first; i < n && off + i * es < e->pg->to && i < first + 4096 && !emit_done(e); i++)
+            emit_type(e, el, off + i * es, index_path(e->arena, path, dims, dim_count, i), depth + 1);
         break;
     }
     case T_pointer:
     case T_reference:
     case T_rvalue_ref:
-        if (emit_in(e, off, 8)) {
+        if (emit_in(e, off, 8) && !emit_skips(e, off, 8)) {
             String8 type = dw_name(e->arena, df, t);
             if (e->typed) {
                 u64 to = GetLE(Rt_PageAt(e->pg, off), 8);
@@ -1347,7 +1435,7 @@ internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
         }
         break;
     case T_enum: {
-        if (!emit_in(e, off, size) || !size || size > 8)
+        if (!emit_in(e, off, size) || !size || size > 8 || emit_skips(e, off, size))
             break;
         i64 v = (i64)GetLE(Rt_PageAt(e->pg, off), (u32)size);
         u64 bits = size < 8 ? (1ull << (size * 8)) - 1 : ~0ull; /* -1 is as wide as the field, and no wider */
@@ -1367,7 +1455,10 @@ internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
         break;
     }
     case T_base:
-        if (!size || size > 8 || !emit_in(e, off, size))
+        if (size > 8 && e->typed && emit_in(e, off, size) && !emit_skips(e, off, size))
+            emit_part(e, Value_Other, off, (u32)size, path,
+                      Str8F(e->arena, "not read: %llu bytes wide", (unsigned long long)size), dw_name(e->arena, df, t));
+        if (!size || size > 8 || !emit_in(e, off, size) || emit_skips(e, off, size))
             break;
         if (e->typed)
             emit_base_part(e, d, off, size, path, dw_name(e->arena, df, t));
@@ -1494,7 +1585,7 @@ internal LineSections const *dw_lines(Proc *p, DwFile *df) {
 }
 
 b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, u64 at,
-                 Arena *arena, TypedObject *out) {
+                 u32 most, b32 follow, Arena *arena, TypedObject *out) {
     enum {
         OBJECT_MAX = 65536
     };
@@ -1511,7 +1602,8 @@ b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk cons
         (df->dies[letter].encoding == 0x06 || df->dies[letter].encoding == 0x08)) {
         u32 len = (u32)Min(count, (u64)OBJECT_MAX);
         u8 *bytes = Rt_ReadBytes(p, arena, c->addr, len);
-        Emit e = { .p = p, .df = df, .arena = arena, .typed = b_true };
+        PageView view = { bytes, len, 0, 0, len };
+        Emit e = { .p = p, .df = df, .arena = arena, .pg = &view, .typed = b_true };
         if (bytes)
             emit_letters(&e, bytes, 0, count, len, Str8(0, 0));
         *out = (TypedObject){ .type = Str8F(arena, "%.*s[%llu]", Str8Expand(dw_name(arena, df, type)),
@@ -1536,12 +1628,29 @@ b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk cons
     u8 *bytes = Rt_ReadBytes(p, arena, c->addr + out->off + from, len);
     if (bytes) {
         PageView view = { bytes, len, from, from, from + len };
+        /* which field the place is in, then those around it */
+        Emit find = { .p = p,
+                      .df = df,
+                      .arena = arena,
+                      .pg = &view,
+                      .typed = b_true,
+                      .finding = b_true,
+                      .at = at - out->off,
+                      .under = NO_FIELD };
+        emit_type(&find, type, 0, Str8(0, 0), 0);
+        u32 first = find.under != NO_FIELD && find.under > most / 2 ? find.under - most / 2 : 0;
         Emit e = {
-            .p = p, .df = df, .arena = arena, .pg = &view, .typed = b_true, .chunks = chunks, .chunk_count = nchunks
+            .p = p, .df = df, .arena = arena, .pg = &view, .typed = b_true, .keep_from = first, .keep_to = first + most
         };
+        if (follow) {
+            e.chunks = chunks;
+            e.chunk_count = nchunks;
+        }
         emit_type(&e, type, 0, Str8(0, 0), 0);
         out->fields = e.parts;
         out->field_count = e.part_count;
+        out->before = first;
+        out->more = e.seen > e.keep_to;
         for (u32 i = 0; i < e.part_count; i++)
             e.parts[i].off += out->off;
     }

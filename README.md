@@ -566,6 +566,10 @@ fields; the panel has the rest.
 number, text, or an enum by its name. A value that does not fit is
 refused, with a message. `u` puts the old bytes back.
 
+The lines are read from the path the program's debug info names, only if
+that is a plain file whose name ends as a source's does (`.c`, `.rs`,
+`.go`...). They are then on your screen for whoever sees it.
+
 The panel needs debug info (`cc -g`). Without it, the bytes from the
 cursor on are read as numbers of each size, and the panel says that the
 type is not known. A source file that is gone, or newer than the program,

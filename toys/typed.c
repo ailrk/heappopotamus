@@ -43,6 +43,34 @@ typedef struct Fruit {
     signed char ripeness;
 } Fruit;
 
+/* what the tester found, and what is seldom */
+#define MANY(n) N##n##0, N##n##1, N##n##2, N##n##3, N##n##4, N##n##5, N##n##6, N##n##7, N##n##8, N##n##9
+typedef enum {
+    MANY(aaaaaaaaaa),
+    MANY(bbbbbbbbbb),
+    MANY(cccccccccc),
+    MANY(dddddddddd),
+    MANY(eeeeeeeeee),
+    MANY(ffffffffff),
+    MANY(gggggggggg),
+    MANY(hhhhhhhhhh)
+} Many;
+typedef struct Odd {
+    char names[3][6];
+    int grid[2][3];
+    char spare[8]; /* another text behind the first one's 0 */
+    char accent[10];
+    char title[60];
+    long double wide;
+    Many many;
+} Odd;
+
+struct Row;
+typedef struct Big {
+    char title[64];
+    struct Row *slot[4000];
+} Big;
+
 typedef struct Row {
     long id;
     long value;
@@ -50,6 +78,8 @@ typedef struct Row {
 
 Fruit *first; /* a global holds them */
 Row *rows;
+Odd *odd;
+Big *big;
 
 NOINLINE static Fruit *fruit_new(char const *name, Fruit *next) {
     Fruit *f = calloc(1, sizeof *f);
@@ -80,11 +110,35 @@ NOINLINE static Row *rows_new(int n) {
     return all;
 }
 
+NOINLINE static Odd *odd_new(void) {
+    Odd *o = calloc(1, sizeof *o);
+    strcpy(o->names[0], "ann");
+    strcpy(o->names[1], "bob");
+    strcpy(o->names[2], "cyd");
+    o->grid[1][2] = 12;
+    memcpy(o->spare, "abc\0de", 7);
+    strcpy(o->accent, "\303\251t\303\251");
+    strcpy(o->title, "a title that is longer than its column is wide");
+    o->wide = 1;
+    o->many = Nbbbbbbbbbb1;
+    return o;
+}
+
+NOINLINE static Big *big_new(Row *all, int n) {
+    Big *b = calloc(1, sizeof *b);
+    strcpy(b->title, "big");
+    for (int i = 0; i < 4000; i++)
+        b->slot[i] = &all[i % n];
+    return b;
+}
+
 int main(void) {
     first = fruit_new("apple", 0);
     first = fruit_new("pear", first);
     first->note = note_new("from the garden");
     rows = rows_new(10);
+    odd = odd_new();
+    big = big_new(rows, 10);
     for (;;)
         sleep(1);
 }

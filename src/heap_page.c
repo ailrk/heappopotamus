@@ -170,7 +170,8 @@ enum {
     Write_Real = 'r',  /* a float or a double */
     Write_Field = 'f', /* a number of a kind not known: a point in what is typed says it */
     Write_Enum = 'e',  /* one of the names at the id's end (`=NAME:VALUE,...`), or a number */
-    Write_Text = 't',  /* letters; what is left of the field becomes 0 */
+    Write_Bool = 'y',  /* one of the names, or its number: no other */
+    Write_Text = 't',  /* letters; a 0 after them, and the rest stays */
     Write_Raw = 'x',   /* bytes in hex after `x:` (how a text is put back) */
 };
 
@@ -270,7 +271,8 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
     u32 len = 0;
     char kind = edit.size ? (char)edit.str[0] : 0;
     b32 wide = kind == Write_Text || kind == Write_Raw;
-    b32 number = kind == Write_Whole || kind == Write_Real || kind == Write_Field || kind == Write_Enum;
+    b32 number =
+        kind == Write_Whole || kind == Write_Real || kind == Write_Field || kind == Write_Enum || kind == Write_Bool;
     if ((!wide && !number && kind != Write_Byte) || dot == STR8_NOT_FOUND ||
         !hex_bytes(Str8Skip(edit, dot + 1), was, &len, wide ? WRITE_MAX : 8)) {
         *message = Str8Lit("not something a page gave to write");
@@ -280,9 +282,10 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
     /* what to write: a byte's hex digits; a field's number (as wide as the field), or x: and its bytes */
     if (kind != Write_Text)
         text = Str8Trim(text);
-    if (kind == Write_Enum) {
+    if (kind == Write_Enum || kind == Write_Bool) {
         /* a name's value, then as any number */
         String8 choices = Str8(0, 0);
+        b32 found = b_false;
         for (String8 rest = names; rest.size;) {
             /* (at the last `:`, as a language may write a name with its scope, `Kind::Red`) */
             String8 choice = Str8Eat(&rest, ',');
@@ -291,14 +294,18 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
                 continue;
             String8 name = Str8Prefix(choice, colon), value = Str8Skip(choice, colon + 1);
             choices = Str8F(arena, "%.*s%.*s, ", Str8Expand(choices), Str8Expand(name));
-            if (Str8Match(name, text)) {
+            if (Str8Match(name, text) || (kind == Write_Bool && Str8Match(value, text))) {
                 text = value;
+                found = b_true;
                 break;
             }
         }
         u8 first = text.size ? text.str[0] : 0;
-        if (!(first >= '0' && first <= '9') && first != '-') {
-            *message = Str8F(arena, "one of %.*sor a number", Str8Expand(choices));
+        b32 number_typed = (first >= '0' && first <= '9') || first == '-';
+        if (!found && (kind == Write_Bool || !number_typed)) {
+            *message = kind == Write_Bool ? Str8Lit("false or true")
+                       : names.size       ? Str8F(arena, "one of %.*sor a number", Str8Expand(choices))
+                                          : Str8Lit("a number: its names are too many to be read here");
             return b_false;
         }
     }
@@ -310,8 +317,10 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
             text = Str8Prefix(Str8Skip(text, 1), text.size - 2);
         read = text.size < len;
         if (read) {
-            MemZero(want, len);
+            /* what is after its 0 is not shown, so it is not written over: it may be another text */
+            MemCopy(want, was, len);
             MemCopy(want, text.str, text.size);
+            want[text.size] = 0;
             wlen = len;
         } else {
             *message = Str8F(arena, "too long: %u letters fit, and a 0 after them", len - 1);
@@ -367,7 +376,7 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
         if (!read)
             *message =
                 kind == Write_Real ? Str8Lit("a number (600, -1.5, 2e9) that fits it, or x: and its bytes in hex")
-                : kind == Write_Whole
+                : kind == Write_Whole || kind == Write_Enum
                     ? Str8F(arena, "a whole number that fits %u byte%s (12, -3, 0x1f), or x: and its bytes in hex", len,
                             len == 1 ? "" : "s")
                     : Str8F(arena, "a number that fits %u byte%s (12, -3, 0x1f%s), or x: and its bytes in hex", len,
@@ -420,7 +429,7 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
     /* what puts it back: the same place, as it is now, its old bytes */
     String8 old_hex = Str8Skip(edit, dot + 1);
     of = Str8F(arena, "%.*s%.*s", Str8Expand(of), Str8Expand(epoch));
-    char back = kind == Write_Text ? Write_Raw : kind == Write_Enum ? Write_Whole : kind;
+    char back = kind == Write_Text ? Write_Raw : kind == Write_Enum || kind == Write_Bool ? Write_Whole : kind;
     *undo = Str8F(arena, "write\t%.*s\t\t%s%.*s", Str8Expand(edit_id(arena, back, addr, want, len, of)),
                   back == Write_Byte ? "" : "x:", Str8Expand(old_hex));
     return b_true;
@@ -510,12 +519,23 @@ typedef struct {
     Out out;
     Spans spans;
     u32 line, col; /* where the next piece goes, from 1 */
+    u32 wider;     /* so many more bytes than places are on this line (é is two bytes in one place) */
 } Pen;
+
+/* how many places a text takes on its line */
+internal u32 cells(String8 text) {
+    u32 places = 0;
+    for (usize i = 0; i < text.size; i++)
+        if ((text.str[i] & 0xc0) != 0x80) /* where a letter begins */
+            places += Utf8Cells(text.str + i, text.size - i);
+    return places;
+}
 
 internal Span *pen_put(Pen *pen, String8 text, u32 cls) {
     Span *span = span_add(&pen->spans, pen->arena, pen->line, pen->col, (u32)text.size, cls);
     OutStr(&pen->out, text);
     pen->col += (u32)text.size;
+    pen->wider += (u32)text.size - cells(text);
     return span;
 }
 
@@ -523,6 +543,7 @@ internal void pen_newline(Pen *pen) {
     OutStr(&pen->out, Str8Lit("\n"));
     pen->line++;
     pen->col = 1;
+    pen->wider = 0;
 }
 
 /* a link to the chunk at index `to` of the look: to it (the page of it that v is in, if it is a big one), or
@@ -943,7 +964,8 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32
 
 /* on to a column (from 1), two spaces from what is before it at least */
 internal void pen_to(Pen *pen, u32 col) {
-    u32 spaces = col > pen->col + 1 ? col - pen->col : 2;
+    u32 place = pen->col - pen->wider;
+    u32 spaces = col > place + 1 ? col - place : 2;
     OutF(&pen->out, "%*s", (int)spaces, "");
     pen->col += spaces;
 }
@@ -979,6 +1001,21 @@ typedef struct {
     String8 trouble; /* why there is none, or why it may not be the one that was compiled */
 } Source;
 
+/* does a file's name end as a source's does? A program says itself what its sources are called: it could name
+ * any file of the user's, and have a piece of it shown to who looks at the screen */
+internal b32 source_name(String8 path) {
+    String8 name = path_name(path);
+    usize dot = Str8FindByteRev(name, '.');
+    String8 ending = dot == STR8_NOT_FOUND ? Str8(0, 0) : Str8Skip(name, dot + 1);
+    String8 known = Str8Lit("c h cc cpp cxx c++ hh hpp hxx h++ inc inl ipp tcc m mm rs go ml mli hs zig nim d di swift "
+                            "f f90 f95 f03 f08 ads adb pas pp cr odin vala s S asm y l re ");
+    while (known.size) {
+        if (Str8Match(Str8Eat(&known, ' '), ending))
+            return ending.size > 0;
+    }
+    return b_false;
+}
+
 internal Source source_read(Arena *arena, String8 path, String8 program) {
     enum {
         SOURCE_MAX = 8 << 20
@@ -990,7 +1027,7 @@ internal Source source_read(Arena *arena, String8 path, String8 program) {
         return source;
     }
     OS_Stat stat = OS_StatPath(Str8C(real));
-    if (stat.kind != OS_Kind_File || stat.size > SOURCE_MAX) {
+    if (stat.kind != OS_Kind_File || stat.size > SOURCE_MAX || !source_name(Str8C(real))) {
         source.trouble = Str8Lit("not a source file that can be read");
         return source;
     }
@@ -1070,30 +1107,41 @@ internal Span *panel_pointer(Pen *pen, Map *map, Proc *p, u64 to, String8 edit) 
 internal Span *pen_field(Pen *pen, Map *map, Proc *p, Paged const *of, TypedField const *f, b32 writable, String8 whose,
                          u32 width) {
     Arena *arena = pen->arena;
-    u8 *bytes = f->len && f->len <= WRITE_MAX ? Rt_ReadBytes(p, arena, of->addr + f->off, f->len) : 0;
+    /* an id has the bytes the value was made from, not what is there by now: it is what is shown that may be
+     * written over. A value cut short has none, as what is typed is meant for all of it: the panel has it whole */
+    u8 const *bytes = f->bytes;
+    b32 cut = f->kind != Value_Pointer && f->value.size > width;
     String8 edit = Str8(0, 0);
-    if (bytes && writable && f->kind == Value_Enum)
-        edit =
-            Str8F(arena, "%.*s=%.*s", Str8Expand(edit_id(arena, Write_Enum, of->addr + f->off, bytes, f->len, whose)),
-                  Str8Expand(f->names));
+    if (cut || f->len > WRITE_MAX)
+        writable = b_false;
+    if (bytes && writable && (f->kind == Value_Enum || f->kind == Value_Bool))
+        edit = Str8F(arena, "%.*s=%.*s",
+                     Str8Expand(edit_id(arena, f->kind == Value_Bool ? Write_Bool : Write_Enum, of->addr + f->off,
+                                        bytes, f->len, whose)),
+                     Str8Expand(f->names));
     else if (bytes && writable && f->kind != Value_Other)
         edit = field_edit(arena, f->kind, of->addr + f->off, bytes, f->len, whose);
     if (f->kind == Value_Pointer && bytes)
         return panel_pointer(pen, map, p, GetLE(bytes, 8), edit);
     String8 value = f->value;
-    if (value.size > width)
-        value = Str8F(arena, "%.*s...", (int)(width - 3), value.str);
+    if (cut) {
+        u32 kept = width - 3;
+        while (kept && (value.str[kept] & 0xc0) == 0x80)
+            kept--; /* not through the middle of a letter */
+        value = Str8F(arena, "%.*s...", (int)kept, value.str);
+    }
     u32 cls = f->kind == Value_Text ? Paint_String : f->kind == Value_Other ? 0 : Paint_Number;
     Span *span = pen_put(pen, value, cls);
     span->edit = edit;
     return span;
 }
 
+#define PANEL_FIELDS 120 /* shown of an object, around the cursor */
+
 /* the fields of the object the cursor is in, a line each: name, value, type */
 internal void panel_fields(Pen *pen, Map *map, Proc *p, Paged const *of, TypedObject const *object, u64 at,
                            b32 writable, String8 whose) {
     enum {
-        SHOWN = 120,
         WIDEST_NAME = 34,
         WIDEST_VALUE = 34
     };
@@ -1103,24 +1151,22 @@ internal void panel_fields(Pen *pen, Map *map, Proc *p, Paged const *of, TypedOb
                                       : Str8(0, 0);
     pen_heading(pen, object->type, which);
 
-    /* the cursor's; of very many, those around it */
+    /* the cursor's (they are PANEL_FIELDS at most, around it) */
     u32 under = object->field_count, name_width = 0, value_width = 14;
     for (u32 i = 0; i < object->field_count; i++) {
         TypedField *f = &object->fields[i];
         if (at >= f->off && at < f->off + f->len)
             under = i;
     }
-    u32 first = under < object->field_count && under > SHOWN / 2 ? under - SHOWN / 2 : 0;
-    u32 end = Min(object->field_count, first + SHOWN);
-    for (u32 i = first; i < end; i++) {
+    for (u32 i = 0; i < object->field_count; i++) {
         name_width = Max(name_width, (u32)Min(object->fields[i].path.size, (usize)WIDEST_NAME));
-        value_width = Max(value_width, (u32)Min(object->fields[i].value.size, (usize)WIDEST_VALUE));
+        value_width = Max(value_width, Min(cells(object->fields[i].value), (u32)WIDEST_VALUE));
     }
     u32 value_col = 3 + name_width + 2, type_col = value_col + value_width + 2;
 
-    if (first)
-        pen_line(pen, Str8F(arena, "(%u fields before)", first), Paint_Comment);
-    for (u32 i = first; i < end; i++) {
+    if (object->before)
+        pen_line(pen, Str8F(arena, "(%u fields before)", object->before), Paint_Comment);
+    for (u32 i = 0; i < object->field_count; i++) {
         TypedField *f = &object->fields[i];
         OutStr(&pen->out, i == under ? Str8Lit("> ") : Str8Lit("  "));
         pen->col += 2;
@@ -1137,8 +1183,8 @@ internal void panel_fields(Pen *pen, Map *map, Proc *p, Paged const *of, TypedOb
             pen_newline(pen);
         }
     }
-    if (end < object->field_count)
-        pen_line(pen, Str8F(arena, "(%u fields after)", object->field_count - end), Paint_Comment);
+    if (object->more)
+        pen_line(pen, Str8Lit("(more fields after)"), Paint_Comment);
 }
 
 /* bytes of no known type, from `at` on: read as each kind of number, each to be written as that */
@@ -1330,7 +1376,7 @@ internal void panel_held_by(Pen *pen, Map *map, Proc *p, Paged const *of) {
             Runtime const *rt = Look_RuntimeOf(look, c->allocator);
             TypedObject object;
             if (!(rt && rt->fields) &&
-                Dwarf_Object(p, look->maps, c, site->pc, look->chunks, look->count, at, arena, &object))
+                Dwarf_Object(p, look->maps, c, site->pc, look->chunks, look->count, at, 1, b_false, arena, &object))
                 for (u32 f = 0; f < object.field_count; f++)
                     if (object.fields[f].off == at && object.fields[f].len)
                         says = Str8F(arena, "%.*s.%.*s", Str8Expand(object.type), Str8Expand(object.fields[f].path));
@@ -1348,6 +1394,8 @@ internal void panel_held_by(Pen *pen, Map *map, Proc *p, Paged const *of) {
 }
 
 /* ---- the editor's tab of values: a box's chunks as tables ---- */
+
+#define VALUES_COLUMNS 24 /* the first fields; the panel has the others */
 
 /* a row: an object in a chunk (one of several, if the chunk is an array), or a chunk of no known type */
 typedef struct {
@@ -1389,7 +1437,6 @@ internal b32 same_type(TypedObject const *a, TypedObject const *b) {
 /* the rows of one type from `first` on, as a table: a line of names, then a line each */
 internal void values_table(Pen *pen, Map *map, Proc *p, ValueRow *rows, u32 count, u32 first, u32 table) {
     enum {
-        COLUMNS = 24,
         WIDEST = 24
     };
     Arena *arena = pen->arena;
@@ -1397,8 +1444,8 @@ internal void values_table(Pen *pen, Map *map, Proc *p, ValueRow *rows, u32 coun
     Look *look = b->look;
     TypedObject const *shape = &rows[first].object;
     b32 typed = rows[first].typed;
-    u32 columns = typed ? Min(shape->field_count, (u32)COLUMNS) : 0;
-    u32 widths[COLUMNS], ways = 0, chunk_width = 5;
+    u32 columns = typed ? Min(shape->field_count, (u32)VALUES_COLUMNS) : 0;
+    u32 widths[VALUES_COLUMNS], ways = 0, chunk_width = 5;
 
     /* which rows, and how wide each column is */
     for (u32 c = 0; c < columns; c++)
@@ -1414,7 +1461,7 @@ internal void values_table(Pen *pen, Map *map, Proc *p, ValueRow *rows, u32 coun
         chunk_width = Max(chunk_width, (u32)name.size + (typed && row->object.count > 1 ? 6 : 0));
         for (u32 c = 0; c < columns; c++) {
             TypedField *f = &row->object.fields[c];
-            u32 width = f->kind == Value_Pointer ? 14 : (u32)Min(f->value.size, (usize)WIDEST);
+            u32 width = f->kind == Value_Pointer ? 14 : Min(cells(f->value), (u32)WIDEST);
             widths[c] = Max(widths[c], width);
         }
     }
@@ -1424,7 +1471,7 @@ internal void values_table(Pen *pen, Map *map, Proc *p, ValueRow *rows, u32 coun
     String8 what = typed ? shape->type : Str8Lit("type not known");
     pen_put(pen,
             Str8F(arena, "%.*s, %u row%s%s", Str8Expand(what), ways, ways == 1 ? "" : "s",
-                  typed && shape->field_count > columns ? "; its first fields: the panel has all" : ""),
+                  typed && shape->more ? "; its first fields: the panel has all" : ""),
             Paint_Comment);
     pen_newline(pen);
     pen_put(pen, Str8Lit("chunk"), Paint_Heading);
@@ -1510,7 +1557,8 @@ b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
         Runtime const *rt = Look_RuntimeOf(look, c->allocator);
         TypedObject object;
         b32 typed = !(rt && rt->fields) &&
-                    Dwarf_Object(p, look->maps, c, site->pc, look->chunks, look->count, 0, arena, &object) &&
+                    Dwarf_Object(p, look->maps, c, site->pc, look->chunks, look->count, 0, VALUES_COLUMNS, b_true,
+                                 arena, &object) &&
                     object.field_count;
         if (!typed) {
             rows[count++] = (ValueRow){ .chunk = at, .says = value_says(map, p, arena, c, site) };
@@ -1518,8 +1566,8 @@ b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
         }
         u32 shown = (u32)Min(object.count, (u64)ELEMENTS);
         for (u32 e = 0; e < shown; e++) {
-            if (e &&
-                !Dwarf_Object(p, look->maps, c, site->pc, look->chunks, look->count, e * object.size, arena, &object))
+            if (e && !Dwarf_Object(p, look->maps, c, site->pc, look->chunks, look->count, e * object.size,
+                                   VALUES_COLUMNS, b_true, arena, &object))
                 break;
             rows[count++] = (ValueRow){ .chunk = at, .typed = b_true, .object = object };
         }
@@ -1588,7 +1636,8 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
     PageFields said = page_fields(map, p, arena, c, site_pc, of.addr, of.addr + of.size, page_at, bytes, got);
     TypedObject object = { 0 };
     b32 typed =
-        c && !said.by_runtime && Dwarf_Object(p, look->maps, c, site_pc, look->chunks, look->count, at, arena, &object);
+        c && !said.by_runtime &&
+        Dwarf_Object(p, look->maps, c, site_pc, look->chunks, look->count, at, PANEL_FIELDS, b_true, arena, &object);
     if (typed) {
         panel_fields(&pen, map, p, &of, &object, at, writable, whose);
     } else {

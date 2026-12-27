@@ -374,6 +374,7 @@ typedef enum {
     Value_Real,    /* one with a point */
     Value_Text,    /* letters, up to a 0 */
     Value_Enum,    /* one of `names` */
+    Value_Bool,    /* one of `names`, and no other number */
     Value_Pointer, /* its value is not said here: what an address is, the map knows */
 } ValueKind;
 
@@ -384,9 +385,10 @@ typedef struct {
     ValueKind kind;
     String8 path; /* its name in the struct: "age", "accounts[0]", "home.city" */
     String8 value, type;
-    String8 names; /* an enum's, "NAME:VALUE,NAME:VALUE"; empty if too many */
-    String8 leads; /* a pointer's: what it leads to, said short; empty if not known */
-    u32 decl_line; /* where the struct's member it is in is declared; 0 if not said */
+    String8 names;   /* an enum's, "NAME:VALUE,NAME:VALUE"; empty if too many */
+    String8 leads;   /* a pointer's: what it leads to, said short; empty if not known */
+    u32 decl_line;   /* where the struct's member it is in is declared; 0 if not said */
+    u8 const *bytes; /* the ones the value was made from (0: not all read): what a write is to find there */
 } TypedField;
 typedef struct {
     String8 type;
@@ -394,13 +396,16 @@ typedef struct {
     u64 off, size;    /* where in the chunk it begins */
     TypedField *fields;
     u32 field_count;
+    u32 before;        /* so many fields come before these */
+    b32 more;          /* and some after */
     String8 decl_path; /* the file it is declared in, as the compiler had it; empty if not said */
     u32 decl_line;
 } TypedObject;
 /* what is at `at` in chunk c, by its debug info (found as Dwarf_ChunkFields finds it), read now: false if
- * that says nothing */
+ * that says nothing. Of its fields `most`, around the one the place is in; follow: what its pointers lead to
+ * is read, too */
 b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, u64 at,
-                 Arena *arena, TypedObject *out);
+                 u32 most, b32 follow, Arena *arena, TypedObject *out);
 /* the file (as the compiler had it) and the line the code at pc was compiled from; false if not known. For
  * a return address ask about the one before it, which is in the call */
 b32 Dwarf_Line(Proc *p, Mappings maps, u64 pc, Arena *arena, String8 *file, u32 *line);
