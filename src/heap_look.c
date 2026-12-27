@@ -15,9 +15,11 @@ struct Watch {
     u32 site_count, site_cap;
     u32 *site_of_stack; /* site + 1 by stack id: 0 not known yet */
     u32 stack_cap;
-    /* the program's allocators, looked for once, and their specs' helper programs, running */
-    u64 runtimes; /* bit i: allocator i */
-    b32 detected;
+    /* the program's allocators, looked for in each of its files once, and their specs' helper programs, running.
+     * A file may come late: a wrapper starts the program after some looks, a program loads a library */
+    u64 runtimes;  /* bit i: allocator i */
+    u64 *searched; /* the files looked in (Str8Hash of the path), in `keep` */
+    u32 searched_count, searched_cap;
     Helper *helpers[64]; /* by allocator */
     /* mappings once seen with a thread's stack pointer in them: lo, hi */
     u64 stack_seen[2 * 256];
@@ -41,6 +43,54 @@ void Watch_Release(Watch *w) {
     for (u32 i = 0; i < ArrayCount(w->helpers); i++)
         Helper_Stop(w->helpers[i]);
     ArenaRelease(w->keep);
+}
+
+/* ---- the program's allocators ---- */
+
+/* which of the specs' allocators it has, looked for in the files that were not there before; the helpers of
+ * those found are started */
+internal void watch_detect(Watch *w, Arena *arena) {
+    u32 count = 0, fresh = 0;
+    String8 *files = Proc_MappedFiles(w->proc, arena, &count);
+    for (u32 i = 0; i < count; i++) {
+        u64 hash = Str8Hash(files[i]);
+        b32 known = b_false;
+        for (u32 k = 0; k < w->searched_count && !known; k++)
+            known = w->searched[k] == hash;
+        if (known)
+            continue;
+        if (w->searched_count == w->searched_cap) {
+            u32 cap = w->searched_cap ? w->searched_cap * 2 : 64;
+            u64 *more = PushArrayNoZero(w->keep, u64, cap);
+            MemCopy(more, w->searched, w->searched_count * sizeof(u64));
+            w->searched = more;
+            w->searched_cap = cap;
+        }
+        w->searched[w->searched_count++] = hash;
+        files[fresh++] = files[i];
+    }
+    if (!fresh)
+        return;
+
+    u64 found = Alloc_Detect(files, fresh) & ~w->runtimes;
+    w->runtimes |= found;
+    for (u32 id = 1; id < Alloc_Count() && id < ArrayCount(w->helpers); id++)
+        if (found >> id & 1)
+            w->helpers[id] = Helper_Start(Alloc_Get(id), Proc_Pid(w->proc));
+    /* the first map with what they have to say: their first run waited for, a moment */
+    for (u32 id = 1; id < ArrayCount(w->helpers); id++)
+        if (found >> id & 1)
+            Helper_WaitFirst(w->helpers[id], 2000);
+}
+
+/* the program is another by now: what the one before had is not this one's */
+internal void watch_undetect(Watch *w) {
+    for (u32 id = 0; id < ArrayCount(w->helpers); id++) {
+        Helper_Stop(w->helpers[id]);
+        w->helpers[id] = 0;
+    }
+    w->runtimes = 0;
+    w->searched_count = 0;
 }
 
 /* ---- sites ---- */
@@ -319,6 +369,7 @@ Look *Look_Take(Watch *w) {
     if (execs != w->execs) {
         w->execs = execs;
         Model_Forget(m);
+        watch_undetect(w);
     }
 
     /* The chunks are put together in steps (what events said, what helpers found, what runtimes walked),
@@ -329,19 +380,7 @@ Look *Look_Take(Watch *w) {
     u32 n = 0;
     Chunk *chunks = Model_Snapshot(m, aside.arena, &n, &stats);
     Mappings maps = Proc_Maps(p, arena);
-    if (!w->detected) {
-        /* which of the specs' allocators it has: looked for in its files, once */
-        u32 nfiles = 0;
-        String8 *files = Proc_MappedFiles(p, arena, &nfiles);
-        w->runtimes = Alloc_Detect(files, nfiles);
-        w->detected = nfiles > 0;
-        for (u32 id = 1; id < Alloc_Count() && id < ArrayCount(w->helpers); id++)
-            if (w->runtimes >> id & 1)
-                w->helpers[id] = Helper_Start(Alloc_Get(id), Proc_Pid(p));
-        /* the first map with what they have to say: their first run waited for, a moment */
-        for (u32 id = 1; id < ArrayCount(w->helpers); id++)
-            Helper_WaitFirst(w->helpers[id], 2000);
-    }
+    watch_detect(w, arena);
     /* what the helpers said last: their chunks among the rest, their regions' names */
     {
         HelperSays all = { 0 };

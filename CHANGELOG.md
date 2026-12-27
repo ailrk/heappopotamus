@@ -21,6 +21,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ### Fixed
 
+- A runtime that comes after the first look is recognised: a wrapper script
+  that starts Python, Go or Node.js after a while, or a library loaded late.
 - A union in a program built by GCC has its first member shown.
 - An enum's value below zero is shown by its name, not as 4294967295; an
   `unsigned char` of 200 is 200, not -56.
