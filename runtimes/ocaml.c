@@ -133,6 +133,24 @@ internal void oc_minor(Proc *p, u32 allocator, Arena *arena, RtChunks *out) {
         Rt_ChunkAdd(out, arena, (Chunk){ lo + piece, at - piece, BORN_BEFORE, 0, (u16)allocator, OC_MINOR, 0 });
 }
 
+/* is every slot of what may be a pool one of its class's, free or a block, and some a block */
+internal b32 oc_slots_fit(Proc *p, Arena *arena, u64 base, u32 sz) {
+    ArenaTemp t = ScratchGet(&arena, 1);
+    u8 *b = Rt_ReadBytes(p, t.arena, base, OC_POOL);
+    u32 slot = oc_wsize[sz] * 8, blocks = 0;
+    b32 fit = b != 0;
+    for (u32 at = (OC_POOL_HEAD + oc_wastage[sz]) * 8; fit && at + slot <= OC_POOL; at += slot) {
+        u64 hd = GetLE(b + at, 8);
+        u32 none = oc_free(hd);
+        if (none)
+            at += (Min(none, (u32)(OC_POOL - at) / slot) - 1) * slot;
+        else if ((fit = oc_fits(hd, sz)))
+            blocks++;
+    }
+    ScratchRelease(t);
+    return fit && blocks;
+}
+
 internal Chunk *ocaml_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
     u64 young_lo = oc_read_global(p, "caml_minor_heaps_start", 0);
     u64 young_hi = oc_read_global(p, "caml_minor_heaps_end", 0);
@@ -171,14 +189,14 @@ internal Chunk *ocaml_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, 
                 /* a sizeclass: its low byte is all of it since 5.5 (what is after it there is left over), and
                  * all that counts of the unsigned int it was */
                 u64 sz = heads[j][24];
-                /* (no block is of one word; and a pool is a domain's: without asking whose, other memory was
-                 * taken for a pool of 1-word blocks) */
+                /* (no block is of one word; and a pool is a domain's, or was one's that has ended, up to 5.3: then
+                 * all its slots are looked at. Without either, other memory was taken for a pool of 1-word blocks) */
                 if (!sz || sz >= OC_CLASSES || (nx & 4095))
                     continue;
                 u64 owner = GetLE(heads[j] + 16, 8), y0, y1;
-                if (owner != known && !oc_state(p, owner, young_lo, young_hi, &y0, &y1))
-                    continue;
-                known = owner;
+                b32 owned = owner && (owner == known || oc_state(p, owner, young_lo, young_hi, &y0, &y1));
+                if (owned)
+                    known = owner;
                 u64 first = base + (OC_POOL_HEAD + oc_wastage[sz]) * 8, slot = oc_wsize[sz] * 8ull;
                 if (next_obj && (next_obj < first || next_obj >= base + OC_POOL || (next_obj - first) % slot))
                     continue;
@@ -193,6 +211,8 @@ internal Chunk *ocaml_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, 
                     continue;
                 if (!GetLE(hb[0], 8) && !GetLE(hb[1], 8) && !next_obj)
                     continue; /* nothing to tell it from zeroes */
+                if (!owned && !oc_slots_fit(p, arena, base, (u32)sz))
+                    continue;
                 Rt_ChunkAdd(&out, arena, (Chunk){ base, OC_POOL, BORN_BEFORE, 0, (u16)allocator, (u16)(sz + 1), 0 });
                 page = base + OC_POOL;
                 if (page > next)
