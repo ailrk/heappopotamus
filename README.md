@@ -645,8 +645,9 @@ release with that part of the changelog. With nix, `nix run
 github:ailrk/heappopotamus` needs none of it.
 
 CI (`.github/workflows/ci.yml`) checks every push: the format, `nix build`
-with the tests on x86_64 and aarch64, the tests with the sanitizers, and
-a plain Ubuntu build, the one releases use.
+with the tests on x86_64 and aarch64, the tests with the sanitizers, the
+tests with GHC, OCaml, a JDK, PHP and Erlang (`tools/runtimes.sh`), and a
+plain Ubuntu build, the one releases use.
 
 ## Code
 
