@@ -7,6 +7,11 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ### New
 
+- **Read these bytes as a type you pick.** Where a chunk's type isn't known,
+  or was guessed wrongly, the panel lists the program's types that fit: press
+  `e` on "this chunk" or "all of this call site" and type a name, its
+  beginning or its number. It is marked as your choice; `-` or `u` takes it
+  back. Choosing writes nothing into the program. Needs its debug info.
 - In a lopan newer than 0.9.0 a box says what it is: a program, a region, a
   call site, a block, a mapping. It was called a file or a dir.
 - Between releases `heappopotamus version` says the commit, too:

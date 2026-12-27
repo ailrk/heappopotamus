@@ -550,6 +550,11 @@ It shows, for the byte the cursor is on:
 - the struct it is in, with all its fields: name, value and type. A
   pointer is a link, and under it are the first values of what it leads
   to. Of an array, it is the element the cursor is in;
+- "read as a type": where the type isn't known, or was guessed wrongly, `e`
+  on "this chunk" or "all of this call site", then a type of the program by
+  its name, its beginning, or its number in the list of those that fit. The
+  bytes are shown by it from then on, as your choice; `-` or `u` takes it
+  back. It holds while the map is open, and writes nothing.
 - where that struct is declared, and its declaration from your source
   file;
 - the line that allocated the chunk, and the calls that led there;

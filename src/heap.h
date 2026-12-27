@@ -400,12 +400,30 @@ typedef struct {
     b32 more;          /* and some after */
     String8 decl_path; /* the file it is declared in, as the compiler had it; empty if not said */
     u32 decl_line;
+    b32 chosen; /* its type is the reader's choice (Dwarf_Choose), and no find */
 } TypedObject;
 /* what is at `at` in chunk c, by its debug info (found as Dwarf_ChunkFields finds it), read now: false if
  * that says nothing. Of its fields `most`, around the one the place is in; follow: what its pointers lead to
  * is read, too */
 b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, u64 at,
                  u32 most, b32 follow, Arena *arena, TypedObject *out);
+
+/* A type the reader picks for a chunk whose own is not known, or guessed wrongly: from then on Dwarf_ChunkFields and
+ * Dwarf_Object go by it, for that chunk (while it lives), or for all of its call site's. It is of the types in the
+ * debug info of the program and of the file the chunk was allocated in */
+typedef struct {
+    String8 name;
+    u64 size;
+} TypeName;
+/* those that fit in so many bytes, the best first; 0 if there is no debug info */
+u32 Dwarf_Types(Proc *p, Mappings maps, u64 site_pc, u64 size, Arena *arena, TypeName **out);
+/* the one picked for a chunk, and whether it is its call site's; empty: none */
+String8 Dwarf_Chosen(Proc *p, Chunk const *c, u64 site_pc, b32 *of_site, Arena *arena);
+/* picks one: by its name, the beginning of it, or its number in Dwarf_Types; `-` takes it back. *before: what puts back
+ * what was. false: *message says why not */
+b32 Dwarf_Choose(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, b32 site, String8 typed, Arena *arena,
+                 String8 *before, String8 *message);
+
 /* the file (as the compiler had it) and the line the code at pc was compiled from; false if not known. For
  * a return address ask about the one before it, which is in the call */
 b32 Dwarf_Line(Proc *p, Mappings maps, u64 pc, Arena *arena, String8 *file, u32 *line);
@@ -554,6 +572,10 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
  * digits; a field: a number, a name of its enum, letters, or `x:` and its bytes in hex). Done only if the bytes are still what the page showed and their mapping
  * may be written. *undo: the `write` that puts them back; *message: why not, when not */
 b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 text, String8 *undo, String8 *message);
+/* An edit whose id is of a type the reader picks (Map_IsChoice): what a chunk, or all of a call site's, is read as
+ * from now on (Dwarf_Choose). Nothing in the program is changed by it */
+b32 Map_IsChoice(String8 edit);
+b32 Map_Choose(Map *map, Proc *p, Arena *arena, String8 edit, String8 text, String8 *undo, String8 *message);
 /* the chunks under a node of the last build (a bucket's, a region's or call site's, the program's: all),
  * by address; none if no such node or it holds no chunk */
 u64 *Map_Under(Map *map, Arena *arena, String8 id, u32 *count);

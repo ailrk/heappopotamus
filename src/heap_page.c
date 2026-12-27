@@ -926,7 +926,10 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32
     String8 header = malloc_header(b, p, arena, &of);
     String8 malloc_head = header.size ? Str8F(arena, "  (%.*s)", Str8Expand(header)) : Str8(0, 0);
     if (said.type.size)
-        malloc_head = Str8F(arena, "  %.*s (its debug info)%.*s", Str8Expand(said.type), Str8Expand(malloc_head));
+        malloc_head =
+            Str8F(arena, "  %.*s%s%.*s", Str8Expand(said.type),
+                  Str8FindSubstr(said.type, Str8Lit("as you chose")) == STR8_NOT_FOUND ? " (its debug info)" : "",
+                  Str8Expand(malloc_head));
     /* its first line: which page, where, of what; read now (a pause holds the map, not this) */
     String8 head = Str8F(arena, "page %llu of %llu  +%llx..+%llx  of 0x%llx  %.*s  %.*s%.*s%s", (unsigned long long)k,
                          (unsigned long long)pages, (unsigned long long)off0, (unsigned long long)(off0 + len),
@@ -1150,6 +1153,8 @@ internal void panel_fields(Pen *pen, Map *map, Proc *p, Paged const *of, TypedOb
     String8 which = object->count > 1 ? Str8F(arena, "%llu of %llu in this chunk",
                                               (unsigned long long)object->index + 1, (unsigned long long)object->count)
                                       : Str8(0, 0);
+    if (object->chosen)
+        which = Str8F(arena, "%.*s%sread so as you chose", Str8Expand(which), which.size ? "; " : "");
     pen_heading(pen, object->type, which);
 
     /* the cursor's (they are PANEL_FIELDS at most, around it) */
@@ -1352,6 +1357,84 @@ internal b32 panel_allocated(Pen *pen, Map *map, Proc *p, Model *model, i64 chun
             break;
     }
     return line != 0;
+}
+
+/* ---- a type the reader picks ---- */
+
+#define PICK_ID "as:" /* begins an id that is no write: `as:SCOPE:ADDR:BORN:SIZE:PC~EXECS`, SCOPE c or s (Map_Choose) */
+
+/* "read these bytes as Account": what this chunk is read as, and all of its call site's, each a cell to type a type
+ * into; and the types that fit, by their numbers */
+internal void panel_types(Pen *pen, Map *map, Proc *p, i64 chunk) {
+    enum {
+        SHOWN = 10
+    };
+    Look *look = map->builds[map->cur].look;
+    Arena *arena = pen->arena;
+    Chunk const *c = &look->chunks[chunk];
+    Site const *site = &look->sites[look->site[chunk]];
+    TypeName *types;
+    u32 count = Dwarf_Types(p, look->maps, site->pc, c->size, arena, &types);
+    if (!count) {
+        pen_heading(pen, Str8Lit("read as a type"), Str8Lit("no debug info with a type that fits (cc -g)"));
+        return;
+    }
+    pen_heading(pen, Str8Lit("read as a type"), Str8Lit("only shown so, nothing is written"));
+    b32 of_site;
+    String8 chosen = Dwarf_Chosen(p, c, site->pc, &of_site, arena);
+    for (u32 all = 0; all < (site->pc ? 2u : 1u); all++) {
+        b32 here = chosen.size && of_site == (all == 1);
+        pen_to(pen, 0);
+        pen_put(pen, all ? Str8Lit("all of this call site") : Str8Lit("this chunk"), 0);
+        pen_to(pen, 26);
+        pen_put(pen, here ? chosen : Str8Lit("as found"), here ? Paint_Type : Paint_Comment)->edit = Str8F(
+            arena, PICK_ID "%c:%llx:%llx:%llx:%llx~%u", all ? 's' : 'c', (unsigned long long)c->addr,
+            (unsigned long long)c->born_ns, (unsigned long long)c->size, (unsigned long long)site->pc, Proc_Execs(p));
+        pen_newline(pen);
+    }
+    for (u32 i = 0; i < count && i < SHOWN; i++) {
+        u64 fits = c->size % types[i].size ? 1 : c->size / types[i].size, left = c->size - fits * types[i].size;
+        pen_to(pen, 0);
+        pen_put(pen, Str8F(arena, "%2u", i + 1), Paint_Number);
+        pen_to(pen, 0);
+        pen_put(pen, types[i].name, 0);
+        pen_to(pen, 26);
+        pen_put(pen,
+                left       ? Str8F(arena, "%.*s, the rest as bytes", Str8Expand(Map_SizeText(arena, types[i].size)))
+                : fits > 1 ? Str8F(arena, "%llu of them", (unsigned long long)fits)
+                           : Str8Lit("fits"),
+                Paint_Comment);
+        pen_newline(pen);
+    }
+    if (count > SHOWN)
+        pen_line(pen, Str8F(arena, "and %u more, by their names", count - SHOWN), Paint_Comment);
+    pen_line(pen, Str8Lit("e on the line above them, then a name, its beginning or a number; - takes it back"),
+             Paint_Comment);
+}
+
+b32 Map_IsChoice(String8 edit) {
+    return Str8HasPrefix(edit, Str8Lit(PICK_ID));
+}
+
+b32 Map_Choose(Map *map, Proc *p, Arena *arena, String8 edit, String8 text, String8 *undo, String8 *message) {
+    *undo = *message = Str8(0, 0);
+    Look *look = map->builds[map->cur].look;
+    String8 rest = Str8Skip(edit, sizeof(PICK_ID) - 1), epoch = rest;
+    String8 numbers = Str8Eat(&epoch, '~'), scope = Str8Eat(&numbers, ':');
+    u64 of[4]; /* where, born, size, call site */
+    for (u32 i = 0; i < ArrayCount(of); i++)
+        of[i] = Str8ToU64(Str8Eat(&numbers, ':'), 16);
+    if (!look || Str8ToU64(epoch, 10) != Proc_Execs(p)) {
+        *message =
+            Str8Lit("the program has started another in its place since the page was read (exec). Read it again");
+        return b_false;
+    }
+    Chunk const c = { .addr = of[0], .size = of[2], .born_ns = of[1] };
+    String8 before;
+    if (!Dwarf_Choose(p, look->maps, &c, of[3], Str8Match(scope, Str8Lit("s")), text, arena, &before, message))
+        return b_false;
+    *undo = Str8F(arena, "write\t%.*s\t\t%.*s", Str8Expand(edit), Str8Expand(before));
+    return b_true;
 }
 
 /* the chunks on screen that hold a pointer into this one, from what the last build read of them */
@@ -1683,6 +1766,8 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
                 panel_declaration(&pen, source.text, object.decl_line, marked);
         }
     }
+    if (c && !said.by_runtime)
+        panel_types(&pen, map, p, of.chunk);
     if (c) {
         b32 has_line = panel_allocated(&pen, map, p, model, of.chunk);
         if (!typed && !said.by_runtime && has_line)

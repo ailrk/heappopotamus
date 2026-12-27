@@ -1064,6 +1064,9 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         b32 done = b_false;
         if (!Str8Match(op[0], Str8Lit("write")))
             message = Str8Lit("heappopotamus writes a page's bytes and fields (`write`), nothing else");
+        else if (Map_IsChoice(op[1]))
+            /* (what a chunk is read as: nothing is written into the program) */
+            done = Map_Choose(s->map, s->proc, arena, op[1], op[3], &undo, &message);
         else {
             /* The program stands still while it is asked and written: its events all taken first, so
              * that the chunk the write is meant for is known to be there still, and stays so until the

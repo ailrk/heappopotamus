@@ -95,9 +95,19 @@ typedef struct {
     u32 unit_count;
     LineSections lines; /* read when a line is first asked for (lines_read) */
     b32 lines_read;
+    u32 *types; /* those a reader can pick from, by name, each once (dw_types); 0: not looked for yet */
+    u32 type_count;
 } DwFile;
 
 #define DW_FILES 32
+
+/* a type the reader picked for a chunk, or for all of a call site's */
+typedef struct {
+    u64 place, born; /* a chunk's address and birth; or a call site (`site`) */
+    b32 site;
+    u32 file; /* in DwState.files */
+    i64 type; /* -1: taken back */
+} Choice;
 
 typedef struct {
     DwFile files[DW_FILES];
@@ -111,6 +121,8 @@ typedef struct {
     String8 unwind_path[DW_FILES];
     UnwindTables unwind[DW_FILES];
     u32 unwind_count;
+    Choice *choices;
+    u32 choice_count, choice_cap;
 } DwState;
 
 /* ---- reading ---- */
@@ -1527,10 +1539,248 @@ internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
     }
 }
 
+/* ---- a type the reader picks ("read these bytes as Account") ---- */
+
+/* the reader's choice for a chunk: its own, else its call site's; 0 if there is none that holds */
+internal Choice *choice_of(DwState *s, Chunk const *c, u64 site_pc) {
+    Choice *of_site = 0;
+    for (u32 i = 0; i < s->choice_count; i++) {
+        Choice *x = &s->choices[i];
+        b32 mine = !x->site && x->place == c->addr && x->born == c->born_ns;
+        if (x->type < 0 || dw_size(&s->files[x->file], x->type) > c->size)
+            continue; /* (one of a site's may be too small for it) */
+        if (mine)
+            return x;
+        if (x->site && site_pc && x->place == site_pc)
+            of_site = x;
+    }
+    return of_site;
+}
+
+/* as many of a type of this size as a chunk holds, if they fill it; else one, and the rest is bytes */
+internal u64 choice_count(u64 chunk, u64 size) {
+    return size && chunk % size == 0 ? chunk / size : 1;
+}
+
+typedef struct {
+    DwFile *df;
+    u32 type;
+    u64 size;
+} Pick;
+
+internal int type_cmp(void const *a, void const *b, void *ctx) {
+    DwFile *df = ctx;
+    Die *x = &df->dies[*(u32 const *)a], *y = &df->dies[*(u32 const *)b];
+    int by_name = MemCmp(x->name.str, y->name.str, Min(x->name.size, y->name.size));
+    if (by_name)
+        return by_name;
+    if (x->name.size != y->name.size)
+        return x->name.size < y->name.size ? -1 : 1;
+    u64 sx = dw_size(df, (i64)(x - df->dies)), sy = dw_size(df, (i64)(y - df->dies));
+    return sx < sy ? -1 : sx > sy ? 1 : x < y ? -1 : x > y;
+}
+
+/* a file's types that can be picked: its structs, classes and unions with a name of their own or a typedef's,
+ * and its numbers */
+internal void dw_types(Proc *p, DwFile *df) {
+    if (df->types)
+        return;
+    Arena *kept = Rt_KeptArena(p);
+    ArenaTemp t = ScratchGet(&kept, 1);
+    u32 *all = PushArrayNoZero(t.arena, u32, df->count + 1), n = 0;
+    for (u32 i = 0; i < df->count; i++) {
+        Die *d = &df->dies[i];
+        if (!d->name.size || d->decl || Str8Match(d->name, Str8Lit("__ARRAY_SIZE_TYPE__")))
+            continue; /* (clang's, for how an array is counted) */
+        b32 whole = d->tag == T_struct || d->tag == T_class || d->tag == T_union || d->tag == T_base;
+        if (d->tag == T_typedef) {
+            i64 core = dw_strip(df, i);
+            u16 tag = core >= 0 ? df->dies[core].tag : 0;
+            whole = (tag == T_struct || tag == T_class || tag == T_union) && !df->dies[core].name.size;
+        }
+        if (whole && dw_size(df, i))
+            all[n++] = i;
+    }
+    Sort(all, n, sizeof(u32), type_cmp, df);
+    df->types = PushArrayNoZero(kept, u32, n + 1);
+    for (u32 i = 0; i < n; i++) {
+        /* (each unit that includes a header has its types once more) */
+        Die *last = df->type_count ? &df->dies[df->types[df->type_count - 1]] : 0;
+        b32 again = last && Str8Match(last->name, df->dies[all[i]].name) &&
+                    dw_size(df, df->types[df->type_count - 1]) == dw_size(df, all[i]);
+        if (!again)
+            df->types[df->type_count++] = all[i];
+    }
+    ScratchRelease(t);
+}
+
+/* how well a type fits a chunk of so many bytes: it alone, several of it, a part of it; numbers after structs */
+internal u32 pick_rank(Pick const *x, u64 chunk) {
+    u32 fit = x->size == chunk ? 0 : chunk % x->size == 0 ? 1 : 2;
+    return fit + (x->df->dies[x->type].tag == T_base ? 3 : 0);
+}
+
+internal int pick_cmp(void const *a, void const *b, void *ctx) {
+    Pick const *x = a, *y = b;
+    u64 chunk = *(u64 *)ctx;
+    u32 rx = pick_rank(x, chunk), ry = pick_rank(y, chunk);
+    if (rx != ry)
+        return rx < ry ? -1 : 1;
+    if (x->size != y->size)
+        return x->size > y->size ? -1 : 1;
+    if (x->df != y->df)
+        return x->df < y->df ? -1 : 1;
+    return x->type < y->type ? -1 : x->type > y->type; /* (dw_types keeps the first of a name) */
+}
+
+/* the types that fit in a chunk, the best first: of the file it was allocated in, and of the program's own */
+internal u32 dw_picks(Proc *p, Mappings maps, u64 site_pc, u64 size, Arena *arena, Pick **out) {
+    DwState *s = dw_state(p);
+    String8 path = Str8(0, 0), program = Str8(0, 0);
+    u64 vaddr;
+    for (u32 i = 0; i < maps.count && !program.size; i++)
+        if (maps.maps[i].executable && maps.maps[i].path.size && maps.maps[i].path.str[0] == '/')
+            program = maps.maps[i].path;
+    DwFile *files[2] = { 0 };
+    if (site_pc && Proc_FileAddress(p, maps, site_pc - 1, &path, &vaddr))
+        files[0] = dw_file(p, s, path);
+    if (program.size && !Str8Match(program, path))
+        files[1] = dw_file(p, s, program);
+    u32 n = 0, most = 0;
+    for (u32 f = 0; f < 2; f++)
+        if (files[f]) {
+            dw_types(p, files[f]);
+            most += files[f]->type_count;
+        }
+    Pick *picks = PushArrayNoZero(arena, Pick, most + 1);
+    for (u32 f = 0; f < 2; f++)
+        for (u32 i = 0; files[f] && i < files[f]->type_count; i++) {
+            u64 bytes = dw_size(files[f], files[f]->types[i]);
+            if (bytes <= size)
+                picks[n++] = (Pick){ files[f], files[f]->types[i], bytes };
+        }
+    Sort(picks, n, sizeof(Pick), pick_cmp, &size);
+    *out = picks;
+    return n;
+}
+
+u32 Dwarf_Types(Proc *p, Mappings maps, u64 site_pc, u64 size, Arena *arena, TypeName **out) {
+    Pick *picks;
+    u32 n = dw_picks(p, maps, site_pc, size, arena, &picks);
+    *out = PushArrayNoZero(arena, TypeName, n + 1);
+    for (u32 i = 0; i < n; i++)
+        (*out)[i] = (TypeName){ dw_name(arena, picks[i].df, picks[i].type), picks[i].size };
+    return n;
+}
+
+/* does what was typed name this type: whole (2), or its beginning (1); `struct` may be left out, and capitals */
+internal u32 type_named(Arena *arena, Pick const *x, String8 typed) {
+    String8 names[2] = { x->df->dies[x->type].name, dw_name(arena, x->df, x->type) };
+    u32 best = 0;
+    for (u32 i = 0; i < 2; i++) {
+        if (typed.size > names[i].size)
+            continue;
+        b32 same = b_true;
+        for (usize k = 0; k < typed.size && same; k++) {
+            u8 a = typed.str[k], b = names[i].str[k];
+            same = (a >= 'A' && a <= 'Z' ? a + 32 : a) == (b >= 'A' && b <= 'Z' ? b + 32 : b);
+        }
+        if (same)
+            best = Max(best, typed.size == names[i].size ? 2u : 1u);
+    }
+    return best;
+}
+
+String8 Dwarf_Chosen(Proc *p, Chunk const *c, u64 site_pc, b32 *of_site, Arena *arena) {
+    DwState *s = dw_state(p);
+    Choice *x = choice_of(s, c, site_pc);
+    *of_site = x && x->site;
+    return x ? dw_name(arena, &s->files[x->file], x->type) : Str8(0, 0);
+}
+
+b32 Dwarf_Choose(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, b32 site, String8 typed, Arena *arena,
+                 String8 *before, String8 *message) {
+    enum {
+        SAID = 8
+    };
+    DwState *s = dw_state(p);
+    Choice *old = 0;
+    u64 place = site ? site_pc : c->addr;
+    for (u32 i = 0; i < s->choice_count && !old; i++) {
+        Choice *x = &s->choices[i];
+        if (x->site == site && x->place == place && (site || x->born == c->born_ns))
+            old = x;
+    }
+    *before = old && old->type >= 0 ? dw_name(arena, &s->files[old->file], old->type) : Str8Lit("-");
+    *message = Str8(0, 0);
+
+    typed = Str8Trim(typed);
+    Pick const *chosen = 0;
+    if (!Str8Match(typed, Str8Lit("-"))) {
+        Pick *picks;
+        u32 n = dw_picks(p, maps, site_pc, c->size, arena, &picks), begin = 0;
+        if (!n) {
+            *message = Str8Lit("the program has no debug info with a type that fits (cc -g)");
+            return b_false;
+        }
+        b32 number = typed.size > 0 && typed.size < 6;
+        for (usize i = 0; i < typed.size; i++)
+            number = number && typed.str[i] >= '0' && typed.str[i] <= '9';
+        u64 which = number ? Str8ToU64(typed, 10) : 0;
+        if (which && which <= n)
+            chosen = &picks[which - 1];
+        String8 several = Str8(0, 0);
+        Pick const *only = 0;
+        for (u32 i = 0; i < n && typed.size && !number && !chosen; i++) {
+            u32 named = type_named(arena, &picks[i], typed);
+            if (named == 2)
+                chosen = &picks[i];
+            if (named != 1)
+                continue;
+            only = &picks[i];
+            if (begin++ < SAID)
+                several = Str8F(arena, "%.*s%s%.*s", Str8Expand(several), several.size ? ", " : "",
+                                Str8Expand(dw_name(arena, picks[i].df, picks[i].type)));
+        }
+        if (!chosen && begin == 1)
+            chosen = only;
+        if (!chosen) {
+            *message = begin ? Str8F(arena, "%u types begin so: %.*s%s", begin, Str8Expand(several),
+                                     begin > SAID ? ", ..." : "")
+                             : Str8F(arena,
+                                     "no type of the program's that fits in %llu bytes is called so: a name, its "
+                                     "beginning, or a number of the list; - takes it back",
+                                     (unsigned long long)c->size);
+            return b_false;
+        }
+    }
+    if (!old) {
+        if (s->choice_count == s->choice_cap) {
+            u32 cap = s->choice_cap ? s->choice_cap * 2 : 16;
+            Choice *more = PushArrayNoZero(Rt_KeptArena(p), Choice, cap);
+            MemCopy(more, s->choices, s->choice_count * sizeof(Choice));
+            s->choices = more;
+            s->choice_cap = cap;
+        }
+        old = &s->choices[s->choice_count++];
+    }
+    *old = (Choice){ place, site ? 0 : c->born_ns, site, chosen ? (u32)(chosen->df - s->files) : 0,
+                     chosen ? (i64)chosen->type : -1 };
+    return b_true;
+}
+
 /* a chunk's type, and in which file's debug info; that many of it, one after another; -1 if not known */
 internal i64 dw_chunk_type(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks,
-                           Arena *arena, DwFile **file, u64 *how_many) {
+                           Arena *arena, DwFile **file, u64 *how_many, b32 *chosen) {
     DwState *s = dw_state(p);
+    /* the reader's word goes before what is found */
+    Choice *choice = choice_of(s, c, site_pc);
+    *chosen = choice != 0;
+    if (choice) {
+        *file = &s->files[choice->file];
+        *how_many = choice_count(c->size, dw_size(*file, choice->type));
+        return choice->type;
+    }
     /* typed before (by pointers): if still the chunk it was */
     b32 found;
     u64 *slot = Rt_CacheSlot(&s->typed, c->addr, &found);
@@ -1579,12 +1829,15 @@ u32 Dwarf_ChunkFields(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk
                       PageView const *page, Arena *arena, ChunkField **out, String8 *what) {
     DwFile *df;
     u64 count;
-    i64 type = dw_chunk_type(p, maps, c, site_pc, chunks, nchunks, arena, &df, &count);
+    b32 chosen;
+    i64 type = dw_chunk_type(p, maps, c, site_pc, chunks, nchunks, arena, &df, &count, &chosen);
     *what = Str8(0, 0);
     if (type < 0)
         return 0;
     String8 name = dw_name(arena, df, type);
     *what = count > 1 ? Str8F(arena, "%.*s[%llu]", Str8Expand(name), (unsigned long long)count) : name;
+    if (chosen)
+        *what = Str8F(arena, "%.*s, as you chose", Str8Expand(*what));
     Emit e = { .p = p, .df = df, .arena = arena, .pg = page };
     u64 ts = dw_size(df, type);
     i64 core = dw_strip(df, type);
@@ -1651,7 +1904,8 @@ b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk cons
     MemZero(out, sizeof(*out));
     DwFile *df;
     u64 count;
-    i64 type = dw_chunk_type(p, maps, c, site_pc, chunks, nchunks, arena, &df, &count);
+    b32 chosen;
+    i64 type = dw_chunk_type(p, maps, c, site_pc, chunks, nchunks, arena, &df, &count, &chosen);
     u64 size = type >= 0 ? dw_size(df, type) : 0;
     if (!size)
         return b_false;
@@ -1668,6 +1922,7 @@ b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk cons
         *out = (TypedObject){ .type = Str8F(arena, "%.*s[%llu]", Str8Expand(dw_name(arena, df, type)),
                                             (unsigned long long)count),
                               .count = 1,
+                              .chosen = chosen,
                               .size = count,
                               .fields = e.parts,
                               .field_count = e.part_count };
@@ -1675,6 +1930,7 @@ b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk cons
     }
     u64 index = Min(at / size, count - 1);
     out->type = dw_name(arena, df, type);
+    out->chosen = chosen;
     out->count = count;
     out->index = index;
     out->off = index * size;

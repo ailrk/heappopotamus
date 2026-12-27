@@ -657,6 +657,12 @@ if command -v python3 > /dev/null; then
         out=$(python3 tests/panel.py "$hp" toys "$compiler" "$t/panel" 2>/dev/null) || out="${out:-it ended with an error}"
         check "panel ($compiler): fields, where declared and allocated; each kind of value written and undone; a source newer or gone ($out)" '[ -z "$out" ]'
     done
+    # a type the reader picks for a chunk that nothing says the type of
+    if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O0 -g -fno-omit-frame-pointer -o "$t/toy-pick" toys/pick.c 2> /dev/null &&
+        ${CC:-cc} -std=c11 -D_GNU_SOURCE -O0 -fno-omit-frame-pointer -o "$t/toy-plain" toys/pick.c 2> /dev/null; then
+        out=$(python3 tests/pick.py "$hp" "$t/toy-pick" "$t/toy-plain" 2>&1)
+        check "pick: a chunk is read as the type one picks, by name or number, or all of a call site's, and that is taken back ($out)" '[ -z "$out" ]'
+    fi
     out=$(python3 tests/edit.py "$hp" "$toy" 2>&1)
     check "edit: a page's byte written and put back by its undo; a stale write, no value, a read-only mapping refused; a field as a number ($out)" '[ -z "$out" ]'
     # what the bytes are: pointers to chunks, with their size and site; code, by its function
