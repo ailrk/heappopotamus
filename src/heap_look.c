@@ -9,6 +9,7 @@ struct Watch {
     Proc *proc;
     Model *model;
     u64 serial;
+    u32 execs; /* Proc_Execs at the last look */
     /* sites, and the site of each stack */
     Site *sites;
     u32 site_count, site_cap;
@@ -312,6 +313,13 @@ Look *Look_Take(Watch *w) {
     look->serial = ++w->serial;
     Proc *p = w->proc;
     Model *m = w->model;
+    /* It may be another program by now (exec): asked before anything is read of it, as what was learned of the
+     * one before is dropped then, its chunks with it. Noticed later, it was this look's own that was lost */
+    u32 execs = Proc_Execs(p);
+    if (execs != w->execs) {
+        w->execs = execs;
+        Model_Forget(m);
+    }
 
     /* The chunks are put together in steps (what events said, what helpers found, what runtimes walked),
      * each step a list of them all: those lists are made aside and only the last is the look's, or a

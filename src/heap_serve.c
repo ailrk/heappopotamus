@@ -604,7 +604,6 @@ internal b32 session_refresh(Session *s) {
         u32 execs = Proc_Execs(s->proc);
         if (execs != s->execs) {
             s->execs = execs;
-            Model_Forget(s->model);
             if (!s->bpf)
                 say(s, Str8Lit("."),
                     Str8Lit("the program started another in its place (exec). What that one gets from malloc is not "
