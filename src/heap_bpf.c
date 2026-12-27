@@ -45,7 +45,7 @@ typedef struct {
 
 /* heap_bpf.bpf.c's struct spec */
 typedef struct {
-    u32 kind, allocator, abi, pad;
+    u32 kind, allocator;
     AllocValue size, addr, old;
 } BpfSpec;
 
@@ -288,7 +288,7 @@ internal void spec_probes_in(Bpf *b, Proc *p, String8 const *files, u32 nfiles, 
         u32 before = b->spec_probes;
         for (u32 k = 0; k < a->probe_count && cookie < 512; k++) {
             AllocProbe const *pr = &a->probes[k];
-            BpfSpec spec = { pr->kind, id, a->abi, 0, pr->size, pr->addr, pr->old };
+            BpfSpec spec = { pr->kind, id, pr->size, pr->addr, pr->old };
             b32 used = b_false;
             for (u32 nm = 0; nm < pr->name_count; nm++) {
                 for (u32 f = 0; f < nfiles; f++) {

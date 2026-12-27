@@ -76,6 +76,8 @@ field() { # the records of type $1
 }
 
 # ---- the source ----
+out=$(sh tests/agnostic.sh 2>&1)
+check "src/ names no language ($out)" '[ -z "$out" ]'
 out=$(sh tests/arch.sh 2>&1)
 check "source: what differs by the machine is asked of arch.h alone ($out)" '[ -z "$out" ]'
 

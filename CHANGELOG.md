@@ -53,6 +53,12 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   field, to be changed there.
 - Text can be written as text, and an enum by its name.
 
+### Changed
+
+- A spec's line `abi go` is refused, and why is said: arguments are read as
+  C passes them. Nothing used it, as Go's heap is walked and not probed.
+  `abi sysv` may stay.
+
 ### Fixed
 
 - **A changed value could go to a wrong place in the heap of Haskell, Java,

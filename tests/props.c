@@ -1121,8 +1121,6 @@ internal b32 machines_answer(void) {
           Arch_ReturnAddress(&Arch_Arm64, 0x002baaaaaaab1234) == 0xaaaaaaab1234 &&
               Arch_IsAddress(&Arch_Arm64, Arch_ReturnAddress(&Arch_Arm64, 0xffabfffff7e01234)) },
         { "x86-64: a return address as it is", Arch_ReturnAddress(&Arch_X86_64, 0x7ffff7e01234) == 0x7ffff7e01234 },
-        { "Go's heap: not at one address on both",
-          Arch_X86_64.go_heap == 0xc000000000 && Arch_Arm64.go_heap == 0x4000000000 },
         { "a page: a power of two, 4 KB at the least",
           Arch_PageSize() >= 4096 && !(Arch_PageSize() & (Arch_PageSize() - 1)) },
         { "this machine is one of them", Arch_Here() == &Arch_X86_64 || Arch_Here() == &Arch_Arm64 },

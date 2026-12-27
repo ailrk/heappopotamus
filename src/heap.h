@@ -266,7 +266,6 @@ typedef struct {
     String8 name, title, source;
     String8 *detect; /* there if any of these functions is */
     u32 detect_count;
-    u32 abi;                            /* 0 C's, 1 Go's */
     String8 *rt_modules, *rt_functions; /* frames of its own, not call sites (GLOB: a prefix and *) */
     u32 rt_module_count, rt_function_count;
     AllocProbe *probes;

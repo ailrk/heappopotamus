@@ -30,19 +30,16 @@ typedef struct {
     /* A return address saved on a stack may be signed (arm64's pointer authentication: a signature in the bits
      * over an address's): b_true, those bits are not the address's */
     b32 signed_returns;
-    /* where Go's heap begins (its arenas are asked for from here up: Go's src/runtime/malloc.go) */
-    u64 go_heap;
 } Arch;
 
-#define ARCH(name_, addr_bits_, frame_record_, dwarf_fp_, dwarf_sp_, cfa_from_fp_, signed_returns_, go_heap_)          \
+#define ARCH(name_, addr_bits_, frame_record_, dwarf_fp_, dwarf_sp_, cfa_from_fp_, signed_returns_)                    \
     { .name = (name_),                                                                                                 \
       .addr_bits = (addr_bits_),                                                                                       \
       .frame_record = (frame_record_),                                                                                 \
       .dwarf_fp = (dwarf_fp_),                                                                                         \
       .dwarf_sp = (dwarf_sp_),                                                                                         \
       .cfa_from_fp = (cfa_from_fp_),                                                                                   \
-      .signed_returns = (signed_returns_),                                                                             \
-      .go_heap = (go_heap_) }
+      .signed_returns = (signed_returns_) }
 
 extern Arch const Arch_X86_64, Arch_Arm64;
 

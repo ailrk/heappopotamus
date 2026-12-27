@@ -92,8 +92,6 @@ struct value {
 struct spec {
     u32 kind; /* 1 alloc, 2 free, 3 realloc */
     u32 allocator;
-    u32 abi; /* 0 C's, 1 Go's registers */
-    u32 pad;
     struct value size, addr, old;
 };
 struct saved {
@@ -380,24 +378,15 @@ int brk_out(struct pt_regs *ctx) {
 
 /* ---- the specs' functions ---- */
 
-static __always_inline void args_of(struct pt_regs *ctx, u32 abi, u64 *a) {
-    /* C's and Go's own, all read, then one taken. Not one or the other read: clang 18 (Ubuntu 24.04's, the
-     * releases') made of the two branches one load from a chosen address, and the kernel's verifier refuses a
-     * context's pointer that was reckoned with ("dereference of modified ctx ptr"): no probe went in at all */
-    u64 c[6], go[6];
-    c[0] = PT_REGS_PARM1(ctx);
-    c[1] = PT_REGS_PARM2(ctx);
-    c[2] = PT_REGS_PARM3(ctx);
-    c[3] = PT_REGS_PARM4(ctx);
-    c[4] = PT_REGS_PARM5(ctx);
-    c[5] = PT_REGS_PARM6(ctx);
-    ARCH_GO_ARGS(ctx, go);
-#pragma unroll
-    for (int i = 0; i < 6; i++) {
-        barrier_var(c[i]);
-        barrier_var(go[i]);
-        a[i] = abi == 1 ? go[i] : c[i];
-    }
+/* (each read by itself, from its fixed place: the kernel's verifier refuses a context's pointer that was reckoned with,
+ * "dereference of modified ctx ptr", and then no probe goes in at all) */
+static __always_inline void args_of(struct pt_regs *ctx, u64 *a) {
+    a[0] = PT_REGS_PARM1(ctx);
+    a[1] = PT_REGS_PARM2(ctx);
+    a[2] = PT_REGS_PARM3(ctx);
+    a[3] = PT_REGS_PARM4(ctx);
+    a[4] = PT_REGS_PARM5(ctx);
+    a[5] = PT_REGS_PARM6(ctx);
 }
 
 static __always_inline u64 term_of(struct term *t, u64 *args, u64 ret) {
@@ -461,7 +450,7 @@ int spec_in(struct pt_regs *ctx) {
     struct saved *s = bpf_map_lookup_elem(&scratch, &zero);
     if (!sp || !s)
         return 0;
-    args_of(ctx, sp->abi, s->args);
+    args_of(ctx, s->args);
     struct pending p = {};
     stack_of(ctx, &p);
     s->nframes = p.nframes;

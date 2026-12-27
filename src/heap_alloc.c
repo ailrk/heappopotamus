@@ -190,9 +190,11 @@ internal void specs_read(String8 text, String8 source) {
             a->detect = copy_words(w + 1, n - 1);
             a->detect_count = n - 1;
         } else if (Str8Match(word, Str8Lit("abi")) && n == 2) {
-            a->abi = Str8Match(w[1], Str8Lit("go")) ? 1 : 0;
-            if (!Str8Match(w[1], Str8Lit("go")) && !Str8Match(w[1], Str8Lit("sysv")))
-                problem(source, line_no, Str8Lit("abi: sysv or go"));
+            /* (a spec from before said it; there is no other any more) */
+            if (!Str8Match(w[1], Str8Lit("sysv")))
+                problem(source, line_no,
+                        Str8Lit("`abi`: arguments are read as C passes them, no other way: a function that takes them "
+                                "otherwise can't be probed. Leave the line out"));
         } else if (Str8Match(word, Str8Lit("runtime")) && n >= 3) {
             b32 module = Str8Match(w[1], Str8Lit("module"));
             if (!module && !Str8Match(w[1], Str8Lit("function"))) {

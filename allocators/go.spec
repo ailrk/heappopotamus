@@ -6,6 +6,5 @@
 allocator go
 title Go heap
 detect runtime.mallocgc
-abi go
 runtime function runtime.*
 describe go

@@ -11,7 +11,7 @@ Arch const *Arch_Here(void) {
     return &Arch_Arm64;
 #else
     /* none that is known: its frames are not followed, and any address of 48 bits is taken for one */
-    static Arch const unknown = ARCH("this machine", 48, 0, 0, 0, 0, b_false, 0xc000000000);
+    static Arch const unknown = ARCH("this machine", 48, 0, 0, 0, 0, b_false);
     return &unknown;
 #endif
 }

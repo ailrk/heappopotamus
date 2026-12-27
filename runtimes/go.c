@@ -24,11 +24,18 @@
  * as Go writes it) when it has one; else Go 1.27's, each read checked.
  */
 
-/* Go reserves its heap arenas (64 MB each) from one address up, which is another on each machine (arch.h) */
+/* Go reserves its heap arenas (64 MB each) from one address up, which is another on each machine */
 internal String8 go_mapping(Proc *p, Mapping const *m, Arena *arena) {
     Unused(arena);
     Unused(p);
-    u64 from = Arch_Here()->go_heap;
+    static struct {
+        char const *machine;
+        u64 from;
+    } const begins[] = { { "x86-64", 0xc000000000 }, { "arm64", 0x4000000000 } }; /* (its src/runtime/malloc.go) */
+    u64 from = begins[0].from;
+    for (u32 i = 0; i < ArrayCount(begins); i++)
+        if (Str8Match(Str8C(begins[i].machine), Str8C(Arch_Here()->name)))
+            from = begins[i].from;
     if (!m->path.size && m->lo >= from && m->lo < from + (1ull << 40))
         return Str8Lit("Go heap arena");
     return Str8(0, 0);

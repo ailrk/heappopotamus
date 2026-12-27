@@ -627,8 +627,8 @@ internal b32 session_refresh(Session *s) {
             if (!s->bpf)
                 say(s, Str8Lit("."),
                     Str8Lit("the program started another in its place (exec). What that one gets from malloc is not "
-                            "seen: only the program opened is followed. What a runtime keeps (Python, .NET, Go...) "
-                            "is read as before. Open the other program itself to see all of it"));
+                            "seen: only the program opened is followed. What a language's runtime "
+                            "keeps is read as before. Open the other program itself to see all of it"));
         }
         Look_Release(s->look);
         s->look = Look_Take(s->watch);
@@ -777,8 +777,8 @@ internal void kinds_of(Out *o) {
         { "removed", "a box some chunks went from: freed (the chunks themselves are gone from the map)" },
         { "written", "bytes changed in place: the same chunks, other contents (zoom in: the bars beside the "
                      "lines say which)" },
-        { "busy", "filled and emptied, nothing new: a runtime reusing its memory in place, as GHC's nursery "
-                  "between collections" },
+        { "busy", "filled and emptied, nothing new: a runtime reusing its memory in place, as a collector's "
+                  "nursery" },
         { "grew", "a region or the program got bigger by 5% or more since the last look" },
         { "shrank", "a region or the program got smaller by 5% or more since the last look" },
     };
