@@ -178,11 +178,13 @@ def at_work():
     expect("each type in each look", not missing, missing)
     # one that is followed is found again, though collections have been by
     spans = unescape(s.ask("files", T.join([SHOP + "Busy$Product", "1", "values"])).split(T)[3])
-    way = next((unescape(x) for l in spans.split(NL) for x in l.split(T) if x.startswith("object/")), "")
+    row = next((f[4] for f in (l.split(T) for l in spans.split(NL)) if len(f) > 4 and f[4].startswith("o@")), "")
+    way = next((unescape(x) for l in unescape(s.ask("files", T.join([SHOP + "Busy$Product", "1", "values", "panel", row])).split(T)[3]).split(NL)
+                for x in l.split(T) if x.startswith("object/")), "")  # (the first way there leads to itself)
     first = s.files(way, "1", "value") if way else ""
     time.sleep(4)
     then = s.files(way, "1", "value") if way else ""
-    number = lambda text: re.search(r"^id +(\d+)", text, re.M)
+    number = lambda text: re.search(r"^ *id +\S+ +\S+ +\S+ +(\d+)$", text, re.M)
     expect("a product that is followed is the same one after collections", way and number(first) and number(then) and number(first)[1] == number(then)[1],
            (way, first[:300], then[:300]))
     wavers = any("Shenandoah" in f for f in flags)  # (it moves objects while they are counted: the README says so)

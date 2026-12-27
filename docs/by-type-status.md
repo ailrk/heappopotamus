@@ -9,7 +9,7 @@ didn't write it. Last change: 2026-12-27.
 | Haskell | exact, also with `-N`, `--nonmoving-gc` and one generation | yes; always the right object | types yes; values: the objects right, some numbers wrong | noodleOS, a web server | GHC 9.10, 9.12 | fields smaller than a word and some Doubles are told wrongly; names of fields; with `-N4` under load the values can seldom be read |
 | Python | exact | yes, by name | types yes; values not yet | a pandas script, yt-dlp | 3.12, 3.13, 3.14 | 3.11, 3.15 and builds without the GIL open by call site; two objects of one class at one address, one after the other, can't be told apart |
 | Go | 95 to 99 % of what is in use | yes, by name | not yet | Go's own compiler, a made-up web service | 1.27 | before 1.22, and programs without symbols; what only a stack holds isn't said to be held |
-| Java | being built | | | | | |
+| Java | exact with G1, Serial and Parallel, as `jcmd PID GC.class_histogram -all` has it; what is in use traced from threads and classes, within 0.5 % | yes, by name; lists and maps by their items; found again after a collection, or said to be gone | types and values yes (lopan-hub-qa) | Jenkins, 2 million objects | HotSpot 17, 21, 25 | ZGC opens by call site; with Shenandoah `growing` can be wrong for a look; over 512 MB no links and no values; what only native code holds counts as just made; Spring's nested jars, arm64 and other vendors' JVMs not tried |
 | .NET | being built | | | | | |
 | Erlang (BEAM) | not begun | | | | | |
 | C | being built | the table by call site, which can be changed as well | | | | |
