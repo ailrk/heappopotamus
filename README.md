@@ -334,7 +334,7 @@ page: the fields as columns, a number, a text or what isn't computed yet
 as what it is, another object as a link. (GHC keeps no names of fields:
 they are 1, 2, 3.) Stand on a cell, and beside it is the whole object: its
 fields; who holds it, and by which field; where in the source what is put
-off was made; its bytes. Follow a link, and that object gets a box of its
+off was made; its bytes. Follow a link there, and that object gets a box of its
 own in its type's, for as long as you are with it. So one gets from a
 thunk that piles up to the `Session` that keeps it.
 
