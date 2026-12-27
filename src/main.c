@@ -58,8 +58,10 @@ internal void index_types(Look *look, Proc *p, Arena *arena) {
                 its[n++] = look->chunks[i];
         HeapTypes heap;
         u64 begun = OS_NowMs();
-        if (!rt->types(p, its, n, arena, &heap))
+        if (!rt->types(p, its, n, arena, &heap)) {
+            OS_WriteAll(OS_STDOUT, Str8Lit("types: not now\n"));
             continue;
+        }
         u64 took = OS_NowMs() - begun;
         for (u32 i = 0; i < heap.count; i++) {
             HeapType *t = &heap.types[i];

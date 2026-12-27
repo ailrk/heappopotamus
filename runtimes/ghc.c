@@ -30,6 +30,7 @@
 #define GHC_LIST        12    /* closures listed in a block group's text */
 
 enum {
+    GHC_BF_EVACUATED = 1, /* what is in it was kept by a collection; taken away while the next one empties it */
     GHC_BF_LARGE = 2,
     GHC_BF_PINNED = 4,
     GHC_BF_COMPACT = 512,
@@ -897,7 +898,7 @@ internal HeapType ghc_code_type(GhcCensus *c, u64 info, TypeKind kind) {
     if (ipe && ipe->module.size) {
         type.module = ipe->module;
         type.whose = ghc_own(c->g.p, ipe->unit) ? Whose_Own : Whose_Library;
-        type.name = ipe->label.size ? ipe->label : Str8C(what);
+        type.name = ipe->label.size ? ipe->label : Str8F(arena, "a %s without a name", what);
         type.made =
             ipe->where.size ? Str8F(arena, "%.*s, %.*s", Str8Expand(type.name), Str8Expand(ipe->where)) : Str8(0, 0);
         type.key = Str8F(arena, "%s %.*s:%.*s %.*s", what, Str8Expand(type.module), Str8Expand(type.name),
@@ -1091,12 +1092,43 @@ internal void closure_links(GhcCensus *c, GhcRead const *r, GhcWalker const *w, 
     }
 }
 
-internal b32 ghc_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
+/* the block groups' descriptors as they are now, one after another; zeroes for one that can't be read */
+internal u8 *descriptors(Proc *p, Arena *arena, Chunk const *chunks, u32 n) {
+    u8 *all = PushArray(arena, u8, (usize)n * GHC_BDESCR);
+    ArenaTemp t = ScratchGet(&arena, 1);
+    u64 *src = PushArrayNoZero(t.arena, u64, n);
+    u8 **dst = PushArrayNoZero(t.arena, u8 *, n);
+    u32 *len = PushArrayNoZero(t.arena, u32, n), *got = PushArray(t.arena, u32, n);
+    for (u32 i = 0; i < n; i++) {
+        u64 base = chunks[i].addr & ~(GHC_MBLOCK - 1);
+        src[i] = base + (chunks[i].addr - base) / GHC_BLOCK * GHC_BDESCR;
+        dst[i] = all + (usize)i * GHC_BDESCR;
+        len[i] = GHC_BDESCR;
+    }
+    Proc_ReadMany(p, src, dst, len, got, n);
+    ScratchRelease(t);
+    return all;
+}
+
+/* Is a block group still what it was (`before`, its descriptor then)? In use, filled as far or farther, of the same
+ * generation; and, if it isn't new, not being emptied by a collection that runs. Else what was read of it is another's,
+ * or half moved */
+internal b32 still_there(Chunk const *c, u8 const *before, u8 const *now, b32 young) {
+    u64 free = GetLE(now + 8, 8);
+    b32 emptied = !young && c->cls != GHC_NONMOVING && !(GetLE(now + 46, 2) & GHC_BF_EVACUATED);
+    return GetLE(now, 8) == c->addr && free != ~0ull && free >= c->addr + c->used &&
+           GetLE(now + 40, 4) == GetLE(before + 40, 4) && !emptied;
+}
+
+/* one count of these block groups; false: a collection came between */
+internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
     enum {
         BATCH = 1024,
         LINKS = 1 << 16
     };
     MemZero(out, sizeof(*out));
+    b32 fresh;
+    GhcHeap *heap = Rt_Kept(p, "ghc heap", sizeof(GhcHeap), &fresh);
     if (!n)
         return b_false;
     u64 total = 0;
@@ -1120,33 +1152,44 @@ internal b32 ghc_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
     /* What is new: a block of the nursery, or a big object since the last collection. Both say in their descriptor (gen_no
      * at 40, dest_no at 42) that they are of generation 0 and go to generation 0 next; what a collection has kept goes on
      * to 1, though it be in 0 for one more */
-    u64 *of = PushArrayNoZero(t.arena, u64, n);
-    u8 **desc = PushArrayNoZero(t.arena, u8 *, n), *descs = PushArray(t.arena, u8, (usize)n * 8);
-    u32 *eight = PushArrayNoZero(t.arena, u32, n), *had = PushArray(t.arena, u32, n);
+    u8 *before = descriptors(p, t.arena, chunks, n);
     for (u32 i = 0; i < n; i++) {
-        u64 base = chunks[i].addr & ~(GHC_MBLOCK - 1);
-        of[i] = base + (chunks[i].addr - base) / GHC_BLOCK * GHC_BDESCR + 40;
-        desc[i] = descs + (usize)i * 8;
-        eight[i] = 8;
         src[i] = chunks[i].addr;
         want[i] = (u32)Min(GHC_COUNTED(&chunks[i]), 0xfffffff0ull);
+        young[i] = GetLE(before + (usize)i * GHC_BDESCR, 8) == chunks[i].addr &&
+                   GetLE(before + (usize)i * GHC_BDESCR + 40, 4) == 0;
     }
-    Proc_ReadMany(p, of, desc, eight, had, n);
-    for (u32 i = 0; i < n; i++)
-        young[i] = had[i] == 8 && GetLE(desc[i], 4) == 0;
 
-    u64 room_young = 0, room_old = 0, sizes = 0;
+    u64 room_young = 0, room_old = 0, sizes = 0, old = 0, lost = 0;
     Arena *data = ArenaAlloc((linked ? total + (u64)n * 24 : (u64)MB(64)) + GB(5));
+    /* (all of it read before any is counted, where it is all held: the less time between, the less moves) */
     for (u32 from = 0; from < n;) {
         u32 to = from;
-        u64 batch = 0;
-        if (!linked)
-            ArenaClear(data);
-        while (to < n && to - from < BATCH && (to == from || batch + want[to] <= MB(16))) {
-            read.bytes[to] = PushArrayNoZero(data, u8, want[to] + 8);
-            batch += want[to++];
+        for (u64 step = 0; to < n && (linked || !step); step++) {
+            u32 first = to;
+            u64 batch = 0;
+            if (!linked)
+                ArenaClear(data);
+            while (to < n && to - first < BATCH && (to == first || batch + want[to] <= MB(16))) {
+                read.bytes[to] = PushArrayNoZero(data, u8, want[to] + 8);
+                batch += want[to++];
+            }
+            Proc_ReadMany(p, src + first, read.bytes + first, want + first, read.got + first, to - first);
+            ArenaTemp now = ArenaTempBegin(data);
+            u8 *after = descriptors(p, data, chunks + first, to - first);
+            for (u32 i = first; i < to; i++) {
+                u8 const *was = before + (usize)i * GHC_BDESCR;
+                if (!still_there(&chunks[i], was, was, young[i]) ||
+                    !still_there(&chunks[i], was, after + (usize)(i - first) * GHC_BDESCR, young[i])) {
+                    read.got[i] = 0; /* collected meanwhile */
+                    lost += young[i] ? 0 : chunks[i].used;
+                }
+                old += young[i] ? 0 : chunks[i].used;
+            }
+            ArenaTempEnd(now);
         }
-        Proc_ReadMany(p, src + from, read.bytes + from, want + from, read.got + from, to - from);
+        if (linked && lost > old / 50)
+            break;
         for (u32 i = from; i < to; i++) {
             Chunk const *b = &chunks[i];
             sizes += b->size;
@@ -1169,6 +1212,14 @@ internal b32 ghc_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
         from = to;
     }
 
+    /* Read across a collection of the old, most of it is gone from where it was: no count at all is better than one of
+     * what was left. (One of the young moves little) */
+    if (lost > old / 50) {
+        ArenaRelease(data);
+        ScratchRelease(t);
+        return b_false;
+    }
+
     GhcLinks links = { .cap = LINKS };
     if (linked) {
         links.by_pair = Rt_CacheMake(t.arena, 2 * LINKS);
@@ -1185,8 +1236,7 @@ internal b32 ghc_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
     }
     ArenaRelease(data);
 
-    b32 fresh;
-    u64 all = ((GhcHeap *)Rt_Kept(p, "ghc heap", sizeof(GhcHeap), &fresh))->mblocks * GHC_MBLOCK;
+    u64 all = heap->mblocks * GHC_MBLOCK;
     u64 tables = all / GHC_MBLOCK * GHC_FIRST_BLOCK * GHC_BLOCK;
     out->rooms = PushArray(arena, HeapRoom, 4);
     out->rooms[out->room_count++] = (HeapRoom){ Str8Lit("the nursery, not filled yet"),
@@ -1205,8 +1255,25 @@ internal b32 ghc_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
     out->links = links.items;
     out->link_count = links.count;
     out->told = Str8Lit(GHC_TOLD);
+    if (!ghc_ipes(p)->count)
+        out->hint = Str8Lit("GHC says where each is made only if the program is built with -finfo-table-map");
     ScratchRelease(t);
     return b_true;
+}
+
+internal b32 ghc_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
+    enum {
+        TIMES = 4
+    };
+    if (!n)
+        return b_false;
+    u32 allocator = chunks[0].allocator;
+    for (u32 i = 0; i < TIMES; i++) {
+        if (ghc_count(p, chunks, n, arena, out))
+            return b_true;
+        chunks = ghc_walk(p, Proc_Maps(p, arena), allocator, arena, &n);
+    }
+    return b_false;
 }
 
 internal u32 ghc_type_objects(Proc *p, Chunk const *chunks, u32 n, String8 key, u64 skip, u32 max, u64 *addrs,

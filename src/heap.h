@@ -358,6 +358,7 @@ typedef struct {
     u32 room_count;
     u64 unread;   /* bytes in use that could not be read as objects */
     String8 told; /* by what a type is taken for the program's own, in a sentence */
+    String8 hint; /* where what is not computed yet is made isn't known: how it can be; empty: it is known */
 } HeapTypes;
 
 typedef struct {
