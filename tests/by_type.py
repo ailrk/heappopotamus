@@ -235,6 +235,18 @@ s.look()
 expect("asked for all the same: why not", "a Fake of this age is not read by type" in s.nodes["."][1] and len(s.nodes) == 1, s.nodes)
 s.end()
 
+# a big heap is read in parts, one at each look, and how far it is is said
+say(96)
+s = Session("type")
+parts = []
+for _ in range(5):
+    s.look()
+    parts.append(s.nodes["."][1])
+    time.sleep(1.1)
+expect("read in parts: how far it is", all(f"being read: {n} %" in t for n, t in zip([25, 50, 75], parts)) and "in memory" in parts[3], parts)
+expect("and after it, the last answer stays while the next is made", "in memory" in parts[4], parts)
+s.end()
+
 # at the first look it can't say yet
 say(99)
 s = Session("type")

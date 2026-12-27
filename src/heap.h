@@ -390,9 +390,12 @@ typedef struct {
     u64 malloc_bytes,
         malloc_count; /* of chunks of malloc's that are counted among the types, not to be counted twice */
     String8 hint;     /* where what is not computed yet is made isn't known: how it can be; empty: it is known */
-    String8
-        never; /* with `false`: it never will be able to say it of this program, and why, in a sentence: "a Python older
-                       * than 3.12 is not read by type". The program is then shown by call site */
+    /* With `false`: it is at it, and so many of a hundred parts are done (1 to 99). It is asked again at the next look, and
+     * goes on */
+    u32 working;
+    /* With `false`: it never will be able to say it of this program, and why, in a sentence: "a Python older than 3.12 is not
+     * read by type". The program is then shown by call site */
+    String8 never;
 } HeapTypes;
 
 typedef struct {

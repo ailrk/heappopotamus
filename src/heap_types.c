@@ -68,6 +68,7 @@ typedef struct TypesKept {
     HeapTypes said;
     u32 *row_of;   /* each of said.types: its row */
     b32 answered;  /* there was an answer */
+    u32 working;   /* so many of a hundred parts of the next one are done; 0: none is being made */
     String8 never; /* the runtime said that there never will be one, and why */
     b32 since;     /* and one before it: what is new since then is told as new */
     u32 allocator;
@@ -400,7 +401,8 @@ internal void modules_weigh(Map *map, TypesKept *k) {
 internal void types_ask(Map *map, TypesKept *k, Look const *look, Memory *memory) {
     if (!memory->live || k->serial == look->serial + 1 || !look->alive || k->never.size)
         return;
-    if (k->answered && Map_Clock() - k->asked_ms < k->cost_ms * ASK_REST)
+    /* (one that is at it is let go on: it rests after, by what all of it took) */
+    if (k->answered && !k->working && Map_Clock() - k->asked_ms < k->cost_ms * ASK_REST)
         return;
     u32 id = 0;
     Runtime const *rt = Look_TypesOf(look, &id);
@@ -424,7 +426,8 @@ internal void types_ask(Map *map, TypesKept *k, Look const *look, Memory *memory
     b32 answered = rt->types(memory->live, mine, n, arena, &said);
     k->serial = look->serial + 1;
     k->asked_ms = Map_Clock();
-    k->cost_ms = k->asked_ms - t0;
+    k->cost_ms = k->asked_ms - t0 + (k->working ? k->cost_ms : 0);
+    k->working = answered ? 0 : Min(said.working, 99u);
     if (!answered && said.never.size && !k->never.size)
         k->never = Str8Copy(map->keep, said.never);
     if (answered) {
@@ -1003,7 +1006,8 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
         tree.items[0].name = Str8F(
             arena, "%.*s (pid %d%.*s)  %.*s", Str8Expand(look->name), look->pid, Str8Expand(how),
             Str8Expand(k->never.size  ? k->never
-                       : !k->answered ? Str8Lit("its heap can't be read by type yet")
+                       : !k->answered ? (k->working ? Str8F(arena, "its heap is being read: %u %%", k->working)
+                                                    : Str8Lit("its heap can't be read by type yet"))
                        : !b->resident ? Str8Lit("by type")
                                       : Str8F(arena, "%.*s in memory", Str8Expand(size_text(arena, b->resident)))));
         tree.items[0].label = parts_text(aside.arena, b);

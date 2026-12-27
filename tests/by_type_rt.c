@@ -73,6 +73,15 @@ internal void a_server(Arena *arena, u32 used, HeapTypes *out) {
 internal b32 fake_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
     Unused(p), Unused(chunks), Unused(n);
     u32 step = step_now();
+    if (step == 96) { /* a part at each asking, whole at the fourth */
+        static u32 parts;
+        parts++;
+        if (parts % 4) {
+            out->working = parts % 4 * 25;
+            return b_false;
+        }
+        step = 3;
+    }
     if (step == 97) {
         out->never = Str8Lit("a Fake of this age is not read by type");
         return b_false;

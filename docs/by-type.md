@@ -29,6 +29,15 @@ again if they don't, and if that doesn't help, answer `false` or 0. The map
 then keeps what you said last. **No answer is better than half of one**: a
 type that is missing from one answer looks as if it had been freed.
 
+**A big heap in parts.** A look should not stand still for more than about
+a third of a second. If you need longer, copy what you need at once, so that
+the answer is of one moment, work on it for that long, and answer `false`
+with `working`, how many hundredths are done. You are asked again at the next
+look and go on. The map says how far you are, or shows your last answer. The
+copy lies on the machine of whoever looks, beside the program: take no more
+than a quarter of the memory that is available (`MemAvailable`), and say so
+if that isn't enough.
+
 If you see that you never will be able to answer for this program (a version
 you don't know, a build without what you need), say why in `never` and
 answer `false`. The program is then shown by call site, and the reason said
