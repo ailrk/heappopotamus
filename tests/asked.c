@@ -72,7 +72,8 @@ int main(int argc, char **argv) {
                 printf("link\t%.*s\t%.*s\t%llu\n", Str8Expand(t.types[t.links[i].from].key),
                        Str8Expand(t.types[t.links[i].to].key), (unsigned long long)t.links[i].count);
             for (u32 i = 0; i < t.room_count; i++)
-                printf("room\t%.*s\t%llu\n", Str8Expand(t.rooms[i].name), (unsigned long long)t.rooms[i].bytes);
+                printf("room\t%.*s\t%llu\t%.*s\n", Str8Expand(t.rooms[i].name), (unsigned long long)t.rooms[i].bytes,
+                       Str8Expand(t.rooms[i].note));
             printf("unread\t%llu\nend\n", (unsigned long long)t.unread);
         } else if (!strcmp(argv[a], "values") && a + 3 < end) {
             u32 most = (u32)atoi(argv[a + 3]);

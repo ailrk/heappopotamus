@@ -770,7 +770,14 @@ field by field:
   (`v8dbg_*`, in Node's symbols);
 - Erlang and Elixir (the BEAM): each process's heap (young and old) by its
   pid and registered name, its terms as Erlang prints them
-  (`{person,<<"ann">>,30,#{id => 1}}`), its stack;
+  (`{person,<<"ann">>,30,#{id => 1}}`), its stack. By type (OTP 27 and 28):
+  what is in use of each process, found from its stack, its dictionary and its
+  messages as the collector finds it, in a box by its registered name or the
+  function it was started with; the ETS tables; the large binaries, by who
+  keeps them and how much of them they use. A process at work the whole time
+  shows what was found of it last. A tuple of three or more is called by its
+  first atom, as a record is or a type of Gleam's; of pairs only the number is
+  told;
 - PHP (the Zend engine): its heap walked by its chunks and pages (no
   probes), objects by their class and their properties' names, arrays
   with their keys, strings, references;

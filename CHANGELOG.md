@@ -54,6 +54,15 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   program's memory is made of. Each type says how much it holds of
   the libraries' types, about, and `growing` goes by that: it leads to the
   `Session` and not to its strings. The other grains are under `g`, as before.
+- **A program on the BEAM (Erlang, Elixir, Gleam) opens by type, too**: its
+  processes are the boxes, by the name each is registered under or by the
+  function it was started with (many started alike are one box), and beside
+  them the ETS tables. In each its terms: `%User{}`, `{person,_,_,_}`,
+  `#{id, name}`, lists, binaries, and the messages waiting for it. Large
+  binaries stand with the process that keeps them, apart those of which it
+  uses a small part only and those held by garbage alone: the usual ways a
+  program of the BEAM grows. Your applications' processes come first, your
+  dependencies', Elixir's and OTP's after them. OTP 27 and 28.
 - By call site the map says who points to whom of all chunks, not only of
   those in sight: `account_new` is used by `customer_new`, wherever one is.
 - Chunks nobody was seen allocating stand in `not seen being allocated`, no

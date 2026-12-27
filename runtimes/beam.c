@@ -2150,7 +2150,8 @@ internal char const *beam_binary_kind(b32 used, u64 reach, u64 size) {
 
 /* the large binaries: with whoever has them alone, and those of several in a box of their own. One of which little is
  * reached is kept whole all the same: that is what makes a program of the BEAM grow without a leak in its own data */
-internal void beam_binaries_said(Proc *p, BeamCensus *c, Arena *arena, BeamBinaries const *all) {
+internal void beam_binaries_said(Proc *p, BeamCensus *c, Arena *arena, BeamBinaries const *all, HeapTypeLink *links,
+                                 u32 *nlinks, u32 most) {
     if (!all->count)
         return;
     u32 n = all->count, among = beam_module(c, Str8Lit("binaries of several processes"), 0, Whose_Library);
@@ -2160,13 +2161,25 @@ internal void beam_binaries_said(Proc *p, BeamCensus *c, Arena *arena, BeamBinar
     for (u32 i = 0; i < n; i++)
         src[i] = all->items[i].addr, dst[i] = PushArrayNoZero(arena, u8, 32), want[i] = 32;
     Proc_ReadMany(p, src, dst, want, got, n);
+    u32 first = *nlinks;
     for (u32 i = 0; i < n; i++) {
         BeamBinary const *x = &all->items[i];
         u64 size = got[i] == 32 ? GetLE(dst[i] + 24, 8) : 0, refs = got[i] == 32 ? GetLE(dst[i] + 16, 8) : 0;
         if (!refs || refs > (1u << 30) || size > (1ull << 36))
             continue; /* gone meanwhile */
         char const *name = beam_binary_kind(x->used, x->reach, size);
-        HeapType *t = &c->types[beam_type(c, x->shared ? among : x->module, Str8C(name), Type_Array)];
+        u32 is = beam_type(c, x->shared ? among : x->module, Str8C(name), Type_Array);
+        HeapType *t = &c->types[is];
+        if (x->used) { /* a piece of it, in the process that has it, leads there (of one's own they come one after another) */
+            u32 from = beam_type(c, x->module, Str8Lit("binaries"), Type_Value), k = first;
+            while (k < *nlinks && (links[k].from != from || links[k].to != is))
+                k++;
+            if (k == *nlinks && k < most)
+                links[(*nlinks)++] = (HeapTypeLink){ from, is, 0 };
+            if (k < *nlinks)
+                links[k].count++;
+            t = &c->types[is];
+        }
         t->count++;
         t->bytes += size + 32;
     }
@@ -2176,7 +2189,8 @@ internal b32 beam_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
     enum {
         LINKS = 1 << 17,
         BINARIES = 1 << 20,
-        TRIES = 24
+        TRIES = 24,
+        ATOM_BYTES = 56 /* its record, and its place in the tables */
     };
     Unused(chunks);
     MemZero(out, sizeof(*out));
@@ -2329,9 +2343,9 @@ internal b32 beam_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
         }
     }
 #undef ADD
-    beam_binaries_said(p, c, t.arena, &binaries);
+    beam_binaries_said(p, c, t.arena, &binaries, links, &nlinks, LINKS);
 
-    out->rooms = PushArray(arena, HeapRoom, 4);
+    out->rooms = PushArray(arena, HeapRoom, 5);
     out->rooms[out->room_count++] =
         (HeapRoom){ Str8Lit("garbage"),
                     Str8Lit("in the processes' heaps: nothing leads to it, and it goes when each collects next"),
@@ -2339,6 +2353,16 @@ internal b32 beam_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
     out->rooms[out->room_count++] =
         (HeapRoom){ Str8Lit("room in the processes' heaps"),
                     Str8Lit("not filled yet: each has a heap of its own, with room to grow"), room };
+    /* the atoms: in the table of them, how many, just before its segments; a record each, and their letters */
+    u8 *tb = b->seg_off >= 8 ? Rt_ReadBytes(p, t.arena, b->atoms + (u64)b->seg_off - 8, 8) : 0;
+    u32 low = tb ? (u32)GetLE(tb, 4) : 0, high = tb ? (u32)GetLE(tb + 4, 4) : 0;
+    u32 atoms = high && high <= (1u << 26) ? high : low;
+    u64 letters = Proc_SymbolAddress(p, Str8Lit("atom_space"));
+    letters = letters ? Rt_ReadWord(p, letters, &ok) : 0;
+    if (atoms && atoms <= (1u << 26))
+        out->rooms[out->room_count++] =
+            (HeapRoom){ Str8Lit("atoms"), Str8F(arena, "%u names; each stays as long as the program runs", atoms),
+                        atoms * ATOM_BYTES + Min(letters, (u64)GB(1)) };
     if (code)
         out->rooms[out->room_count++] =
             (HeapRoom){ Str8Lit("code"), Str8F(arena, "%u modules, and the constants in them", loaded), code };

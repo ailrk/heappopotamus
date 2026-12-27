@@ -26,7 +26,7 @@ main([Mode]) ->
     keeper(ok).
 
 %% what the runtime says itself, a line each, to the file $SHOP_SAYS or its output: a process's name, its messages, its
-%% memory, its heaps' room, its heap; a table's rows and bytes; the large binaries' bytes
+%% memory, its heaps' room, its heap; a table's rows and bytes; bytes by what they are for; how many atoms
 tell() ->
     Out = case os:getenv("SHOP_SAYS") of
               false -> standard_io;
@@ -38,7 +38,8 @@ tell() ->
          io:format(Out, "process ~s ~p ~p ~p ~p~n", [N, Q, M, H * 8, proplists:get_value(heap_size, G)])
      end || N <- [stock, till, cutter, archive]],
     io:format(Out, "table orders ~p ~p~n", [ets:info(orders, size), ets:info(orders, memory) * 8]),
-    io:format(Out, "binaries ~p~nready~n", [erlang:memory(binary)]).
+    [io:format(Out, "memory ~s ~p~n", [K, erlang:memory(K)]) || K <- [atom, code, ets, binary]],
+    io:format(Out, "atoms ~p~nready~n", [erlang:system_info(atom_count)]).
 
 stock() ->
     keeper([{item, I, <<"item-", (integer_to_binary(I))/binary>>, I * 100} || I <- lists:seq(1, 500)]).

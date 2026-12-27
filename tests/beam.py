@@ -24,6 +24,8 @@ def ask(*asks, mode="none", ms=2500):
         f = line.split()
         if f[0] == "process":
             own[f[1]] = dict(messages=int(f[2]), memory=int(f[3]), total=int(f[4]), heap=int(f[5]))
+        elif f[0] in ("memory", "atoms"):
+            own[" ".join(f[:-1])] = int(f[-1])
         elif f[0] == "table":
             own[f[1]] = (int(f[2]), int(f[3]))
     return r.stdout, own
@@ -34,7 +36,7 @@ def counted(text):
     for part in text.split("end\n")[:-1]:
         f = [l.split("\t") for l in part.split("\n")]
         yield ({l[1]: (int(l[2]), int(l[3]), int(l[4])) for l in f if l[0] == "type"}, {(l[1], l[2]): int(l[3]) for l in f if l[0] == "link"},
-               {l[1]: int(l[2]) for l in f if l[0] == "room"}, next(int(l[1]) for l in f if l[0] == "unread"))
+               {l[1]: int(l[2]) for l in f if l[0] == "room"} | {l[1] + "?": l[3] for l in f if l[0] == "room"}, next(int(l[1]) for l in f if l[0] == "unread"))
 
 
 # ---- so many of each ----
@@ -65,13 +67,22 @@ table = sum(b for k, (n, b, w) in types.items() if k.startswith("table orders|")
 expect("the table is as large as Erlang says", own["orders"] == (2000, table), (own["orders"], table))
 # ---- what leads to what ----
 for pair, n in ((("stock|lists", "stock|{item,_,_,_}"), 500), (("stock|{item,_,_,_}", "stock|binaries"), 500), (("till|messages waiting", "till|{sale,_,_}"), 300),
+                (("cutter|binaries", "cutter|large binaries, a small part of them used"), 100),
                 (("table orders|pairs", "table orders|{order,_,_,_}"), 2000), (("table orders|{order,_,_,_}", "table orders|floats"), 2000)):
     expect(f"{pair[0]} leads to {pair[1]} {n} times", links.get(pair) == n, links.get(pair))
 # ---- whose ----
 theirs = {k.split("|")[0] for k, (n, b, w) in types.items() if w == 0}
 expect("the program's own are the shop's, and no other", theirs == {"stock", "till", "shop:clerk/1", "cutter", "archive", "desk", "shop, started with a fun", "table orders"}, theirs)
 expect("OTP's are a library's", types.get("kernel_sup|processes", (0, 0, 9))[2] == 1 and types.get("init|processes", (0, 0, 9))[2] == 1)
-expect("code is counted", 1e6 < rooms.get("code", 0) < 1e8, rooms)
+near = lambda a, b, part: abs(a - b) <= part * b
+expect("code is about as much as Erlang says", near(rooms.get("code", 0), own["memory code"], 0.3), (rooms.get("code"), own["memory code"]))
+# (of atoms Erlang counts the tables and the letters, and not each one's record)
+expect("as many atoms, and more memory than their tables", rooms.get("atoms?", "").startswith(f"{own['atoms']} names") and
+       own["memory atom"] < rooms.get("atoms", 0) < 4 * own["memory atom"], (rooms.get("atoms?"), own["atoms"], rooms.get("atoms"), own["memory atom"]))
+tables = sum(b for k, (n, b, w) in types.items() if k.startswith("table "))
+expect("and all the tables", near(tables, own["memory ets"], 0.1), (tables, own["memory ets"]))
+binaries = sum(b for k, (n, b, w) in types.items() if "large binaries" in k)
+expect("and all the large binaries", near(binaries, own["memory binary"], 0.1), (binaries, own["memory binary"]))
 expect("next to nothing is left unread", unread < 100000, unread)
 
 # ---- one that keeps more and more, and one that doesn't: at work, looked at again and again ----
