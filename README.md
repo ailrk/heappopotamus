@@ -144,6 +144,10 @@ else). Most programs hardly notice; a tight allocation loop runs
 hundreds of times slower. Full speed returns when you close the map.
 Starting the program from lopan costs far less.
 
+End heappopotamus by closing the map, not with `kill -9`: killed while
+attached, it took the program with it in 4 of some 1,900 tries (`SIGTRAP`,
+on a very busy machine). Closed, never in 700.
+
 Attaching uses uprobe multi links, which came with Linux 6.6 and need
 `CAP_BPF` and `CAP_PERFMON`. If they can't be used, it falls back to
 perf-event uprobes; from Linux 6.16 those need `CAP_SYS_ADMIN` too.
