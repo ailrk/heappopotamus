@@ -1402,6 +1402,30 @@ typedef struct {
     u32 count, cap;
 } PyLinks;
 
+/* How many bytes the elements of numpy's array take, if they are its own and in no block that was read: a big array is in
+ * a mapping of its own, and where malloc's chunks weren't seen being given out (behind a wrapper) none is a block. The
+ * array says itself where they are and how many. 0: they are in a block, or another's */
+internal u64 py_array_apart(PyCensus *c, u32 object, u64 *data) {
+    u64 size, start = 0, span = 0;
+    u32 got, off = c->blocks[object].off;
+    u8 const *o = py_block_bytes(c, object, &size, &got) + off;
+    if (c->forms[c->blocks[object].form].kind != Py_Array || off + 64u > got)
+        return 0;
+    *data = GetLE(o + 16, 8);
+    u64 nd = GetLE(o + 24, 4);
+    u8 const *dims = nd && nd <= 64 ? py_bytes(c, GetLE(o + 32, 8), (u32)nd * 8) : 0;
+    u8 const *steps = dims ? py_bytes(c, GetLE(o + 40, 8), (u32)nd * 8) : 0;
+    if (!steps || GetLE(o + 48, 8) || *data < 0x10000 || *data >> 47 || py_block_at(c, *data, &start) != PY_NONE)
+        return 0;
+    for (u64 i = 0; i < nd; i++) {
+        u64 n = GetLE(dims + i * 8, 8), step = GetLE(steps + i * 8, 8);
+        if (!n || n >> 40 || step >> 40)
+            return 0;
+        span = Max(span, n * step);
+    }
+    return span >> 40 ? 0 : span;
+}
+
 /* what an object refers to, as links from type to type, and what belongs to it counted with it */
 internal void py_object_links(PyCensus *c, PyLinks *links, u32 object) {
     u32 owner = c->blocks[object].type;
@@ -1467,6 +1491,9 @@ internal void py_holds(PyCensus *c) {
         u64 size;
         u32 got;
         (void)py_block_bytes(c, i, &size, &got);
+        u64 data;
+        if (b->type != PY_NONE)
+            size += py_array_apart(c, i, &data);
         c->types[holder - 1].is.holds += size;
         c->types[type].is.held += size;
     }
@@ -1485,6 +1512,11 @@ internal b32 py_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTyp
         return b_false;
     }
     py_whose(&c);
+    u64 heap_lo = 0, heap_hi = 0;
+    Mappings maps = Proc_Maps(p, aside);
+    for (u32 i = 0; i < maps.count; i++)
+        if (Str8Match(maps.maps[i].path, Str8Lit("[heap]")))
+            heap_lo = maps.maps[i].lo, heap_hi = maps.maps[i].hi;
     PyLinks links = { .by_pair = Rt_CacheMake(aside, 2 * LINKS), .cap = LINKS };
     links.items = PushArrayNoZero(arena, HeapTypeLink, LINKS);
     u64 size;
@@ -1497,6 +1529,10 @@ internal b32 py_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTyp
         c.types[b->type].is.count++;
         c.types[b->type].is.bytes += size;
         py_object_links(&c, &links, i);
+        u64 data, apart = py_array_apart(&c, i, &data);
+        c.types[b->type].is.bytes += apart;
+        if (apart && data >= heap_lo && data < heap_hi)
+            out->malloc_bytes += apart; /* (what is in a mapping of its own is in nobody's count) */
     }
     py_holds(&c);
     /* what no object was found to point to: the interpreter's own, or a C module's */
