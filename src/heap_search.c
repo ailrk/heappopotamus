@@ -25,6 +25,7 @@ enum {
     SHARDS = 64,
     HEAD = 32,
     SAYS = 256,
+    TOLD = (LONGEST + PIECE) / 8,
     KIND_HALF = 8,
 };
 
@@ -45,6 +46,11 @@ typedef struct {
     u8 as, head_len, pad[2];
     u8 head[HEAD];
 } Entry;
+
+/* where a text in UTF-16 stands */
+typedef struct {
+    u64 lo, hi;
+} Told;
 
 /* The texts are in SHARDS tables by their hash, each with its own share of the memory: what a full or a growing one costs is
  * then a small thing each time, and no step takes long */
@@ -83,6 +89,9 @@ struct HeapSearch {
     u32 min_letters;
     u8 never[256]; /* the bytes no text has */
     u8 *kinds;     /* letter_kind of each letter of two bytes; KIND_HALF: half of one of four */
+    Told *told;    /* the Chinese, Japanese and Korean ones not yet looked at as ASCII, too */
+    u32 told_count, told_at;
+    b32 zero16; /* a 0 stands before from16 */
     u8 *table;
     usize table_size;
     u32 shard_most, slots_most;
@@ -271,11 +280,162 @@ internal inline u64 word_at(u8 const *p) {
     return w;
 }
 
-/* the texts from from8 on. last: nothing follows what is there */
-internal void texts8(HeapSearch *s, b32 last) {
-    u64 const ones = 0x0101010101010101ull, tops = ones * 0x80;
+internal inline u32 unit_at(u8 const *p) {
+    u16 u;
+    MemCopy(&u, p, 2);
+    return u;
+}
+
+/* Two letters of ASCII are a letter of UTF-16 too, a Chinese one mostly. (With a 0 as the second it is a Japanese one, and no
+ * text of ASCII has a 0 at every other place) */
+internal b32 pair_at(u8 const *p) {
+    return p[0] >= 0x20 && p[0] < 0x7f && p[1] >= 0x20 && p[1] < 0x7f && !(p[1] == 0x30 && p[0] > 0x40);
+}
+
+/* What says that these are Chinese or Japanese letters, and not bytes of anything: many that are no pair_at, or a few kana, which
+ * have two hundred numbers of 65536 */
+typedef struct {
+    u32 letters, sure, kana; /* all of them; and those that say it */
+    b32 begun,
+        ended; /* a 0 stands before it, and behind: then two that no ASCII has, and one in six, are enough, as all of it is one text */
+} Cjk;
+
+internal void cjk_add(Cjk *x, u32 kind, u32 c) {
+    x->sure += kind && !(kind & 1) && (c & 0xff);
+    x->kana += c > 0x3040 && c < 0x3100;
+}
+
+internal b32 cjk_is(Cjk const *x) {
+    return x->sure >= 8 || x->kana >= 3 || (x->begun && x->ended && x->sure >= 2 && x->sure * 6 >= x->letters);
+}
+
+/* a text in UTF-16 that read as ASCII has letters as well (`0W0~0`): it is not told a second time as that */
+internal void text16_found(HeapSearch *s, u32 at, u32 len, u32 letters, u32 kinds, u32 pairs, u32 rare, Cjk const *is) {
+    if (rare * 2 > letters || (pairs * 2 > letters && !cjk_is(is)))
+        return;
+    if (!(kinds & 1) && cjk_is(is) && s->told_count < TOLD)
+        s->told[s->told_count++] = (Told){ s->base + at, s->base + at + len };
+    text_found(s, at, len, letters, As_Utf16);
+}
+
+internal void text8_found(HeapSearch *s, u32 at, u32 len, u32 letters) {
+    u64 lo = s->base + at, hi = lo + len;
+    while (s->told_at < s->told_count && s->told[s->told_at].hi + 1 < hi)
+        s->told_at++;
+    if (s->told_at < s->told_count && s->told[s->told_at].lo <= lo + 1)
+        return;
+    text_found(s, at, len, letters, As_Utf8);
+}
+
+/* The texts from from16 on. last: nothing follows what is there.
+ *
+ * Nearly every two bytes are a letter, so what is a text has to be told from what only looks like one:
+ * - Its letters go together (letter_kind).
+ * - Not half of them are rare: a byte twice (01 01 01...), a 0 and a letter of ASCII (UTF-16 that begins at an odd place, or the
+ *   other byte first), or the Latin letters with rarer marks (00 01 is one), which in a text
+ *   stand between others.
+ * - Some letters of ASCII, two and two, look Chinese (pair_at). PAIRS of them one behind the other are a text of ASCII, unless
+ *   there are enough Chinese ones round them that aren't such pairs; and PAIRS_MOST are it in any case */
+internal void texts16(HeapSearch *s, b32 last) {
+    enum {
+        PAIRS = 4,
+        PAIRS_MOST = 12,
+        AHEAD = 40
+    };
     u8 const *buf = s->buf, *end = buf + s->have;
-    u32 i = s->from8, have = s->have, min = s->min_letters;
+    u32 i = s->from16 + (u32)((s->base + s->from16) & 1), have = s->have, min = Min(s->min_letters, 4u) * 2;
+    u32 const start = i;
+    while (i + 2 <= have) {
+        while (i + min <= have && !s->kinds[unit_at(buf + i + min - 2)] && !pair_at(buf + i + min - 2))
+            i += min;
+        u32 from = i, letters = 0, kinds = 7, c = 0, n = 0, run = 0, pairs = 0, rare = 0;
+        Cjk is = { .begun = from >= start + 2 ? !unit_at(buf + from - 2) : from == start && s->zero16 };
+        b32 ascii = b_false;
+        while (i + 2 <= have) {
+            u32 kind = s->kinds[c = unit_at(buf + i)];
+            n = 2;
+            if (kind == KIND_HALF) {
+                n = letter16(buf + i, end, &c);
+                kind = n == ~0u || !n ? 0 : letter_kind(c);
+            }
+            b32 pair = n == 2 && pair_at(buf + i);
+            if (!(kinds & kind) && !(pair && !cjk_is(&is)))
+                break;
+            kinds = kinds & kind ? kinds & kind : kinds;
+            run = pair ? run + 1 : 0;
+            pairs += pair;
+            rare += !pair &&
+                    ((c >= 0x100 && c < 0x250) || (n == 2 && ((c & 0xff) == c >> 8 || (c >= 0x250 && !(c & 0xff)))));
+            if (!pair)
+                cjk_add(&is, kind, c);
+            i += n, letters++;
+            if (run == PAIRS && !cjk_is(&is)) {
+                /* what stands behind them? */
+                u32 j = i;
+                Cjk seen = is;
+                while (j + 2 <= have && j - i < (PAIRS_MOST - PAIRS) * 2 && pair_at(buf + j))
+                    j += 2;
+                u32 to = j + AHEAD * 2;
+                if (to > have && !last) {
+                    s->from16 = from, s->zero16 = is.begun;
+                    return;
+                }
+                for (; j + 2 <= Min(to, have); j += 2) {
+                    u32 next = s->kinds[unit_at(buf + j)];
+                    if (!(next & 7) || (next & 1))
+                        break;
+                    if (!pair_at(buf + j))
+                        cjk_add(&seen, next, unit_at(buf + j));
+                }
+                seen.letters = letters + (j - i) / 2;
+                seen.ended = j + 2 <= have ? !unit_at(buf + j) : last;
+                ascii = !cjk_is(&seen) || !(kinds & 2);
+                is = ascii ? is : seen;
+            }
+            ascii = ascii || run == PAIRS_MOST;
+            if (ascii)
+                break;
+            if (i - from > LONGEST - 4) {
+                text16_found(s, from, i - from, letters, kinds, pairs, rare, &is);
+                from = i, letters = pairs = rare = 0, kinds = 7, is = (Cjk){ 0 };
+            }
+        }
+        if (ascii) {
+            u32 to = i - run * 2;
+            if (to > from)
+                text16_found(s, from, to - from, letters - run, kinds, pairs - run, rare, &is);
+            /* past all of it, and past its last letter with the 0 behind it */
+            while (i + 2 <= have && pair_at(buf + i))
+                i += 2;
+            if (i + 2 > have && !last) {
+                s->from16 = i - PAIRS * 2, s->zero16 = b_false;
+                return;
+            }
+            if (i + 2 <= have && !buf[i + 1])
+                i += 2;
+            continue;
+        }
+        if ((i + 2 > have || n == ~0u) && !last) {
+            s->from16 = from, s->zero16 = is.begun;
+            return;
+        }
+        is.letters = letters;
+        is.ended = i + 2 <= have ? !unit_at(buf + i) : last;
+        if (i > from)
+            text16_found(s, from, i - from, letters, kinds, pairs, rare, &is);
+        /* (a letter of another kind begins the next text) */
+        if (i + 2 <= have && (i == from || !n || n == ~0u || !letter_kind(c)))
+            i += 2;
+    }
+    s->zero16 = i >= start + 2 && i <= have && !unit_at(buf + i - 2);
+    s->from16 = Min(i, have);
+}
+
+/* the texts from from8 on, up to `have`: as far as it is known what is UTF-16 */
+internal void texts8(HeapSearch *s, u32 have, b32 last) {
+    u64 const ones = 0x0101010101010101ull, tops = ones * 0x80;
+    u8 const *buf = s->buf, *end = buf + have;
+    u32 i = s->from8, min = s->min_letters;
     while (i < have) {
         /* a text of so many letters that begins here has this byte: if no text has it, the next one can only begin behind it */
         while (i + min <= have && s->never[buf[i + min - 1]])
@@ -297,7 +457,7 @@ internal void texts8(HeapSearch *s, b32 last) {
             i += n, letters++;
             if (i - from > LONGEST - 8) {
                 /* (cut where it is told from its beginning only, so that copies are cut alike) */
-                text_found(s, from, i - from, letters, As_Utf8);
+                text8_found(s, from, i - from, letters);
                 from = i, letters = 0;
             }
         }
@@ -306,81 +466,10 @@ internal void texts8(HeapSearch *s, b32 last) {
             return;
         }
         if (i > from)
-            text_found(s, from, i - from, letters, As_Utf8);
+            text8_found(s, from, i - from, letters);
         i++;
     }
     s->from8 = have;
-}
-
-internal inline u32 unit_at(u8 const *p) {
-    u16 u;
-    MemCopy(&u, p, 2);
-    return u;
-}
-
-/* two letters of ASCII, which are a Chinese one too */
-internal b32 pair_at(u8 const *p) {
-    return p[0] >= 0x20 && p[0] < 0x7f && p[1] >= 0x20 && p[1] < 0x7f;
-}
-
-/* What only looks like UTF-16 is made of odd letters: two of ASCII taken as one, a byte twice (01 01 01...), or the Latin
- * letters with rarer marks (00 01 is one), which in a text stand between others. No text has more than half of them */
-internal void texts16(HeapSearch *s, b32 last) {
-    enum {
-        PAIRS = 4
-    }; /* so many such pairs one behind the other are a text of ASCII, and none of this one */
-    u8 const *buf = s->buf, *end = buf + s->have;
-    u32 i = s->from16 + (u32)((s->base + s->from16) & 1), have = s->have, min = s->min_letters * 2;
-    while (i + 2 <= have) {
-        while (i + min <= have && !s->kinds[unit_at(buf + i + min - 2)] && !pair_at(buf + i + min - 2))
-            i += min;
-        u32 from = i, letters = 0, kinds = 7, c = 0, n = 0, pairs = 0, odd = 0;
-        while (i + 2 <= have && pairs < PAIRS) {
-            u32 kind = s->kinds[c = unit_at(buf + i)];
-            n = 2;
-            if (kind == KIND_HALF) {
-                n = letter16(buf + i, end, &c);
-                kind = n == ~0u || !n ? 0 : letter_kind(c);
-            }
-            b32 pair = n == 2 && pair_at(buf + i);
-            if (!(kinds & kind) && !pair)
-                break;
-            kinds &= pair ? kinds : kind;
-            pairs = pair ? pairs + 1 : 0;
-            odd += pair || (c >= 0x100 && c < 0x250) || (c & 0xff) == c >> 8;
-            i += n, letters++;
-            if (i - from > LONGEST - 4 && pairs < PAIRS) {
-                if (odd * 2 <= letters)
-                    text_found(s, from, i - from, letters, As_Utf16);
-                from = i, letters = 0, kinds = 7, odd = 0;
-            }
-        }
-        if (pairs == PAIRS) {
-            u32 to = i - PAIRS * 2;
-            if (to > from && (odd - PAIRS) * 2 <= letters - PAIRS)
-                text_found(s, from, to - from, letters - PAIRS, As_Utf16);
-            /* past all of it, and past its last letter with the 0 behind it */
-            while (i + 2 <= have && pair_at(buf + i))
-                i += 2;
-            if (i + 2 > have && !last) {
-                s->from16 = i - PAIRS * 2;
-                return;
-            }
-            if (i + 2 <= have && !buf[i + 1])
-                i += 2;
-            continue;
-        }
-        if ((i + 2 > have || n == ~0u) && !last) {
-            s->from16 = from;
-            return;
-        }
-        if (i > from && odd * 2 <= letters)
-            text_found(s, from, i - from, letters, As_Utf16);
-        /* (a letter of another kind begins the next text) */
-        if (i + 2 <= have && (i == from || !n || n == ~0u || !letter_kind(c)))
-            i += 2;
-    }
-    s->from16 = Min(i, have);
 }
 
 /* ---- what is looked for ---- */
@@ -491,8 +580,15 @@ internal void look(HeapSearch *s, b32 last) {
     if (s->needle_count) {
         needles(s, last);
     } else {
-        texts8(s, last);
         texts16(s, last);
+        texts8(s, last ? s->have : s->from16, last);
+        /* those that texts8 is past are done with */
+        u32 kept = 0;
+        for (u32 i = 0; i < s->told_count; i++)
+            if (s->told[i].hi > s->base + s->from8)
+                s->told[kept++] = s->told[i];
+        s->told_count = kept;
+        s->told_at = 0;
     }
     u32 done = last ? s->have : Min(s->from8, s->from16);
     MemMove(s->buf, s->buf + done, s->have - done);
@@ -553,6 +649,7 @@ b32 Search_Step(HeapSearch *s, u32 ms) {
                 look(s, b_true);
                 s->base = s->at;
                 s->have = s->from8 = s->from16 = 0;
+                s->zero16 = b_true;
             }
             u32 len = (u32)Min(to - s->at, (u64)PIECE), got = 0;
             u8 *dst = s->buf + s->have;
@@ -700,6 +797,7 @@ internal String8 ask_bytes(HeapSearch *s, String8 what) {
 internal void letters_make(HeapSearch *s) {
     for (u32 c = 0; c < 256; c++)
         s->never[c] = c < 0x80 ? !letter_shown(c) : c == 0xc0 || c == 0xc1 || c > 0xf4;
+    s->told = PushArrayNoZero(s->arena, Told, TOLD);
     s->kinds = PushArrayNoZero(s->arena, u8, 1 << 16);
     for (u32 c = 0; c < 1 << 16; c++)
         s->kinds[c] = (u8)(c >= 0xd800 && c < 0xe000 ? KIND_HALF : letter_kind(c));

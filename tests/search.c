@@ -211,7 +211,9 @@ internal void round_made(void) {
                 break;
             case 5: /* noise, but for what would be letters of more than one byte */
                 for (u32 i = 0; i < n && i < left; i++)
-                    p[i] = (u8)rnd(0xc0);
+                    p[i] = i % 10 >= 8 || i < 2 || i + 2 >= n
+                               ? 1
+                               : (u8)rnd(0xc0); /* (never long enough to be Chinese by chance) */
                 break;
             case 6:
                 n = (u32)rnd(4096) * !dense;
@@ -359,13 +361,18 @@ internal void letters(void) {
     char const *const says[] = {
         "\xc3\x84rger im B\xc3\xbcro", "\xd0\x9f\xd1\x80\xd0\xb8\xd0\xb2\xd0\xb5\xd1\x82 \xd0\xbc\xd0\xb8\xd1\x80",
         "\xe6\x9c\xaa\xe7\x9f\xa5\xe3\x81\xae\xe3\x82\xa8\xe3\x83\xa9\xe3\x83\xbc\xe3\x81\xa7\xe3\x81\x99",
-        "smile \xf0\x9f\x98\x80 and wave", "plain letters only"
+        "smile \xf0\x9f\x98\x80 and wave", "plain letters only",
+        /* as letters of ASCII these are `0W0~0`, `n-N*N`, and much of them, as they lie in UTF-16 */
+        "\xe3\x81\x99\xe3\x81\x90\xe3\x81\xab\xe5\x8f\x8d\xe6\x98\xa0\xe3\x81\x95\xe3\x82\x8c\xe3\x81\xbe\xe3\x81\x99",
+        "\xe5\x85\xb6\xe4\xb8\xad\xe4\xb8\x80\xe4\xb8\xaa\xe5\x8c\x85\xe5\x90\xab\xe5\x8f\xa6\xe4\xb8\x80\xe4\xb8\xaa",
+        "\xe6\x98\xbe\xe7\xa4\xba\xe5\x88\xb0\xe6\xad\xa4\xe5\xa4\x84\xe7\x9a\x84\xe8\xb7\xaf\xe5\xbe\x84",
+        "\xe6\x9c\xaa\xe8\xaf\xb4\xe6\x98\x8e\xe5\x8d\x8f\xe8\xae\xae\xe7\x89\x88\xe6\x9c\xac\xe5\x8f\xb7"
     };
     u8 *bytes = calloc(1, 8192), hole[2] = { 0 };
     u32 at = 0;
     for (u32 k = 0; k < ArrayCount(says); k++) {
         at += (u32)strlen(strcpy((char *)bytes + at, says[k])) + 1;
-        at += at & 1;
+        at += (at & 1) + 2; /* (a 0 before it, or the upper half of its length) */
         /* (in UTF-16 by hand) */
         for (u8 const *p = (u8 const *)says[k]; *p;) {
             u32 n = *p < 0x80 ? 1 : *p < 0xe0 ? 2 : *p < 0xf0 ? 3 : 4, c = n == 1 ? *p : *p & (0x7fu >> n);
