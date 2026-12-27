@@ -501,7 +501,8 @@ internal b32 dw_read(Arena *a, String8 path, DwFile *df) {
             if (df->unit_count == unit_cap) {
                 unit_cap = unit_cap ? unit_cap * 2 : 64;
                 Unit *more = PushArrayNoZero(a, Unit, unit_cap);
-                MemCopy(more, df->units, df->unit_count * sizeof(Unit));
+                if (df->unit_count)
+                    MemCopy(more, df->units, df->unit_count * sizeof(Unit));
                 df->units = more;
             }
             Unit *unit = &df->units[df->unit_count++];
@@ -669,7 +670,8 @@ internal b32 dw_read(Arena *a, String8 path, DwFile *df) {
                     if (cap >= (1u << 24))
                         break; /* enough of it */
                     Die *more = PushArrayNoZero(a, Die, cap * 2);
-                    MemCopy(more, dies, (usize)n * sizeof(Die));
+                    if (n)
+                        MemCopy(more, dies, (usize)n * sizeof(Die));
                     dies = more;
                     cap *= 2;
                 }
@@ -1173,7 +1175,8 @@ internal TypedField *emit_part_add(Emit *e, TypedField part) {
     if (e->part_count == e->part_cap) {
         u32 cap = e->part_cap ? e->part_cap * 2 : 64;
         TypedField *more = PushArrayNoZero(e->arena, TypedField, cap);
-        MemCopy(more, e->parts, e->part_count * sizeof(TypedField));
+        if (e->part_count)
+            MemCopy(more, e->parts, e->part_count * sizeof(TypedField));
         e->parts = more;
         e->part_cap = cap;
     }
@@ -1893,7 +1896,8 @@ b32 Dwarf_Choose(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, b32 site, 
         if (s->choice_count == s->choice_cap) {
             u32 cap = s->choice_cap ? s->choice_cap * 2 : 16;
             Choice *more = PushArrayNoZero(Rt_KeptArena(p), Choice, cap);
-            MemCopy(more, s->choices, s->choice_count * sizeof(Choice));
+            if (s->choice_count)
+                MemCopy(more, s->choices, s->choice_count * sizeof(Choice));
             s->choices = more;
             s->choice_cap = cap;
         }
@@ -2410,7 +2414,8 @@ u32 Dwarf_GoClosure(Proc *p, Mappings maps, u64 pc, Arena *arena, DwGlobals *typ
                                       .type = tree_type(&t, die_type(df, &df->dies[k])) };
     tree_grow(&t, 0);
     DwType *all = PushArrayNoZero(arena, DwType, types->type_count + own.type_count + 1);
-    MemCopy(all, types->types, types->type_count * sizeof(DwType));
+    if (types->type_count)
+        MemCopy(all, types->types, types->type_count * sizeof(DwType));
     u32 first = types->type_count;
 #define MOVED(i) ((i) == DW_NONE ? DW_NONE : (i) + first)
     for (u32 i = 0; i < own.type_count; i++) {
