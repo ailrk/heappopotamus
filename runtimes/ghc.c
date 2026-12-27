@@ -944,14 +944,21 @@ internal b32 ghc_own(Proc *p, String8 unit) {
            Str8Match(package, program);
 }
 
-/* What the words are that a type's objects keep in themselves (a strict Int, a Double): GHC doesn't say. So of each place
- * it is kept what was ever seen there, a bit for each of the first 16: a value that can hardly be a Double, one that can
- * hardly be anything else. One value alone says little: of many random words one looks like the other */
+/* What the words are that a type's objects keep in themselves (a strict Int, a Double): GHC doesn't say. So of each of the
+ * first places it is counted what the values there look like, those of 0 left out, which look like anything. One value says
+ * little (of many random words one looks like a Double), and one garbled object must not decide for all */
+#define GHC_PLACES 16
 typedef struct {
-    u16 whole, real;
+    u32 seen[GHC_PLACES], real[GHC_PLACES], single[GHC_PLACES]; /* of so many, those like a Double, and like a Float */
 } WordsSeen;
 
-internal b32 looks_real(u64 v) {
+typedef enum {
+    Word_Whole,
+    Word_Real,   /* a Double */
+    Word_Single, /* a Float */
+} WordKind;
+
+internal b32 like_real(u64 v) {
     i64 whole = (i64)v;
     f64 real;
     MemCopy(&real, &v, 8);
@@ -959,9 +966,31 @@ internal b32 looks_real(u64 v) {
     return (whole > (1ll << 53) || whole < -(1ll << 53)) && much >= 1e-9 && much <= 1e15;
 }
 
+/* by its lower half: in the upper one stands what was there before, as GHC writes the half alone */
+internal b32 like_single(u64 v) {
+    f32 single;
+    u32 low = (u32)v;
+    MemCopy(&single, &low, 4);
+    f64 much = single < 0 ? -(f64)single : (f64)single;
+    return much >= 1e-3 && much <= 1e7;
+}
+
 internal void words_see(WordsSeen *seen, u32 place, u64 v) {
-    if (place < 16 && v)
-        *(looks_real(v) ? &seen->real : &seen->whole) |= (u16)(1u << place);
+    if (place >= GHC_PLACES || !v || seen->seen[place] == 0xffffffff)
+        return;
+    seen->seen[place]++;
+    seen->real[place] += like_real(v) != 0;
+    seen->single[place] += like_single(v) != 0;
+}
+
+/* what a place holds: what nearly all values there look like; else a whole number, which any of them is */
+internal WordKind place_holds(WordsSeen const *seen, u32 place) {
+    if (place >= GHC_PLACES)
+        return Word_Whole;
+    u64 nearly = (u64)seen->seen[place] * 19;
+    return (u64)seen->real[place] * 20 > nearly     ? Word_Real
+           : (u64)seen->single[place] * 20 > nearly ? Word_Single
+                                                    : Word_Whole;
 }
 
 /* The types met so far, kept from look to look: what an info pointer is of does not change while the program runs, and
@@ -1359,7 +1388,8 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
                 counted += w.words * 8;
                 u32 of = census_of(c, w.info, w.gi); /* (before c->types is looked at: it may move them) */
                 HeapType *type = &c->types[of];
-                for (u32 k = 0; w.gi->name.size && k < w.gi->nptrs && k < 16; k++)
+                /* (what is new is garbage for the most part, and may be half written) */
+                for (u32 k = 0; !young[i] && w.gi->name.size && k < w.gi->nptrs && k < GHC_PLACES; k++)
                     words_see(&c->words[of], k, Rt_WordAt(w.bytes, (u32)w.got, (u32)w.at + (1 + w.gi->ptrs + k) * 8));
                 *(young[i] ? &type->young_count : &type->count) += 1;
                 *(young[i] ? &type->young_bytes : &type->bytes) += w.words * 8;
@@ -1419,6 +1449,10 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
     out->links = links.items;
     out->link_count = links.count;
     out->told = Str8Lit(GHC_TOLD);
+    out->values_told = Str8Lit(
+        "GHC doesn't keep what a number is that an object has in itself (a strict field). It is taken for a Double or "
+        "a Float where nearly all in that place look like one, else shown as an Int: a Word, too, and a Char as its "
+        "number. One smaller than a word (Int8, Word16) stands with what was left beside it, and looks bigger.");
     if (!ghc_ipes(p)->count)
         out->hint = Str8Lit("GHC says where each is made only if the program is built with -finfo-table-map");
     ScratchRelease(t);
@@ -1473,14 +1507,17 @@ internal void moment_end(GhcMoment *m) {
 
 /* false: it is too big to be held, or collected all the time */
 internal b32 moment_begin(GhcMoment *m, Proc *p, Chunk const *chunks, u32 n, Arena *arena) {
+    /* (a busy program collects many times a second: tried for as long as one hardly notices) */
     enum {
-        TIMES = 4
+        TIMES = 200,
+        MS = 250
     };
+    u64 begun = OS_NowMs();
     *m = (GhcMoment){ .p = p, .arena = arena };
     if (!n)
         return b_false;
     u32 allocator = chunks[0].allocator;
-    for (u32 time = 0; time < TIMES && n; time++) {
+    for (u32 time = 0; time < TIMES && n && (time < 4 || OS_NowMs() - begun < MS); time++) {
         m->t = ScratchGet(&arena, 1);
         m->when = ghc_collections(p);
         if (time)
@@ -1573,10 +1610,42 @@ internal u64 word_of(GhcAt const *at, u32 w) {
 
 #define SAYS_MOST 80
 
-/* bytes as text: UTF-8 as it is, what isn't as dots; whole: they are all there is */
+/* how many bytes the UTF-8 letter at the front has; 0: it is none */
+internal u32 letter_size(u8 const *b, u64 n) {
+    u32 size = b[0] < 0x80                   ? 1
+               : b[0] >= 0xc2 && b[0] < 0xe0 ? 2
+               : (b[0] & 0xf0) == 0xe0       ? 3
+               : b[0] >= 0xf0 && b[0] < 0xf5 ? 4
+                                             : 0;
+    if (!size || size > n || (b[0] == 0xe0 && b[1] < 0xa0) || (b[0] == 0xed && b[1] >= 0xa0) ||
+        (b[0] == 0xf0 && b[1] < 0x90) || (b[0] == 0xf4 && b[1] >= 0x90))
+        return 0;
+    for (u32 k = 1; k < size; k++)
+        if ((b[k] & 0xc0) != 0x80)
+            return 0;
+    return size;
+}
+
+/* bytes as text: UTF-8 as it is, a line's end and the like as Haskell writes them, what is no letter as a dot; whole: they
+ * are all there is of it */
 internal void say_text(GhcMoment *m, Out *o, u8 const *bytes, u64 n, u64 whole) {
+    Unused(m);
     OutStr(o, Str8Lit("\""));
-    OutStr(o, Rt_Text(m->arena, bytes, n, n));
+    for (u64 i = 0; i < n;) {
+        u32 size = letter_size(bytes + i, n - i);
+        u8 c = bytes[i];
+        if (c == '"' || c == '\\')
+            OutF(o, "\\%c", c);
+        else if (c == '\n' || c == '\t' || c == '\r')
+            OutStr(o, c == '\n' ? Str8Lit("\\n") : c == '\t' ? Str8Lit("\\t") : Str8Lit("\\r"));
+        else if (!size && n < whole && i + 4 > n)
+            break; /* (a letter cut through at the end of what is shown) */
+        else if (!size || c < 32 || c == 127 || (c == 0xc2 && bytes[i + 1] < 0xa0))
+            OutStr(o, Str8Lit("."));
+        else
+            OutStr(o, Str8((u8 *)bytes + i, size));
+        i += Max(size, 1u);
+    }
     OutStr(o, n < whole ? Str8Lit("\"...") : Str8Lit("\""));
 }
 
@@ -1595,15 +1664,24 @@ internal u32 letter(u8 *out, u32 c) {
 
 internal void say(GhcMoment *m, Out *o, u64 pointer, u32 deep);
 
-/* a word an object keeps in itself, the `place`th of those, by what was seen there in all objects of its type */
+/* a word an object keeps in itself, the `place`th of those, by what was seen there in all objects of its type. A big whole
+ * number may be a small one with what was left beside it (an Int8): its bytes are said, too */
 internal void say_word(GhcMoment *m, Out *o, u32 type, u32 place, u64 v) {
-    WordsSeen seen = m->c->words[type];
-    if (place < 16 && (seen.real >> place & 1) && !(seen.whole >> place & 1)) {
+    WordKind kind = place_holds(&m->c->words[type], place);
+    i64 whole = (i64)v;
+    if (kind == Word_Real) {
         f64 real;
         MemCopy(&real, &v, 8);
         OutStr(o, Rt_Real(m->arena, real, 8));
+    } else if (kind == Word_Single) {
+        f32 real;
+        u32 low = (u32)v;
+        MemCopy(&real, &low, 4);
+        OutStr(o, Rt_Real(m->arena, real, 4));
     } else {
-        OutF(o, "%lld", (long long)(i64)v);
+        OutF(o, "%lld", (long long)whole);
+        if (whole > 0xffffffffll || whole < -0x100000000ll)
+            OutF(o, " (0x%llx)", (unsigned long long)v);
     }
 }
 
