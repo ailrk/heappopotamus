@@ -341,9 +341,10 @@ memory: how often it stands there, and what the copies take, the most first.
 Beside one are its places, each with the chunk it is in, and all of the text.
 That is what is in memory, so also what was let go and not written over yet,
 and passwords and keys if the program has some: mind who sees your window.
-Nothing of it is kept or written anywhere. It is read when you open the tab
-(a gigabyte takes some seconds, the map goes on meanwhile) and again after a
-minute. Not for a program you attached to.
+Nothing of it is kept or written anywhere. It is read when you open the tab,
+and anew from time to time while you look: a gigabyte takes some seconds, or
+three quarters of a minute if nearly all of it is different texts. The map goes
+on meanwhile. Not for a program you attached to.
 
 ### By type
 

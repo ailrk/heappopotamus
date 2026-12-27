@@ -3404,6 +3404,10 @@ b32 Map_Texts(Map *map, HeapSearch *texts, Arena *arena, u64 k, String8 *text, S
                   Str8Expand(Types_Size(arena, is.read)), far.size ? ", " : "", Str8Expand(far)),
             Paint_Comment);
     pen_newline(&pen);
+    if (is.gone) {
+        pen_put(&pen, Str8Lit("the program ended while it was read: this is not all of it"), Paint_Comment);
+        pen_newline(&pen);
+    }
     pen_put(&pen,
             is.cut ? Str8Lit("there are more than could be counted: the counts may be too low")
                    : Str8Lit("also of what nobody uses any more, as long as nothing is written over it"),
@@ -3547,7 +3551,8 @@ b32 Map_TextPanel(Map *map, Proc *p, SearchText const *of, HeapSearch *places, A
         if (far.size)
             pen_line(&pen, far, Paint_Comment);
         else if (!n)
-            pen_line(&pen, Str8Lit("none any more: it was written over since"), Paint_Comment);
+            pen_line(&pen, Str8Lit("none any more: it was written over since, or the program has ended"),
+                     Paint_Comment);
     } else {
         pen_line(&pen, Str8Lit("they can't be looked for"), Paint_Comment);
     }

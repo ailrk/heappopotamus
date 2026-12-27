@@ -231,7 +231,7 @@ typedef struct {
      * its end, the one that is being read, and the places of the text one stands on */
     struct {
         HeapSearch *done, *at_work, *places;
-        u64 ended_ms, asked_ms;
+        u64 begun_ms, ended_ms, asked_ms;
         u64 places_of; /* its hash; 0: none */
     } texts;
     b32 types_chosen; /* by type because its runtime can say it, not because somebody asked for it */
@@ -483,9 +483,10 @@ internal void say(Session *s, String8 place, String8 text) {
 
 /* ---- all texts of its memory ---- */
 
-#define TEXTS_STEP    200   /* ms at one asking: the window waits for it */
-#define TEXTS_FRESH   60000 /* what was read stands for so long, then it is read anew, if somebody looks */
-#define TEXTS_WATCHED 5000  /* nobody asked for so long: nobody looks */
+#define TEXTS_STEP    200  /* ms at one asking: the window waits for it */
+#define TEXTS_FRESH   5000 /* what was read stands for so long at least, */
+#define TEXTS_TIMES   10   /* and for so many times as long as it took: then it is read anew, if somebody looks */
+#define TEXTS_WATCHED 5000 /* nobody asked for so long: nobody looks */
 
 internal void texts_drop(Session *s) {
     if (s->texts.done)
@@ -506,6 +507,11 @@ internal b32 texts_step(Session *s) {
     if (!s->texts.at_work)
         return b_false;
     if (Search_Step(s->texts.at_work, TEXTS_STEP)) {
+        if (s->texts.done && Search_Now(s->texts.at_work).gone) { /* what was read before it ended is worth more */
+            Search_Release(s->texts.at_work);
+            s->texts.at_work = 0;
+            return b_false;
+        }
         if (s->texts.done)
             Search_Release(s->texts.done);
         s->texts.done = s->texts.at_work;
@@ -524,8 +530,11 @@ internal b32 texts_step(Session *s) {
 /* the search to show; 0: none can be begun, and *wrong says why */
 internal HeapSearch *texts_shown(Session *s, String8 *wrong) {
     u64 now = OS_NowMs();
-    if (!s->texts.at_work && (!s->texts.done || now - s->texts.ended_ms > TEXTS_FRESH))
+    u64 stands = Max((u64)TEXTS_FRESH, TEXTS_TIMES * (s->texts.ended_ms - s->texts.begun_ms));
+    if (!s->texts.at_work && (!s->texts.done || (s->look->alive && now - s->texts.ended_ms > stands))) {
+        s->texts.begun_ms = now;
         s->texts.at_work = Search_Begin(s->live, s->look->maps, (SearchAsk){ .kind = Search_AllTexts }, wrong);
+    }
     s->texts.asked_ms = now;
     if (!s->texts.done)
         texts_step(s);

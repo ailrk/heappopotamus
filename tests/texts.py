@@ -88,6 +88,16 @@ for k in range(1, pages + 1):
         if long[:40].split('"')[0] in r and "2,999" in r:
             found = files(".", str(k), "texts", "panel", next(x[4] for x in spans if len(x) > 4 and int(x[0]) == i + 1))[0]
 expect("a long one is cut in its row, with its length, and whole beside it", long in found, (pages, found[:200]))
+# after its end what was read stays, though it would be time to read anew
+pid = int(re.search(r"\(pid (\d+)\)", next(f[7] for f in index if f[:2] == ["n", "."]))[1])
+os.kill(pid, 9)
+for _ in range(8):
+    time.sleep(1)
+    look()
+    text, _ = files(".", "1", "texts")
+expect("the program has ended: its texts stay, by their beginning", f'"{copy[:30]}' in text, text[:300])
+text, _ = files(".", "1", "texts", "panel", key)
+expect("and beside one that it isn't there any more", copy[:30] in text and "isn't there any more" in text, text[:300])
 p.stdin.write(b"quit\t0\n")
 p.stdin.close()
 p.wait(10)
