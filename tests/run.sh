@@ -615,6 +615,28 @@ if command -v python3 > /dev/null; then
     check "fields: by its debug info, a chunk's type and its members: by where it was made, or a typed pointer ($out)" '[ -z "$out" ]'
 fi
 
+# line numbers from debug info, by themselves: as addr2line says them, for each address of the toy's code; and
+# tables that are broken, under the sanitizers
+if command -v addr2line > /dev/null && command -v objcopy > /dev/null && command -v objdump > /dev/null &&
+    ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc tests/lines.c src/heap_lines.c src/base_*.c src/os_posix.c \
+        -lpthread -lm -o "$t/lines" 2> "$t/lines.log"; then
+    for version in 2 3 4 5; do
+        : > "$t/line_str"
+        ${CC:-cc} -std=gnu11 -gdwarf-$version -O2 toys/toy.c -lpthread -o "$t/lined" 2> /dev/null
+        objcopy --dump-section .debug_line="$t/line" "$t/lined" 2> /dev/null
+        objcopy --dump-section .debug_line_str="$t/line_str" "$t/lined" 2> /dev/null
+        objdump -h "$t/lined" | awk '$2 == ".text" { print $4, $3 }' > "$t/code"
+        python3 -c 'import sys; at, n = (int(x, 16) for x in open(sys.argv[1]).read().split()); print(*map(hex, range(at, at + n)), sep="\n")' \
+            "$t/code" > "$t/addresses"
+        "$t/lines" "$t/line" "$t/line_str" "$PWD" 2000 < "$t/addresses" > "$t/ours" 2> "$t/lines.err"
+        addr2line -e "$t/lined" < "$t/addresses" | sed 's/ (disc.*//; s/^??:.*/?/; s/.*:[0?]$/?/' > "$t/theirs"
+        check "lines: DWARF $version, each address has the line addr2line says ($(diff "$t/ours" "$t/theirs" | grep -c '^<') of $(grep -vc '^?' "$t/ours") differ; $(head -c 200 "$t/lines.err"))" \
+            '[ "$(grep -vc "^?" "$t/ours")" -gt 500 ] && cmp -s "$t/ours" "$t/theirs"'
+    done
+else
+    skip "lines: no addr2line, objcopy and objdump, or no compiler with the sanitizers"
+fi
+
 # the source describes itself: its grains, switched in place (the same program); news for the log
 {
     msg open "$toy${tab}address"
