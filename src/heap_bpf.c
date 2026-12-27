@@ -27,8 +27,6 @@
 #include <time.h>
 #include <unistd.h>
 #include <linux/capability.h>
-#include <stdlib.h>
-#include <sys/utsname.h>
 #include <sys/syscall.h>
 
 #include "heap_bpf_o.h" /* dist/: the compiled probes, as a C array (just bpf) */
@@ -129,16 +127,6 @@ internal String8 caps_in_effect(Arena *arena) {
         out = Str8F(arena, "%.*s%s%s %s", Str8Expand(out), out.size ? ", " : "", wanted[i].name, on ? "yes" : "no");
     }
     return out;
-}
-
-/* Is this a kernel on which the probes are known to do no harm? On Linux 7.3 they brought the kernel itself down, with
- * several threads allocating at once (a NULL pointer in malloc_in, though its verifier had passed it): not on 6.6. Until
- * the cause is known, no other is tried. HEAPPOPOTAMUS_ATTACH_ANYWAY: in a virtual machine, to look for it */
-internal b32 kernel_known(struct utsname *is) {
-    char const *anyway = getenv("HEAPPOPOTAMUS_ATTACH_ANYWAY");
-    if (uname(is) != 0)
-        return b_false;
-    return (anyway && *anyway) || strncmp(is->release, "6.6.", 4) == 0;
 }
 
 /* each function: its probe on entry and on return; the first two must be there */
@@ -373,15 +361,6 @@ void Bpf_SetLibc(Bpf *b, Proc *p) {
 
 Bpf *Bpf_Attach(Proc *p, Model *m, String8 const *files, u32 nfiles, Arena *arena, String8 *error) {
     *error = Str8(0, 0);
-    struct utsname is;
-    if (!kernel_known(&is)) {
-        *error = Str8F(arena,
-                       "no probes are put in on this kernel, Linux %s: with several threads allocating, they brought a "
-                       "newer one down (7.3), and only 6.6 is known to be safe. A program that heappopotamus starts "
-                       "itself needs none: open the program, not its number",
-                       is.release);
-        return 0;
-    }
     libbpf_set_print(quiet_print);
     if (!files) {
         files = Proc_MappedFiles(p, arena, &nfiles);
@@ -442,8 +421,7 @@ Bpf *Bpf_Attach(Proc *p, Model *m, String8 const *files, u32 nfiles, Arena *aren
 
 b32 Bpf_Privileged(void) {
     ArenaTemp t = ScratchGet(0, 0);
-    struct utsname is;
-    b32 all = kernel_known(&is) && Str8FindSubstr(caps_in_effect(t.arena), Str8Lit("no")) == STR8_NOT_FOUND;
+    b32 all = Str8FindSubstr(caps_in_effect(t.arena), Str8Lit("no")) == STR8_NOT_FOUND;
     ScratchRelease(t);
     return all;
 }

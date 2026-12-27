@@ -1051,10 +1051,7 @@ att=${HEAP_ATTACH:-$hp}
 "$toy" > /dev/null 2>&1 &
 running=$!
 sleep 0.5
-"$att" index --pid "$running" > /dev/null 2> "$t/atterr"
-if grep -q "no probes are put in on this kernel" "$t/atterr"; then
-    skip "attaching for real: not on this kernel ($(uname -r))"
-elif getcap "$att" 2>/dev/null | grep -q cap_bpf; then
+if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
     "$att" index --after 1500 --texts --pid "$running" > "$t/att" 2> "$t/atterr"
     sed '/^# text /,$d' "$t/att" > "$t/attidx"
     achunks=$(grep "^n$tab" "$t/attidx" | awk -F"$tab" '$4 == "chunk"' | wc -l)
@@ -1068,6 +1065,23 @@ elif getcap "$att" 2>/dev/null | grep -q cap_bpf; then
         '[ "$(grep -cxE "table_put|list_push" "$t/since")" -gt 50 ] && ! grep -qvxE "table_put|list_push" "$t/since"'
     check "attach: no event lost" 'grep -q " 0 events lost" "$t/atterr"'
     check "attach: the program goes on after (it is not ours to end)" 'kill -0 "$running"'
+    # many threads at once: nothing of one's call in another's, every block with its own size and place
+    if ${CC:-cc} -O1 -g -fno-omit-frame-pointer -o "$t/threads" toys/threads.c -lpthread 2> "$t/threads.log"; then
+        "$t/threads" &
+        many=$!
+        sleep 0.5
+        (sleep 4; kill -USR1 "$many") &
+        "$att" index --after 7000 --texts --pid "$many" > "$t/manyidx" 2> "$t/manyerr"
+        kinds=$(for kind in by_malloc by_calloc by_realloc by_memalign by_posix gone; do
+            printf '%s %s ' "$kind" "$(awk -F"$tab" '$1 == "n" && $4 == "chunk"' "$t/manyidx" | grep -c "$kind")"
+        done)
+        check "attach: eight threads that allocate at once, each block by who made it ($kinds; $(tail -1 "$t/manyerr" | cut -c1-200))" \
+            '[ "$kinds" = "by_malloc 800 by_calloc 800 by_realloc 800 by_memalign 800 by_posix 800 gone 0 " ]'
+        check "attach: and the program goes on" 'kill -0 "$many"'
+        kill "$many" 2> /dev/null
+    else
+        skip "attach: many threads (toys/threads.c could not be built: $(head -1 "$t/threads.log"))"
+    fi
     # what the program maps itself: of a program that does so after it is attached to
     printf '#include <sys/mman.h>\n#include <unistd.h>\nvolatile char *last;\n__attribute__((noinline)) void pool_new(void) { char *p = mmap(0, 768 << 10, 3, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); *p = 1; last = p; }\nint main(void) { sleep(1); for (int i = 0; i < 300; i++) { usleep(200000); if (i < 3) pool_new(); } }\n' > "$t/maps.c"
     if ${CC:-cc} -O1 -g -fno-omit-frame-pointer -D_GNU_SOURCE -o "$t/maps" "$t/maps.c" 2> /dev/null; then
@@ -1090,7 +1104,7 @@ else
     # (told which build has the rights, and it has not: nothing would be tried, and nobody would see it)
     [ -z "${HEAP_ATTACH:-}" ] || check "attach: $HEAP_ATTACH has the rights to" false
 fi
-if ! grep -q "no probes are put in on this kernel" "$t/atterr" && ! getcap "$hp" 2>/dev/null | grep -q cap_bpf; then
+if ! getcap "$hp" 2>/dev/null | grep -q cap_bpf; then
     "$hp" index --pid "$running" > /dev/null 2> "$t/atterr"
     check "attach: without the privileges, it says what to do" 'grep -q "just caps" "$t/atterr"'
     [ -n "${HEAP_ATTACH:-}" ] || skip "attaching for real: run \`just caps\` first"

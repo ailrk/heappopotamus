@@ -43,7 +43,7 @@ runtime file flags="-O2 -g":
 # and the built-in allocator specs (allocators/*.spec), one after another -> dist/allocators_txt.h
 bpf:
     mkdir -p dist
-    {{bpfcc}} -target bpf -D__TARGET_ARCH_{{bpfarch}} -DARCH_HEAD='"{{bpfhead}}"' -I. -O2 -g -Wall {{bpfflags}} -c src/heap_bpf.bpf.c -o dist/heap_bpf.o
+    {{bpfcc}} -target bpf -D__TARGET_ARCH_{{bpfarch}} -DARCH_HEAD='"{{bpfhead}}"' -I. -O2 -g -Wall -Werror=frame-larger-than -Wframe-larger-than=56 {{bpfflags}} -c src/heap_bpf.bpf.c -o dist/heap_bpf.o
     {{cc}} -O1 tools/embed.c -o dist/embed
     ./dist/embed dist/heap_bpf.o heap_bpf_o > dist/heap_bpf_o.h
     cat allocators/*.spec > dist/allocators.txt
