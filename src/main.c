@@ -33,15 +33,16 @@
 #include <time.h>
 
 internal void usage(void) {
-    OS_EPrintF(
-        "usage: heappopotamus serve\n"
-        "       heappopotamus index [--after MS] [--site|--by-type] [--texts] [--types] [--fields NAME] PROG "
-        "[ARGS...]\n"
-        "       heappopotamus index [--after MS] [--site|--by-type] [--texts] [--types] [--fields NAME] --pid PID\n"
-        "       heappopotamus walkcheck [--after MS] PROG [ARGS...]\n"
-        "       heappopotamus allocators [PROG]\n"
-        "       heappopotamus runtimes\n"
-        "       heappopotamus version\n");
+    OS_EPrintF("usage: heappopotamus serve\n"
+               "       heappopotamus index [--after MS] [--site|--by-type] [--texts] [--types] [--values TYPE] "
+               "[--fields NAME] PROG "
+               "[ARGS...]\n"
+               "       heappopotamus index [--after MS] [--site|--by-type] [--texts] [--types] [--values TYPE] "
+               "[--fields NAME] --pid PID\n"
+               "       heappopotamus walkcheck [--after MS] PROG [ARGS...]\n"
+               "       heappopotamus allocators [PROG]\n"
+               "       heappopotamus runtimes\n"
+               "       heappopotamus version\n");
 }
 
 /* `--types`: a runtime's heap by type, a line each: `type WHOSE KIND COUNT BYTES YOUNG BYTES KEY MADE`, then its
@@ -119,12 +120,82 @@ internal void index_fields(Map *map, Proc *p, Arena *arena, String8 index, Strin
     OutRelease(&o);
 }
 
+/* `--values TYPE` (`Main.Node`): the first objects of a runtime's type: `value SAYS SIZE MARKED`, their fields, `field NAME
+ * SAYS KIND TO MADE`, whether each is found again (`again 1`), by its mark alone, too (`marked 1`); and of the first what
+ * holds it: `held-by SAYS TYPE OFFSET` */
+internal void index_values(Look *look, Proc *p, Arena *arena, String8 named) {
+    enum {
+        SHOWN = 20
+    };
+    for (u32 id = 1; id < Alloc_Count() && id < 64; id++) {
+        Runtime const *rt = look->runtimes >> id & 1 ? Runtime_Of(id) : 0;
+        if (!rt || !rt->types || !rt->values)
+            continue;
+        Chunk *its = PushArrayNoZero(arena, Chunk, look->count + 1);
+        u32 n = 0;
+        for (u32 i = 0; i < look->count; i++)
+            if (look->chunks[i].allocator == id)
+                its[n++] = look->chunks[i];
+        HeapTypes heap;
+        if (!rt->types(p, its, n, arena, &heap))
+            continue;
+        String8 key = Str8(0, 0);
+        for (u32 i = 0; i < heap.count && !key.size; i++) {
+            HeapType const *t = &heap.types[i];
+            String8 whole =
+                Str8F(arena, "%.*s%s%.*s", Str8Expand(t->module), t->module.size ? "." : "", Str8Expand(t->name));
+            if (t->count + t->young_count && Str8Match(whole, named))
+                key = t->key;
+        }
+        HeapObject *found = PushArray(arena, HeapObject, SHOWN);
+        u64 t0 = OS_NowMs();
+        u32 count = key.size ? rt->values(p, its, n, arena, key, 0, SHOWN, found) : 0;
+        u64 t1 = OS_NowMs();
+        Out o = OutMake();
+        for (u32 i = 0; i < count; i++) {
+            HeapObject const *x = &found[i];
+            OutStr(&o, Str8Lit("value\t"));
+            OutField(&o, x->says);
+            OutF(&o, "\t%u\t%d\n", x->size, x->mark != 0);
+            for (u32 k = 0; k < x->field_count; k++) {
+                ObjectField const *f = &x->fields[k];
+                OutF(&o, "field\t%.*s\t", Str8Expand(f->name));
+                OutField(&o, f->says);
+                OutF(&o, "\t%u\t%.*s\t%.*s\n", f->kind, Str8Expand(f->to_key), Str8Expand(f->made));
+            }
+            HeapObject same;
+            b32 again = rt->value_at && rt->value_at(p, its, n, arena, key, x->addr, x->mark, x->when, &same);
+            OutF(&o, "again\t%d\n", again && Str8Match(same.says, x->says));
+            /* (as if a collection had gone by) */
+            again = rt->value_at && rt->value_at(p, its, n, arena, key, 0, x->mark, x->when + 1, &same);
+            OutF(&o, "marked\t%d\n", again && Str8Match(same.says, x->says));
+            HeapObject one;
+            ObjectField where;
+            OutF(&o, "holders\t%u\n", rt->held_by ? rt->held_by(p, its, n, arena, x->addr, 1, &one, &where) : 0);
+        }
+        u64 t2 = OS_NowMs();
+        HeapObject *by = PushArray(arena, HeapObject, SHOWN);
+        ObjectField *at = PushArray(arena, ObjectField, SHOWN);
+        u32 holders = count && rt->held_by ? rt->held_by(p, its, n, arena, found[0].addr, SHOWN, by, at) : 0;
+        for (u32 i = 0; i < holders && i < SHOWN; i++) {
+            OutStr(&o, Str8Lit("held-by\t"));
+            OutField(&o, by[i].says);
+            OutF(&o, "\t%.*s\t%u\n", Str8Expand(by[i].key), at[i].off);
+        }
+        OutF(&o, "values of %.*s: %u, %u hold the first; %llu ms, %llu for each again, %llu for the holders\n",
+             Str8Expand(named), count, holders, (unsigned long long)(t1 - t0),
+             (unsigned long long)(count ? (t2 - t1) / (2 * count) : 0), (unsigned long long)(OS_NowMs() - t2));
+        OS_WriteAll(OS_STDOUT, OutString(&o));
+        OutRelease(&o);
+    }
+}
+
 internal int cmd_index(int argc, char **argv) {
     Arena *arena = ArenaAlloc(GB(1));
     u64 after = 500;
     ViewKind view = View_Address;
     b32 texts = b_false, types = b_false;
-    String8 fields[8];
+    String8 fields[8], values = { 0 };
     u32 nfields = 0;
     i32 pid = 0;
     int i = 0;
@@ -140,6 +211,8 @@ internal int cmd_index(int argc, char **argv) {
             texts = b_true;
         else if (Str8Match(a, Str8Lit("--types")))
             types = b_true;
+        else if (Str8Match(a, Str8Lit("--values")) && i + 1 < argc)
+            values = Str8C(argv[++i]);
         else if (Str8Match(a, Str8Lit("--fields")) && i + 1 < argc && nfields < ArrayCount(fields))
             fields[nfields++] = Str8C(argv[++i]);
         else if (Str8Match(a, Str8Lit("--pid")) && i + 1 < argc)
@@ -233,6 +306,8 @@ internal int cmd_index(int argc, char **argv) {
         index_fields(map, p, arena, index, fields[k]);
     if (types)
         index_types(look, p, arena);
+    if (values.size)
+        index_values(look, p, arena, values);
     OS_EPrintF("heappopotamus: %u chunks, %u nodes, %llu events (%llu allocs, %llu frees, %llu unknown frees, "
                "%llu waits), built in %llu ms\n",
                Map_Chunks(map), Map_Nodes(map), (unsigned long long)st.events, (unsigned long long)st.allocs,

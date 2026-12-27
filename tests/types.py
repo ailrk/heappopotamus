@@ -49,5 +49,36 @@ for toy, options in ways:
         lazy = types.get("Main.Lazy", {}).get("key")
         expect(f"{program}: a thunk in each Lazy", holds.get((lazy, thunks[0]["key"])) == 5000, holds.get((lazy, thunks[0]["key"])))
     expect(f"{program}: rooms", len(rooms) >= 3, rooms)
+# single objects: what they say, their fields, each found again (by its address, and by its mark as after a collection),
+# and what holds them
+def values(program, named):
+    out = subprocess.run([hp, "index", "--after", "1500", "--values", named, program], capture_output=True, text=True, errors="replace").stdout
+    rows, held = [], []
+    for f in (line.split("\t") for line in out.split("\n")):
+        if f[0] == "value":
+            rows.append(dict(says=f[1], size=int(f[2]), fields=[]))
+        elif f[0] == "field":
+            rows[-1]["fields"].append(f)
+        elif f[0] in ("again", "marked", "holders"):
+            rows[-1][f[0]] = int(f[1])
+        elif f[0] == "held-by":
+            held.append(f)
+    return rows, held
+
+
+toy = sys.argv[-1]
+rows, held = values(toy, "Main.Account")
+expect("accounts", len(rows) == 20 and all(r["size"] == 32 and len(r["fields"]) == 3 for r in rows), rows[:1])
+# (made as Account "somebody" i (i / 4): the pointer first, then the two numbers)
+expect("an account's fields", all(float(r["fields"][2][2]) == int(r["fields"][1][2]) / 4 for r in rows), rows[:1])
+expect("an account again", all(r["again"] and r["marked"] and r["holders"] == 1 for r in rows), [(r["again"], r["marked"], r["holders"]) for r in rows])
+expect("what holds an account", len(held) == 1 and held[0][1].startswith("Bin ") and held[0][2].endswith("Data.Map.Internal.Bin"), held)
+rows, held = values(toy, "Main.Lazy")
+expect("what isn't computed yet", len(rows) == 20 and all(r["says"] == "Lazy _" and r["fields"][0][3] == "1" and r["fields"][0][2] == "" for r in rows), rows[:1])
+if len(sys.argv) > 3:
+    expect("and where it is made", rows and "Types.hs:" in rows[0]["fields"][0][5], rows[:1])
+expect("nothing tells one from another: found by its address only", all(r["again"] and not r["marked"] for r in rows), rows[:2])
+rows, held = values(toy, "Main.Node")
+expect("a node again among 40,000", len(rows) == 20 and all(r["again"] and r["marked"] and r["holders"] == 1 for r in rows), rows[:2])
 print("; ".join(wrong), end="")
 sys.exit(1 if wrong else 0)

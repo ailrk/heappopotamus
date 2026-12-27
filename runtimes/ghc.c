@@ -1211,10 +1211,84 @@ internal b32 still_there(Chunk const *c, u8 const *before, u8 const *now, b32 yo
            GetLE(now + 40, 4) == GetLE(before + 40, 4) && !emptied;
 }
 
+/* A heap being read: its block groups, a batch at a time, each checked to be the one the walk found when its bytes had
+ * been read */
+typedef struct {
+    Proc *p;
+    GhcRead read;
+    u32 n;
+    u8 *before; /* the descriptors */
+    u8 *young;
+    u32 *want;
+    u64 *src;
+    u64 total;     /* bytes to read */
+    u64 old, lost; /* of the old: read so far, and of those collected meanwhile */
+} GhcReading;
+
+internal GhcReading reading_begin(Proc *p, Arena *arena, Chunk const *chunks, u32 n) {
+    u64 lo = chunks[0].addr & ~(GHC_BLOCK - 1), hi = chunks[n - 1].addr + chunks[n - 1].size;
+    GhcReading r = { .p = p, .n = n };
+    r.read = (GhcRead){ .chunks = chunks, .lo = lo, .blocks = (hi - lo) / GHC_BLOCK + 1 };
+    r.read.bytes = PushArray(arena, u8 *, n);
+    r.read.got = PushArray(arena, u32, n);
+    r.want = PushArray(arena, u32, n);
+    r.src = PushArrayNoZero(arena, u64, n);
+    r.young = PushArray(arena, u8, n);
+    /* What is new: a block of the nursery, or a big object since the last collection. Both say in their descriptor (gen_no
+     * at 40, dest_no at 42) that they are of generation 0 and go to generation 0 next; what a collection has kept goes on
+     * to 1, though it be in 0 for one more */
+    r.before = descriptors(p, arena, chunks, n);
+    for (u32 i = 0; i < n; i++) {
+        u8 const *desc = r.before + (usize)i * GHC_BDESCR;
+        r.src[i] = chunks[i].addr;
+        r.want[i] = (u32)Min(GHC_COUNTED(&chunks[i]), 0xfffffff0ull);
+        r.total += r.want[i];
+        r.young[i] = GetLE(desc, 8) == chunks[i].addr && GetLE(desc + 40, 4) == 0 &&
+                     !(GetLE(desc + 46, 2) & GHC_BF_EVACUATED); /* (with one generation all that is old is so, too) */
+    }
+    return r;
+}
+
+/* reads from `first` on, into data; returns up to which */
+internal u32 reading_batch(GhcReading *r, Arena *data, u32 first) {
+    enum {
+        BATCH = 1024
+    };
+    GhcRead *read = &r->read;
+    u32 to = first;
+    u64 batch = 0;
+    while (to < r->n && to - first < BATCH && (to == first || batch + r->want[to] <= MB(16))) {
+        read->bytes[to] = PushArrayNoZero(data, u8, r->want[to] + 8);
+        batch += r->want[to++];
+    }
+    Proc_ReadMany(r->p, r->src + first, read->bytes + first, r->want + first, read->got + first, to - first);
+    ArenaTemp now = ArenaTempBegin(data);
+    u8 *after = descriptors(r->p, data, read->chunks + first, to - first);
+    for (u32 i = first; i < to; i++) {
+        Chunk const *c = &read->chunks[i];
+        u8 const *was = r->before + (usize)i * GHC_BDESCR;
+        if (!still_there(c, was, was, r->young[i]) ||
+            !still_there(c, was, after + (usize)(i - first) * GHC_BDESCR, r->young[i])) {
+            read->got[i] = 0; /* collected meanwhile */
+            r->lost += r->young[i] ? 0 : c->used;
+        }
+        r->old += r->young[i] ? 0 : c->used;
+    }
+    ArenaTempEnd(now);
+    return to;
+}
+
+/* so that read_at finds a block group by an address in it */
+internal void reading_index(GhcReading *r, Arena *arena) {
+    r->read.group = PushArray(arena, u32, r->read.blocks);
+    for (u32 i = 0; i < r->n; i++)
+        for (u64 at = 0; at < r->read.chunks[i].size; at += GHC_BLOCK)
+            r->read.group[(r->read.chunks[i].addr + at - r->read.lo) / GHC_BLOCK] = i + 1;
+}
+
 /* one count of these block groups; false: a collection came between */
 internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
     enum {
-        BATCH = 1024,
         LINKS = 1 << 16
     };
     MemZero(out, sizeof(*out));
@@ -1222,65 +1296,28 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
     GhcHeap *heap = Rt_Kept(p, "ghc heap", sizeof(GhcHeap), &fresh);
     if (!n)
         return b_false;
-    u64 total = 0;
-    for (u32 i = 0; i < n; i++)
-        total += GHC_COUNTED(&chunks[i]);
-    u64 lo = chunks[0].addr & ~(GHC_BLOCK - 1), hi = chunks[n - 1].addr + chunks[n - 1].size;
-    GhcRead read = { .chunks = chunks, .lo = lo, .blocks = (hi - lo) / GHC_BLOCK + 1 };
-    /* held whole while it is counted, for what points to what; a heap past that is counted without its links */
-    b32 linked = total <= MB(512) && read.blocks <= (1u << 24);
-
     ArenaTemp t = ScratchGet(&arena, 1);
     GhcCensus *c = ghc_census(p, arena);
     for (u32 i = 0; i < c->count; i++)
         c->types[i].count = c->types[i].bytes = c->types[i].young_count = c->types[i].young_bytes = 0;
     u32 compact = census_type(c, ghc_plain("a compact region", Whose_Library, Type_Other));
-    read.bytes = PushArray(t.arena, u8 *, n);
-    read.got = PushArray(t.arena, u32, n);
-    u32 *want = PushArray(t.arena, u32, n);
-    u64 *src = PushArrayNoZero(t.arena, u64, n);
-    u8 *young = PushArray(t.arena, u8, n);
-    /* What is new: a block of the nursery, or a big object since the last collection. Both say in their descriptor (gen_no
-     * at 40, dest_no at 42) that they are of generation 0 and go to generation 0 next; what a collection has kept goes on
-     * to 1, though it be in 0 for one more */
-    u8 *before = descriptors(p, t.arena, chunks, n);
-    for (u32 i = 0; i < n; i++) {
-        src[i] = chunks[i].addr;
-        want[i] = (u32)Min(GHC_COUNTED(&chunks[i]), 0xfffffff0ull);
-        u8 const *desc = before + (usize)i * GHC_BDESCR;
-        young[i] = GetLE(desc, 8) == chunks[i].addr && GetLE(desc + 40, 4) == 0 &&
-                   !(GetLE(desc + 46, 2) & GHC_BF_EVACUATED); /* (with one generation all that is old is so, too) */
-    }
+    GhcReading reading = reading_begin(p, t.arena, chunks, n);
+    GhcRead *read = &reading.read;
+    u8 const *young = reading.young, *before = reading.before;
+    /* held whole while it is counted, for what points to what; a heap past that is counted without its links */
+    b32 linked = reading.total <= MB(512) && read->blocks <= (1u << 24);
 
-    u64 room_young = 0, room_old = 0, room_slots = 0, sizes = 0, old = 0, lost = 0;
-    Arena *data = ArenaAlloc((linked ? total + (u64)n * 24 : (u64)MB(64)) + GB(5));
+    u64 room_young = 0, room_old = 0, room_slots = 0, sizes = 0;
+    Arena *data = ArenaAlloc((linked ? reading.total + (u64)n * 24 : (u64)MB(64)) + GB(5));
     /* (all of it read before any is counted, where it is all held: the less time between, the less moves) */
     for (u32 from = 0; from < n;) {
         u32 to = from;
-        for (u64 step = 0; to < n && (linked || !step); step++) {
-            u32 first = to;
-            u64 batch = 0;
+        do {
             if (!linked)
                 ArenaClear(data);
-            while (to < n && to - first < BATCH && (to == first || batch + want[to] <= MB(16))) {
-                read.bytes[to] = PushArrayNoZero(data, u8, want[to] + 8);
-                batch += want[to++];
-            }
-            Proc_ReadMany(p, src + first, read.bytes + first, want + first, read.got + first, to - first);
-            ArenaTemp now = ArenaTempBegin(data);
-            u8 *after = descriptors(p, data, chunks + first, to - first);
-            for (u32 i = first; i < to; i++) {
-                u8 const *was = before + (usize)i * GHC_BDESCR;
-                if (!still_there(&chunks[i], was, was, young[i]) ||
-                    !still_there(&chunks[i], was, after + (usize)(i - first) * GHC_BDESCR, young[i])) {
-                    read.got[i] = 0; /* collected meanwhile */
-                    lost += young[i] ? 0 : chunks[i].used;
-                }
-                old += young[i] ? 0 : chunks[i].used;
-            }
-            ArenaTempEnd(now);
-        }
-        if (linked && lost > old / 50)
+            to = reading_batch(&reading, data, to);
+        } while (linked && to < n);
+        if (linked && reading.lost > reading.old / 50)
             break;
         for (u32 i = from; i < to; i++) {
             Chunk const *b = &chunks[i];
@@ -1291,7 +1328,7 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
                 c->types[compact].bytes += b->used;
                 continue;
             }
-            GhcWalker w = ghc_walker(&c->g, b, before + (usize)i * GHC_BDESCR, read.bytes[i], read.got[i]);
+            GhcWalker w = ghc_walker(&c->g, b, before + (usize)i * GHC_BDESCR, read->bytes[i], read->got[i]);
             u64 counted = 0;
             while (ghc_next(&w)) {
                 counted += w.words * 8;
@@ -1313,7 +1350,7 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
 
     /* Read across a collection of the old, most of it is gone from where it was: no count at all is better than one of
      * what was left. (One of the young moves little) */
-    if (lost > old / 50) {
+    if (reading.lost > reading.old / 50) {
         ArenaRelease(data);
         ScratchRelease(t);
         return b_false;
@@ -1323,14 +1360,11 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
     if (linked) {
         links.by_pair = Rt_CacheMake(t.arena, 2 * LINKS);
         links.items = PushArrayNoZero(arena, HeapTypeLink, LINKS);
-        read.group = PushArray(t.arena, u32, read.blocks);
-        for (u32 i = 0; i < n; i++)
-            for (u64 at = 0; at < chunks[i].size; at += GHC_BLOCK)
-                read.group[(chunks[i].addr + at - lo) / GHC_BLOCK] = i + 1;
+        reading_index(&reading, t.arena);
         for (u32 i = 0; i < n; i++) {
-            GhcWalker w = ghc_walker(&c->g, &chunks[i], before + (usize)i * GHC_BDESCR, read.bytes[i], read.got[i]);
+            GhcWalker w = ghc_walker(&c->g, &chunks[i], before + (usize)i * GHC_BDESCR, read->bytes[i], read->got[i]);
             while (chunks[i].cls != GHC_COMPACT && ghc_next(&w))
-                closure_links(c, &read, &w, census_of(c, w.info, w.gi), &links);
+                closure_links(c, read, &w, census_of(c, w.info, w.gi), &links);
         }
     }
     ArenaRelease(data);
@@ -1379,6 +1413,628 @@ internal b32 ghc_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
     return b_false;
 }
 
+/* ---- single objects ---- */
+
+/* The heap as it was at one moment, held whole for as long as a question about single objects takes; and the constants of
+ * the program, read as they are asked for (they don't move) */
+typedef struct {
+    Proc *p;
+    Arena *arena; /* what is said */
+    Arena *data;
+    ArenaTemp t;
+    GhcCensus *c;
+    GhcReading reading;
+    RtCache constants; /* a constant's address -> its bytes, once read */
+    u64 when;
+} GhcMoment;
+
+#define GHC_CONSTANT 256 /* bytes of a constant of the program read */
+
+/* how many collections there were, by GHC's own count (rts/Stats.c), and one more; 0: a program without its symbols */
+internal u64 ghc_collections(Proc *p) {
+    u64 stats = Proc_SymbolAddress(p, Str8Lit("stats"));
+    b32 ok = b_false;
+    u64 both = stats ? Rt_ReadWord(p, stats, &ok) : 0, all = both & 0xffffffff, major = both >> 32;
+    return ok && major <= all ? all + 1 : 0;
+}
+
+internal void moment_end(GhcMoment *m) {
+    if (m->data)
+        ArenaRelease(m->data);
+    ScratchRelease(m->t);
+}
+
+/* false: it is too big to be held, or collected all the time */
+internal b32 moment_begin(GhcMoment *m, Proc *p, Chunk const *chunks, u32 n, Arena *arena) {
+    enum {
+        TIMES = 4
+    };
+    *m = (GhcMoment){ .p = p, .arena = arena };
+    if (!n)
+        return b_false;
+    u32 allocator = chunks[0].allocator;
+    for (u32 time = 0; time < TIMES && n; time++) {
+        m->t = ScratchGet(&arena, 1);
+        m->when = ghc_collections(p);
+        if (time)
+            chunks = ghc_walk(p, Proc_Maps(p, m->t.arena), allocator, m->t.arena, &n);
+        if (n) {
+            m->c = ghc_census(p, m->t.arena);
+            m->constants = Rt_CacheMake(m->t.arena, 1 << 13);
+            m->reading = reading_begin(p, m->t.arena, chunks, n);
+            if (m->reading.total <= MB(512) && m->reading.read.blocks <= (1u << 24)) {
+                m->data = ArenaAlloc(m->reading.total + (u64)n * 24 + GB(1));
+                for (u32 to = 0; to < n;)
+                    to = reading_batch(&m->reading, m->data, to);
+                reading_index(&m->reading, m->t.arena);
+                if (m->reading.lost <= m->reading.old / 50 && ghc_collections(p) == m->when)
+                    return b_true;
+            }
+        }
+        moment_end(m);
+        m->data = 0;
+    }
+    return b_false;
+}
+
+/* a closure where it is: past what is left of evaluated thunks */
+typedef struct {
+    u64 addr, info;
+    GhcInfo *gi; /* 0: there is none that can be read */
+    u8 const *bytes;
+    u32 got;
+    u64 words;
+} GhcAt;
+
+internal GhcAt closure_at(GhcMoment *m, u64 pointer) {
+    enum {
+        HOPS = 8
+    };
+    GhcAt at = { 0 };
+    for (u32 hop = 0; hop < HOPS; hop++) {
+        at = (GhcAt){ .addr = pointer & ~7ull };
+        GhcRead const *r = &m->reading.read;
+        u64 block = (at.addr - r->lo) / GHC_BLOCK;
+        u32 k = at.addr >= r->lo && block < r->blocks ? r->group[block] : 0;
+        if (k) {
+            u64 off = at.addr - r->chunks[k - 1].addr;
+            if (off + 16 > r->got[k - 1])
+                return at;
+            at.bytes = r->bytes[k - 1] + off;
+            at.got = (u32)Min(r->got[k - 1] - off, 0xfffffff0ull);
+        } else {
+            b32 found = b_false;
+            u64 *slot = at.addr ? Rt_CacheSlot(&m->constants, at.addr, &found) : 0;
+            at.got = GHC_CONSTANT;
+            at.bytes = found ? (u8 const *)*slot : at.addr ? Rt_ReadBytes(m->p, m->t.arena, at.addr, at.got) : 0;
+            if (slot && !found)
+                *slot = (u64)at.bytes;
+        }
+        if (!at.bytes)
+            return at;
+        at.info = GetLE(at.bytes, 8);
+        at.gi = ghc_info(&m->c->g, at.info);
+        if (!at.gi)
+            return at;
+        u32 t = at.gi->type;
+        if (t != 27 && t != 28 && t != 38) {
+            at.words = ghc_extent(&m->c->g, at.gi, at.bytes, at.got, 0, at.got);
+            return at;
+        }
+        u64 to = GetLE(at.bytes + 8, 8);
+        GhcAt behind = { .addr = to & ~7ull };
+        u8 const *there = Rt_ReadBytes(m->p, m->t.arena, behind.addr, 8);
+        GhcInfo *of = there ? ghc_info(&m->c->g, GetLE(there, 8)) : 0;
+        if (!of || of->type == 52 || of->type == 37)
+            return at; /* a thunk somebody computes just now: a thread stands there */
+        pointer = to;
+    }
+    at.gi = 0;
+    return at;
+}
+
+/* a constructor's own name: "Session" of "noodleos-0.1:NoodleOS.Session.Types.Session" */
+internal String8 constructor(GhcMoment *m, GhcAt const *at) {
+    return at->gi->name.size ? m->c->types[census_of(m->c, at->info, at->gi)].name : Str8(0, 0);
+}
+internal String8 in_module(GhcMoment *m, GhcAt const *at) {
+    return at->gi->name.size ? m->c->types[census_of(m->c, at->info, at->gi)].module : Str8(0, 0);
+}
+internal u64 word_of(GhcAt const *at, u32 w) {
+    return Rt_WordAt(at->bytes, at->got, w * 8);
+}
+
+#define SAYS_MOST 80
+
+/* bytes as text: UTF-8 as it is, what isn't as dots; whole: they are all there is */
+internal void say_text(GhcMoment *m, Out *o, u8 const *bytes, u64 n, u64 whole) {
+    OutStr(o, Str8Lit("\""));
+    OutStr(o, Rt_Text(m->arena, bytes, n, n));
+    OutStr(o, n < whole ? Str8Lit("\"...") : Str8Lit("\""));
+}
+
+/* a letter of a String, as UTF-8 */
+internal u32 letter(u8 *out, u32 c) {
+    if (c < 0x80)
+        return out[0] = (u8)c, 1;
+    if (c < 0x800)
+        return out[0] = (u8)(0xc0 | c >> 6), out[1] = (u8)(0x80 | (c & 0x3f)), 2;
+    if (c < 0x10000)
+        return out[0] = (u8)(0xe0 | c >> 12), out[1] = (u8)(0x80 | (c >> 6 & 0x3f)), out[2] = (u8)(0x80 | (c & 0x3f)),
+               3;
+    out[0] = (u8)(0xf0 | (c >> 18 & 7)), out[1] = (u8)(0x80 | (c >> 12 & 0x3f));
+    return out[2] = (u8)(0x80 | (c >> 6 & 0x3f)), out[3] = (u8)(0x80 | (c & 0x3f)), 4;
+}
+
+internal void say(GhcMoment *m, Out *o, u64 pointer, u32 deep);
+
+/* a word kept in an object itself (a strict Int, a Double). Which, GHC doesn't keep: taken for a Double where it is hardly
+ * a whole number, and as a Double one that somebody would write */
+internal void say_word(GhcMoment *m, Out *o, u64 v) {
+    i64 whole = (i64)v;
+    f64 real;
+    MemCopy(&real, &v, 8);
+    f64 much = real < 0 ? -real : real;
+    if ((whole > (1ll << 53) || whole < -(1ll << 53)) && much >= 1e-9 && much <= 1e15)
+        OutStr(o, Rt_Real(m->arena, real, 8));
+    else
+        OutF(o, "%lld", (long long)whole);
+}
+
+/* a list: a String its text, another its first ones and how many there are */
+internal void say_list(GhcMoment *m, Out *o, GhcAt at, u32 deep) {
+    enum {
+        FIRST = 3,
+        COUNTED = 1000
+    };
+    GhcAt head = closure_at(m, word_of(&at, 1));
+    b32 letters = head.gi && Str8Match(constructor(m, &head), Str8Lit("C#")), ends = b_false;
+    u8 text[SAYS_MOST + 4];
+    u32 n = 0, len = 0;
+    if (!letters)
+        OutStr(o, Str8Lit("["));
+    for (;; n++) {
+        if (letters) {
+            GhcAt c = closure_at(m, word_of(&at, 1));
+            if (!c.gi || !Str8Match(constructor(m, &c), Str8Lit("C#")) || len >= SAYS_MOST - 4)
+                break;
+            len += letter(text + len, (u32)word_of(&c, 1));
+        } else if (n < FIRST && deep) {
+            if (n)
+                OutStr(o, Str8Lit(", "));
+            say(m, o, word_of(&at, 1), deep - 1);
+        }
+        if (n >= COUNTED)
+            break;
+        at = closure_at(m, word_of(&at, 2));
+        if (!at.gi || !Str8Match(constructor(m, &at), Str8Lit(":"))) {
+            ends = at.gi && Str8Match(constructor(m, &at), Str8Lit("[]"));
+            n++;
+            break;
+        }
+    }
+    if (letters) {
+        say_text(m, o, text, len, ends ? len : len + 1);
+        return;
+    }
+    if (n > FIRST || !deep || !ends)
+        OutF(o, "%s%u%s", deep ? ", ... " : "", n, n > COUNTED || !ends ? " or more" : "");
+    OutStr(o, Str8Lit("]"));
+}
+
+/* what a pointer leads to, in a few words; deep: how many steps on. A thunk is `_`, as GHCi has it */
+internal void say(GhcMoment *m, Out *o, u64 pointer, u32 deep) {
+    if (OutString(o).size > SAYS_MOST)
+        return;
+    GhcAt at = closure_at(m, pointer);
+    if (!at.gi) {
+        OutStr(o, Str8Lit("?"));
+        return;
+    }
+    u32 t = at.gi->type;
+    String8 name = constructor(m, &at);
+    if (!name.size) {
+        if ((t >= 15 && t <= 22) || t == 24 || t == 26 || t == 27 || t == 28 || t == 38)
+            OutStr(o, Str8Lit("_"));
+        else if (t == 42)
+            OutF(o, "%llu bytes", (unsigned long long)word_of(&at, 1));
+        else if ((t >= 43 && t <= 46) || (t >= 59 && t <= 62))
+            OutF(o, "%llu of them", (unsigned long long)word_of(&at, 1));
+        else if ((t >= 8 && t <= 14) || t == 25)
+            OutStr(o, Str8Lit("a function"));
+        else
+            OutStr(o, m->c->types[census_of(m->c, at.info, at.gi)].name);
+        return;
+    }
+    u64 v = word_of(&at, 1 + at.gi->ptrs);
+    b32 one = at.gi->ptrs == 0 && at.gi->nptrs == 1;
+    char const *signed_ones[] = { "I#", "I64#", "I32#", "I16#", "I8#", "IS" };
+    char const *plain_ones[] = { "W#", "W64#", "W32#", "W16#", "W8#", "NS" };
+    for (u32 i = 0; i < ArrayCount(signed_ones) && one; i++) {
+        /* (a small one has only its own bits said to be right) */
+        u32 bits = i == 2 ? 32 : i == 3 ? 16 : i == 4 ? 8 : 64;
+        if (Str8Match(name, Str8C(signed_ones[i]))) {
+            OutF(o, "%lld", (long long)((i64)(v << (64 - bits)) >> (64 - bits)));
+            return;
+        }
+        if (Str8Match(name, Str8C(plain_ones[i]))) {
+            OutF(o, "%llu", (unsigned long long)(v << (64 - bits) >> (64 - bits)));
+            return;
+        }
+    }
+    if (one && Str8Match(name, Str8Lit("D#"))) {
+        f64 d;
+        MemCopy(&d, &v, 8);
+        OutStr(o, Rt_Real(m->arena, d, 8));
+        return;
+    }
+    if (one && Str8Match(name, Str8Lit("F#"))) {
+        f32 f;
+        MemCopy(&f, &v, 4);
+        OutStr(o, Rt_Real(m->arena, f, 4));
+        return;
+    }
+    if (one && Str8Match(name, Str8Lit("C#"))) {
+        u8 c[4];
+        OutF(o, "'%.*s'", (int)letter(c, (u32)v), c);
+        return;
+    }
+    String8 module = in_module(m, &at);
+    if (Str8Match(name, Str8Lit(":")) && at.gi->ptrs == 2) {
+        say_list(m, o, at, deep);
+        return;
+    }
+    if (Str8Match(name, Str8Lit("Text")) && Str8HasPrefix(module, Str8Lit("Data.Text")) && at.gi->ptrs == 1 &&
+        at.gi->nptrs == 2) {
+        /* an array of bytes, from where in it, how many (text 2: UTF-8) */
+        GhcAt array = closure_at(m, word_of(&at, 1));
+        u64 from = word_of(&at, 2), n = word_of(&at, 3), shown = Min(n, (u64)SAYS_MOST);
+        if (array.gi && array.gi->type == 42 && from <= word_of(&array, 1) && n <= word_of(&array, 1) - from &&
+            16 + from + shown <= array.got)
+            say_text(m, o, array.bytes + 16 + from, shown, n);
+        else
+            OutF(o, "a Text of %llu bytes", (unsigned long long)n);
+        return;
+    }
+    if (Str8Match(name, Str8Lit("BS")) && Str8HasPrefix(module, Str8Lit("Data.ByteString")) && at.gi->ptrs == 1 &&
+        at.gi->nptrs == 2) {
+        /* what keeps the bytes; where they are, how many */
+        u64 n = word_of(&at, 3), shown = Min(n, (u64)SAYS_MOST);
+        u8 const *there = shown ? Rt_ReadBytes(m->p, m->t.arena, word_of(&at, 2), (u32)shown) : (u8 const *)"";
+        if (there)
+            say_text(m, o, there, shown, n);
+        else
+            OutF(o, "a ByteString of %llu bytes", (unsigned long long)n);
+        return;
+    }
+    b32 tuple = name.size >= 3 && name.str[0] == '(' && name.str[1] == ',';
+    u32 fields = at.gi->ptrs + at.gi->nptrs;
+    /* (one without fields, as `Nothing`, is a constant of the program, with a word that GHC needs for itself and that its
+     * table counts: an address in the program) */
+    Mapping const *own = one ? Maps_Find(m->c->g.maps, at.addr) : 0;
+    if (own && own->path.size && v >= own->lo && v < own->hi)
+        fields = 0;
+    if (!tuple)
+        OutStr(o, name);
+    if (!fields)
+        return;
+    if (!deep) {
+        OutStr(o, tuple ? name : Str8Lit(" ..."));
+        return;
+    }
+    if (tuple)
+        OutStr(o, Str8Lit("("));
+    for (u32 i = 0; i < fields && OutString(o).size <= SAYS_MOST; i++) {
+        OutStr(o, tuple ? (i ? Str8Lit(", ") : Str8(0, 0)) : Str8Lit(" "));
+        if (i < at.gi->ptrs)
+            say(m, o, word_of(&at, 1 + i), deep - 1);
+        else
+            say_word(m, o, word_of(&at, 1 + i));
+    }
+    if (tuple)
+        OutStr(o, Str8Lit(")"));
+}
+
+internal String8 said_of(GhcMoment *m, u64 pointer, u32 deep) {
+    Out o = OutMake();
+    say(m, &o, pointer, deep);
+    String8 text = OutString(&o);
+    /* (cut between two letters) */
+    usize n = Min(text.size, (usize)SAYS_MOST);
+    while (n < text.size && n && (text.str[n] & 0xc0) == 0x80)
+        n--;
+    String8 said = n < text.size ? Str8F(m->arena, "%.*s...", (int)n, text.str) : Str8Copy(m->arena, text);
+    OutRelease(&o);
+    return said;
+}
+
+/* does what is there change while the program runs (an IORef, an MVar)? */
+internal b32 is_mutable(u32 t) {
+    return (t >= 39 && t <= 41) || t == 43 || t == 44 || t == 47 || t == 48 || t == 49 || (t >= 51 && t <= 54) ||
+           t == 59 || t == 60;
+}
+
+/* the closure's fields: where they are, in words */
+internal void field_places(GhcAt const *at, u64 *first, u64 *pointers, u64 *all) {
+    GhcWalker w = { .bytes = at->bytes, .got = at->got, .gi = at->gi, .words = at->words };
+    ghc_pointers(&w, first, pointers);
+    u32 t = at->gi->type;
+    b32 by_table = t <= 21 || t == 50 || t == 51;
+    *all = by_table ? Min((u64)at->gi->ptrs + at->gi->nptrs, at->words > *first ? at->words - *first : 0) : *pointers;
+}
+
+/* the part of a mark that needs no other object: of the words the closure has in itself */
+internal u64 mark_own(GhcAt const *at) {
+    u64 first, pointers, all, h = 0x9e3779b97f4a7c15ull;
+    field_places(at, &first, &pointers, &all);
+    for (u64 i = pointers; i < all; i++)
+        h = (h ^ word_of(at, (u32)(first + i))) * 0x100000001b3ull, h ^= h >> 29;
+    return h;
+}
+
+/* What an object is known again by: what it says and holds, by value; its first 16 bits are mark_own's alone, by which most
+ * of many are told from it at once. 0: nothing in it does */
+internal u64 mark_of(GhcMoment *m, GhcAt const *at) {
+    enum {
+        FIELDS = 64
+    };
+    if (is_mutable(at->gi->type) || at->gi->type == 42)
+        return 0;
+    u64 first, pointers, all;
+    field_places(at, &first, &pointers, &all);
+    b32 told = all > pointers;
+    Out o = OutMake();
+    OutStr(&o, m->c->types[census_of(m->c, at->info, at->gi)].key);
+    for (u64 i = 0; i < pointers && i < FIELDS; i++) {
+        u64 v = word_of(at, (u32)(first + i));
+        OutStr(&o, Str8Lit("\n"));
+        GhcAt of = closure_at(m, v);
+        if (!of.gi || is_mutable(of.gi->type) || !of.gi->name.size)
+            continue;
+        String8 says = said_of(m, v, 1);
+        OutStr(&o, says);
+        told = told || says.size;
+    }
+    u64 hash = told ? (mark_own(at) & ~(~0ull >> 16)) | (Str8Hash(OutString(&o)) ^ mark_own(at) * 31) >> 16 : 0;
+    OutRelease(&o);
+    return told && !hash ? 1 : hash;
+}
+
+internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *out) {
+    enum {
+        FIELDS = 100
+    };
+    GhcAt at = closure_at(m, addr);
+    if (!at.gi || at.addr != addr)
+        return b_false;
+    u32 type = census_of(m->c, at.info, at.gi);
+    *out = (HeapObject){ .addr = addr,
+                         .when = m->when,
+                         .mark = mark_of(m, &at),
+                         .size = (u32)Min(at.words * 8, 0xffffffffull),
+                         .key = Str8Copy(m->arena, m->c->types[type].key),
+                         .says = said_of(m, addr, 1) };
+    if (m->c->types[type].kind == Type_Thunk)
+        out->says = Str8(0, 0);
+    if (!with_fields)
+        return b_true;
+    u64 first, pointers, all;
+    field_places(&at, &first, &pointers, &all);
+    all = Min(all, (u64)FIELDS);
+    out->fields = PushArray(m->arena, ObjectField, all + 1);
+    for (u64 i = 0; i < all; i++) {
+        ObjectField *f = &out->fields[out->field_count++];
+        u64 v = word_of(&at, (u32)(first + i));
+        *f = (ObjectField){ .off = (u32)(first + i) * 8, .len = 8, .kind = Type_Value };
+        if (i >= pointers) {
+            Out o = OutMake();
+            say_word(m, &o, v);
+            f->says = Str8Copy(m->arena, OutString(&o));
+            OutRelease(&o);
+            continue;
+        }
+        GhcAt to = closure_at(m, v);
+        if (!to.gi) {
+            f->says = Str8Lit("?");
+            continue;
+        }
+        HeapType const *is = &m->c->types[census_of(m->c, to.info, to.gi)];
+        f->kind = is->kind;
+        f->made = is->made;
+        f->to_key = Str8Copy(m->arena, is->key);
+        b32 put_off = is->kind == Type_Thunk || to.gi->type == 27 || to.gi->type == 38;
+        if (put_off)
+            f->kind = Type_Thunk;
+        else
+            f->says = said_of(m, v, 1);
+        /* (a constant of the program is in no block of the heap) */
+        if (read_at(&m->reading.read, to.addr, 8)) {
+            f->to = to.addr;
+            f->to_mark = mark_of(m, &to);
+        }
+    }
+    return b_true;
+}
+
+/* the objects of a type, one after another: what outlived a collection first, then what is new */
+typedef struct {
+    GhcMoment *m;
+    u32 type;
+    u32 chunk;
+    b32 young, open;
+    GhcWalker w;
+} GhcOf;
+
+internal b32 of_next(GhcOf *it, u64 *addr) {
+    GhcReading const *r = &it->m->reading;
+    for (;;) {
+        while (it->open && ghc_next(&it->w))
+            if (census_of(it->m->c, it->w.info, it->w.gi) == it->type) {
+                *addr = r->read.chunks[it->chunk].addr + it->w.at;
+                return b_true;
+            }
+        if (it->open)
+            it->chunk++;
+        it->open = b_false;
+        while (it->chunk < r->n &&
+               ((r->young[it->chunk] != 0) != it->young || r->read.chunks[it->chunk].cls == GHC_COMPACT))
+            it->chunk++;
+        if (it->chunk == r->n) {
+            if (it->young)
+                return b_false;
+            it->young = b_true;
+            it->chunk = 0;
+            continue;
+        }
+        it->w = ghc_walker(&it->m->c->g, &r->read.chunks[it->chunk], r->before + (usize)it->chunk * GHC_BDESCR,
+                           r->read.bytes[it->chunk], r->read.got[it->chunk]);
+        it->open = b_true;
+    }
+}
+
+/* a type's place in the census by its key; ~0: it isn't known */
+internal u32 type_by_key(GhcCensus const *c, String8 key) {
+    for (u32 i = 0; i < c->count; i++)
+        if (Str8Match(c->types[i].key, key))
+            return i;
+    return ~0u;
+}
+
+internal u32 ghc_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 skip, u32 max,
+                        HeapObject *out) {
+    GhcMoment m;
+    if (!moment_begin(&m, p, chunks, n, arena))
+        return 0;
+    GhcOf of = { .m = &m, .type = type_by_key(m.c, key) };
+    u32 count = 0;
+    u64 addr;
+    while (of.type != ~0u && count < max && of_next(&of, &addr)) {
+        if (skip)
+            skip--;
+        else
+            count += object_make(&m, addr, b_true, &out[count]) != 0;
+    }
+    moment_end(&m);
+    return count;
+}
+
+internal b32 ghc_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark, u64 when,
+                          HeapObject *out) {
+    GhcMoment m;
+    if (!moment_begin(&m, p, chunks, n, arena))
+        return b_false;
+    b32 found = b_false;
+    u32 type = type_by_key(m.c, key);
+    if (type != ~0u && when && when == m.when) {
+        /* nothing has moved. (Its mark may be another, though, as what it holds was computed) */
+        GhcAt at = closure_at(&m, addr);
+        found = at.gi && at.addr == addr && census_of(m.c, at.info, at.gi) == type &&
+                read_at(&m.reading.read, addr, 8) && object_make(&m, addr, b_true, out);
+    } else if (type != ~0u && mark) {
+        GhcOf of = { .m = &m, .type = type };
+        u64 there, one = 0;
+        u32 same = 0;
+        while (same < 2 && of_next(&of, &there)) {
+            GhcAt at = closure_at(&m, there);
+            if (at.gi && at.addr == there && mark_own(&at) >> 48 == mark >> 48 && mark_of(&m, &at) == mark)
+                one = there, same++;
+        }
+        found = same == 1 && object_make(&m, one, b_true, out);
+    }
+    moment_end(&m);
+    return found;
+}
+
+/* does the closure (in the block group that begins at `base`) hold a pointer to addr; by which word. 0: it doesn't */
+internal u64 holds_at(GhcMoment *m, GhcWalker const *w, u64 base, u64 addr) {
+    u32 t = w->gi->type;
+    u64 first, count;
+    ghc_pointers(w, &first, &count);
+    b32 any =
+        t == 24 || t == 25 || t == 26 || t == 49 || (t >= 52 && t <= 54); /* its table doesn't say which words are */
+    if (any) {
+        first = 1;
+        count = w->words - 1;
+        if (t == 53) {
+            /* a stack: from its pointer on, what is under that is left over */
+            u64 here = base + w->at, sp = GetLE(w->bytes + w->at + 16, 8);
+            if (sp < here + 24 || sp > here + w->words * 8)
+                return 0;
+            first = (sp - here) / 8;
+            count = w->words - first;
+        }
+    }
+    for (u64 k = 0; k < count && w->at + (first + k) * 8 + 8 <= w->got; k++) {
+        u64 v = GetLE(w->bytes + w->at + (first + k) * 8, 8) & ~7ull;
+        if (v == addr)
+            return first + k;
+        /* by way of what is left of an evaluated thunk */
+        u8 const *there = any ? 0 : read_at(&m->reading.read, v, 16);
+        GhcInfo *gi = there ? ghc_info(&m->c->g, GetLE(there, 8)) : 0;
+        if (gi && (gi->type == 27 || gi->type == 38) && (GetLE(there + 8, 8) & ~7ull) == addr)
+            return first + k;
+    }
+    return 0;
+}
+
+internal u32 ghc_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 addr, u32 max, HeapObject *out,
+                         ObjectField *field_of) {
+    enum {
+        PIECE = 1 << 20
+    };
+    GhcMoment m;
+    if (!moment_begin(&m, p, chunks, n, arena))
+        return 0;
+    GhcReading const *r = &m.reading;
+    u32 count = 0;
+    for (u32 way = 0; way < 2; way++) /* (what outlived a collection first) */
+        for (u32 i = 0; i < r->n; i++) {
+            if ((r->young[i] != 0) != (way == 1) || r->read.chunks[i].cls == GHC_COMPACT)
+                continue;
+            GhcWalker w = ghc_walker(&m.c->g, &r->read.chunks[i], r->before + (usize)i * GHC_BDESCR, r->read.bytes[i],
+                                     r->read.got[i]);
+            while (ghc_next(&w)) {
+                u64 word = w.gi->type == 27 || w.gi->type == 38 ? 0 : holds_at(&m, &w, r->read.chunks[i].addr, addr);
+                if (!word)
+                    continue;
+                if (count < max) {
+                    HeapObject *by = &out[count];
+                    field_of[count] = (ObjectField){ .off = (u32)Min(word * 8, 0xffffffffull), .len = 8, .to = addr };
+                    if (w.gi->type == 53)
+                        *by = (HeapObject){ .says = Str8Lit("a Haskell thread's stack") };
+                    else if (!object_make(&m, r->read.chunks[i].addr + w.at, b_false, by))
+                        continue;
+                }
+                count++;
+            }
+        }
+    /* the program's constants: what its top-level names were computed to */
+    Mappings maps = Proc_Maps(p, m.t.arena);
+    usize mark = ArenaPos(m.data);
+    for (u32 i = 0; i < maps.count; i++) {
+        Mapping const *in = &maps.maps[i];
+        if (!in->writable || !in->path.size || in->path.str[0] != '/')
+            continue;
+        b32 here = b_false;
+        for (u64 at = in->lo; at < in->hi && !here; at += PIECE) {
+            ArenaPopTo(m.data, mark);
+            u32 want = (u32)Min((u64)PIECE, in->hi - at);
+            u8 *bytes = Rt_ReadBytes(p, m.data, at, want);
+            for (u32 k = 0; bytes && k + 8 <= want && !here; k += 8)
+                here = (GetLE(bytes + k, 8) & ~7ull) == addr;
+        }
+        if (here) {
+            if (count < max) {
+                out[count] = (HeapObject){ .says = Str8Lit("a constant of the program") };
+                field_of[count] = (ObjectField){ .to = addr };
+            }
+            count++;
+        }
+    }
+    moment_end(&m);
+    return count;
+}
+
 internal Runtime const Runtime_Ghc = {
     .name = "ghc",
     .language = "Haskell",
@@ -1390,6 +2046,9 @@ internal Runtime const Runtime_Ghc = {
     .lines_hint = ghc_lines,
     .fields = ghc_fields,
     .types = ghc_types,
+    .values = ghc_values,
+    .value_at = ghc_value_at,
+    .held_by = ghc_held_by,
 };
 
 HEAP_RUNTIME_EXPORT(Runtime_Ghc);
