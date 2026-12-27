@@ -6,13 +6,13 @@ n	map-7ffff7000000	.	file	bfca5e57f0c47fbc53ac8b79f43aeeca	0	0	libc.so.6  1024 K
 n	heap/555555510000+4000	heap	file	11c115fbb5f4421548498909afbbee41	0	0	read_file x4 +7  555555511060
 b	.	0.00	0.00	401.25	186.00	13.50	0	0
 a	heap	pages	3
-a	heap	tabs	bytes\t3\t\tpanel
+a	heap	tabs	bytes\t3\t\tpanel\nvalues\t1\t\tpanel
 b	heap	6.75	20.25	305.00	159.00	12.00	0	0
 a	map-7ffff7000000	pages	256
 a	map-7ffff7000000	tabs	bytes\t256\t\tpanel
 b	map-7ffff7000000	318.50	20.25	76.00	24.00	0.00	0	0
 a	heap/555555510000+4000	pages	3
-a	heap/555555510000+4000	tabs	bytes\t3\t\tpanel
+a	heap/555555510000+4000	tabs	bytes\t3\t\tpanel\nvalues\t1\t\tpanel
 b	heap/555555510000+4000	6.00	18.00	244.00	112.00	0.00	0	0
 a	.	layer:memory	tint
 a	.	layer-about:memory	The bytes each box holds. A box's size says how many chunks, not how many bytes.
@@ -52,13 +52,13 @@ n	0x555555513540	heap/555555510000+4000	chunk	d97c2cbb6ea35275f5a5ac5de35a588f	6
 n	0x5555555135d0	heap/555555510000+4000	chunk	43bb32a7abe66cb3c76ffab8712b3015	77	85	main
 b	.	0.00	0.00	401.25	186.00	13.50	0	0
 a	heap	pages	3
-a	heap	tabs	bytes\t3\t\tpanel
+a	heap	tabs	bytes\t3\t\tpanel\nvalues\t1\t\tpanel
 b	heap	6.75	20.25	305.00	159.00	12.00	0	0
 a	map-7ffff7000000	pages	256
 a	map-7ffff7000000	tabs	bytes\t256\t\tpanel
 b	map-7ffff7000000	318.50	20.25	76.00	24.00	0.00	0	0
 a	heap/555555510000+4000	pages	3
-a	heap/555555510000+4000	tabs	bytes\t3\t\tpanel
+a	heap/555555510000+4000	tabs	bytes\t3\t\tpanel\nvalues\t1\t\tpanel
 b	heap/555555510000+4000	6.00	18.00	244.00	122.00	8.00	0	0
 a	0x555555511060	cols	72
 a	0x555555511060	bytes	8368
@@ -214,40 +214,40 @@ n	site-read_file/555555513000+800	site-read_file	file	73b0d35a7b773d88bafb321e06
 n	site-sl/ash#one/555555513160+10	site-sl/ash#one	file	04660a113f8d114b309455f0a7f2acfe	0	0	sl/ash#one x1  555555513160
 b	.	0.00	0.00	518.00	145.25	12.50	0	0
 a	site-list_push	pages	1
-a	site-list_push	tabs	bytes\t1\t\tpanel
+a	site-list_push	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-list_push	6.25	18.75	195.00	49.00	5.00	0	0
 a	site-main	pages	1
-a	site-main	tabs	bytes\t1\t\tpanel
+a	site-main	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-main	6.25	74.00	100.50	65.00	4.50	0	0
 a	site-naïve	pages	1
-a	site-naïve	tabs	bytes\t1\t\tpanel
+a	site-naïve	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-naïve	207.50	18.75	100.00	47.00	4.00	0	0
 a	site-new\nline	pages	3
-a	site-new\nline	tabs	bytes\t3\t\tpanel
+a	site-new\nline	tabs	bytes\t3\t\tpanel\nvalues\t1\t\tpanel
 b	site-new\nline	207.50	72.00	100.00	47.00	4.00	0	0
 a	site-read_file	pages	1
-a	site-read_file	tabs	bytes\t1\t\tpanel
+a	site-read_file	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-read_file	313.75	18.75	197.50	75.00	6.50	0	0
 a	site-sl/ash#one	pages	1
-a	site-sl/ash#one	tabs	bytes\t1\t\tpanel
+a	site-sl/ash#one	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-sl/ash#one	313.75	100.00	100.00	32.00	4.00	0	0
 a	site-list_push/555555513000+800	pages	1
-a	site-list_push/555555513000+800	tabs	bytes\t1\t\tpanel
+a	site-list_push/555555513000+800	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-list_push/555555513000+800	2.50	7.50	158.00	32.00	0.00	0	0
 a	site-main/555555513500+100	pages	1
-a	site-main/555555513500+100	tabs	bytes\t1\t\tpanel
+a	site-main/555555513500+100	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-main/555555513500+100	2.25	6.75	80.00	46.00	0.00	0	0
 a	site-naïve/555555513250+10	pages	1
-a	site-naïve/555555513250+10	tabs	bytes\t1\t\tpanel
+a	site-naïve/555555513250+10	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-naïve/555555513250+10	2.00	6.00	80.00	32.00	0.00	0	0
 a	site-new\nline/555555511060+10	pages	3
-a	site-new\nline/555555511060+10	tabs	bytes\t3\t\tpanel
+a	site-new\nline/555555511060+10	tabs	bytes\t3\t\tpanel\nvalues\t1\t\tpanel
 b	site-new\nline/555555511060+10	2.00	6.00	80.00	32.00	0.00	0	0
 a	site-read_file/555555513000+800	pages	1
-a	site-read_file/555555513000+800	tabs	bytes\t1\t\tpanel
+a	site-read_file/555555513000+800	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-read_file/555555513000+800	3.25	9.75	158.75	51.25	0.00	0	0
 a	site-sl/ash#one/555555513160+10	pages	1
-a	site-sl/ash#one/555555513160+10	tabs	bytes\t1\t\tpanel
+a	site-sl/ash#one/555555513160+10	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-sl/ash#one/555555513160+10	2.00	6.00	80.00	20.00	0.00	0	0
 a	.	layer:memory	tint
 a	.	layer-about:memory	The bytes each box holds. A box's size says how many chunks, not how many bytes.
@@ -316,40 +316,40 @@ n	0x5555555134f0	site-read_file/555555513000+800	chunk	e119a39bed975e4f888e94725
 n	0x555555513160	site-sl/ash#one/555555513160+10	chunk	78195794e50f813767dafe886832aa1c	1	6	sl/ash#one
 b	.	0.00	0.00	326.00	184.25	12.50	0	0
 a	site-list_push	pages	1
-a	site-list_push	tabs	bytes\t1\t\tpanel
+a	site-list_push	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-list_push	6.25	18.75	85.00	68.00	5.00	0	0
 a	site-main	pages	1
-a	site-main	tabs	bytes\t1\t\tpanel
+a	site-main	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-main	6.25	104.00	100.50	65.00	4.50	0	0
 a	site-naïve	pages	1
-a	site-naïve	tabs	bytes\t1\t\tpanel
+a	site-naïve	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-naïve	113.50	18.75	100.00	47.00	4.00	0	0
 a	site-new\nline	pages	3
-a	site-new\nline	tabs	bytes\t3\t\tpanel
+a	site-new\nline	tabs	bytes\t3\t\tpanel\nvalues\t1\t\tpanel
 b	site-new\nline	113.50	72.00	100.00	47.00	4.00	0	0
 a	site-read_file	pages	1
-a	site-read_file	tabs	bytes\t1\t\tpanel
+a	site-read_file	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-read_file	219.75	18.75	87.00	105.00	6.50	0	0
 a	site-sl/ash#one	pages	1
-a	site-sl/ash#one	tabs	bytes\t1\t\tpanel
+a	site-sl/ash#one	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-sl/ash#one	219.75	146.00	100.00	32.00	4.00	0	0
 a	site-list_push/555555513000+800	pages	1
-a	site-list_push/555555513000+800	tabs	bytes\t1\t\tpanel
+a	site-list_push/555555513000+800	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-list_push/555555513000+800	2.50	7.50	80.00	50.00	4.00	0	0
 a	site-main/555555513500+100	pages	1
-a	site-main/555555513500+100	tabs	bytes\t1\t\tpanel
+a	site-main/555555513500+100	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-main/555555513500+100	2.25	6.75	80.00	44.00	4.00	0	0
 a	site-naïve/555555513250+10	pages	1
-a	site-naïve/555555513250+10	tabs	bytes\t1\t\tpanel
+a	site-naïve/555555513250+10	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-naïve/555555513250+10	2.00	6.00	80.00	28.00	4.00	0	0
 a	site-new\nline/555555511060+10	pages	3
-a	site-new\nline/555555511060+10	tabs	bytes\t3\t\tpanel
+a	site-new\nline/555555511060+10	tabs	bytes\t3\t\tpanel\nvalues\t1\t\tpanel
 b	site-new\nline/555555511060+10	2.00	6.00	80.00	28.00	4.00	0	0
 a	site-read_file/555555513000+800	pages	1
-a	site-read_file/555555513000+800	tabs	bytes\t1\t\tpanel
+a	site-read_file/555555513000+800	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-read_file/555555513000+800	3.25	9.75	80.50	79.75	4.50	0	0
 a	site-sl/ash#one/555555513160+10	pages	1
-a	site-sl/ash#one/555555513160+10	tabs	bytes\t1\t\tpanel
+a	site-sl/ash#one/555555513160+10	tabs	bytes\t1\t\tpanel\nvalues\t1\t\tpanel
 b	site-sl/ash#one/555555513160+10	2.00	6.00	80.00	22.00	4.00	0	0
 a	0x555555513390	cols	72
 a	0x555555513390	bytes	160

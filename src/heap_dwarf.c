@@ -1177,6 +1177,22 @@ internal void emit_base_part(Emit *e, Die *d, u64 off, u64 size, String8 path, S
     }
 }
 
+/* n chars at off (b: the `len` of them that were read), in parts: a text, to be written as one if all of it is shown */
+internal void emit_letters(Emit *e, u8 const *b, u64 off, u64 n, u64 len, String8 path) {
+    enum {
+        TEXT_SHOWN = 80
+    };
+    u64 text = 0;
+    while (text < len && b[text])
+        text++;
+    b32 whole = len == n && text <= TEXT_SHOWN;
+    for (u64 i = 0; i < text && whole; i++)
+        whole = b[i] >= 32 && b[i] < 127 && b[i] != '"';
+    emit_part(e, whole ? Value_Text : Value_Other, off, (u32)len, path,
+              Str8F(e->arena, "\"%.*s\"", Str8Expand(Rt_Text(e->arena, b, text, TEXT_SHOWN))),
+              Str8F(e->arena, "char[%llu]", (unsigned long long)n));
+}
+
 internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth);
 
 /* what a pointer leads to, said short: text, a number, or a struct's first values; empty if not known.
@@ -1300,14 +1316,8 @@ internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
             u64 len = Min(n, e->pg->base + e->pg->got - off), text = 0;
             while (text < len && b[text])
                 text++; /* to its end, or its 0 */
-            if (e->typed) {
-                b32 whole = len == n && text <= 80; /* all of it is shown: it can be written as text */
-                for (u64 i = 0; i < text && whole; i++)
-                    whole = b[i] >= 32 && b[i] < 127 && b[i] != '"';
-                emit_part(e, whole ? Value_Text : Value_Other, off, (u32)len, path,
-                          Str8F(e->arena, "\"%.*s\"", Str8Expand(Rt_Text(e->arena, b, text, 80))),
-                          Str8F(e->arena, "char[%llu]", (unsigned long long)n));
-            }
+            if (e->typed)
+                emit_letters(e, b, off, n, len, path);
             emit_add(e, off, (u32)len,
                      Str8F(e->arena, "%.*s = \"%.*s\" (char[%llu])", Str8Expand(path),
                            Str8Expand(Rt_Text(e->arena, b, text, 80)), (unsigned long long)n));
@@ -1493,6 +1503,23 @@ b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk cons
     u64 size = type >= 0 ? dw_size(df, type) : 0;
     if (!size)
         return b_false;
+    /* chars one after another are one thing, a text */
+    i64 letter = size == 1 && count > 1 ? dw_strip(df, type) : -1;
+    if (letter >= 0 && df->dies[letter].tag == T_base &&
+        (df->dies[letter].encoding == 0x06 || df->dies[letter].encoding == 0x08)) {
+        u32 len = (u32)Min(count, (u64)OBJECT_MAX);
+        u8 *bytes = Rt_ReadBytes(p, arena, c->addr, len);
+        Emit e = { .p = p, .df = df, .arena = arena, .typed = b_true };
+        if (bytes)
+            emit_letters(&e, bytes, 0, count, len, Str8(0, 0));
+        *out = (TypedObject){ .type = Str8F(arena, "%.*s[%llu]", Str8Expand(dw_name(arena, df, type)),
+                                            (unsigned long long)count),
+                              .count = 1,
+                              .size = count,
+                              .fields = e.parts,
+                              .field_count = e.part_count };
+        return b_true;
+    }
     u64 index = Min(at / size, count - 1);
     out->type = dw_name(arena, df, type);
     out->count = count;

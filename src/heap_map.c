@@ -1270,8 +1270,8 @@ internal GrowRow *grow_row(Map *map, u64 key, b32 make) {
 }
 
 /* a node's bytes can be read a page at a time: in a tab of the editor's, with a panel beside it; and as
- * `pages`, for a lopan from before there were tabs */
-internal void pages_say(Out *o, String8 id, u64 bytes) {
+ * `pages`, for a lopan from before there were tabs. A box of chunks has their values, too */
+internal void pages_say(Out *o, String8 id, u64 bytes, u32 chunks) {
     unsigned long long pages = (bytes + PAGE_BYTES - 1) / PAGE_BYTES;
     OutStr(o, Str8Lit("a\t"));
     OutField(o, id);
@@ -1279,7 +1279,10 @@ internal void pages_say(Out *o, String8 id, u64 bytes) {
     /* a tab's NAME PAGES SAYS FLAGS, escaped once more as one field */
     OutStr(o, Str8Lit("a\t"));
     OutField(o, id);
-    OutF(o, "\ttabs\t" TAB_BYTES "\\t%llu\\t\\tpanel\n", pages);
+    OutF(o, "\ttabs\t" TAB_BYTES "\\t%llu\\t\\tpanel", pages);
+    if (chunks)
+        OutF(o, "\\n" TAB_VALUES "\\t%u\\t\\tpanel", (chunks + VALUES_ROWS - 1) / VALUES_ROWS);
+    OutStr(o, Str8Lit("\n"));
 }
 
 /* `a ID LAYER VALUE` */
@@ -2249,13 +2252,17 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     b->span_count = 0;
     /* the bytes of the chunks in each bucket, and in each group: how many pages they have */
     u64 *held = PushArray(arena, u64, node_count + 1);
+    u32 *held_chunks = PushArray(arena, u32, node_count + 1);
     for (u32 i = 0; i < node_count; i++) {
         if (nodes[i].kind != N_Bucket)
             continue;
         for (u32 j = 0; j < nodes[i].nmembers; j++)
             held[i] += Max(chunks[nodes[i].members[j]].size, 1ull);
-        if (nodes[i].parent != ~0u)
+        held_chunks[i] = nodes[i].nmembers;
+        if (nodes[i].parent != ~0u) {
             held[nodes[i].parent] += held[i];
+            held_chunks[nodes[i].parent] += held_chunks[i];
+        }
     }
     for (u32 i = 0; i < node_count; i++) {
         TNode *nd = &nodes[i];
@@ -2278,14 +2285,14 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
              * small chunk has its page too, though its box shows all of it */
             u64 size = chunks[nd->chunk].size;
             if (size) {
-                pages_say(&o, nd->id, size);
+                pages_say(&o, nd->id, size, 0);
             }
         }
         /* a block's or a region's: its chunks' bytes, one after another (a chunk of none takes one: Block) */
         if ((nd->kind == N_Bucket || nd->kind == N_Group) && held[i])
-            pages_say(&o, nd->id, held[i]);
+            pages_say(&o, nd->id, held[i], held_chunks[i]);
         if (nd->kind == N_Mapping && nd->bytes) {
-            pages_say(&o, nd->id, nd->bytes);
+            pages_say(&o, nd->id, nd->bytes, 0);
         }
         b32 leaf = nd->kind == N_Chunk || nd->kind == N_Mapping || (nd->kind == N_Bucket && !nd->promoted);
         /* a summary is a leaf without text, a box with its name; so is a chunk while too far to read */

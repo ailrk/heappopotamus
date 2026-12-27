@@ -556,7 +556,11 @@ It shows, for the byte the cursor is on:
 
 A block, a region or a call site opens too. Its chunks' bytes follow one
 another by address, each under a line that names it, and the panel is
-that of the chunk the cursor is in.
+that of the chunk the cursor is in. A second tab, `values`, has them as
+tables: one for each type, with a row for each chunk and a column for each
+field. A chunk of no known type has its size, who allocated it and how it
+begins. The tables have 100 chunks a page, 16 elements of an array and 24
+fields; the panel has the rest.
 
 `e` changes the value under the cursor, in the bytes or in the panel: a
 number, text, or an enum by its name. A value that does not fit is

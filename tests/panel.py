@@ -119,6 +119,16 @@ expect("a link opens the tab of bytes", links and all(x[9:11] == ["bytes", "1"] 
 text, _, _ = t.panel(t.chunks["rows_new"][0], "f38")
 expect("the fourth row of ten", "4 of 10 in this chunk" in text and re.search(r"^  id +103 ", text, re.M) and re.search(r"^> value +0 ", text, re.M), text)
 
+# letters alone are a text, and are written as one; where no type is declared, none is said to be
+note = t.chunks["note_new"][0]
+text, _, _ = t.panel(note, "+3")
+expect("a chunk of letters is one text", re.search(r'^> \(it\) +"from the garden" +char\[16\]$', text, re.M) and " of 16 in this chunk" not in text and "declared" not in text, text)
+letters = t.bytes(note)
+done, undo, message = t.write(t.cell(note, "f0", "(it)")[1], "of the garden's")
+expect("written as one", done and t.bytes(note) == b"of the garden's\0", message)
+t.write(undo[1], undo[3])
+expect("and put back", t.bytes(note) == letters)
+
 # each kind of value, written as it is typed, and put back
 was = t.bytes(pear)
 for field, typed, shown, at, now in [
@@ -205,6 +215,37 @@ for box in boxes:
         t.write(undo[1], undo[3])
     for key in ["f10", "f10@", "f10@1", "@", "f99999@" + pear[2:]]:
         expect(f"{box}: a cell that is none ({key})", not t.text(box, "1", "bytes", "panel", key)[0])
+
+# and a tab of values: a table for each type, a row for each chunk (an array's: for each element)
+for box in boxes:
+    named = [l.split(T)[0] for l in unescape(t.tabs[box]).split(NL)]
+    expect(f"{box}: its tabs", named == ["bytes", "values"], named)
+    text, spans, _ = t.text(box, "1", "values")
+    lines = text.split(NL)
+    row = lambda words: next((l for l in lines if l.startswith(words)), "")
+    names = next((l for l in lines if re.match("chunk +name ", l)), "")
+    expect(f"{box}: the names of the columns", re.match(r"chunk +name +count +weight +price +state +sold +sweet +at\.row +at\.column +note +next +either\.number$", names), names)
+    expect(f"{box}: a chunk's row", re.match(rf'{pear}  "pear" +-3 +0\.1 +2\.5 +RIPE +true +not read: a bit field +0 +9 +0x[0-9a-f]+ +0x[0-9a-f]+ +77$', row(pear)), row(pear))
+    starts = lambda l: [m.start() for m in re.finditer(r"(?<=  )\S", l)]
+    expect(f"{box}: every value under its name", names and starts(names) == starts(row(pear)), [names, row(pear)])
+    # the pear is known by a global (`Fruit *`), the apple by the pear (`struct Fruit *`): one type all the same
+    fruit = [l for l in lines if re.match(r'0x[0-9a-f]+  "(pear|apple)"', l)]
+    expect(f"{box}: a type of two names has one table", len(fruit) == 2 and len([l for l in lines if re.match("chunk +name ", l)]) == 1, lines)
+    one = t.chunks["rows_new"][0]
+    elements = [l for l in lines if l.startswith(one + "[")]
+    expect(f"{box}: an array's elements", [re.split(" +", l) for l in elements] == [[f"{one}[{i}]", str(100 + i), "0"] for i in range(10)], elements)
+    expect(f"{box}: a chunk of letters is one text", re.search(r'  "from the garden"$', row(t.chunks["note_new"][0])), row(t.chunks["note_new"][0]))
+    cell = {x[4]: x for x in spans if len(x) > 7 and x[7]}
+    key = "f38@" + one[2:]
+    expect(f"{box}: a cell's panel is its own element's", "4 of 10 in this chunk" in t.text(box, "1", "values", "panel", key)[0])
+    done, undo, message = t.write(cell[key][7], "-9") if key in cell else (False, [], "no cell")
+    expect(f"{box}: a value written in the table", done and re.search(r"\[3\] +103 +-9$", t.text(box, "1", "values")[0], re.M), message)
+    if done:
+        t.write(undo[1], undo[3])
+    expect(f"{box}: a panel with no cell under the cursor", t.text(box, "1", "values", "panel", "")[0])
+    for k in ["0", "2", "99999999999999999999"]:
+        expect(f"{box}: no page {k} of values", not t.text(box, k, "values")[0] and not t.text(box, k, "values", "panel", "")[0])
+expect("a chunk has no tab of values", not t.text(pear, "1", "values")[0])
 
 # the source changed since, then gone
 os.utime(source)

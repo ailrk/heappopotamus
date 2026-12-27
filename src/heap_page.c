@@ -5,7 +5,8 @@
  * (heap_dwarf.c), else what anyone's bytes can be: a pointer to a chunk on the map, to code (its
  * function), into a mapping (a thread's stack, a library's variable).
  *
- * A block or a region has pages, too: those of its chunks, one after another.
+ * A block or a region has pages, too: those of its chunks, one after another; and a tab of values, its chunks
+ * as tables, a row each.
  *
  * The same pages are a tab of lopan's editor (`ID K bytes`), and beside them stands its panel: of the cell
  * under the cursor, the object it is in with all its fields, where that is declared and was allocated, and
@@ -1047,7 +1048,7 @@ internal void panel_declaration(Pen *pen, String8 text, u32 first, u32 marked) {
 }
 
 /* what an address is: a link to the chunk it is in, with where in it; else what else is known of it */
-internal void panel_pointer(Pen *pen, Map *map, Proc *p, u64 to, String8 edit) {
+internal Span *panel_pointer(Pen *pen, Map *map, Proc *p, u64 to, String8 edit) {
     Build *b = &map->builds[map->cur];
     i64 chunk = to ? Look_ChunkAt(b->look->chunks, b->look->count, to) : -1;
     String8 shown = to ? Str8F(pen->arena, "0x%llx", (unsigned long long)to) : Str8Lit("NULL");
@@ -1057,6 +1058,30 @@ internal void panel_pointer(Pen *pen, Map *map, Proc *p, u64 to, String8 edit) {
         span->note = word_says(map, p, pen->arena, to);
     if (chunk >= 0)
         span_link(b, pen->arena, span, chunk, to);
+    return span;
+}
+
+/* a field's value, to be changed there if it can be; at most `width` letters of it */
+internal Span *pen_field(Pen *pen, Map *map, Proc *p, Paged const *of, TypedField const *f, b32 writable, String8 whose,
+                         u32 width) {
+    Arena *arena = pen->arena;
+    u8 *bytes = f->len && f->len <= WRITE_MAX ? Rt_ReadBytes(p, arena, of->addr + f->off, f->len) : 0;
+    String8 edit = Str8(0, 0);
+    if (bytes && writable && f->kind == Value_Enum)
+        edit =
+            Str8F(arena, "%.*s=%.*s", Str8Expand(edit_id(arena, Write_Enum, of->addr + f->off, bytes, f->len, whose)),
+                  Str8Expand(f->names));
+    else if (bytes && writable && f->kind != Value_Other)
+        edit = field_edit(arena, f->kind, of->addr + f->off, bytes, f->len, whose);
+    if (f->kind == Value_Pointer && bytes)
+        return panel_pointer(pen, map, p, GetLE(bytes, 8), edit);
+    String8 value = f->value;
+    if (value.size > width)
+        value = Str8F(arena, "%.*s...", (int)(width - 3), value.str);
+    u32 cls = f->kind == Value_Text ? Paint_String : f->kind == Value_Other ? 0 : Paint_Number;
+    Span *span = pen_put(pen, value, cls);
+    span->edit = edit;
+    return span;
 }
 
 /* the fields of the object the cursor is in, a line each: name, value, type */
@@ -1097,21 +1122,7 @@ internal void panel_fields(Pen *pen, Map *map, Proc *p, Paged const *of, TypedOb
         pen_put(pen, f->path.size ? f->path : Str8Lit("(it)"), i == under ? Paint_Keyword : 0);
         pen_to(pen, value_col);
 
-        u8 *bytes = f->len && f->len <= WRITE_MAX ? Rt_ReadBytes(p, arena, of->addr + f->off, f->len) : 0;
-        String8 edit = Str8(0, 0);
-        if (bytes && writable && f->kind == Value_Enum)
-            edit = Str8F(arena, "%.*s=%.*s",
-                         Str8Expand(edit_id(arena, Write_Enum, of->addr + f->off, bytes, f->len, whose)),
-                         Str8Expand(f->names));
-        else if (bytes && writable && f->kind != Value_Other)
-            edit = field_edit(arena, f->kind, of->addr + f->off, bytes, f->len, whose);
-
-        if (f->kind == Value_Pointer && bytes) {
-            panel_pointer(pen, map, p, GetLE(bytes, 8), edit);
-        } else {
-            u32 cls = f->kind == Value_Text ? Paint_String : f->kind == Value_Other ? 0 : Paint_Number;
-            pen_put(pen, f->value, cls)->edit = edit;
-        }
+        pen_field(pen, map, p, of, f, writable, whose, ~0u);
         pen_to(pen, type_col);
         pen_put(pen, f->type, Paint_Comment);
         pen_newline(pen);
@@ -1328,27 +1339,222 @@ internal void panel_held_by(Pen *pen, Map *map, Proc *p, Paged const *of) {
         pen_line(pen, Str8Lit("none found there; a variable or a stack may hold it"), Paint_Comment);
 }
 
-b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, u64 k, String8 key, String8 *text,
+/* ---- the editor's tab of values: a box's chunks as tables ---- */
+
+/* a row: an object in a chunk (one of several, if the chunk is an array), or a chunk of no known type */
+typedef struct {
+    u32 chunk; /* its index in the look */
+    b32 typed;
+    TypedObject object;
+    String8 says; /* of no known type: what else is known */
+    u32 left;     /* the array goes on: so many are not shown */
+    u32 table;    /* which of the page's tables it is in, from 1; 0: none yet */
+} ValueRow;
+
+/* where a chunk of no known type can be told from another: what its runtime says of its first fields, else the
+ * letters in its first bytes */
+internal String8 value_says(Map *map, Proc *p, Arena *arena, Chunk const *c, Site const *site) {
+    enum {
+        READ = 256,
+        NOTES = 3,
+        LETTERS = 32
+    };
+    u32 len = (u32)Min(c->size, (u64)READ);
+    u8 *bytes = len ? Rt_ReadBytes(p, arena, c->addr, len) : 0;
+    if (!bytes)
+        return len ? Str8Lit("(not readable)") : Str8(0, 0);
+    PageFields said = page_fields(map, p, arena, c, site->pc, c->addr, c->addr + c->size, 0, bytes, len);
+    String8 says = Str8(0, 0);
+    for (u32 i = 0; i < said.by_runtime && i < NOTES; i++)
+        says = Str8F(arena, "%.*s%s%.*s", Str8Expand(says), i ? "; " : "", Str8Expand(said.items[i].note));
+    return says.size ? says : Rt_Text(arena, bytes, Min(len, (u32)LETTERS), LETTERS);
+}
+
+/* a type may go by two names (`Customer`, and `struct Customer` in itself): the same if declared at one place */
+internal b32 same_type(TypedObject const *a, TypedObject const *b) {
+    if (a->size != b->size || a->field_count != b->field_count)
+        return b_false;
+    b32 one_place = a->decl_line && a->decl_line == b->decl_line && Str8Match(a->decl_path, b->decl_path);
+    return one_place || Str8Match(a->type, b->type);
+}
+
+/* the rows of one type from `first` on, as a table: a line of names, then a line each */
+internal void values_table(Pen *pen, Map *map, Proc *p, ValueRow *rows, u32 count, u32 first, u32 table) {
+    enum {
+        COLUMNS = 24,
+        WIDEST = 24
+    };
+    Arena *arena = pen->arena;
+    Build *b = &map->builds[map->cur];
+    Look *look = b->look;
+    TypedObject const *shape = &rows[first].object;
+    b32 typed = rows[first].typed;
+    u32 columns = typed ? Min(shape->field_count, (u32)COLUMNS) : 0;
+    u32 widths[COLUMNS], ways = 0, chunk_width = 5;
+
+    /* which rows, and how wide each column is */
+    for (u32 c = 0; c < columns; c++)
+        widths[c] = Max((u32)shape->fields[c].path.size, 4u);
+    for (u32 i = first; i < count; i++) {
+        ValueRow *row = &rows[i];
+        b32 same = row->typed == typed && !row->table && (!typed || same_type(&row->object, shape));
+        if (!same)
+            continue;
+        ways++;
+        row->table = table;
+        String8 name = Str8F(arena, "0x%llx", (unsigned long long)look->chunks[row->chunk].addr);
+        chunk_width = Max(chunk_width, (u32)name.size + (typed && row->object.count > 1 ? 6 : 0));
+        for (u32 c = 0; c < columns; c++) {
+            TypedField *f = &row->object.fields[c];
+            u32 width = f->kind == Value_Pointer ? 14 : (u32)Min(f->value.size, (usize)WIDEST);
+            widths[c] = Max(widths[c], width);
+        }
+    }
+
+    if (pen->line > 1)
+        pen_newline(pen);
+    String8 what = typed ? shape->type : Str8Lit("type not known");
+    pen_put(pen,
+            Str8F(arena, "%.*s, %u row%s%s", Str8Expand(what), ways, ways == 1 ? "" : "s",
+                  typed && shape->field_count > columns ? "; its first fields: the panel has all" : ""),
+            Paint_Comment);
+    pen_newline(pen);
+    pen_put(pen, Str8Lit("chunk"), Paint_Heading);
+    u32 col = 1 + chunk_width + 2;
+    for (u32 c = 0; c < columns; c++) {
+        pen_to(pen, col);
+        pen_put(pen, shape->fields[c].path.size ? shape->fields[c].path : Str8Lit("(it)"), Paint_Heading)->note =
+            shape->fields[c].type;
+        col += widths[c] + 2;
+    }
+    if (!typed) {
+        pen_to(pen, col);
+        pen_put(pen, Str8Lit("size"), Paint_Heading);
+        pen_to(pen, col + 10);
+        pen_put(pen, Str8Lit("allocated by"), Paint_Heading);
+        pen_to(pen, col + 10 + 26);
+        pen_put(pen, Str8Lit("begins with"), Paint_Heading);
+    }
+    pen_newline(pen);
+
+    for (u32 i = first; i < count; i++) {
+        ValueRow *row = &rows[i];
+        if (row->table != table)
+            continue;
+        Chunk const *c = &look->chunks[row->chunk];
+        Site const *site = &look->sites[look->site[row->chunk]];
+        String8 where = Str8Match(site->name, Str8Lit("(found)")) ? Str8Lit("walked") : site->name;
+        Paged of = { row->chunk, c->addr, c->size, where };
+        String8 whose = edit_whose(b, p, arena, row->chunk);
+        Mapping *in = Maps_Find(look->maps, c->addr);
+
+        /* the chunk is a link; as a cell it is the object's first byte, and has its panel */
+        Span *name = pen_put(pen, Str8F(arena, "0x%llx", (unsigned long long)c->addr), Paint_Type);
+        span_link(b, arena, name, row->chunk, c->addr);
+        name->key = Str8F(arena, "+%llx@%llx", (unsigned long long)row->object.off, (unsigned long long)c->addr);
+        name->note = Str8F(arena, "%.*s, %.*s", Str8Expand(Map_SizeText(arena, c->size)), Str8Expand(where));
+        if (typed && row->object.count > 1)
+            pen_put(pen, Str8F(arena, "[%llu]", (unsigned long long)row->object.index), Paint_Comment);
+        col = 1 + chunk_width + 2;
+        for (u32 k = 0; k < columns; k++) {
+            TypedField *f = &row->object.fields[k];
+            pen_to(pen, col);
+            Span *cell = pen_field(pen, map, p, &of, f, in && in->writable, whose, WIDEST);
+            if (f->len)
+                cell->key = Str8F(arena, "f%llx@%llx", (unsigned long long)f->off, (unsigned long long)c->addr);
+            String8 more = f->leads.size ? f->leads : cell->note.size ? cell->note : f->value;
+            cell->note = Str8F(arena, "%.*s = %.*s (%.*s)", Str8Expand(f->path), Str8Expand(more), Str8Expand(f->type));
+            col += widths[k] + 2;
+        }
+        if (!typed) {
+            pen_to(pen, col);
+            pen_put(pen, Map_SizeText(arena, c->size), Paint_Number);
+            pen_to(pen, col + 10);
+            pen_put(pen, where.size > 24 ? Str8F(arena, "%.*s...", 21, where.str) : where, 0);
+            pen_to(pen, col + 10 + 26);
+            pen_put(pen, row->says, Paint_Comment);
+        }
+        pen_newline(pen);
+        if (row->left) {
+            pen_put(pen, Str8F(arena, "(%u more in this chunk: open it for them)", row->left), Paint_Comment);
+            pen_newline(pen);
+        }
+    }
+}
+
+b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans) {
+    enum {
+        ELEMENTS = 16 /* of an array, in one chunk */
+    };
+    Build *b = &map->builds[map->cur];
+    Look *look = b->look;
+    Block block;
+    if (!k || !block_find(b, arena, id, &block) || (k - 1) * VALUES_ROWS >= block.count)
+        return b_false;
+    u32 first = (u32)(k - 1) * VALUES_ROWS, end = Min(block.count, first + VALUES_ROWS);
+
+    ValueRow *rows = PushArray(arena, ValueRow, (usize)(end - first) * ELEMENTS);
+    u32 count = 0;
+    for (u32 i = first; i < end; i++) {
+        u32 at = block.chunks[i];
+        Chunk const *c = &look->chunks[at];
+        Site const *site = &look->sites[look->site[at]];
+        Runtime const *rt = Look_RuntimeOf(look, c->allocator);
+        TypedObject object;
+        b32 typed = !(rt && rt->fields) &&
+                    Dwarf_Object(p, look->maps, c, site->pc, look->chunks, look->count, 0, arena, &object) &&
+                    object.field_count;
+        if (!typed) {
+            rows[count++] = (ValueRow){ .chunk = at, .says = value_says(map, p, arena, c, site) };
+            continue;
+        }
+        u32 shown = (u32)Min(object.count, (u64)ELEMENTS);
+        for (u32 e = 0; e < shown; e++) {
+            if (e &&
+                !Dwarf_Object(p, look->maps, c, site->pc, look->chunks, look->count, e * object.size, arena, &object))
+                break;
+            rows[count++] = (ValueRow){ .chunk = at, .typed = b_true, .object = object };
+        }
+        rows[count - 1].left = (u32)Min(object.count - shown, (u64)~0u);
+    }
+
+    Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
+    if (paused) {
+        pen_put(&pen, Str8Lit("read now, not at the pause"), Paint_Comment);
+        pen_newline(&pen);
+    }
+    u32 tables = 0;
+    for (u32 i = 0; i < count; i++)
+        if (!rows[i].table)
+            values_table(&pen, map, p, rows, count, i, ++tables);
+    *text = Str8Copy(arena, OutString(&pen.out));
+    *spans = spans_text(arena, &pen.spans);
+    OutRelease(&pen.out);
+    return b_true;
+}
+
+b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 values, u64 k, String8 key, String8 *text,
               String8 *spans) {
     Build *b = &map->builds[map->cur];
     Paged of;
     if (!paged_find(b, id, &of)) {
         /* a box of several chunks: the cell's key ends in whose it is (`f18@ADDR`); no key: the page's first */
         Block block;
-        if (!k || !block_find(b, arena, id, &block) || (k - 1) * PAGE_BYTES >= block.total)
+        if (!k || !block_find(b, arena, id, &block) || (k - 1) * PAGE_BYTES >= block.total ||
+            (values && (k - 1) * VALUES_ROWS >= block.count))
             return b_false;
         usize whose_at = Str8FindByte(key, '@');
-        u32 first = block_at(&block, (k - 1) * PAGE_BYTES);
+        u32 first = values ? (u32)(k - 1) * VALUES_ROWS : block_at(&block, (k - 1) * PAGE_BYTES);
         u64 chunk = b->look->chunks[block.chunks[first]].addr;
-        u64 off = (k - 1) * PAGE_BYTES - block.starts[first];
+        u64 off = values ? 0 : (k - 1) * PAGE_BYTES - block.starts[first];
         if (whose_at != STR8_NOT_FOUND && whose_at) {
             chunk = Str8ToU64(Str8Skip(key, whose_at + 1), 16);
             off = Str8ToU64(Str8Skip(Str8Prefix(key, whose_at), 1), 16);
         } else if (key.size) {
             return b_false;
         }
-        return Map_Panel(map, p, model, arena, Str8F(arena, "0x%llx", (unsigned long long)chunk), off / PAGE_BYTES + 1,
-                         Str8F(arena, "+%llx", (unsigned long long)off), text, spans);
+        return Map_Panel(map, p, model, arena, Str8F(arena, "0x%llx", (unsigned long long)chunk), b_false,
+                         off / PAGE_BYTES + 1, Str8F(arena, "+%llx", (unsigned long long)off), text, spans);
     }
     if (!of.size || !k || (k - 1) * PAGE_BYTES >= of.size)
         return b_false;
@@ -1383,7 +1589,9 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, u64 k, 
         panel_read_as(&pen, map, p, &of, at, writable, whose);
     }
 
-    if (typed) {
+    /* (letters, numbers and pointers by themselves are declared nowhere) */
+    b32 plain = typed && object.field_count == 1 && !object.fields[0].path.size;
+    if (typed && !plain) {
         String8 program = Str8(0, 0);
         u64 unused;
         Proc_FileAddress(p, look->maps, site_pc, &program, &unused);

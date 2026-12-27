@@ -1019,13 +1019,15 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             OutField(o, id);
             OutStr(o, Str8Lit("\t"));
             if (line.size) {
-                b32 known = b_false;
+                b32 known = b_false, values = Str8Match(tab, Str8Lit(TAB_VALUES));
                 if (!tab.size)
                     known = Map_Page(s->map, s->proc, s->paused, arena, id, k, b_false, &text, &spans);
-                else if (!Str8Match(tab, Str8Lit(TAB_BYTES)))
+                else if (!values && !Str8Match(tab, Str8Lit(TAB_BYTES)))
                     known = b_false; /* a tab no node has */
                 else if (panel.size)
-                    known = Map_Panel(s->map, s->proc, s->model, arena, id, k, key, &text, &spans);
+                    known = Map_Panel(s->map, s->proc, s->model, arena, id, values, k, key, &text, &spans);
+                else if (values)
+                    known = Map_Values(s->map, s->proc, s->paused, arena, id, k, &text, &spans);
                 else
                     known = Map_Page(s->map, s->proc, s->paused, arena, id, k, b_true, &text, &spans);
                 if (!known)

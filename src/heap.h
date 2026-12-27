@@ -532,10 +532,13 @@ String8 Map_Hunks(Map *map, String8 id); /* LINE0 LINE1 ONLY_REMOVED OLD, a line
  * cells and its pointers' links among them: lines from 1 at the page's top); false if no such. tab: for the
  * editor's tab of bytes, which has a panel beside it: without what that says */
 b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32 tab, String8 *text, String8 *spans);
+#define TAB_VALUES  "values" /* a second tab, of a box of several chunks: a row for each, a column for each field */
+#define VALUES_ROWS 100      /* chunks on a page of it */
+b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
 #define TAB_BYTES "bytes" /* the tab's name: what it is asked for by, the same in every language */
-/* what stands beside page K of that tab when the cursor is on the cell of a key (empty: on none): the
+/* what stands beside page K of that tab (`values`: of the other) when the cursor is on the cell of a key (empty: on none): the
  * object it is in, with all its fields, where it is declared and was allocated, what points to it */
-b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, u64 k, String8 key, String8 *text,
+b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 values, u64 k, String8 key, String8 *text,
               String8 *spans);
 /* a write asked from a page (lopan's `edit`, `write EDIT TEXT`): edit is an id a page's span gave (which
  * bytes, what they were then, and how to read what is typed), text what to make of them (a byte: its hex
