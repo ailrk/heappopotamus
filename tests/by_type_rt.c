@@ -183,7 +183,11 @@ internal void a_node(Arena *arena, u32 i, u32 step, HeapObject *out) {
                                     .to = inner ? node_addr(i * 2 + 1, step) : 0,
                                     .to_mark = inner ? node_mark(i * 2 + 1) : 0,
                                     .to_key = inner ? Str8Lit("Main.Node") : Str8(0, 0) };
-    out->fields[1] = (ObjectField){ .name = Str8Lit("number"), .off = 16, .len = 8, .says = Str8F(arena, "%u", i) };
+    out->fields[1] = (ObjectField){ .name = Str8Lit("number"),
+                                    .off = 16,
+                                    .len = 8,
+                                    .says = i == 7 ? Str8Lit("7 of them") : Str8F(arena, "%u", i),
+                                    .full = i == 7 ? 7 : 0 };
     out->fields[2] = (ObjectField){
         .name = Str8Lit("title"),
         .off = 24,

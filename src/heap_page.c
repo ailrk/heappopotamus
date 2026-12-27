@@ -2385,6 +2385,9 @@ internal String8 value_short(Arena *arena, String8 says, u64 full, u32 places) {
     if (!part && cells(says) <= places)
         return says;
     b32 quoted = says.size > 1 && says.str[0] == '"';
+    /* (`4 of them`: said in other words, and not the beginning of it) */
+    if (!quoted && cells(says) <= places && !ends_in(says, Str8Lit("...")))
+        return says;
     String8 body = quoted ? Str8Skip(says, 1) : says;
     if (quoted && ends_in(body, Str8Lit("\"")))
         body = Str8Prefix(body, body.size - 1);

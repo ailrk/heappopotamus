@@ -141,6 +141,7 @@ expect("the table of its objects", rows[0].startswith("1 to 100 of 43,000, as th
 expect("a row: values, a link's name, what isn't computed", re.match(r'1 +Node 1 +0 +"no\. 0" +0\.5 +32$', rows[3]) and re.match(r'2 +Node 3 +1 +"no\. 1" +not computed yet +32$', rows[4]), rows[3:5])
 expect("columns under their names", len({len(r) for r in rows[3:103]}) == 1 and rows[2].index("number") == rows[3].index("0 "), rows[2:4])
 expect("a long value is cut, and how long it is stands there", '  "a title that is much longe..." 54  ' in rows[6] and re.search(r'  "first line\\nand then a..." 30,000  ', rows[7]) and max(len(r) for r in rows[3:]) < 100, rows[6:8])
+expect("a list that says how many it has", re.search(r"  7 of them  +\"no", rows[10]), rows[10])
 expect("one of which its length isn't known", "  [0, 1, 2, 3, 4...  " in rows[9], rows[9])
 text, _ = files("type/Main.Node", "1", "values", "panel", "f2@5004.0")
 whole = text.split("value\n", 2)[-1].split("\n\nheld by")[0].split(NL)
