@@ -75,8 +75,9 @@ toy-hs ghc="ghc":
 # an OCaml 5 program to look at, if OCaml is there (the tests use it when it is built) -> dist/toy-ml
 toy-ml ocamlopt="ocamlopt":
     mkdir -p dist/ml
-    cp toys/ml/toy.ml dist/ml/
+    cp toys/ml/toy.ml toys/ml/old.ml dist/ml/
     cd dist/ml && {{ocamlopt}} -g -I +unix unix.cmxa toy.ml -o ../toy-ml
+    cd dist/ml && {{ocamlopt}} -g -I +unix unix.cmxa old.ml -o ../toy-ml-old
 
 # a Go program to look at, if Go is there -> dist/toy-go
 toy-go:

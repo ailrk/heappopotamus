@@ -246,6 +246,16 @@ if [ -x dist/toy-ml ]; then
     out=$(python3 tests/fields.py "$hp" dist/toy-ml 'header: String' 'String "[^"]+" \(' \
         'Float array, float [0-9]+ of [0-9]+: [0-9]' 'field [0-9]+ of a block of tag 0, [0-9]+ fields: int|field [0-9]+ of tag 0, [0-9]+ fields: int' 'pool: size class' 2>&1)
     check "ocaml: a page says what each word is: headers, fields by tag (ints, strings, floats), pools ($out)" '[ -z "$out" ]'
+    # all of the major heap: as many live blocks in its pools as OCaml's own collector counts
+    if [ -x dist/toy-ml-old ]; then
+        timeout 2 dist/toy-ml-old 2> "$t/ml-counted" > /dev/null
+        "$hp" index --after 1500 --texts dist/toy-ml-old 2> /dev/null | sed 's/\\n/\n/g' > "$t/ml-old"
+        # (a pool is told of more than once: by its address, at the end of the line before)
+        live=$(awk '/^a pool of [0-9]*-word blocks: [0-9]* live/ && !told[at]++ { n += $6 } { at = $NF } END { print n + 0 }' "$t/ml-old")
+        check "ocaml: the major heap whole: live blocks $live, OCaml counts $(cat "$t/ml-counted")" '[ "$live" = "$(cat "$t/ml-counted")" ]'
+    else
+        skip "ocaml, the major heap whole: build dist/toy-ml-old first (just toy-ml)"
+    fi
 else
     skip "ocaml: build dist/toy-ml first (just toy-ml)"
 fi

@@ -21,6 +21,12 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ### Fixed
 
+- **OCaml's major heap is read whole.** Where the system had joined its
+  pools with the young heap's memory they were passed over: in one
+  program 34 of 104 were shown. The live blocks are now as many as OCaml's
+  own collector counts (5.1 to 5.5).
+- **OCaml 5.0 and 5.1 are read too**, their major heap as well as the young.
+  5.0 is read by its source; it has not been tried on a program.
 - A runtime that comes after the first look is recognised: a wrapper script
   that starts Python, Go or Node.js after a while, or a library loaded late.
 - A union in a program built by GCC has its first member shown.
