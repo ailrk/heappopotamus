@@ -652,7 +652,8 @@ github:ailrk/heappopotamus` needs none of it.
 
 CI (`.github/workflows/ci.yml`) checks every push: the format, `nix build`
 with the tests on x86_64 and aarch64, the tests with the sanitizers, the
-tests with GHC, OCaml, a JDK, PHP and Erlang (`tools/runtimes.sh`), and a
+tests with GHC, OCaml, a JDK, PHP and Erlang (`tools/runtimes.sh`) on
+x86_64 and arm64, and a
 plain Ubuntu build, the one releases use.
 
 ## Code

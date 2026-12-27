@@ -8,7 +8,8 @@
 /* ================================================================== */
 
 /*
- * GHC 9.x, x86_64, tables next to code, not profiled. The heap is
+ * GHC 9.x, x86-64 and arm64 (the same there: an offset arm64 keeps in 8
+ * bytes is read by its low 4), tables next to code, not profiled. The heap is
  * megablocks of 1 MB, each starting with the descriptors (bdescr, 64 bytes)
  * of its 256 blocks of 4 KB; the first 4 blocks hold the descriptors
  * themselves. A group of blocks is described by its first block's bdescr:
