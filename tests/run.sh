@@ -789,9 +789,13 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
             'grep -q "started with probes (glibc.s malloc, $name)" "$t/$name.err" && [ "$got" -gt 5000 ] && grep -q "${tab}list_push$" "$t/$name"'
     done
 else
+    # (told which build has the rights, and it has not: nothing would be tried, and nobody would see it)
+    [ -z "${HEAP_ATTACH:-}" ] || check "attach: $HEAP_ATTACH has the rights to" false
+fi
+if ! getcap "$hp" 2>/dev/null | grep -q cap_bpf; then
     "$hp" index --pid "$running" > /dev/null 2> "$t/atterr"
     check "attach: without the privileges, it says what to do" 'grep -q "just caps" "$t/atterr"'
-    skip "attaching for real: run \`just caps\` first"
+    [ -n "${HEAP_ATTACH:-}" ] || skip "attaching for real: run \`just caps\` first"
 fi
 kill "$running" 2>/dev/null
 

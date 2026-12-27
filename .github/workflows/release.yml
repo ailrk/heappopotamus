@@ -32,8 +32,12 @@ jobs:
         run: sh tools/ubuntu-deps.sh
       - name: build
         run: just package
+      # (attaching to a running program is tried with the archive's own program, unpacked and given the rights)
       - name: tests
-        run: sh tests/run.sh dist
+        run: |
+          HEAP_ATTACH=$(sh tools/attachable.sh)
+          export HEAP_ATTACH
+          sh tests/run.sh dist
       - uses: actions/upload-artifact@v4
         with:
           name: heappopotamus-${{ matrix.arch }}

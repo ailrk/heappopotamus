@@ -1,4 +1,5 @@
 dist/
+dist-attach/
 result
 compile_commands.json
 .direnv/

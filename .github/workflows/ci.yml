@@ -64,12 +64,9 @@ jobs:
         run: sh tools/ubuntu-deps.sh
       - name: build, as a release is
         run: just package
-      # (a copy with the rights to attach to a running program, so the suite does that for real; the rest is
-      # tried without them)
-      - name: a copy that may attach
-        run: |
-          cp -r dist dist-attach
-          sudo setcap cap_bpf,cap_perfmon,cap_sys_ptrace+ep dist-attach/heappopotamus
-          echo "::notice title=attach $(uname -m)::$(uname -r); $(grep -E 'NoNewPrivs|CapBnd' /proc/self/status | tr '\n' ' '); lockdown $(sudo cat /sys/kernel/security/lockdown); unprivileged_bpf_disabled $(cat /proc/sys/kernel/unprivileged_bpf_disabled); perf_event_paranoid $(cat /proc/sys/kernel/perf_event_paranoid); $(findmnt -no OPTIONS -T dist-attach)"
+      # (attaching to a running program is tried with the archive's own program, unpacked and given the rights)
       - name: tests
-        run: HEAP_ATTACH=dist-attach/heappopotamus sh tests/run.sh dist
+        run: |
+          HEAP_ATTACH=$(sh tools/attachable.sh)
+          export HEAP_ATTACH
+          sh tests/run.sh dist
