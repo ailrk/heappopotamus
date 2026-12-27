@@ -518,8 +518,9 @@ typedef struct {
     Arena *arena;
     Out out;
     Spans spans;
-    u32 line, col; /* where the next piece goes, from 1 */
-    u32 wider;     /* so many more bytes than places are on this line (é is two bytes in one place) */
+    u32 line, col;    /* where the next piece goes, from 1 */
+    u32 wider;        /* so many more bytes than places are on this line (é is two bytes in one place) */
+    String8 key_tail; /* a panel's: whose its fields' keys are, where the page beside it has several chunks */
 } Pen;
 
 /* how many places a text takes on its line */
@@ -1170,10 +1171,13 @@ internal void panel_fields(Pen *pen, Map *map, Proc *p, Paged const *of, TypedOb
         TypedField *f = &object->fields[i];
         OutStr(&pen->out, i == under ? Str8Lit("> ") : Str8Lit("  "));
         pen->col += 2;
-        pen_put(pen, f->path.size ? f->path : Str8Lit("(it)"), i == under ? Paint_Keyword : 0);
+        /* its name and its value have the key its bytes have on the page: which are which is seen by it */
+        String8 key =
+            f->len ? Str8F(arena, "f%llx%.*s", (unsigned long long)f->off, Str8Expand(pen->key_tail)) : Str8(0, 0);
+        pen_put(pen, f->path.size ? f->path : Str8Lit("(it)"), i == under ? Paint_Keyword : 0)->key = key;
         pen_to(pen, value_col);
 
-        pen_field(pen, map, p, of, f, writable, whose, ~0u);
+        pen_field(pen, map, p, of, f, writable, whose, ~0u)->key = key;
         pen_to(pen, type_col);
         pen_put(pen, f->type, Paint_Comment);
         pen_newline(pen);
@@ -1270,7 +1274,8 @@ internal void panel_runtime(Pen *pen, PageFields const *said, u64 at) {
         pen->col += 2;
         pen_put(pen, Str8F(pen->arena, "+0x%llx", (unsigned long long)f->off), Paint_Comment);
         pen_to(pen, 0);
-        pen_put(pen, f->note, here ? Paint_Keyword : 0);
+        pen_put(pen, f->note, here ? Paint_Keyword : 0)->key =
+            Str8F(pen->arena, "f%llx%.*s", (unsigned long long)f->off, Str8Expand(pen->key_tail));
         pen_newline(pen);
     }
     if (end < said->by_runtime)
@@ -1614,7 +1619,8 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
             return b_false;
         }
         return Map_Panel(map, p, model, arena, Str8F(arena, "0x%llx", (unsigned long long)chunk), b_false,
-                         off / PAGE_BYTES + 1, Str8F(arena, "+%llx", (unsigned long long)off), text, spans);
+                         off / PAGE_BYTES + 1,
+                         Str8F(arena, "+%llx@%llx", (unsigned long long)off, (unsigned long long)chunk), text, spans);
     }
     if (!of.size || !k || (k - 1) * PAGE_BYTES >= of.size)
         return b_false;
@@ -1630,7 +1636,12 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
     String8 whose = edit_whose(b, p, arena, of.chunk);
     Chunk const *c = of.chunk >= 0 ? &look->chunks[of.chunk] : 0;
     u64 site_pc = c ? look->sites[look->site[of.chunk]].pc : 0;
-    Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
+    usize tail_at = Str8FindByte(key, '@');
+    Pen pen = { .arena = arena,
+                .out = OutMake(),
+                .line = 1,
+                .col = 1,
+                .key_tail = tail_at == STR8_NOT_FOUND ? Str8(0, 0) : Str8Skip(key, tail_at) };
 
     /* what it is: by its runtime, else its debug info, else by the bytes alone */
     u32 page_len = (u32)Min((u64)PAGE_BYTES, of.size - page_at), got = 0;

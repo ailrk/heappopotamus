@@ -125,6 +125,20 @@ for box, key in [(pear, "fc"), ("heap", "fc@" + pear[2:]), (pear, ""), ("heap", 
         said, _, back = t.text(box, "1", "bytes", "panel", key, *more)
         expect(f"{box}: asked with {more} after the key", asked_so_far and said == asked_so_far and back == ["1", "bytes", "panel", key, *more], [said[:80], back])
 
+# a field's name and value have the key of its bytes on the page beside the panel: pointed at, each shows the other
+for box, tab in [(pear, "bytes"), ("heap", "bytes"), ("heap", "values")]:
+    tail = "" if box == pear else "@" + pear[2:]
+    on_page = {x[4] for x in t.text(box, "1", tab)[1] if len(x) > 4 and x[4]}
+    text, spans, _ = t.text(box, "1", tab, "panel", "fc" + tail)
+    rows = text.split(NL)
+    keyed = {}
+    for x in spans:
+        if len(x) > 4 and x[4]:
+            keyed.setdefault(x[4], []).append(rows[int(x[0]) - 1][int(x[1]) - 1 : int(x[1]) - 1 + int(x[2])])
+    for off, words in [("0", ["name", '"pear"']), ("c", ["count", "-3"]), ("1c", ["state", "RIPE"])]:
+        expect(f"{box}, {tab}: the field at {off}", keyed.get(f"f{off}{tail}") == words and f"f{off}{tail}" in on_page, keyed.get(f"f{off}{tail}"))
+    expect(f"{box}, {tab}: no key that the page has not", set(keyed) <= on_page, set(keyed) - on_page)
+
 # which element of an array the cursor is in
 text, _, _ = t.panel(t.chunks["rows_new"][0], "f38")
 expect("the fourth row of ten", "4 of 10 in this chunk" in text and re.search(r"^  id +103 ", text, re.M) and re.search(r"^> value +0 ", text, re.M), text)
