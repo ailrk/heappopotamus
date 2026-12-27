@@ -1023,7 +1023,7 @@ internal GhcCensus *ghc_census(Proc *p, Arena *arena) {
     c->g.arena = c->arena = Rt_KeptArena(p);
     c->g.by_info = infos;
     if (fresh) {
-        c->cap = 256;
+        c->cap = 4; /* (so small that it grows in every program, and in every test) */
         c->g.by_info = Rt_CacheMake(c->arena, INFOS);
         c->by_info = Rt_CacheMake(c->arena, INFOS);
         c->by_key = Rt_CacheMake(c->arena, TYPES);
@@ -1201,7 +1201,8 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
             }
             GhcWalker w = { .g = &c->g, .bytes = read.bytes[i], .got = read.got[i], .used = b->used };
             while (b->cls != GHC_NONMOVING && ghc_next(&w)) {
-                HeapType *type = &c->types[census_of(c, w.info, w.gi)];
+                u32 of = census_of(c, w.info, w.gi); /* (before c->types is looked at: it may move them) */
+                HeapType *type = &c->types[of];
                 *(young[i] ? &type->young_count : &type->count) += 1;
                 *(young[i] ? &type->young_bytes : &type->bytes) += w.words * 8;
             }
