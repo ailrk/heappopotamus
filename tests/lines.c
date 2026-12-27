@@ -7,6 +7,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 int main(int argc, char **argv) {
     if (argc < 4)
@@ -15,6 +16,23 @@ int main(int argc, char **argv) {
     LineSections s = { OS_FileRead(arena, Str8C(argv[1])), OS_FileRead(arena, Str8C(argv[2])) };
     String8 dir = Str8C(argv[3]), path;
     u32 line;
+
+    /* an instruction so long that its end comes round to its own beginning: read again and again for ever */
+    if (argc > 4 && s.line.size > 64) {
+        alarm(60);
+        u8 *bytes = malloc(s.line.size);
+        MemCopy(bytes, s.line.str, s.line.size);
+        u32 header_at = GetLE(bytes + 4, 2) >= 5 ? 8 : 6;
+        u64 program = header_at + 4 + GetLE(bytes + header_at, 4), after = program + 11, length = program - after;
+        bytes[program] = 0;
+        for (u32 i = 0; i < 10; i++)
+            bytes[program + 1 + i] = (u8)((length >> (7 * i) & 0x7f) | (i < 9 ? 0x80 : 0));
+        LineSections round = { Str8(bytes, s.line.size), s.line_str };
+        if (Lines_At(&round, 0, dir, 1, arena, &path, &line))
+            printf("a line from a broken table\n");
+        free(bytes);
+        alarm(0);
+    }
 
     u64 seed = 1;
     for (int turn = 0; argc > 4 && turn < atoi(argv[4]); turn++) {

@@ -261,9 +261,10 @@ b32 Lines_At(LineSections const *sections, u64 unit, String8 unit_dir, u64 addre
             now.line += t.line_base + (i32)(both % t.line_range);
             row = b_true;
         } else if (op == 0) {
-            u64 size = rd_uleb(r), next = r->at + size;
-            if (!size || next > r->s.size)
+            u64 size = rd_uleb(r);
+            if (!size || r->bad || size > r->s.size - r->at)
                 return b_false;
+            u64 next = r->at + size;
             u32 what = (u32)rd_fixed(r, 1);
             if (what == 1)
                 row = ends = b_true;
