@@ -78,9 +78,9 @@ expect("it opens by type without being asked to", name("own/Main") == "Main  1.8
 expect("a type: how many, how much, in its module", s.nodes.get("type/Main.Node") == ("own/Main", "Node  x40,000  1.2 MB"), name("type/Main.Node"))
 expect("the young ones are not among them, but beside", re.search(r"32 B each, dead ones among them until .* And 3,000 just made", s.labels.get("type/Main.Node", "")), s.labels.get("type/Main.Node"))
 expect("one that has only young ones has no box", "type/Shop.Till.Receipt" not in s.nodes and "gone" not in s.nodes, name("type/Shop.Till.Receipt"))
-expect("how to read the number", "The number after an x is how many" in s.labels.get("own/Main", ""), s.labels.get("own/Main"))
+expect("how to read the number", "The number after an x is how many" in s.labels.get(".", "") and not s.labels.get("own/Main"), s.labels.get("."))
 expect("what was put off, by who made it", s.nodes.get("type/thunk/Main/0") == ("thunks", "total, Toy.hs:77  x12,000  281 KB"), name("type/thunk/Main/0"))
-expect("by what a type is the program's own", "package main" in s.labels.get("own/Main", ""), s.labels)
+expect("by what a type is the program's own", "package main" in s.labels.get(".", ""), s.labels)
 expect("how the places can be known", s.labels.get("thunks", "").startswith("Built with -places it says where. What was put off"), s.labels.get("thunks"))
 for shut in ["libraries", "runtime", "rest", "thunks/libraries"]:
     expect(f"{shut} is there, and closed", shut in s.nodes and not [n for n, (up, _) in s.nodes.items() if up == shut], s.nodes)
@@ -140,7 +140,16 @@ expect("how its values are to be read", rows.pop(1) == "A Letter looks like a nu
 expect("the table of its objects", rows[0].startswith("1 to 100 of 43,000, as they lie in memory at this moment") and "1, 2, 3: fields as they lie in memory" in rows[0] and re.match(r"#    left +number +title +4 +bytes$", rows[2]), rows[:4])
 expect("a row: values, a link's name, what isn't computed", re.match(r'1 +Node 1 +0 +"no\. 0" +0\.5 +32$', rows[3]) and re.match(r'2 +Node 3 +1 +"no\. 1" +not computed yet +32$', rows[4]), rows[3:5])
 expect("columns under their names", len({len(r) for r in rows[3:103]}) == 1 and rows[2].index("number") == rows[3].index("0 "), rows[2:4])
-expect("a long value is cut", '"a title that is much longer th...' in rows[6], rows[6])
+expect("a long value is cut, and how long it is stands there", '  "a title that is much longe..." 54  ' in rows[6] and re.search(r'  "first line\\nand then a..." 30,000  ', rows[7]) and max(len(r) for r in rows[3:]) < 100, rows[6:8])
+expect("one of which its length isn't known", "  [0, 1, 2, 3, 4...  " in rows[9], rows[9])
+text, _ = files("type/Main.Node", "1", "values", "panel", "f2@5004.0")
+whole = text.split("value\n", 2)[-1].split("\n\nheld by")[0].split(NL)
+expect("the one stood on is there whole, in its lines, and how much more there is", "\nvalue\nfirst line\n\nthird" in text and len(whole[2]) > 19000 and whole[-1] == "  and 10,001 more", [w[:80] for w in whole])
+text, _ = files("type/Main.Node", "1", "values", "panel", "f2@5005.0")
+expect("one that its runtime said whole, too", "\nvalue\n\"one that is said whole" in text and "table of fields\"\n" in text and "more\n" not in text, text)
+for cell in "f1@5004.0", "f2@5006.0", "f2@5003.0", "o@5004.0":
+    text, _ = files("type/Main.Node", "1", "values", "panel", cell)
+    expect(f"and beside {cell} no such part", "\nvalue\n" not in text, text)
 cells = {x[4]: x for x in spans if len(x) > 4 and x[4]}
 expect("cells known by the mark, wherever the object is", "f1@5001.0" in cells and "o@5001.0" in cells, list(cells)[:6])
 expect("a click on a cell chooses it: none is a link", not [x for x in spans if len(x) > 6 and x[6]], spans[:9])
@@ -157,7 +166,7 @@ expect("and none after it", files("type/Main.Node", "401", "values")[0] == "", "
 
 # beside a cell: the object, whole
 text, spans = files("type/Main.Node", "1", "values", "panel", "f3@5001.0")
-expect("the panel: its fields", re.search(r"^Node 1  32 bytes, only to look at: the collector moves it\n\nfields\n", text) or re.search(r"^name +offset +size +type +value\n +header .*\n +left .*Node +Node 3\n +number .* - +1\n +title .* - +\"no\. 1\"\n +4 .*total, Toy\.hs:77 +not computed yet$", text, re.M), text)
+expect("the panel: its fields", re.search(r"^Node 1  32 bytes, only to look at: the collector moves it\n\nfields\n", text) or re.search(r"^name +offset +size +type +value\n +header .*\n +left .* - +Node 3\n +number .* - +1\n +title .* - +\"no\. 1\"\n +4 .*total, Toy\.hs:77 +not computed yet$", text, re.M), text)
 expect("a field's name and value are its cell's in the table", len([x for x in spans if len(x) > 4 and x[4] == "f1@5001.0"]) >= 2, spans)
 expect("the ways on are in the panel: the field's, and the object's own box", {"object/100000040.5001.0/Main.Node", "object/100000080.5003.0/Main.Node"} <= {x[6] for x in spans if len(x) > 6} or "", [x for x in spans if len(x) > 6 and x[6]])
 expect("who holds it, by which field", re.search(r"^held by\ntype +by its field +itself\nNode +left +Node 0$", text, re.M), text)
@@ -170,11 +179,11 @@ expect("held by a library's cell alone: by whom that is held, up to one of the p
 text, _ = files("type/Main.Leaf", "1", "values", "panel", "o@0.0")
 expect("a cell of a page that isn't the last one written, and nothing tells it from others: said so", "can't be told" in text and "leaf" not in text, text)
 text, spans = files("type/Main.Leaf", "1", "values")
-expect("line ends and tabs in values: a row stays a row", text.split(NL)[4:8] == [f"{i + 1}  leaf {i}  last  16" for i in range(4)] and text.split(NL)[3] == "#  which   2     bytes", text)
+expect("line ends and tabs in values: a row stays a row", text.split(NL)[4:8] == [f"{i + 1}  leaf\\n{i}  last  16" for i in range(4)] and text.split(NL)[3] == "#  which    2     bytes", text)
 expect("those that say the same are told apart on the page", list(dict.fromkeys(x[4] for x in spans if len(x) > 4 and x[4].startswith("o"))) == ["o@77.0", "o@77.1", "o@0.0", "o@0.1"], spans)
 for cell, which in [("o@77.0", 0), ("o@77.1", 1), ("o@0.0", 2), ("f0@0.1", 3)]:
     text, _ = files("type/Main.Leaf", "1", "values", "panel", cell)
-    expect(f"beside {cell} it is that one", f"leaf {which}\n" in text, text)
+    expect(f"beside {cell} it is that one", f"leaf\\n{which}\n" in text, text)
     expect("a place that is no field stands beside the row alone, and isn't counted", re.search(r"^ +\(free\) .*kept\n +2 .*last", text, re.M), text)
 text, _ = files("type/Main.Leaf", "1", "values", "panel", "o@0.1")
 expect("the panel has no bytes: they are a tab", "bytes\\n" not in text and "7f 45" not in text, text)
@@ -188,7 +197,7 @@ expect("the header, the field, and what is neither, each its key", keys == (["fh
 expect("what is free after them is the object's", {x[4] for x in spans if x[0] == "6" and len(x) > 4 and x[4]} == {"o@99.0"}, spans[-20:])
 expect("none can be written, none leads away", not [x for x in spans if len(x) > 6 and (x[6] or len(x) > 7 and x[7])], spans[:20])
 text, _ = files("type/GHC.Types.I#", "1", "bytes", "panel", "fh@99.0")
-expect("the panel beside a byte: its object, with the header a field", re.search(r"^  header +0x00 +8 +- +I#\n  1 +0x08 +8 +- +0$", text, re.M), text)
+expect("the panel beside a byte: its object, with the header a field", re.search(r"^  header +0x00 +8 +I#\n  1 +0x08 +8 +0$", text, re.M), text)
 text, _ = files("type/GHC.Types.I#", "1", "bytes", "panel", "")
 expect("and on opening the first one's", text.startswith("I# 0  24 bytes") and "\nfields\n" in text, text)
 odd = "type/odd\\tkey\\n\\\\"

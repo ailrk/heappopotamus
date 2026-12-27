@@ -184,12 +184,18 @@ internal void a_node(Arena *arena, u32 i, u32 step, HeapObject *out) {
                                     .to_mark = inner ? node_mark(i * 2 + 1) : 0,
                                     .to_key = inner ? Str8Lit("Main.Node") : Str8(0, 0) };
     out->fields[1] = (ObjectField){ .name = Str8Lit("number"), .off = 16, .len = 8, .says = Str8F(arena, "%u", i) };
-    out->fields[2] =
-        (ObjectField){ .name = Str8Lit("title"),
-                       .off = 24,
-                       .len = 4,
-                       .says = i == 3 ? Str8Lit("\"a title that is much longer than its column is wide, \xc3\xa9\"")
-                                      : Str8F(arena, "\"no. %u\"", i) };
+    out->fields[2] = (ObjectField){
+        .name = Str8Lit("title"),
+        .off = 24,
+        .len = 4,
+        .says = i == 3   ? Str8Lit("\"a title that is much longer than its column is wide, \xc3\xa9\"")
+                : i == 4 ? Str8Lit("\"first line\nand then a second one of which not all is said here...\"")
+                : i == 5 ? Str8Lit("\"one that is said whole, and longer than there is room for in the panel's "
+                                   "table of fields\"")
+                : i == 6 ? Str8Lit("[0, 1, 2, 3, 4...")
+                         : Str8F(arena, "\"no. %u\"", i),
+        .full = i == 4 ? 30000 : 0
+    };
     out->fields[3] = (ObjectField){ .off = 28,
                                     .len = 4,
                                     .kind = i % 2 ? Type_Thunk : Type_Value,
@@ -325,11 +331,26 @@ internal u32 fake_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64
     return 1;
 }
 
+/* the fourth node's title: 30,000 letters in lines, of which as many are given as are asked for */
+internal String8 fake_whole(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark,
+                            u64 when, u32 field, u64 most, u64 *all) {
+    Unused(p), Unused(chunks), Unused(n), Unused(addr), Unused(when);
+    if (!Str8Match(key, Str8Lit("Main.Node")) || mark != node_mark(4) || field != 2)
+        return Str8(0, 0);
+    *all = 30000;
+    u8 *out = PushArray(arena, u8, most);
+    String8 first = Str8Lit("first line\n\nthird  \xc3\xa9 ");
+    MemSet(out, 'x', most);
+    MemCopy(out, first.str, first.size);
+    return Str8(out, most);
+}
+
 internal Runtime const Runtime_Fake = { .name = "fake",
                                         .language = "Fake",
                                         .types = fake_types,
                                         .values = fake_values,
                                         .value_at = fake_value_at,
                                         .held_by = fake_held_by,
+                                        .value_whole = fake_whole,
                                         .moves = b_true };
 HEAP_RUNTIME_EXPORT(Runtime_Fake);

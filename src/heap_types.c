@@ -781,8 +781,6 @@ internal void tree_make(Tree *t, TypesKept *k, String8 language, u32 *item_of_ro
                 t->items[others].shut = b_true;
             }
             parent = module_box(t, out ? root : others, Str8Lit("own"), is->module);
-            t->items[parent].label =
-                Str8F(arena, "The number after an x is how many of it there are. %.*s", Str8Expand(k->said.told));
         } else if (is->whose == Whose_Library) {
             if (!libraries) {
                 libraries = box_add(t, root, Str8Lit("libraries"), Str8Lit("the libraries' own"), Str8Lit("libraries"),
@@ -1044,7 +1042,11 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
                                                     : Str8Lit("its heap can't be read by type yet"))
                        : !b->resident ? Str8Lit("by type")
                                       : Str8F(arena, "%.*s in memory", Str8Expand(size_text(arena, b->resident)))));
-        tree.items[0].label = parts_text(aside.arena, b);
+        /* (how the boxes are to be read, once for all of them) */
+        String8 parts = parts_text(aside.arena, b);
+        if (parts.size)
+            tree.items[0].label = Str8F(aside.arena, "%.*s. The number after an x is how many of it there are. %.*s",
+                                        Str8Expand(parts), Str8Expand(k->said.told));
     }
 
     /* its nodes: each one's children side by side, in their order */

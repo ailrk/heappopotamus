@@ -13,7 +13,9 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   struct's; or all values in a table, the fields as columns. Beside them the
   fields of the one you stand on, who holds that very one, and where what
   isn't computed yet was made. The links from object to object are there: a
-  click in the bytes or the table only chooses, in C's as well. Read only.
+  click in the bytes or the table only chooses, in C's as well. A long text or
+  list is cut, with its length beside it; stand on it, and `value` has it whole.
+  Read only.
 - Types of which nothing is left leave the map: for two minutes they stand in
   one small box, `nothing now`.
 - **A Python program's map opens by type** (3.12 to 3.14): your classes, how many
