@@ -17,6 +17,11 @@ Speaks protocol 3, as lopan 0.9.0 does.
   When a kernel refuses them now, its own words are shown.
 - **Attached on arm64, each chunk is by the function that allocated it.**
   It was by another one, further out.
+- **OCaml 5.2 to 5.5 are read whole**: 0.4.0 read the young heap of 5.3
+  alone, and nothing of 5.5. Of 5.0 and 5.1 the young heap is read.
+- A page of an OCaml program could keep heappopotamus busy for ever.
+- **Erlang's names are all there**: about one atom in four was missing,
+  other ones at each start, and with it a process's registered name.
 - A script that starts its program in its place is always told so; on a
   fast machine it could be missed.
 - A Ctrl-Z that came while a byte was written is no longer lost.
