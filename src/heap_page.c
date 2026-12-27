@@ -2295,8 +2295,19 @@ internal Span *pen_value(Pen *pen, Map *map, ObjectField const *f, u64 when, u32
     return span;
 }
 
-internal String8 field_name(Arena *arena, ObjectField const *f, u32 at) {
-    return f->name.size ? one_line(arena, f->name) : Str8F(arena, "%u", at + 1);
+/* a place in the object that is no field of the program's: a runtime calls it so in brackets, `(free)` */
+internal b32 field_aside(ObjectField const *f) {
+    return Str8HasPrefix(f->name, Str8Lit("("));
+}
+
+/* the name of an object's field; by number where it has none, 1 the first */
+internal String8 field_name(Arena *arena, HeapObject const *of, u32 at) {
+    if (of->fields[at].name.size)
+        return one_line(arena, of->fields[at].name);
+    u32 number = at + 1;
+    for (u32 i = 0; i < at; i++)
+        number -= (u32)field_aside(&of->fields[i]);
+    return Str8F(arena, "%u", number);
 }
 
 b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans) {
@@ -2339,14 +2350,18 @@ b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, 
             columns = Max(columns, Min(rows[i].field_count, (u32)OBJECT_COLUMNS));
             for (u32 f = 0; f < rows[i].field_count && f < OBJECT_COLUMNS; f++) {
                 ObjectField const *field = &rows[i].fields[f];
+                if (field_aside(field))
+                    continue; /* (beside the row it is told) */
                 if (!names[f].size || (field->name.size && names[f].str[0] >= '0' && names[f].str[0] <= '9'))
-                    names[f] = field_name(arena, field, f);
+                    names[f] = field_name(arena, &rows[i], f);
                 widths[f] = Max(widths[f], Min(cells(field_says(map, arena, field)), (u32)OBJECT_WIDEST));
             }
         }
         u32 number = (u32)Types_Number(arena, first + count).size;
         String8 heads = Str8F(arena, "%-*s  ", (int)number, "#");
         for (u32 f = 0; f < columns; f++) {
+            if (!names[f].size)
+                continue;
             widths[f] = Max(widths[f], cells(names[f]));
             heads = Str8F(arena, "%.*s%.*s%*s", Str8Expand(heads), Str8Expand(names[f]),
                           (int)(widths[f] - cells(names[f]) + 2), "");
@@ -2368,17 +2383,19 @@ b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, 
             u32 col = number + 3;
             for (u32 f = 0; f < row->field_count && f < OBJECT_COLUMNS; f++) {
                 ObjectField const *field = &row->fields[f];
+                if (field_aside(field))
+                    continue;
                 pen_to(&pen, col);
                 Span *cell = pen_value(&pen, map, field, row->when, OBJECT_WIDEST);
                 cell->key = Str8F(arena, "f%u%.*s", f, Str8Expand(whose));
-                cell->note = Str8F(arena, "%.*s = %.*s%s%.*s", Str8Expand(field_name(arena, field, f)),
+                cell->note = Str8F(arena, "%.*s = %.*s%s%.*s", Str8Expand(field_name(arena, &rows[i], f)),
                                    Str8Expand(field_says(map, arena, field)), field->made.size ? ", made by " : "",
                                    Str8Expand(field->made));
                 col += widths[f] + 2;
             }
             if (columns > row->field_count) /* (an array shorter than others) */
                 for (u32 f = row->field_count; f < columns; f++)
-                    col += widths[f] + 2;
+                    col += names[f].size ? widths[f] + 2 : 0;
             pen_to(&pen, col);
             pen_put(&pen, Str8F(arena, "%u", row->size), Paint_Comment);
             pen_newline(&pen);
@@ -2455,7 +2472,7 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
         object_part(&pen, panel, "fields");
         u32 wide = 5, says_wide = 5;
         for (u32 i = 0; i < it.field_count; i++) {
-            wide = Max(wide, Min(cells(field_name(arena, &it.fields[i], i)), 30u));
+            wide = Max(wide, Min(cells(field_name(arena, &it, i)), 30u));
             says_wide = Max(says_wide, Min(cells(field_says(map, arena, &it.fields[i])), 60u));
         }
         if (it.field_count)
@@ -2464,7 +2481,7 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
             pen_line(&pen, Str8Lit("it has none"), Paint_Comment);
         for (u32 i = 0; i < it.field_count; i++) {
             ObjectField const *f = &it.fields[i];
-            pen_put(&pen, field_name(arena, f, i), i == field ? Paint_Keyword : 0);
+            pen_put(&pen, field_name(arena, &it, i), i == field ? Paint_Keyword : 0);
             pen_to(&pen, wide + 3);
             pen_value(&pen, map, f, it.when, 60);
             pen_to(&pen, wide + 3 + says_wide + 2);
@@ -2569,7 +2586,7 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
                 continue;
             if (!made++)
                 object_part(&pen, panel, "source");
-            pen_put(&pen, field_name(arena, f, i), 0);
+            pen_put(&pen, field_name(arena, &it, i), 0);
             pen_to(&pen, wide + 3);
             pen_put(&pen, f->made, 0);
             pen_newline(&pen);
@@ -2589,7 +2606,7 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
                     if (it.fields[i].len && at < it.fields[i].off + it.fields[i].len && it.fields[i].off < at + 8)
                         its = i;
                 if (its != ~0u)
-                    what = Str8F(arena, "%.*s  %.*s", Str8Expand(field_name(arena, &it.fields[its], its)),
+                    what = Str8F(arena, "%.*s  %.*s", Str8Expand(field_name(arena, &it, its)),
                                  Str8Expand(cut_to(arena, field_says(map, arena, &it.fields[its]), 40)));
                 pen_put(&pen, what, its == ~0u ? Paint_Comment : 0);
                 pen_newline(&pen);

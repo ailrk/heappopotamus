@@ -206,10 +206,12 @@ internal void a_leaf(Arena *arena, u32 i, u32 step, HeapObject *out) {
                          .mark = i < 2 ? 0x77 : 0,
                          .key = Str8Lit("Main.Leaf"),
                          .says = i < 2 ? Str8Lit("two\nlines\tand a tab") : Str8(0, 0) };
-    out->fields = PushArray(arena, ObjectField, 1);
+    out->fields = PushArray(arena, ObjectField, 3);
     out->fields[0] =
         (ObjectField){ .name = Str8Lit("which\n"), .off = 8, .len = 8, .says = Str8F(arena, "leaf\n%u", i) };
-    out->field_count = 1;
+    out->fields[1] = (ObjectField){ .name = Str8Lit("(free)"), .off = 0, .len = 8, .says = Str8Lit("kept") };
+    out->fields[2] = (ObjectField){ .off = 8, .len = 0, .says = Str8Lit("last") };
+    out->field_count = 3;
 }
 
 internal u32 fake_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 skip, u32 max,

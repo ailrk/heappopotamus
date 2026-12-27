@@ -161,11 +161,12 @@ expect("held by a library's cell alone: by whom that is held, up to one of the p
 text, _ = files("type/Main.Leaf", "1", "values", "panel", "o@0.0")
 expect("a cell of a page that isn't the last one written, and nothing tells it from others: said so", "can't be told" in text and "leaf" not in text, text)
 text, spans = files("type/Main.Leaf", "1", "values")
-expect("line ends and tabs in values: a row stays a row", text.split(NL)[3:7] == [f"{i + 1}  leaf {i}  16" for i in range(4)] and text.split(NL)[2] == "#  which   bytes", text)
+expect("line ends and tabs in values: a row stays a row", text.split(NL)[3:7] == [f"{i + 1}  leaf {i}  last  16" for i in range(4)] and text.split(NL)[2] == "#  which   2     bytes", text)
 expect("those that say the same are told apart on the page", [x[4] for x in spans if len(x) > 4 and x[4].startswith("o")] == ["o@77.0", "o@77.1", "o@0.0", "o@0.1"], spans)
 for cell, which in [("o@77.0", 0), ("o@77.1", 1), ("o@0.0", 2), ("f0@0.1", 3)]:
     text, _ = files("type/Main.Leaf", "1", "values", "panel", cell)
     expect(f"beside {cell} it is that one", f"leaf {which} " in text, text)
+    expect("a place that is no field stands beside the row alone, and isn't counted", re.search(r"^\(free\) +kept +-\n2 +last", text, re.M), text)
 text, _ = files("type/Main.Leaf", "1", "values", "panel", "o@0.0")
 expect("one that says nothing, held by nothing", text.startswith("Leaf  16 bytes") and "nothing was found that holds it" in text, text)
 
