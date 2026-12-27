@@ -348,18 +348,23 @@ typedef struct {
 } HeapTypeLink;
 /* a single object of a runtime's heap, as a row of its type's table */
 typedef struct {
-    String8 name;    /* "userAgent"; empty: only its place is known */
-    u32 off, len;    /* where in the object, in bytes */
-    String8 says;    /* its value, short: `42`, `"Mozilla/5.0"`, `Just 3`; of what isn't computed yet nothing */
-    u8 kind;         /* TypeKind, of what it points to: Type_Thunk, not computed yet */
-    String8 made;    /* of a thunk or a function: where in the source it was made; empty if not known */
-    u64 to, to_mark; /* the object it points to, and that one's mark; 0: none, or nothing of the heap */
-    String8 to_key;  /* that one's type */
+    String8 name; /* "userAgent"; empty: only its place is known */
+    u32 off, len; /* where in the object, in bytes */
+    String8 says; /* its value, short: `42`, `"Mozilla/5.0"`, `Just 3`; of what isn't computed yet nothing */
+    u8 kind;      /* TypeKind, of what it points to: Type_Thunk, not computed yet */
+    String8 made; /* of a thunk or a function: where in the source it was made; empty if not known */
+    u64 to,
+        to_mark; /* the object it points to (at the object's own `when`), and that one's mark; 0: none, or nothing of the heap */
+    String8 to_key; /* that one's type */
 } ObjectField;
 typedef struct {
     u64 addr;
-    u64 mark; /* what it is known again by once it was moved: a hash of what it says itself and its fields, one step deep, by
-               * value and never by address. Two that say the same have the same. 0: nothing in it tells it from others */
+    /* The number of the collection it was read after: `addr` is good until the next one. Always 0 if nothing moves. It
+     * counts every collection that may move anything, or put another object where one was */
+    u64 when;
+    /* What it is known again by once it was moved: a hash of what it says itself and its fields, one step deep, by value and
+     * never by address. Two that say the same have the same. 0: nothing in it tells it from others */
+    u64 mark;
     u32 size;
     String8 key;  /* its type */
     String8 says; /* itself in a few words, as a field that points to it shows it */
@@ -426,9 +431,10 @@ typedef struct {
      * their fields, all of one reading. Returns how many. Two calls are of two moments: a collection between them
      * changes the order */
     u32 (*values)(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out);
-    /* one of them once more: at addr, if what is there is of that type and has that mark; else the one that has the mark,
-     * wherever it is now. false: it is gone, or not to be told from others */
-    b32 (*value_at)(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark,
+    /* One of them once more: at addr, if there was no collection since (`when` is still the number) and it has that type and
+     * mark; else the one that has the mark, wherever it is now, if exactly one has it. false: it is gone, or can't be told
+     * from others. With mark 0 and another `when` it is always false: what is at addr now is somebody else */
+    b32 (*value_at)(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark, u64 when,
                     HeapObject *out);
     /* what points to the object at addr, at most max of it, without their fields but for the one it is by (field_of).
      * What holds it and is no object has no key, and says what it is ("a thread's stack"). Returns how many there are */

@@ -91,6 +91,13 @@ Other languages leave them alone.
   value and never by address, by which the object is found again. If yours
   doesn't move, 0 will do, and `value_at` looks whether an object of that type
   still is at `addr`.
+- **`when`** is the number of the collection an object was read after. Its
+  address is good only as long as that number is the same: after another
+  collection something else may be there, of the same type and saying the
+  same. `value_at` gets it back. The same number: look at `addr`. Another:
+  go by the mark, if exactly one has it, else `false`. A heap in which
+  nothing moves says 0, always; there somebody else can still be at an
+  address after a free, and only type and mark tell.
 - `value_at` answers `false` rather than give another object.
 - **What holds an object and is none itself** (a stack, a static field, a
   handle) goes into `held_by` with an empty `key` and `says` saying what it is.
