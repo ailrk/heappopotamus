@@ -314,6 +314,49 @@ typedef struct {
     String8 lines; /* what more is told, a line each ("\n"-ended): in its text, after the header */
     b32 no_bytes;  /* the lines say it better than its first bytes do: those are left out */
 } Described;
+/* A runtime's heap by type (Runtime.types). A type is known by its key, never by an address: a collector that copies
+ * moves everything, and what is shown of a type is to stay where it is */
+typedef enum {
+    Whose_Own,     /* the program's: what its writer called so */
+    Whose_Library, /* a library's, the language's own */
+    Whose_Runtime, /* the runtime's, for itself (stacks, what is left of evaluated thunks) */
+} TypeWhose;
+typedef enum {
+    Type_Value,
+    Type_Thunk,    /* put off, and not computed yet */
+    Type_Function, /* a closure of a function, or one with some of its arguments */
+    Type_Array,
+    Type_Other,
+} TypeKind;
+typedef struct {
+    String8 key;
+    String8 module, name; /* "Main", "Node"; module empty: it is in none */
+    String8 made;         /* where in the source these are made ("insert, Toy.hs:41"); empty if not known */
+    u8 whose, kind;
+    u64 count, bytes;             /* those that have outlived a collection */
+    u64 young_count, young_bytes; /* made since: some of them nobody uses any more */
+} HeapType;
+/* so many pointers in objects of one type (its index) to objects of another */
+typedef struct {
+    u32 from, to;
+    u64 count;
+} HeapTypeLink;
+/* memory the runtime has and no object is in: "kept for later", "not filled yet" */
+typedef struct {
+    String8 name, note;
+    u64 bytes;
+} HeapRoom;
+typedef struct {
+    HeapType *types;
+    u32 count;
+    HeapTypeLink *links;
+    u32 link_count;
+    HeapRoom *rooms;
+    u32 room_count;
+    u64 unread;   /* bytes in use that could not be read as objects */
+    String8 told; /* by what a type is taken for the program's own, in a sentence */
+} HeapTypes;
+
 typedef struct {
     char const *name;     /* as a spec's `describe` names it */
     char const *language; /* as people call it ("Go"), in what is said of its programs */
@@ -343,6 +386,12 @@ typedef struct {
      * one of its own: [lo, hi) the mapping, the page's offsets from lo. 0 fields: not its own, or
      * nothing to say */
     u32 (*mapping_fields)(Proc *p, u64 lo, u64 hi, PageView const *page, Arena *arena, ChunkField **out);
+    /* its heap by type, for the map by type: what of each there is, counted in the chunks its walk gave (these n,
+     * by address). false: it can't say (now) */
+    b32 (*types)(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out);
+    /* the objects of one of those types (by its key), from the `skip`th on in the order of the walk, at most max:
+     * where each is and how many bytes it has. Returns how many */
+    u32 (*type_objects)(Proc *p, Chunk const *chunks, u32 n, String8 key, u64 skip, u32 max, u64 *addrs, u32 *sizes);
 } Runtime;
 /* allocator id's runtime (its spec's `describe`), its plugin loaded the first time; 0 if none */
 Runtime const *Runtime_Of(u32 allocator);
