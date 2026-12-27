@@ -392,9 +392,13 @@ static __always_inline void args_of(struct pt_regs *ctx, u64 *a) {
 static __always_inline u64 term_of(struct term *t, u64 *args, u64 ret) {
     u64 v = 0;
     u32 src = t->src;
-    if (src >= 1 && src <= 6)
-        v = args[(src - 1) & 7];
-    else if (src == 7)
+    if (src >= 1 && src <= 6) {
+        /* (the mask is for the kernel's verifier. A compiler that knows the number is small enough leaves it out, clang 21,
+         * and then no probe goes in at all: so it is not told) */
+        u32 at = src - 1;
+        barrier_var(at);
+        v = args[at & 7];
+    } else if (src == 7)
         v = ret;
     else if (src == 8)
         return (u64)(long)t->off;

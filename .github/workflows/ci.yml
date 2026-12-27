@@ -41,6 +41,9 @@ jobs:
       - uses: cachix/install-nix-action@v31
       - name: build and test
         run: nix build .#heappopotamus -L
+      # (its probes are another clang's than the release's)
+      - name: attach to a running program with it
+        run: sh tools/attaches.sh result/bin/heappopotamus
 
   sanitizers:
     runs-on: ubuntu-latest

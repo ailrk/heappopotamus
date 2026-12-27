@@ -61,6 +61,9 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
 
 ### Fixed
 
+- **Built with a newer clang (21, as `nix develop` has), heappopotamus could
+  attach to nothing**: the kernel refused the probes. The downloads were
+  not affected.
 - Go: while a program grows fast, objects that were no more could be shown
   over living ones.
 - **A changed value could go to a wrong place in the heap of Haskell, Java,
