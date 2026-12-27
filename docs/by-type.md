@@ -7,7 +7,7 @@ How far each language is: [by-type-status.md](by-type-status.md).
 Haskell's is in `runtimes/ghc.c`; `tests/by_type_rt.c` is a made-up one that
 says what a test wants.
 
-There are four functions. Only the first is needed.
+There are six functions. Only the first is needed.
 
 | function | the question | left out (0) |
 |---|---|---|
@@ -15,6 +15,8 @@ There are four functions. Only the first is needed.
 | `values` | some objects of one type, with their fields | the type has no tab `values`, only its counts and links |
 | `value_at` | one of them once more | nothing stands beside a row, and an object can't be followed |
 | `held_by` | what points to this object? | the part `held by` says that nothing was found |
+| `value_whole` | a value of which a field shows only the beginning | the beginning is all there is to read |
+| `places` | where in the source are objects of this type made? | the part `source` doesn't say it |
 
 ## When they are asked
 
@@ -103,9 +105,22 @@ Other languages leave them alone.
   list `3 of them`. At most 80 letters. Empty, and the type's name is shown.
 - **`addr`** is where the object begins, header and all; `size` from there.
 - **`data`, `data_len`** for what is its bytes: a string, a byte array, a
-  buffer. Where they are, without the header, wherever that is. What stands
-  beside such an object begins with them, in hex and as text; beside all
-  others the fields come first. Leave them 0 for an array of objects.
+  buffer. Where they are, without the header, wherever that is. Leave them
+  0 for an array of objects.
+  A type whose objects are nothing but their bytes has the kind `Type_Bytes`:
+  its box opens on them, in hex and as text.
+- **`full`** is how long a value is of which `says` is only the beginning: a
+  text's letters, a list's items, a buffer's bytes. If you don't know (a lazy
+  list may be endless), leave it 0 and end `says` in `...`.
+- **`value_whole`** is asked for one value, when somebody stands on it, and
+  not for a page. A text comes as it is, with its line ends, at most as many
+  letters as asked for, never cut within one; of a list or a map the first
+  few hundred items. For bytes that are no text answer nothing.
+- **`made`** and **`places`**: the nearest line of the program's own code, not
+  the library's that did it for it. `places` without a count says that the
+  code there makes such objects, not that it made these. Say in `told` what it
+  would take to know more. More information gives more lines, and never
+  another grouping: by `module` it is the same with it and without.
 - **`mark`** is for collectors that move objects: a hash of the content, by
   value and never by address, by which the object is found again. If yours
   doesn't move, 0 will do, and `value_at` looks whether an object of that type

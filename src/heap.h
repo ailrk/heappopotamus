@@ -329,6 +329,7 @@ typedef enum {
     Type_Function, /* a closure of a function, or one with some of its arguments */
     Type_Array,
     Type_Other,
+    Type_Bytes, /* its objects are their bytes: a text, a buffer (HeapObject.data). Its box opens on them */
 } TypeKind;
 typedef struct {
     String8 key;
@@ -345,6 +346,17 @@ typedef struct {
     u32 from, to;
     u64 count;
 } HeapTypeLink;
+/* a place in the source that makes objects of a type */
+typedef struct {
+    String8 key;    /* the type it makes */
+    String8 module; /* the module the line is in */
+    String8 in;     /* the function there, "Shop.load"; empty: not known */
+    String8 file;   /* as the program has it, the whole path if it is known */
+    u32 line;       /* 0: not known */
+    u8 whose; /* TypeWhose: Whose_Own, the program's code; else a library's, of which nothing of the program's was found */
+    u64 count,
+        bytes; /* of those there are now, how many it made; 0: not known, only that the code there makes such ones */
+} HeapPlace;
 /* a single object of a runtime's heap, as a row of its type's table */
 typedef struct {
     String8 name; /* "userAgent"; empty: only its place is known */
@@ -355,6 +367,9 @@ typedef struct {
     u64 to,
         to_mark; /* the object it points to (at the object's own `when`), and that one's mark; 0: none, or nothing of the heap */
     String8 to_key; /* that one's type */
+    /* How long the value is if `says` is only its beginning: in letters, of a list or a map in items, of a Type_Bytes in
+     * bytes. 0: `says` is all of it, or it isn't known (and `says` ends in "...") */
+    u64 full;
 } ObjectField;
 typedef struct {
     u64 addr;
@@ -372,6 +387,10 @@ typedef struct {
     u64 data, data_len;
     ObjectField *fields;
     u32 field_count;
+    u64 full; /* as in ObjectField */
+    String8
+        made; /* the place that made it: "load, shop.py:41", the nearest one in the program's own code; empty: not known
+                   * (what `places` tells says why) */
 } HeapObject;
 /* memory the runtime has and no object is in: "kept for later", "not filled yet" */
 typedef struct {
@@ -451,6 +470,18 @@ typedef struct {
      * What holds it and is no object has no key, and says what it is ("a thread's stack"). Returns how many there are */
     u32 (*held_by)(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 addr, u32 max, HeapObject *out,
                    ObjectField *field_of);
+    /* The places that make objects of a type (key empty: of all types, one entry for each type at each line), the most
+     * first, those without a count after them, at most max. *told: in a sentence, how it is known, or what it would take to
+     * know it (a switch at the start, a build); set also if there are none. Returns how many there are */
+    u32 (*places)(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u32 max, HeapPlace *out,
+                  String8 *told);
+    /* A value whole, of which a field shows only the beginning: as text, its line ends real, cut only between two letters, at
+     * most `most` of them (a list: its first items, written as in `says`). Of the object value_at finds by key, addr, mark
+     * and when; field: its place in the object's `fields`, ~0: what the object itself says. *all: how long it is, as `full`
+     * says it; 0: not known. Asked for one at a time, when somebody stands on it. Empty: it can't, it is no text, or the
+     * object isn't there any more */
+    String8 (*value_whole)(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark, u64 when,
+                           u32 field, u64 most, u64 *all);
 } Runtime;
 /* allocator id's runtime (its spec's `describe`), its plugin loaded the first time; 0 if none */
 Runtime const *Runtime_Of(u32 allocator);
@@ -589,7 +620,8 @@ typedef struct {
     u64 count;
     DwField *fields;
     u32 field_count;
-    u64 go_type; /* Go's DW_AT_go_runtime_type, as it stands in the file (since 1.2x an offset from runtime.types); 0: none */
+    u64 described_at; /* where the program itself describes the type, as it stands in the file (Go: since 1.2x an offset from
+                       * runtime.types); 0: nowhere */
     u32 decl_line; /* where it is declared; 0: not said */
 } DwType;
 typedef struct {

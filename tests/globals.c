@@ -24,7 +24,7 @@ internal void type_print(DwGlobals const *g, u32 at, u32 depth) {
         printf("-");
     if (t->kind == DwType_Array)
         printf("[%llu]", (unsigned long long)t->count);
-    if (t->go_type)
+    if (t->described_at)
         printf("!go");
     if (depth && (t->kind == DwType_Pointer || t->kind == DwType_Array)) {
         printf(" of (");

@@ -2283,8 +2283,8 @@ internal void tree_grow(TypeTree *t, u32 from) {
             Die *d = &df->dies[core];
             b32 through = d->tag == T_typedef || d->tag == T_const || d->tag == T_volatile || d->tag == T_restrict ||
                           d->tag == T_atomic;
-            if (!is.go_type && d->value > 0 && d->tag != T_array)
-                is.go_type = (u64)d->value;
+            if (!is.described_at && d->value > 0 && d->tag != T_array)
+                is.described_at = (u64)d->value;
             if (!is.decl_line)
                 is.decl_line = d->decl_line;
             if (!through)
@@ -2297,8 +2297,8 @@ internal void tree_grow(TypeTree *t, u32 from) {
             Die *d = &df->dies[core];
             if (core != die)
                 is.bare = tree_type(t, core);
-            if (!is.go_type && d->value > 0 && d->tag != T_array)
-                is.go_type = (u64)d->value;
+            if (!is.described_at && d->value > 0 && d->tag != T_array)
+                is.described_at = (u64)d->value;
             is.size = dw_size(df, core);
             switch (d->tag) {
             case T_base:
