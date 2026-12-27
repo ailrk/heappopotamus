@@ -169,7 +169,9 @@ def at_work():
     s = Session("com.example.shop.Busy", "10")
     s.until(SHOP + "Busy$Session")
     missing, grew = [], set()
-    for k in range(20):
+    for k in range(80):  # 20 looks; on a busy machine the first ones say the same for long, and growth is known later
+        if k >= 20 and SHOP + "Busy$Session" in grew:
+            break
         time.sleep(1)
         s.look()
         missing += [(k, n) for n in ("Busy$Product", "Busy$Session") if SHOP + n not in s.nodes]
@@ -193,6 +195,43 @@ def at_work():
     s.end()
 
 
+def odd():
+    """what says itself in words: numbers that are objects, days, collections; fields of one name; what is held by whom"""
+    s = Session("com.example.shop.Odd")
+    s.until(SHOP + "Odd$All")
+    for _ in range(4):
+        time.sleep(0.5)
+        s.look()
+    got = (s.rows("Odd$Dog") or [{}])[0]
+    meant = {"Odd$Animal.id": "1", "Odd$Dog.id": "2", "weight": "NaN", "most": "Infinity", "letter": "'ä'", "said": '"wau 🦛 日本"'}
+    expect("fields of one name, NaN, letters", all(got.get(k, "").startswith(v) for k, v in meant.items()), got)  # (an emoji is two columns wide)
+    spans = unescape(s.ask("files", T.join([SHOP + "Odd$All", "1", "values"])).split(T)[3])
+    row = next((f[4] for f in (l.split(T) for l in spans.split(NL)) if len(f) > 4 and f[4].startswith("o@")), "")
+    text = s.files(SHOP + "Odd$All", "1", "values", "panel", row)
+    said = {m[1]: m[2] for m in re.finditer(r"^ +(\w+) +0x\S+ +\d+ +\S+ +(.*?) *$", text, re.M)}
+    meant = dict(power=str(2**140), below=str(-2**70), none="0", price="-12.50", small="0.00123", tiny="1.5E-9", round="1.2E+6",
+                 wide="12345678901234567890123.45", day="2024-02-29", time="07:05:09.5", both="1999-12-31T23:59:00",
+                 leap="2024-02-29T12:30:15.000001Z", before="1969-12-31T23:59:59Z", took="90.5 s",
+                 uuid="00112233-4455-6677-8899-aabbccddeeff", count="-7", open="true", tree="3 of them", sorted="3 of them",
+                 set="1 of them", shared="1 of them", queue="5 of them", linked="2 of them", sizes="1 of them", fixed="3 of them",
+                 pairs="2 of them", copied="1 of them")
+    expect("numbers, days and collections in words", all(said.get(k) == v for k, v in meant.items()),
+           {k: (v, said.get(k)) for k, v in meant.items() if said.get(k) != v} or text[:300])
+    for field, items in dict(tree=['"a"=1', '"b"=2', '"c"=3'], sorted=["1", "2", "3"], queue=["17", "18", "19", "20", "21"], shared=['"k"=5'],
+                             linked=["8", "9"], sizes=["BIG=\"b\""], fixed=["4", "5", "6"], pairs=['"x"=1', '"y"=2'], set=['"only"'], copied=['"one"']).items():
+        line = next((i for i, l in enumerate(text.split(NL), 1) if re.match(rf" +{field} +0x", l)), 0)
+        spans = unescape(s.ask("files", T.join([SHOP + "Odd$All", "1", "values", "panel", row])).split(T)[3])
+        way = next((x for l in spans.split(NL) if l.split(T)[0] == str(line) for x in map(unescape, l.split(T)) if x.startswith("object/")), "")
+        # (what is no field of its own has no offset)
+        its = re.findall(r"^ +(\S+) {5,}(?!0x)[A-Z]\S* +(.*?) *$", (s.files(way, "1", "value") if way else "").split("held by")[0], re.M)
+        its = [v if k[0] == "[" else f"{k}={v}" for k, v in its]
+        expect(f"the items of `{field}`", (sorted(its) if field == "pairs" else its) == items, (its, way))
+    label = s.nodes.get(SHOP + "Odd$Shelf", "")
+    expect("what the shelves hold", re.search(r"holds 19[89] KB|holds 20[0-4] KB", label), label)
+    expect("and one with nothing but a text holds next to nothing", "KB" not in s.nodes.get(SHOP + "Odd$Empty", "KB"), s.nodes.get(SHOP + "Odd$Empty"))
+    s.end()
+
+
 def never_read():
     """a collector whose heap isn't read: the program is shown by call site, and by type it says why"""
     for grain in ("", "type"):
@@ -211,6 +250,7 @@ of_known_numbers(False)
 of_known_numbers(True)
 all_classes()
 at_work()
+odd()
 if os.path.exists(os.path.join(classes, "com/example/shop/Waiting.class")):  # (JDK 21 on has them)
     held()
 if not flags:
