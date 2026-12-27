@@ -94,6 +94,7 @@ typedef struct {
     String8 path; /* the file, [heap], [stack]; empty: anonymous */
     b32 readable, writable, executable;
     b32 anonymous; /* no file: no path, or a name the program gave it ("[anon: glibc: malloc]") */
+    u64 inode;     /* the file's number; 0: none */
 } Mapping;
 
 typedef struct {
@@ -172,6 +173,10 @@ Symbol Proc_Symbol(Proc *p, Mappings maps, u64 addr, Arena *arena);
 /* the first function that begins at addr or after it, in the same file: for code without a symbol, laid before the
  * function it is part of (GHC's) */
 Symbol Proc_SymbolAfter(Proc *p, Mappings maps, u64 addr, Arena *arena);
+/* the file a mapping is of, opened for reading: the program's own, also where its path means another one to us or
+ * none (it runs in a container), or was deleted (the program itself only). -1: it can't be had. Not by path instead:
+ * that may be another file */
+int Proc_OpenFile(Proc *p, Mapping const *m);
 /* where an address of the program's is in its file: the file's path and the address the file gives it
  * (its symbols', its debug info's); false if in no file */
 b32 Proc_FileAddress(Proc *p, Mappings maps, u64 addr, String8 *path, u64 *vaddr);

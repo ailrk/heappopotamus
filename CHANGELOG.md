@@ -71,6 +71,9 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
 
 - `heappopotamus index` took many times what the program has: gigabytes, for a Go service of 112 MB. It is written
   out as it is made now, and takes about a fourth. With `--texts` or `--fields` it is kept whole, as before.
+- A program in a container, or one whose file was deleted while it runs, has
+  its functions' names: its own files are read, not what stands at the same
+  path outside.
 - **Built with a newer clang (21, as `nix develop` has), heappopotamus could
   attach to nothing**: the kernel refused the probes. The downloads were
   not affected.

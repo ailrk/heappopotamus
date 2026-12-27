@@ -82,6 +82,12 @@ if command -v python3 > /dev/null; then
     check "behind a wrapper: nothing malloc gave out unseen can be changed, and that is said ($out)" '[ -z "$out" ]'
 fi
 
+# ---- a program whose file is gone ----
+cp "$toy" "$t/gone"
+(sleep 0.4; rm -f "$t/gone") &
+"$hp" index --after 1500 "$t/gone" > "$t/goneix" 2> /dev/null
+check "a program deleted while it runs keeps its functions' names" '[ ! -e "$t/gone" ] && grep -q table_put "$t/goneix"'
+
 # ---- the source ----
 out=$(sh tests/agnostic.sh 2>&1)
 check "src/ names no language ($out)" '[ -z "$out" ]'

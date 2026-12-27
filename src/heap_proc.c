@@ -800,8 +800,9 @@ Mappings Proc_Maps(Proc *p, Arena *arena) {
         String8 perms = Str8Eat(&line, ' ');
         String8 offset = Str8Eat(&line, ' ');
         Str8Eat(&line, ' '); /* dev */
-        Str8Eat(&line, ' '); /* inode */
+        String8 inode = Str8Eat(&line, ' ');
         Mapping *one = &m.maps[m.count++];
+        one->inode = Str8ToU64(inode, 10);
         one->lo = Str8ToU64(Str8Eat(&range, '-'), 16);
         one->hi = Str8ToU64(range, 16);
         one->offset = Str8ToU64(offset, 16);
@@ -880,17 +881,42 @@ internal int sym_cmp(void const *a, void const *b, void *ctx) {
 /* the functions of an ELF file, from .symtab, else .dynsym; its PT_LOAD segments */
 internal void module_read(Arena *a, Module *mod, String8 file);
 
-internal Module *module_load(Proc *p, String8 path) {
+int Proc_OpenFile(Proc *p, Mapping const *m) {
+    if (!m->path.size || m->path.str[0] != '/' || !m->inode)
+        return -1;
+    ArenaTemp t = ScratchGet(0, 0);
+    /* (/proc/PID/map_files is the very file, but wants more rights than `just caps` gives.) As the program sees it; what it
+     * runs, there even when deleted; and by its path alone, for when /proc says nothing (it has ended) */
+    String8 ways[] = { Str8F(t.arena, "/proc/%d/root%.*s", p->pid, Str8Expand(m->path)),
+                       Str8F(t.arena, "/proc/%d/exe", p->pid), m->path };
+    int fd = -1;
+    for (u32 i = 0; i < ArrayCount(ways) && fd < 0; i++) {
+        struct stat is;
+        /* (not waiting: a path may be a pipe by now) */
+        fd = open(Str8CStr(t.arena, ways[i]), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        if (fd >= 0 && (fstat(fd, &is) != 0 || !S_ISREG(is.st_mode) || (u64)is.st_ino != m->inode)) {
+            close(fd);
+            fd = -1;
+        }
+    }
+    ScratchRelease(t);
+    return fd;
+}
+
+internal Module *module_load(Proc *p, Mapping const *m) {
     Arena *a = p->arena;
     Module *mod = PushStruct(a, Module);
-    mod->path = Str8Copy(a, path);
+    mod->path = Str8Copy(a, m->path);
     mod->base = Str8PathBase(mod->path);
     mod->next = p->modules;
     p->modules = mod;
 
     /* the file in scratch (headers read in place: aligned as their types want); what is kept, copied */
     ArenaTemp t = ScratchGet(&a, 1);
-    String8 file = OS_FileRead(t.arena, path);
+    int fd = Proc_OpenFile(p, m);
+    String8 file = fd >= 0 ? OS_ReadAll(t.arena, fd) : Str8(0, 0);
+    if (fd >= 0)
+        close(fd);
     if ((usize)file.str & 15) {
         u8 *aligned = (u8 *)ArenaPushAligned(t.arena, file.size, 16);
         MemCopy(aligned, file.str, file.size);
@@ -951,7 +977,7 @@ internal Module *module_of(Proc *p, Mapping const *m) {
     for (Module *x = p->modules; x; x = x->next)
         if (Str8Match(x->path, m->path))
             return x;
-    return module_load(p, m->path);
+    return module_load(p, m);
 }
 
 /* the sym of n (sorted by address) that holds vaddr: one with no size, the last before it (functions:
