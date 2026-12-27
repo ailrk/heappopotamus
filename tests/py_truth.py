@@ -26,8 +26,19 @@ class Number(int): pass
 class Dicted:
     def __init__(self, i): self.__dict__["key %d" % i] = "only %d" % i
 class Watched: pass
+class Long:
+    def __init__(self):
+        self.text = 'line %d\n' * 1 % 7 + 'x' * 1000 + '\u00e9\n\u20ac\U0001f600'
+        self.short = 'short'
+        self.data = b'some bytes \xc3\xa9' * 20
+        self.raw = bytearray(b'\x00\xff\x01' * 50)
+        self.items = [i + 5000 for i in range(400)]
+        self.names = {'k%d' % i: 'v%d' % i for i in range(3)}
+        self.queue = collections.deque('q%d' % i for i in range(100))
+        self.pair = ('one', 2222)
 
 keep = []
+long = [Long()]
 nodes = [Node(i) for i in range(500)]
 for a, b in zip(nodes, nodes[1:]): a.next = b
 late = [Late(i) for i in range(300)]
@@ -109,7 +120,7 @@ def expect(what, ok, got=""):
 
 
 def read(path):
-    said = {"T": {}, "L": {}, "V": [], "H": [], "W": []}
+    said = {"T": {}, "L": {}, "V": [], "H": [], "W": [], "B": []}
     for line in open(path, errors="replace"):
         f = line.rstrip(NL).split(T)
         if f[0] == "T":
@@ -126,7 +137,7 @@ def measured(**env):
     for p in (truth, told):
         if os.path.exists(p):
             os.remove(p)
-    asks = "__main__.Node next\n__main__.Late a\n__main__.More third\n__main__.Named [0]\n__main__.Kept 'k0'\n__main__.Dicted key 0"
+    asks = "__main__.Node next\n__main__.Late a\n__main__.More third\n__main__.Named [0]\n__main__.Kept 'k0'\n__main__.Dicted key 0\n__main__.Long text"
     p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                          env=dict(os.environ, XDG_STATE_HOME=state, HEAPPOPOTAMUS_RUNTIMES=state + "/runtimes", TRUTH=truth, PY_TOLD=told,
                                   PY_ASK="" if len(sys.argv) > 4 else asks.replace("'", '"'), PYTHONDONTWRITEBYTECODE="1", **env))
@@ -187,7 +198,7 @@ for how in [{}, {"PYTHONMALLOC": "malloc"}]:
             # (what is in the interpreter's own file isn't read: a small number, None, a letter)
             if a == key and b in ("builtins.str", "__main__.Node") or (a, b) == ("__main__.Late", "builtins.int"):
                 expect(f"{how} {a} -> {b}", said["L"].get((a, b)) == n, [n, said["L"].get((a, b))])
-    for a, b, n in [("collections.deque", "builtins.str", 870), ("builtins.generator", "builtins.str", 60)]:
+    for a, b, n in [("collections.deque", "builtins.str", 970), ("builtins.generator", "builtins.str", 60)]:
         expect(f"{how} {a} -> {b}", said["L"].get((a, b)) == n <= true["L"].get((a, b), 0), [said["L"].get((a, b)), true["L"].get((a, b)), n])
     # (attributes set by way of __dict__ may lie in the instance all the same: 3.13 on)
     more = {k: n for k, n in said["L"].items() if k not in true["L"] and k[0] not in UNSEEN and k[0] != "builtins.tuple" and k != ("__main__.Dicted", "builtins.str")}
@@ -200,6 +211,13 @@ for how in [{}, {"PYTHONMALLOC": "malloc"}]:
     expect(f"{how}: slots, those of the class above, too", all([f.split("=")[0] for f in r[1:]] == ["left", "third"] for r in rows("More")) and rows("More"), rows("More")[:3])
     expect(f"{how}: a dict's keys", any(f.startswith('"k') for r in rows("Kept") for f in r), rows("Kept")[:3])
     expect(f"{how}: attributes in a dict", any(re.fullmatch(r'key \d+="only \d+"', f) for r in rows("Dicted") for f in r), rows("Dicted")[:3])
+    whole = {b[1]: (int(b[2]), int(b[3]), bytes.fromhex(b[4]).decode()) for b in said["B"] if b[0] == "__main__.Long"}
+    text = "line 7\n" + "x" * 1000 + "\u00e9\n\u20ac\U0001f600"
+    expect(f"{how}: a long text whole, with its line ends", whole.get("text") == (len(text), len(text), text), whole.get("text"))
+    expect(f"{how}: a short one is all of it", whole.get("short") == (0, 5, "short"), whole.get("short"))
+    expect(f"{how}: bytes that are text, and those that are none", whole.get("data") == (260, 260, "some bytes \u00e9" * 20) and whole.get("raw") == (150, 150, ""), [whole.get("data"), whole.get("raw")])
+    expect(f"{how}: a list's first items", whole.get("items", (0, 0, ""))[1] == 400 and whole["items"][2].startswith("[5000, 5001, ") and whole["items"][2].endswith(", 5299, ...]"), whole.get("items"))
+    expect(f"{how}: a dict, a tuple, a deque", all(whole.get(k, (0, 0, ""))[2].startswith(v) for k, v in [("names", '{"k0": "v0", "k1": "v1", '), ("pair", '("one", 2222)'), ("queue", '["q0", "q1", "q2", ')]), [whole.get(k) for k in ("names", "pair", "queue")])
     held = {tuple(h) for h in said["H"]}
     expect(f"{how}: who holds it, by its field", {("__main__.Node", "next", "it"), ("__main__.More", "third", "it"), ("__main__.Late", "a", "it"), ("__main__.Named", "[0]", "it")} <= held, held)
 shutil.rmtree(state, ignore_errors=True)

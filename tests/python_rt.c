@@ -60,6 +60,17 @@ internal b32 told_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
         u32 count = py_values(p, chunks, n, arena, key, 0, 100, objects);
         for (u32 i = 0; i < count; i++) {
             told_object(f, "V", &objects[i]);
+            for (u32 k = 0; i < 2 && k < objects[i].field_count && k < 8; k++) {
+                u64 all = 0;
+                String8 whole =
+                    py_value_whole(p, chunks, n, arena, key, objects[i].addr, objects[i].mark, 0, k, 5000, &all);
+                ObjectField const *of = &objects[i].fields[k];
+                fprintf(f, "B\t%.*s\t%.*s\t%llu\t%llu\t", Str8Expand(key), Str8Expand(of->name),
+                        (unsigned long long)of->full, (unsigned long long)all);
+                for (usize b = 0; b < whole.size; b++)
+                    fprintf(f, "%02x", whole.str[b]);
+                fprintf(f, "\n");
+            }
             if (i >= 3)
                 continue; /* (each asks for the whole heap again) */
             b32 there = py_value_at(p, chunks, n, arena, key, objects[i].addr, objects[i].mark, 0, &again);
