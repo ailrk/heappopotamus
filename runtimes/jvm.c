@@ -82,6 +82,11 @@ typedef struct {
         mirror_statics; /* in a java.lang.Class: how big it is, how many static references are at its end */
     u32 tag_eden;
     JvmSpaces spaces;
+    /* what the program holds its objects by (0: not told) */
+    u64 threads, loaders;         /* where a pointer to the list of threads is, and one to the first loader */
+    u32 list_count, list_threads; /* in the list */
+    u32 t_object, t_stack, t_stack_size, t_sp; /* in a thread */
+    u32 cld_next, cp_cache, cache_refs;
 } Jvm;
 
 typedef struct {
@@ -104,7 +109,9 @@ typedef struct {
     JvmOopMap *oop_maps;
     u32 oop_map_count;
     b32 is_mirror; /* java.lang.Class: each of its objects says itself how big it is */
-    u32 type;      /* its place in the census + 1; 0: not yet */
+    b32 is_stack;  /* a virtual thread's stack, put away while it waits: as big as it was deep */
+    u32 stack_size_at;
+    u32 type; /* its place in the census + 1; 0: not yet */
 } JvmKlass;
 
 internal b32 read_to(Proc *p, u64 addr, void *to, u32 n) {
@@ -319,9 +326,23 @@ internal void jvm_typed_of(Proc *p, Jvm *j, VmTables *v, u64 heap) {
         FIELD(s->bottom, "ShenandoahHeapRegion::_bottom");
         FIELD(s->top, "ShenandoahHeapRegion::_top");
     }
+    j->typed = all && j->ik_size && j->mirror_size;
+    all = b_true;
+    j->threads = vm_struct(v, NAMES("ThreadsSMRSupport::_java_thread_list"), &f), all = all && f;
+    j->loaders = vm_struct(v, NAMES("ClassLoaderDataGraph::_head"), &f), all = all && f;
+    FIELD(j->list_count, "ThreadsList::_length");
+    FIELD(j->list_threads, "ThreadsList::_threads");
+    FIELD(j->t_object, "JavaThread::_threadObj");
+    FIELD(j->t_stack, "JavaThread::_stack_base");
+    FIELD(j->t_stack_size, "JavaThread::_stack_size");
+    FIELD(j->t_sp, "JavaThread::_anchor");
+    FIELD(j->cld_next, "ClassLoaderData::_next");
+    FIELD(j->cp_cache, "ConstantPool::_cache");
+    FIELD(j->cache_refs, "ConstantPoolCache::_resolved_references");
+    if (!all)
+        j->threads = j->loaders = 0;
 #undef FIELD
 #undef NUMBER
-    j->typed = all && j->ik_size && j->mirror_size;
 }
 
 internal Jvm *jvm_of(Proc *p) {
@@ -559,6 +580,7 @@ internal JvmKlass *jvm_klass(Proc *p, Jvm *j, u64 klass) {
         k->name = jvm_java_name(a, name);
         k->layout = (i32)GetLE(lh, 4);
         k->is_mirror = Str8Match(k->name, Str8Lit("java.lang.Class"));
+        k->is_stack = Str8Match(k->name, Str8Lit("jdk.internal.vm.StackChunk"));
         if (k->layout > 0 && j->typed)
             jvm_oop_maps(p, j, k, a);
         if (k->layout > 0) {
@@ -574,6 +596,8 @@ internal JvmKlass *jvm_klass(Proc *p, Jvm *j, u64 klass) {
                     k->value_at = all[i].offset;
                 if (Str8Match(all[i].name, Str8Lit("coder")))
                     k->coder_at = all[i].offset;
+                if (k->is_stack && Str8Match(all[i].name, Str8Lit("size")))
+                    k->stack_size_at = all[i].offset;
             }
         }
     }
@@ -599,6 +623,10 @@ internal u32 array_head(JvmKlass const *k) {
 internal u64 jvm_size(Jvm *j, JvmKlass *k, u8 const *o, u32 have) {
     if (k->is_mirror && j->mirror_size) /* with the statics of the class it stands for */
         return have >= j->mirror_size + 4 ? GetLE(o + j->mirror_size, 4) * 8 : 0;
+    if (k->is_stack && k->stack_size_at) { /* and behind it a bit for each place that may hold a reference */
+        u64 words = have >= k->stack_size_at + 4 ? GetLE(o + k->stack_size_at, 4) : 0;
+        return (u64)(k->layout & ~1) + words * 8 + (words * (j->narrow_oop ? 2 : 1) + 63) / 64 * 8;
+    }
     if (k->layout > 0)
         return (u64)(k->layout & ~1);
     if (k->layout < 0 && have >= j->header + 4) {
@@ -976,6 +1004,12 @@ internal void space_add(Proc *p, Jvm *j, JvmSpaceList *to, u64 space, b32 young)
         to->items[to->count++] = (JvmSpace){ lo, top, young, b_false };
 }
 
+internal int space_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = ((JvmSpace const *)a)->lo, y = ((JvmSpace const *)b)->lo;
+    return x < y ? -1 : x > y;
+}
+
 /* where the objects are now, by address; G1's and Shenandoah's in regions */
 internal JvmSpaceList jvm_spaces(Proc *p, Jvm *j, Arena *arena) {
     JvmSpaceList l = { 0 };
@@ -986,6 +1020,7 @@ internal JvmSpaceList jvm_spaces(Proc *p, Jvm *j, Arena *arena) {
         space_add(p, j, &l, Rt_ReadWord(p, young + j->spaces.eden, &ok), b_true);
         space_add(p, j, &l, Rt_ReadWord(p, young + j->spaces.from, &ok), b_false);
         space_add(p, j, &l, Rt_ReadWord(p, old + j->spaces.of_old, &ok), b_false);
+        Sort(l.items, l.count, sizeof(JvmSpace), space_cmp, 0); /* (which of them is first is the collector's affair) */
         return l;
     }
     u64 n = 0, table = 0;
@@ -1335,9 +1370,21 @@ typedef struct {
     JvmSpace const *spaces;
     u8 **bytes;
     u32 count;
+    u64 **starts, **reached; /* a bit for every 8 bytes: an object begins there; something leads to it */
+    u64 *todo;               /* reached, and not looked through yet */
+    u32 todo_count, todo_cap;
+    Arena *todo_in;
 } JvmRead;
 
-internal u8 const *read_at(JvmRead const *r, u64 addr, u64 len) {
+internal b32 bit_at(u64 const *bits, u64 off) {
+    return bits[off >> 9] >> (off >> 3 & 63) & 1;
+}
+internal void bit_set(u64 *bits, u64 off) {
+    bits[off >> 9] |= 1ull << (off >> 3 & 63);
+}
+
+/* the space an address is in; count: none that was read */
+internal u32 space_of(JvmRead const *r, u64 addr) {
     u32 lo = 0, hi = r->count;
     while (lo < hi) {
         u32 mid = (lo + hi) / 2;
@@ -1346,39 +1393,227 @@ internal u8 const *read_at(JvmRead const *r, u64 addr, u64 len) {
         else
             hi = mid;
     }
-    if (lo == r->count || addr < r->spaces[lo].lo || addr + len > r->spaces[lo].top || !r->bytes[lo])
-        return 0;
-    return r->bytes[lo] + (addr - r->spaces[lo].lo);
+    return lo < r->count && addr >= r->spaces[lo].lo && r->bytes[lo] ? lo : r->count;
 }
 
-internal void link_to(Proc *p, Jvm *j, JvmCensus *c, JvmRead const *r, u32 from, u8 const *word, JvmLinks *links) {
-    u64 to = jvm_ref(j, word);
-    u8 const *there = to ? read_at(r, to, 16) : 0;
-    JvmKlass *k = there ? jvm_klass(p, j, jvm_klass_of(j, there)) : 0;
-    if (k)
-        link_add(links, from, census_of(p, j, c, k));
+internal u8 const *read_at(JvmRead const *r, u64 addr, u64 len) {
+    u32 i = space_of(r, addr);
+    return i < r->count && addr + len <= r->spaces[i].top ? r->bytes[i] + (addr - r->spaces[i].lo) : 0;
+}
+
+/* An object's references, one after another: by its class's maps, an array's elements, a class's own static fields */
+typedef struct {
+    JvmKlass const *k;
+    u8 const *o;
+    u64 size, at, end; /* at, end: in this run of them */
+    u32 map;           /* the next run */
+} JvmRefs;
+
+internal JvmRefs refs_of(JvmKlass const *k, u8 const *o, u64 size) {
+    return (JvmRefs){ .k = k, .o = o, .size = size };
+}
+
+internal b32 refs_next(Jvm *j, JvmRefs *r, u64 *to) {
+    u32 word = j->narrow_oop ? 4 : 8;
+    JvmKlass const *k = r->k;
+    for (;;) {
+        if (r->at + word <= Min(r->end, r->size)) {
+            *to = jvm_ref(j, r->o + r->at);
+            r->at += word;
+            if (*to)
+                return b_true;
+            continue;
+        }
+        u32 run = r->map++;
+        if (k->layout < 0) {
+            if (run || ((u32)k->layout >> 30) != 2)
+                return b_false;
+            r->at = array_head(k);
+            r->end = r->at + GetLE(r->o + j->header, 4) * word;
+        } else if (run < k->oop_map_count) {
+            r->at = k->oop_maps[run].from;
+            r->end = r->at + (u64)k->oop_maps[run].count * word;
+        } else if (k->is_mirror && run == k->oop_map_count) {
+            r->at = (u64)(k->layout & ~1);
+            r->end = r->at + GetLE(r->o + j->mirror_statics, 4) * word;
+        } else {
+            return b_false;
+        }
+    }
 }
 
 /* what an object's references lead to, by type */
 internal void object_links(Proc *p, Jvm *j, JvmCensus *c, JvmRead const *r, JvmWalker const *w, JvmLinks *links) {
-    JvmKlass const *k = w->k;
-    u8 const *o = w->bytes + w->at;
-    u32 from = k->type - 1, word = j->narrow_oop ? 4 : 8;
-    if (k->layout < 0) {
-        if (((u32)k->layout >> 30) != 2)
-            return;
-        u64 len = GetLE(o + j->header, 4), head = array_head(k);
-        for (u64 e = 0; e < len && head + (e + 1) * word <= w->size; e++)
-            link_to(p, j, c, r, from, o + head + e * word, links);
-        return;
+    JvmRefs refs = refs_of(w->k, w->bytes + w->at, w->size);
+    for (u64 to; refs_next(j, &refs, &to);) {
+        u8 const *there = read_at(r, to, 16);
+        JvmKlass *k = there ? jvm_klass(p, j, jvm_klass_of(j, there)) : 0;
+        if (k)
+            link_add(links, w->k->type - 1, census_of(p, j, c, k));
     }
-    for (u32 i = 0; i < k->oop_map_count; i++)
-        for (u64 e = 0; e < k->oop_maps[i].count && k->oop_maps[i].from + (e + 1) * word <= w->size; e++)
-            link_to(p, j, c, r, from, o + k->oop_maps[i].from + e * word, links);
-    if (k->is_mirror) { /* a class's own static references are at the end of its java.lang.Class */
-        u64 n = GetLE(o + j->mirror_statics, 4), at = (u64)(k->layout & ~1);
-        for (u64 e = 0; e < n && at + (e + 1) * word <= w->size; e++)
-            link_to(p, j, c, r, from, o + at + e * word, links);
+}
+
+/* ---- what is reached: from the threads, the classes, and what has outlived a collection ---- */
+
+/* something leads to addr: if an object begins there, it is in use, and so is what it leads to */
+internal void reach(JvmRead *r, u64 addr) {
+    u32 i = addr && !(addr & 7) ? space_of(r, addr) : r->count;
+    if (i == r->count)
+        return;
+    u64 off = addr - r->spaces[i].lo;
+    if (!r->starts[i] || !bit_at(r->starts[i], off) || bit_at(r->reached[i], off))
+        return;
+    bit_set(r->reached[i], off);
+    if (r->todo_count == r->todo_cap) {
+        u64 *more = PushArrayNoZero(r->todo_in, u64, (usize)r->todo_cap * 2);
+        MemCopy(more, r->todo, r->todo_count * sizeof(u64));
+        r->todo = more;
+        r->todo_cap *= 2;
+    }
+    r->todo[r->todo_count++] = addr;
+}
+
+/* A stretch of memory that may hold references among other things: every word of it that is an object's address counts, as
+ * code that is compiled keeps short ones there, those too */
+internal void reach_from_words(Jvm *j, JvmRead *r, u8 const *b, u64 n) {
+    for (u64 at = 0; at + 8 <= n; at += 8) {
+        u64 word = GetLE(b + at, 8);
+        if (!word)
+            continue;
+        reach(r, word);
+        if (j->narrow_oop && word) {
+            reach(r, jvm_ref(j, b + at));
+            reach(r, jvm_ref(j, b + at + 4));
+        }
+    }
+}
+
+/* the threads: their objects, and what their stacks hold */
+internal void reach_from_threads(Proc *p, Jvm *j, JvmRead *r) {
+    enum {
+        PIECE = KB(64)
+    };
+    b32 ok;
+    u64 list = Rt_ReadWord(p, j->threads, &ok);
+    u32 n = Min(sym_u32(p, list + j->list_count), 1u << 16);
+    u64 at = Rt_ReadWord(p, list + j->list_threads, &ok);
+    ArenaTemp t = ScratchGet(&r->todo_in, 1);
+    u8 *piece = PushArrayNoZero(t.arena, u8, PIECE);
+    for (u32 i = 0; i < n; i++) {
+        u64 thread = Rt_ReadWord(p, at + (u64)i * 8, &ok);
+        if (!thread)
+            continue;
+        reach(r, handle_ref(p, thread + j->t_object));
+        u64 base = Rt_ReadWord(p, thread + j->t_stack, &ok), size = Rt_ReadWord(p, thread + j->t_stack_size, &ok);
+        u64 sp = Rt_ReadWord(p, thread + j->t_sp, &ok); /* 0: it runs Java code just now */
+        if (!base || size > GB(1))
+            continue;
+        u64 from = sp > base - size && sp < base ? sp & ~7ull : base - size;
+        for (u64 a = from; a < base; a += PIECE) {
+            u32 len = (u32)Min((u64)PIECE, base - a);
+            if (read_to(p, a, piece, len)) {
+                reach_from_words(j, r, piece, len);
+                continue;
+            }
+            for (u64 q = a; q < a + len; q += KB(4)) /* the pages that guard its end can't be read */
+                if (read_to(p, q, piece, (u32)Min((u64)KB(4), a + len - q)))
+                    reach_from_words(j, r, piece, Min((u64)KB(4), a + len - q));
+        }
+    }
+    ScratchRelease(t);
+}
+
+/* The classes: each one's java.lang.Class (it has the static fields), its loader, and what its code names: strings, lambdas.
+ * Where a class keeps those doesn't change, and new classes come before the others: only they are looked at */
+typedef struct {
+    u64 *handles;
+    u32 count, cap;
+    RtCache newest; /* a loader -> its class that was the newest */
+} JvmHeldBy;
+
+internal void handle_add(JvmHeldBy *h, Arena *arena, u64 slot) {
+    if (!slot)
+        return;
+    if (h->count == h->cap) {
+        u64 *more = PushArrayNoZero(arena, u64, (usize)h->cap * 2);
+        MemCopy(more, h->handles, h->count * sizeof(u64));
+        h->handles = more;
+        h->cap *= 2;
+    }
+    h->handles[h->count++] = slot;
+}
+
+internal void reach_from_classes(Proc *p, Jvm *j, JvmRead *r) {
+    b32 fresh, ok;
+    JvmHeldBy *h = Rt_Kept(p, "jvm classes", sizeof(JvmHeldBy), &fresh);
+    Arena *a = Rt_KeptArena(p);
+    if (fresh) {
+        h->cap = 1024;
+        h->handles = PushArrayNoZero(a, u64, h->cap);
+        h->newest = Rt_CacheMake(a, 1 << 16);
+    }
+    u64 loader = Rt_ReadWord(p, j->loaders, &ok);
+    for (u32 i = 0; loader && i < (1u << 16); i++, loader = Rt_ReadWord(p, loader + j->cld_next, &ok)) {
+        b32 found;
+        u64 *slot = Rt_CacheSlot(&h->newest, loader, &found);
+        u64 first = Rt_ReadWord(p, loader + j->cld_klasses, &ok), until = found ? *slot : 0;
+        if (!found)
+            handle_add(h, a, Rt_ReadWord(p, loader + j->cld_loader, &ok));
+        if (slot)
+            *slot = first;
+        u64 k = first;
+        for (u32 q = 0; k && k != until && q < (1u << 20); q++, k = Rt_ReadWord(p, k + j->k_next, &ok)) {
+            JvmKlass *of = jvm_klass(p, j, k);
+            handle_add(h, a, Rt_ReadWord(p, k + j->k_mirror, &ok));
+            if (!of || of->layout < 0) /* (an interface has a layout of 0, and constants) */
+                continue;
+            u64 cache = Rt_ReadWord(p, Rt_ReadWord(p, k + j->ik_constants, &ok) + j->cp_cache, &ok);
+            handle_add(h, a, cache ? Rt_ReadWord(p, cache + j->cache_refs, &ok) : 0);
+        }
+    }
+    ArenaTemp t = ScratchGet(&r->todo_in, 1);
+    u64 *refs = PushArray(t.arena, u64, h->count + 1);
+    read_words(p, t.arena, h->handles, refs, h->count);
+    for (u32 i = 0; i < h->count; i++)
+        reach(r, refs[i]);
+    ScratchRelease(t);
+}
+
+/* all that is in use, marked in r->reached */
+internal void reach_all(Proc *p, Jvm *j, JvmRead *r, Arena *arena) {
+    r->todo_in = arena;
+    r->todo_cap = 4096;
+    r->todo = PushArrayNoZero(arena, u64, r->todo_cap);
+    for (u32 i = 0; i < r->count; i++) {
+        if (r->spaces[i].young || !r->bytes[i])
+            continue;
+        JvmWalker w = { .p = p, .j = j, .bytes = r->bytes[i], .got = r->spaces[i].top - r->spaces[i].lo };
+        while (jvm_next(&w)) {
+            JvmRefs refs = refs_of(w.k, w.bytes + w.at, w.size);
+            for (u64 to; refs_next(j, &refs, &to);) {
+                u32 in = space_of(r, to);
+                if (in < r->count &&
+                    r->spaces[in].young) /* (what is old counts whether something leads to it or not) */
+                    reach(r, to);
+            }
+        }
+    }
+    reach_from_classes(p, j, r);
+    reach_from_threads(p, j, r);
+    while (r->todo_count) {
+        u64 addr = r->todo[--r->todo_count];
+        u32 i = space_of(r, addr);
+        u8 const *o = r->bytes[i] + (addr - r->spaces[i].lo);
+        u64 have = r->spaces[i].top - addr;
+        JvmKlass *k = jvm_klass(p, j, jvm_klass_of(j, o));
+        u64 size = k ? jvm_size(j, k, o, (u32)Min(have, 0xffffffffull)) : 0;
+        if (!size || size > have)
+            continue;
+        JvmRefs refs = refs_of(k, o, size);
+        for (u64 to; refs_next(j, &refs, &to);)
+            reach(r, to);
+        if (k->is_stack)
+            reach_from_words(j, r, o, size & ~7ull);
     }
 }
 
@@ -1389,6 +1624,12 @@ internal b32 jvm_unread(Jvm *j, HeapTypes *out) {
                     ? Str8Lit("this JVM doesn't say how its heap is laid out: OpenJDK's HotSpot, 21 and later, does")
                     : Str8Lit("this collector's heap isn't read: G1, Serial, Parallel and Shenandoah are");
     return b_true;
+}
+
+internal void type_count(JvmCensus *c, u32 of, u64 size, b32 young) {
+    HeapType *type = &c->types[of];
+    *(young ? &type->young_count : &type->count) += 1;
+    *(young ? &type->young_bytes : &type->bytes) += size;
 }
 
 /* one count; false: a collection came between, and what was read is half of one heap and half of another */
@@ -1410,8 +1651,13 @@ internal b32 jvm_count(Proc *p, Jvm *j, Arena *arena, HeapTypes *out) {
         big = Max(big, spaces.items[i].top - spaces.items[i].lo);
     }
     b32 linked = total <= MB(512); /* held whole then, for what refers to what */
-    JvmRead read = { spaces.items, PushArray(t.arena, u8 *, spaces.count + 1), spaces.count };
-    Arena *data = ArenaAlloc((linked ? total : big) + MB(1) + GB(1));
+    JvmRead read = { .spaces = spaces.items,
+                     .bytes = PushArray(t.arena, u8 *, spaces.count + 1),
+                     .count = spaces.count };
+    read.starts = PushArray(t.arena, u64 *, spaces.count + 1);
+    read.reached = PushArray(t.arena, u64 *, spaces.count + 1);
+    b32 traced = linked && j->threads && j->loaders;
+    Arena *data = ArenaAlloc((linked ? total * 2 : big) + GB(4));
     b32 whole = b_true;
     for (u32 pass = 0; pass < 2 && whole; pass++) {
         /* all is read before any is counted, where it is all held: the less time between, the less moves */
@@ -1433,12 +1679,15 @@ internal b32 jvm_count(Proc *p, Jvm *j, Arena *arena, HeapTypes *out) {
                 continue;
             }
             JvmWalker w = { .p = p, .j = j, .bytes = read.bytes[i], .lo = s->lo, .got = size };
-            while (jvm_next(&w)) {
-                u32 of = census_of(p, j, c, w.k); /* (before c->types is looked at: it may move them) */
-                HeapType *type = &c->types[of];
-                *(s->young ? &type->young_count : &type->count) += 1;
-                *(s->young ? &type->young_bytes : &type->bytes) += w.size;
+            if (traced && s->young) { /* which of these are in use is found when all are known */
+                read.starts[i] = PushArray(data, u64, size / 512 + 1);
+                read.reached[i] = PushArray(data, u64, size / 512 + 1);
+                while (jvm_next(&w))
+                    bit_set(read.starts[i], w.at);
+                continue;
             }
+            while (jvm_next(&w))
+                type_count(c, census_of(p, j, c, w.k), w.size, s->young);
             out->unread += s->young ? 0 : w.passed;
             if (!linked)
                 read.bytes[i] = 0;
@@ -1448,6 +1697,16 @@ internal b32 jvm_count(Proc *p, Jvm *j, Arena *arena, HeapTypes *out) {
     }
     if (!linked)
         whole = jvm_collections(p, j) == collections;
+    if (whole && traced) {
+        reach_all(p, j, &read, data);
+        for (u32 i = 0; i < spaces.count; i++) {
+            if (!spaces.items[i].young || !read.bytes[i])
+                continue;
+            JvmWalker w = { .p = p, .j = j, .bytes = read.bytes[i], .got = spaces.items[i].top - spaces.items[i].lo };
+            while (jvm_next(&w))
+                type_count(c, census_of(p, j, c, w.k), w.size, !bit_at(read.reached[i], w.at));
+        }
+    }
     JvmLinks links = { .cap = LINKS };
     if (whole && linked) {
         links.by_pair = Rt_CacheMake(t.arena, 2 * LINKS);
@@ -1459,7 +1718,8 @@ internal b32 jvm_count(Proc *p, Jvm *j, Arena *arena, HeapTypes *out) {
                             .lo = spaces.items[i].lo,
                             .got = read.bytes[i] ? spaces.items[i].top - spaces.items[i].lo : 0 };
             while (jvm_next(&w))
-                object_links(p, j, c, &read, &w, &links);
+                if (!read.reached[i] || bit_at(read.reached[i], w.at)) /* (garbage holds nothing) */
+                    object_links(p, j, c, &read, &w, &links);
         }
     }
     ArenaRelease(data);
