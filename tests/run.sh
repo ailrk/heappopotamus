@@ -1014,7 +1014,10 @@ att=${HEAP_ATTACH:-$hp}
 "$toy" > /dev/null 2>&1 &
 running=$!
 sleep 0.5
-if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
+"$att" index --pid "$running" > /dev/null 2> "$t/atterr"
+if grep -q "no probes are put in on this kernel" "$t/atterr"; then
+    skip "attaching for real: not on this kernel ($(uname -r))"
+elif getcap "$att" 2>/dev/null | grep -q cap_bpf; then
     "$att" index --after 1500 --texts --pid "$running" > "$t/att" 2> "$t/atterr"
     sed '/^# text /,$d' "$t/att" > "$t/attidx"
     achunks=$(grep "^n$tab" "$t/attidx" | awk -F"$tab" '$4 == "chunk"' | wc -l)
@@ -1050,7 +1053,7 @@ else
     # (told which build has the rights, and it has not: nothing would be tried, and nobody would see it)
     [ -z "${HEAP_ATTACH:-}" ] || check "attach: $HEAP_ATTACH has the rights to" false
 fi
-if ! getcap "$hp" 2>/dev/null | grep -q cap_bpf; then
+if ! grep -q "no probes are put in on this kernel" "$t/atterr" && ! getcap "$hp" 2>/dev/null | grep -q cap_bpf; then
     "$hp" index --pid "$running" > /dev/null 2> "$t/atterr"
     check "attach: without the privileges, it says what to do" 'grep -q "just caps" "$t/atterr"'
     [ -n "${HEAP_ATTACH:-}" ] || skip "attaching for real: run \`just caps\` first"

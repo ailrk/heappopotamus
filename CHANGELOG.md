@@ -69,6 +69,10 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
 
 ### Fixed
 
+- **Attaching to a program with many threads could bring the kernel down, on
+  Linux 7.3.** For now probes are put in only on 6.6, where they are known to
+  be safe; elsewhere heappopotamus says so. Programs it starts itself need no
+  probes.
 - `heappopotamus index` took many times what the program has: gigabytes, for a Go service of 112 MB. It is written
   out as it is made now, and takes about a fourth. With `--texts` or `--fields` it is kept whole, as before.
 - A program in a container, or one whose file was deleted while it runs, has
