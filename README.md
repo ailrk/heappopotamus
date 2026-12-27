@@ -122,8 +122,8 @@ Attaching uses uprobe multi links, which came with Linux 6.6 and need
 `CAP_BPF` and `CAP_PERFMON`. If they can't be used, it falls back to
 perf-event uprobes; from Linux 6.16 those need `CAP_SYS_ADMIN` too.
 Every release attaches on Linux 7.0, x86-64 and arm64, before it goes
-out; older kernels are not tried. If a kernel refuses the probes though
-the rights are there, its own words are shown.
+out. On 6.6 it was tried by hand, on x86-64 (December 2026). If a kernel
+refuses the probes though the rights are there, its own words are shown.
 
 `just caps` gives heappopotamus `CAP_BPF` and `CAP_PERFMON` (for the
 probes) and `CAP_SYS_PTRACE` (to read a process that isn't its child).
