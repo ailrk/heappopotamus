@@ -107,8 +107,9 @@ Other languages leave them alone.
 - **`data`, `data_len`** for what is its bytes: a string, a byte array, a
   buffer. Where they are, without the header, wherever that is. Leave them
   0 for an array of objects.
-  A type whose objects are nothing but their bytes has the kind `Type_Bytes`:
-  its box opens on them, in hex and as text.
+  They stand under the object's own bytes, called its content. A type whose
+  objects are nothing but their bytes has the kind `Type_Bytes`: of it only
+  the content is shown.
 - **`full`** is how long a value is of which `says` is only the beginning: a
   text's letters, a list's items, a buffer's bytes. If you don't know (a lazy
   list may be endless), leave it 0 and end `says` in `...`.

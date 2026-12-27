@@ -9,9 +9,11 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
 
 ### New
 
-- **A type opens its values**: a table of its objects, the fields as columns;
-  beside a row who holds that very one, and where what isn't computed yet
-  was made. A link leads from object to object. Read only.
+- **A type opens its objects**: their bytes, each under its name, as a C
+  struct's; or all values in a table, the fields as columns. Beside them the
+  fields of the one you stand on, who holds that very one, and where what
+  isn't computed yet was made. The links from object to object are there: a
+  click in the bytes or the table only chooses, in C's as well. Read only.
 - Types of which nothing is left leave the map: for two minutes they stand in
   one small box, `nothing now`.
 - **A Python program's map opens by type** (3.12 to 3.14): your classes, how many

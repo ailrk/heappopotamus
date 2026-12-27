@@ -329,7 +329,7 @@ typedef enum {
     Type_Function, /* a closure of a function, or one with some of its arguments */
     Type_Array,
     Type_Other,
-    Type_Bytes, /* its objects are their bytes: a text, a buffer (HeapObject.data). Its box opens on them */
+    Type_Bytes, /* its objects are nothing but their bytes: a text, a buffer (HeapObject.data), shown without what points to them */
 } TypeKind;
 typedef struct {
     String8 key;
@@ -383,7 +383,7 @@ typedef struct {
     String8 key;  /* its type */
     String8 says; /* itself in a few words, as a field that points to it shows it */
     /* Where its bytes are what it is, a text or a buffer: those, without its header and wherever they are (a ByteString's are
-     * not in it). Its panel begins with them. data_len 0: it is no such thing */
+     * not in it). They stand under it on the tab of bytes. data_len 0: it is no such thing */
     u64 data, data_len;
     ObjectField *fields;
     u32 field_count;
@@ -768,10 +768,11 @@ b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
 #define TAB_TYPE  "type"  /* the tab of a type's box: how many there are, what points to them, and what they point to */
 b32 Map_TypePage(Map *map, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
 #define TAB_OBJECT "value" /* the tab of a single object that the reader follows */
-/* A type's objects as a table, a page of it; one of them, whole; and what stands beside a cell of the table. Read as the
+/* A type's objects as a table, a page of it; the bytes of the same ones; one of them, whole; and what stands beside a cell of the table. Read as the
  * program runs, and only read: its collector may move them (Runtime.values) */
 #define OBJECTS_ROWS 100
 b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
+b32 Map_ObjectsBytes(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
 b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 key, String8 *text,
                String8 *spans);
 /* what stands beside page K of that tab (`values`: of the other) when the cursor is on the cell of a key (empty: on none): the

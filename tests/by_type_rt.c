@@ -116,7 +116,7 @@ internal b32 fake_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
         { Str8Lit("Data.Map.Bin"), Str8Lit("Data.Map.Internal"), Str8Lit("Bin"), Str8(0, 0), Whose_Library, Type_Value,
           30000, 1440000, 0, 0 },
         /* with what a record must not be broken by */
-        { Str8Lit("odd\tkey\n\\"), Str8(0, 0), Str8Lit("a\tb\\"), Str8(0, 0), Whose_Library, Type_Array, 3, 300, 0, 0 },
+        { Str8Lit("odd\tkey\n\\"), Str8(0, 0), Str8Lit("a\tb\\"), Str8(0, 0), Whose_Library, Type_Bytes, 3, 300, 0, 0 },
         { Str8Lit("STACK"), Str8(0, 0), Str8Lit("STACK"), Str8(0, 0), Whose_Runtime, Type_Other, 4, 131072, 0, 0 },
         { Str8Lit("Main.Never"), Str8Lit("Main"), Str8Lit("Never"), Str8(0, 0), Whose_Own, Type_Value, 0, 0, 0, 0 },
         /* only in some answers */
@@ -199,10 +199,33 @@ internal void a_node(Arena *arena, u32 i, u32 step, HeapObject *out) {
                                     .to_key = i % 2 ? Str8Lit("thunk/Main/0") : Str8(0, 0) };
 }
 
-internal u64 g_data_at; /* some memory of the program's */
+/* some memory of the program's, whose bytes a test knows: where its own file begins */
+internal u64 data_at(Proc *p, Arena *arena) {
+    Mappings maps = Proc_Maps(p, arena);
+    return maps.count ? maps.maps[0].lo : 0;
+}
+
+/* what is its bytes: the first has them in it, after 16 of its own, the others elsewhere */
+internal void a_buffer(Arena *arena, u32 i, u32 step, u64 at, HeapObject *out) {
+    *out =
+        (HeapObject){ .addr = at + i * 64, .size = 64, .when = step, .mark = 0x88 + i, .key = Str8Lit("odd\tkey\n\\") };
+    out->data = i ? at : out->addr + 16;
+    out->data_len = i ? 600 * i : 48;
+    out->says = i ? Str8(0, 0) : Str8F(arena, "\"a text\"");
+}
+
+/* a boxed number: a header, the number, and room that is free */
+internal void a_box(Arena *arena, u32 i, u32 step, u64 at, HeapObject *out) {
+    *out =
+        (HeapObject){ .addr = at + i * 32, .size = 24, .when = step, .mark = 0x99 + i, .key = Str8Lit("GHC.Types.I#") };
+    out->says = Str8F(arena, "I# %u", i);
+    out->fields = PushArray(arena, ObjectField, 1);
+    out->fields[0] = (ObjectField){ .off = 8, .len = 8, .says = Str8F(arena, "%u", i) };
+    out->field_count = 1;
+}
 
 /* the first two say the same, the others nothing. Each step they are where another was before */
-internal void a_leaf(Arena *arena, u32 i, u32 step, HeapObject *out) {
+internal void a_leaf(Arena *arena, u32 i, u32 step, u64 at, HeapObject *out) {
     *out = (HeapObject){ .addr = 0x9000 + (i + step) % 4 * 16,
                          .size = 16,
                          .when = step,
@@ -215,8 +238,8 @@ internal void a_leaf(Arena *arena, u32 i, u32 step, HeapObject *out) {
     out->fields[1] = (ObjectField){ .name = Str8Lit("(free)"), .off = 0, .len = 8, .says = Str8Lit("kept") };
     out->fields[2] = (ObjectField){ .off = 8, .len = 0, .says = Str8Lit("last") };
     out->field_count = 3;
-    if (i == 3) { /* one that is its bytes: they are this library's own text, as nothing of the toy's is known here */
-        out->data = g_data_at;
+    if (i == 3) { /* one with a content, which lies elsewhere */
+        out->data = at;
         out->data_len = 600;
     }
 }
@@ -233,7 +256,13 @@ internal u32 fake_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, Stri
     /* (two that say the same, with one mark; and two that say nothing) */
     if (Str8Match(key, Str8Lit("Main.Leaf")))
         for (u64 i = skip; i < 4 && count < max; i++)
-            a_leaf(arena, (u32)i, step, &out[count++]);
+            a_leaf(arena, (u32)i, step, data_at(p, arena), &out[count++]);
+    if (Str8Match(key, Str8Lit("odd\tkey\n\\")))
+        for (u64 i = skip; i < 3 && count < max; i++)
+            a_buffer(arena, (u32)i, step, data_at(p, arena), &out[count++]);
+    if (Str8Match(key, Str8Lit("GHC.Types.I#")))
+        for (u64 i = skip; i < 2 && count < max; i++)
+            a_box(arena, (u32)i, step, data_at(p, arena), &out[count++]);
     return count;
 }
 
@@ -248,11 +277,18 @@ internal b32 fake_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, St
         *out = (HeapObject){ .addr = addr, .size = 24, .when = when, .mark = mark, .key = Str8Lit("GHC.Types.:") };
         return b_true;
     }
-    Mappings maps = Proc_Maps(p, arena); /* (the program's own file begins there) */
-    g_data_at = maps.count ? maps.maps[0].lo : 0;
+    u64 at = data_at(p, arena);
+    if (Str8Match(key, Str8Lit("odd\tkey\n\\")) && mark >= 0x88 && mark < 0x8b) {
+        a_buffer(arena, (u32)mark - 0x88, step_now(), at, out);
+        return b_true;
+    }
+    if (Str8Match(key, Str8Lit("GHC.Types.I#")) && mark >= 0x99 && mark < 0x9b) {
+        a_box(arena, (u32)mark - 0x99, step_now(), at, out);
+        return b_true;
+    }
     if (Str8Match(key, Str8Lit("Main.Leaf")) && when == step_now())
         for (u32 i = 0; i < 4; i++) {
-            a_leaf(arena, i, (u32)when, out);
+            a_leaf(arena, i, (u32)when, at, out);
             if (out->addr == addr && out->mark == mark)
                 return b_true;
         }

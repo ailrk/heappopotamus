@@ -61,7 +61,7 @@ internal b32 types_whole(Runtime const *rt, Proc *p, Chunk const *its, u32 n, Ar
  * links and rooms */
 internal void index_types(Look *look, Proc *p, Arena *arena) {
     static char const *const whose[] = { "own", "library", "runtime" };
-    static char const *const kinds[] = { "value", "thunk", "function", "array", "other" };
+    static char const *const kinds[] = { "value", "thunk", "function", "array", "other", "bytes" };
     for (u32 id = 1; id < Alloc_Count() && id < 64; id++) {
         Runtime const *rt = look->runtimes >> id & 1 ? Runtime_Of(id) : 0;
         if (!rt || !rt->types)

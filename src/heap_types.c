@@ -781,7 +781,8 @@ internal void tree_make(Tree *t, TypesKept *k, String8 language, u32 *item_of_ro
                 t->items[others].shut = b_true;
             }
             parent = module_box(t, out ? root : others, Str8Lit("own"), is->module);
-            t->items[parent].label = Str8F(arena, "x40: 40 of them are there. %.*s", Str8Expand(k->said.told));
+            t->items[parent].label =
+                Str8F(arena, "The number after an x is how many of it there are. %.*s", Str8Expand(k->said.told));
         } else if (is->whose == Whose_Library) {
             if (!libraries) {
                 libraries = box_add(t, root, Str8Lit("libraries"), Str8Lit("the libraries' own"), Str8Lit("libraries"),
@@ -1255,9 +1256,12 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
             OutField(&o, nd->id);
             HeapType const *is = &k->rows[item->row].is;
             OutStr(&o, Str8Lit("\ttabs\t"));
-            if (rt && rt->values && is->count)
-                OutF(&o, TAB_VALUES "\\t%llu\\t\\tpanel tint parts\\n",
-                     (unsigned long long)((is->count + OBJECTS_ROWS - 1) / OBJECTS_ROWS));
+            if (rt && rt->values && is->count) {
+                unsigned long long pages = (is->count + OBJECTS_ROWS - 1) / OBJECTS_ROWS;
+                OutF(&o,
+                     TAB_BYTES "\\t%llu\\t\\tpanel tint parts aside\\n" TAB_VALUES "\\t%llu\\t\\tpanel tint parts\\n",
+                     pages, pages);
+            }
             OutStr(&o, Str8Lit(TAB_TYPE "\\t1\\t\\ttint\n"));
         }
     }
@@ -1273,7 +1277,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
         OutField(&o, nd->id);
         OutStr(&o, Str8Lit("\twhat\tone object\na\t"));
         OutField(&o, nd->id);
-        OutStr(&o, Str8Lit("\ttabs\t" TAB_OBJECT "\\t1\\t\\t\nb\t"));
+        OutStr(&o, Str8Lit("\ttabs\t" TAB_OBJECT "\\t1\\t\\ttint\nb\t"));
         OutField(&o, nd->id);
         OutF(&o, "\t%.2f\t%.2f\t%.2f\t%.2f\t0.00\t0\t0\n", map->relative ? nd->rx : nd->x,
              map->relative ? nd->ry : nd->y, nd->w, nd->h);

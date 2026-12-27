@@ -78,7 +78,7 @@ expect("it opens by type without being asked to", name("own/Main") == "Main  1.8
 expect("a type: how many, how much, in its module", s.nodes.get("type/Main.Node") == ("own/Main", "Node  x40,000  1.2 MB"), name("type/Main.Node"))
 expect("the young ones are not among them, but beside", re.search(r"32 B each, dead ones among them until .* And 3,000 just made", s.labels.get("type/Main.Node", "")), s.labels.get("type/Main.Node"))
 expect("one that has only young ones has no box", "type/Shop.Till.Receipt" not in s.nodes and "gone" not in s.nodes, name("type/Shop.Till.Receipt"))
-expect("how to read the number", "x40: 40 of them are there" in s.labels.get("own/Main", ""), s.labels.get("own/Main"))
+expect("how to read the number", "The number after an x is how many" in s.labels.get("own/Main", ""), s.labels.get("own/Main"))
 expect("what was put off, by who made it", s.nodes.get("type/thunk/Main/0") == ("thunks", "total, Toy.hs:77  x12,000  281 KB"), name("type/thunk/Main/0"))
 expect("by what a type is the program's own", "package main" in s.labels.get("own/Main", ""), s.labels)
 expect("how the places can be known", s.labels.get("thunks", "").startswith("Built with -places it says where. What was put off"), s.labels.get("thunks"))
@@ -124,8 +124,8 @@ expect("a type in a closed box is found by its name", "libraries/Data.Map.Intern
 text, spans = [unescape(x) for x in s.ask("files", "type/Main.Leaf" + T + "1" + T + "type").rstrip(NL).split(T)[2:4]]
 expect("a type's page: what points to it", text.startswith("Main.Leaf  a type, the program's own" + NL + "41,000 outlived a collection, 641 KB, 16 B each" + NL + "those that nobody uses any more are among them until all of the heap is collected" + NL + "about 6.0 MB of the libraries' types are held through these" + NL) and re.search(r"^pointed to by\ntype +pointers +of these +bytes\nMain\.Node +41,000 +43,000 +1\.3 MB$", text, re.M) and re.search(r"^points to\ntype .*\nGHC\.Types\.: +500 ", text, re.M), text)
 expect("with a way there", any(x.split(T)[5:7] == ["", "type/Main.Node"] for x in spans.split(NL)), spans)
-expect("the tabs are said: its values first", s.a.get(("type/Main.Leaf", "tabs")) == "values\t410\t\tpanel tint parts\ntype\t1\t\ttint", s.a.get(("type/Main.Leaf", "tabs")))
-for asked in ["type/Main.Leaf" + T + "2" + T + "type", "own/Main" + T + "1" + T + "type", "type/none" + T + "1" + T + "type", "type/Main.Leaf" + T + "1" + T + "bytes", "type/Main.Leaf" + T + "1"]:
+expect("the tabs are said: its bytes first, as in C", s.a.get(("type/Main.Leaf", "tabs")) == "bytes\t410\t\tpanel tint parts aside\nvalues\t410\t\tpanel tint parts\ntype\t1\t\ttint", s.a.get(("type/Main.Leaf", "tabs")))
+for asked in ["type/Main.Leaf" + T + "2" + T + "type", "own/Main" + T + "1" + T + "type", "type/none" + T + "1" + T + "type", "type/Main.Leaf" + T + "411" + T + "bytes", "own/Main" + T + "1" + T + "bytes", "type/Main.Leaf" + T + "1"]:
     expect(f"no page: {asked}", s.ask("files", asked).split(T)[2] == "", asked)
 
 # its objects, a row each, a hundred on a page
@@ -157,7 +157,7 @@ expect("and none after it", files("type/Main.Node", "401", "values")[0] == "", "
 
 # beside a cell: the object, whole
 text, spans = files("type/Main.Node", "1", "values", "panel", "f3@5001.0")
-expect("the panel: its fields", re.search(r"^Node 1  32 bytes, only to look at: the collector moves it\n\nfields\n", text) or re.search(r"^name +offset +size +type +value\n +left .*Node +Node 3\n +number .* - +1\n +title .* - +\"no\. 1\"\n +4 .*total, Toy\.hs:77 +not computed yet$", text, re.M), text)
+expect("the panel: its fields", re.search(r"^Node 1  32 bytes, only to look at: the collector moves it\n\nfields\n", text) or re.search(r"^name +offset +size +type +value\n +header .*\n +left .*Node +Node 3\n +number .* - +1\n +title .* - +\"no\. 1\"\n +4 .*total, Toy\.hs:77 +not computed yet$", text, re.M), text)
 expect("a field's name and value are its cell's in the table", len([x for x in spans if len(x) > 4 and x[4] == "f1@5001.0"]) >= 2, spans)
 expect("the ways on are in the panel: the field's, and the object's own box", {"object/100000040.5001.0/Main.Node", "object/100000080.5003.0/Main.Node"} <= {x[6] for x in spans if len(x) > 6} or "", [x for x in spans if len(x) > 6 and x[6]])
 expect("who holds it, by which field", re.search(r"^held by\ntype +by its field +itself\nNode +left +Node 0$", text, re.M), text)
@@ -177,7 +177,25 @@ for cell, which in [("o@77.0", 0), ("o@77.1", 1), ("o@0.0", 2), ("f0@0.1", 3)]:
     expect(f"beside {cell} it is that one", f"leaf {which}\n" in text, text)
     expect("a place that is no field stands beside the row alone, and isn't counted", re.search(r"^ +\(free\) .*kept\n +2 .*last", text, re.M), text)
 text, _ = files("type/Main.Leaf", "1", "values", "panel", "o@0.1")
-expect("one that is its bytes begins with them, in hex and as text", re.search(r"^bytes\n\+0000  7f 45 4c 46 .{36}  \.ELF.{12}\n\+0010 ", text, re.M) and "and 88 B more" in text and text.index("bytes\n") < text.index("fields\n") and "as it lies in memory" in text, text[:900])
+expect("the panel has no bytes: they are a tab", "bytes\\n" not in text and "7f 45" not in text, text)
+
+# the same objects' bytes, as C's: a title over each, its fields with the keys they have in the table
+text, spans = files("type/GHC.Types.I#", "1", "bytes")
+rows = text.split(NL)
+expect("bytes: their numbers, and a title over each", rows[2].split()[:3] == ["00", "01", "02"] and re.match(r"I#  0x[0-9a-f]+  24 B  0$", rows[3]) and rows[4].startswith("+0000  7f 45 4c 46") and rows[4].endswith(".ELF............") and re.match(r"I#  0x[0-9a-f]+  24 B  1$", rows[6]), rows[:8])
+keys = [x[4] for x in spans if x[0] == "5" and len(x) > 4 and x[4]]
+expect("the header, the field, and what is neither, each its key", keys == (["fh@99.0"] * 8 + ["f0@99.0"] * 8) * 2, keys)
+expect("what is free after them is the object's", {x[4] for x in spans if x[0] == "6" and len(x) > 4 and x[4]} == {"o@99.0"}, spans[-20:])
+expect("none can be written, none leads away", not [x for x in spans if len(x) > 6 and (x[6] or len(x) > 7 and x[7])], spans[:20])
+text, _ = files("type/GHC.Types.I#", "1", "bytes", "panel", "fh@99.0")
+expect("the panel beside a byte: its object, with the header a field", re.search(r"^  header +0x00 +8 +- +I#\n  1 +0x08 +8 +- +0$", text, re.M), text)
+text, _ = files("type/GHC.Types.I#", "1", "bytes", "panel", "")
+expect("and on opening the first one's", text.startswith("I# 0  24 bytes") and "\nfields\n" in text, text)
+odd = "type/odd\\tkey\\n\\\\"
+text, spans = files(odd, "1", "bytes")
+expect("what is nothing but its bytes: the content alone, wherever it is, and how much more there is", len(re.findall(r"^\+0000  ", text, re.M)) == 3 and len(re.findall(r"^\+0000  7f 45", text, re.M)) == 3 and re.search(r'  48 B  "a text"$', text, re.M) and "and 88 B more" in text and re.search(r"  1\.2 KB$", text, re.M), text)
+text, _ = files("type/Main.Leaf", "1", "bytes")
+expect("an object and under it its content", text.count("(not readable)") == 4 and re.search(r"^content, 600 B\n\+0000  7f 45 4c 46 ", text, re.M) and text.rstrip().endswith("and 88 B more"), text)
 text, _ = files("type/Main.Leaf", "1", "values", "panel", "o@0.0")
 expect("one that says nothing, held by nothing", text.startswith("Leaf  16 bytes") and "nothing was found that holds it" in text, text)
 
@@ -185,7 +203,7 @@ expect("one that says nothing, held by nothing", text.startswith("Leaf  16 bytes
 one = "object/100000040.5001.0/Main.Node"
 before = dict(s.boxes)
 s.look(sel=one)
-expect("followed, it is on the map, and called what it says", s.nodes.get(one) == ("type/Main.Node", "Node 1") and s.a.get((one, "tabs")) == "value\t1\t\t", s.nodes.get(one))
+expect("followed, it is on the map, and called what it says", s.nodes.get(one) == ("type/Main.Node", "Node 1") and s.a.get((one, "tabs")) == "value\t1\t\ttint", s.nodes.get(one))
 expect("inside its type's box, which is where it was", all(s.boxes[n] == before[n] for n in before) and s.boxes[one][0] + s.boxes[one][2] <= s.boxes["type/Main.Node"][2] and s.boxes[one][1] + s.boxes[one][3] <= s.boxes["type/Main.Node"][3], s.boxes[one])
 text, _ = files(one, "1", "value")
 expect("its page", text.startswith("Node 1  32 bytes") and "held by" in text, text)

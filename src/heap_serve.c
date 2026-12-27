@@ -1080,8 +1080,9 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
                     spans = Str8(0, 0);
                 } else if (!tab.size)
                     known = Map_Page(s->map, s->proc, s->paused, arena, id, k, b_false, &text, &spans);
-                else if (Str8HasPrefix(id, Str8Lit("type/")) && values)
+                else if (Str8HasPrefix(id, Str8Lit("type/")) && (values || Str8Match(tab, Str8Lit(TAB_BYTES))))
                     known = panel.size ? Map_Object(s->map, s->proc, s->paused, arena, id, k, key, &text, &spans)
+                            : !values  ? Map_ObjectsBytes(s->map, s->proc, s->paused, arena, id, k, &text, &spans)
                                        : Map_Objects(s->map, s->proc, s->paused, arena, id, k, &text, &spans);
                 else if (Str8Match(tab, Str8Lit(TAB_OBJECT)))
                     known = !panel.size && k == 1 &&
