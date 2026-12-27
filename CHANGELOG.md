@@ -11,7 +11,14 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   their types, how many of each and how many bytes; what was put off and not
   computed yet, by the place that made it; the libraries' types and the
   runtime's own closed beside them. The first line says what all of the
-  program's memory is made of. The other grains are under `g`, as before.
+  program's memory is made of. Each type says how much it holds of
+  the libraries' types, about, and `growing` goes by that: it leads to the
+  `Session` and not to its strings. The other grains are under `g`, as before.
+- By call site the map says who points to whom of all chunks, not only of
+  those in sight: `account_new` is used by `customer_new`, wherever one is.
+- Chunks nobody was seen allocating stand in `not seen being allocated`, no
+  longer in `(found)`; and a block in its call site's box is called by its
+  number of chunks, not by the site once more.
 - In the editor the bytes have their numbers above them, 00 to 0f, which stay
   in sight. The bytes of a pointer are bytes like the others, in a colour of
   their own; the panel is where it leads from. With a lopan that draws

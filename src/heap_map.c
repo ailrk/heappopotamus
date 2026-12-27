@@ -1882,6 +1882,12 @@ internal void kinds_mark(Build *b, Build *prev, ViewKind view, TNode *nodes, u32
     ScratchRelease(aside);
 }
 
+internal int site_link_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    SiteLink const *x = a, *y = b;
+    return x->from != y->from ? (x->from < y->from ? -1 : 1) : x->to < y->to ? -1 : x->to > y->to;
+}
+
 b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const *vis) {
     if (view == View_Type)
         return Types_Build(map, look, memory, vis);
@@ -2072,9 +2078,9 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
          * box cuts its name at the end) */
         if (view == View_Site && !gr->mapping && Str8Match(gr->key, Str8Lit("(found)")))
             gn->name = Str8F(arena,
-                             "%.*s  who allocated them is not known: there before heappopotamus looked, or a "
+                             "not seen being allocated  %.*s, there before heappopotamus looked, or a "
                              "runtime's own",
-                             Str8Expand(gn->name));
+                             Str8Expand(Str8Trim(Str8Skip(gn->name, gr->name.size))));
         /* What nothing was found to point to, of the site's chunks (the sites of its name together): said
          * shortly, as a small box cuts its name. Not "leaked": a pointer is a guess, a register is not
          * read (README). If not all memory could be read, nothing is said of any site but that */
@@ -2153,10 +2159,15 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                 String8 rkey = region_key(arena, maps, c0, &rname);
                 most = region_short(arena, rkey, rname, View_Address);
             }
-            bn->name = best_n == splits[g].n[k]
-                           ? Str8F(arena, "%.*s  x%u  %llx", Str8Expand(most), best_n, (unsigned long long)lo)
-                           : Str8F(arena, "%.*s  x%u +%u  %llx", Str8Expand(most), best_n, splits[g].n[k] - best_n,
-                                   (unsigned long long)lo);
+            /* (in the box of that very site its name would say nothing, but be read as another of the same) */
+            if (view == View_Site && best_n == splits[g].n[k] && Str8Match(most, gr->name))
+                bn->name =
+                    Str8F(arena, "%u %s  %llx", best_n, best_n == 1 ? "chunk" : "chunks", (unsigned long long)lo);
+            else
+                bn->name = best_n == splits[g].n[k]
+                               ? Str8F(arena, "%.*s  x%u  %llx", Str8Expand(most), best_n, (unsigned long long)lo)
+                               : Str8F(arena, "%.*s  x%u +%u  %llx", Str8Expand(most), best_n, splits[g].n[k] - best_n,
+                                       (unsigned long long)lo);
             /* where a structure begins is said from far too */
             for (u32 j = 0; look->head && j < splits[g].n[k]; j++) {
                 u32 ci = gr->chunks[splits[g].first[k] + j];
@@ -2448,6 +2459,37 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     }
     layers_say(map, b, &o, nodes, node_count, groups, group_count);
     OutStr(&o, OutString(&edges));
+    /* Which site's chunks point to which other's, of all there are: the chunks shown say their own pointers alone, and
+     * of a site whose holders are not in sight the window would say that nothing holds it. Not beside what is said chunk
+     * by chunk */
+    if (view == View_Site && look->site_link_count && !look->reach) {
+        u8 *shows = PushArray(aside.arena, u8, group_count + 1);           /* the site has chunks that say their own */
+        u32 *group_of = PushArray(aside.arena, u32, look->site_count + 1); /* + 1 */
+        for (u32 i = 0; i < n; i++) {
+            group_of[site[i]] = info[i].group + 1;
+            shows[info[i].group] |= info[i].shown != 0;
+        }
+        u32 said = 0;
+        SiteLink *holders = PushArray(aside.arena, SiteLink, look->site_link_count + 1);
+        for (u32 i = 0; i < look->site_link_count; i++) {
+            SiteLink l = look->site_links[i];
+            u32 from = l.from < look->site_count ? group_of[l.from] : 0,
+                to = l.to < look->site_count ? group_of[l.to] : 0;
+            if (from && to && from != to && !shows[from - 1])
+                holders[said++] = (SiteLink){ from, to, l.count };
+        }
+        Sort(holders, said, sizeof(SiteLink), site_link_cmp, 0);
+        for (u32 i = 0; i < said;) {
+            SiteLink sum = holders[i++];
+            for (; i < said && holders[i].from == sum.from && holders[i].to == sum.to; i++)
+                sum.count += holders[i].count;
+            OutStr(&o, Str8Lit("e\tuse\t"));
+            OutField(&o, nodes[sum.from].id);
+            OutStr(&o, Str8Lit("\t"));
+            OutField(&o, nodes[sum.to].id);
+            OutF(&o, "\t%llu\tscan\n", (unsigned long long)Map_Rounded(sum.count, 1));
+        }
+    }
     /* the look's own links (a shape's), between the nodes that stand for their chunks now: the chunk if
      * shown, else its bucket; those between the same two nodes are one, none from a node to itself */
     if (look->link_count) {

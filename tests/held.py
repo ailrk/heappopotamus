@@ -50,6 +50,15 @@ for site, why in [("small_new", "held by a table of 1 MB, most of them past its 
     name = by_site.get("site-" + site, "")
     if not name or "pointed" in name:
         wrong.append(f"{site}, {why}: '{name}'")
+# who holds whom is said of the sites from afar, too, where no chunk is shown: by the table past its first kilobytes
+ask("grain", "site")
+ask("refresh", NL + T.join(["0", "0", "30000", "30000", "0.001", "", "150"]))
+index = ask("index-delta", "0").split(NL)
+links = {tuple(l.split(T)[2:4]): int(l.split(T)[4]) for l in index if l.startswith("e" + T + "use" + T)}
+if any(l.startswith("n" + T + "0x") for l in index) or links.get(("site-table_new", "site-small_new"), 0) < 1000:
+    wrong.append(f"the table's site is not said to point to the small ones: {links}")
+if [x for x in links if x[1] == "site-lost_new"]:
+    wrong.append(f"something is said to point to what was dropped: {links}")
 # by address there are no call sites to say it of; and a shape is of parts of sites
 if any("pointed" in n for n in sites("address").values()) or any("pointed" in n for n in sites("shape").values()):
     wrong.append("said by address, or of a shape")
