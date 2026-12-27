@@ -440,8 +440,10 @@ if ${CC:-cc} -g -O0 -fno-omit-frame-pointer -pthread -o "$t/toy-stack" toys/stac
     out=$(IFS='|'; has_all "$t/stack" $vars 'its caller.s frame pointer, saved -> pointer to 0x[0-9a-f]+ .*Stack: main thread' \
         'returns to -> code: middle \(toy-stack\)')
     check "stack: a frame's page says its variables by name, its caller's frame pointer, where it returns to ($out)" '[ -z "$out" ]'
-    out=$(python3 tests/moves.py "$hp" "^Stack: " "$t/toy-stack" 2>&1)
-    check "stack: nothing where another object may take the place unseen can be changed, and that is said ($out)" '[ -z "$out" ]'
+    if command -v python3 > /dev/null; then
+        out=$(python3 tests/moves.py "$hp" "^Stack: " "$t/toy-stack" 2>&1)
+        check "stack: nothing where another object may take the place unseen can be changed, and that is said ($out)" '[ -z "$out" ]'
+    fi
     if [ $placed = all ]; then
         check "stack: the heap typed from a variable in a frame (items: $(grep -c 'Item\.label = "item"' "$t/stack") of 40)" \
             '[ "$(grep -c "Item\.label = \"item\"" "$t/stack")" -eq 40 ] && grep -q "Item\.number = 117$" "$t/stack"'
