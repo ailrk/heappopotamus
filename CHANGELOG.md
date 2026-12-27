@@ -5,6 +5,10 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+## 0.5.0
+
+Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
+
 ### New
 
 - **A Haskell program's map opens by type**: its own modules and in them
