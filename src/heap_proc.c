@@ -675,6 +675,7 @@ internal u32 proc_execs(Proc *p) {
         p->mem_fd = 0;
         p->execs++;
         p->modules = 0; /* (its files and their symbols are the other program's) */
+        p->sym_count = 0;
     }
     if (!p->mem_fd) {
         /* (A script may have started its program before its own memory was first noted here. The tap says who
@@ -687,7 +688,7 @@ internal u32 proc_execs(Proc *p) {
         p->mem_probe = Str8ToU64(Str8Prefix(maps, Min(maps.size, Str8FindByte(maps, '-'))), 16);
         p->mem_fd = maps.size ? open(path, O_RDONLY | O_CLOEXEC) : -1;
         if (tapped && maps.size && Str8FindSubstr(maps, Str8Lit("memfd:heappopotamus")) == STR8_NOT_FOUND)
-            p->execs++;
+            p->execs++, p->modules = 0, p->sym_count = 0;
         ScratchRelease(t);
     }
     return p->execs;
@@ -695,6 +696,10 @@ internal u32 proc_execs(Proc *p) {
 
 u32 Proc_Execs(Proc *p) {
     return proc_execs(p);
+}
+
+u32 Proc_ExecsSeen(Proc *p) {
+    return p->execs;
 }
 
 b32 Proc_Alive(Proc *p) {

@@ -252,6 +252,7 @@ void Rt_TallySort(RtTally *tally, u32 count) {
 global struct {
     Proc *p;
     i32 pid;
+    u32 execs; /* and which program that pid is by now */
     Arena *arena;
     u32 count;
     struct {
@@ -261,13 +262,16 @@ global struct {
 } g_kept;
 
 internal void kept_for(Proc *p) {
-    if (g_kept.p == p && g_kept.pid == Proc_Pid(p) && g_kept.arena)
+    /* (Not across an exec: what was learned of the program before, its symbols, that it has none, is not this
+     * one's. Erlang's `erl` is started through two or three of them, and lost its processes' names) */
+    if (g_kept.p == p && g_kept.pid == Proc_Pid(p) && g_kept.execs == Proc_ExecsSeen(p) && g_kept.arena)
         return;
     if (g_kept.arena)
         ArenaRelease(g_kept.arena);
     MemZero(&g_kept, sizeof(g_kept));
     g_kept.p = p;
     g_kept.pid = Proc_Pid(p);
+    g_kept.execs = Proc_ExecsSeen(p);
     g_kept.arena = ArenaAlloc(GB(1));
 }
 

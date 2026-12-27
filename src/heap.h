@@ -133,7 +133,8 @@ i32 Proc_Pid(Proc *p);
 TapRing *Proc_Ring(Proc *p); /* 0 when attached */
 b32 Proc_Alive(Proc *p);     /* not exited (held at its end still counts: its memory is there) */
 u32 Proc_Execs(Proc *p); /* times it started another program in its place (exec): what was learned before is stale */
-b32 Proc_Held(Proc *p);  /* it ended and waits (HEAPPOPOTAMUS_HOLD) */
+u32 Proc_ExecsSeen(Proc *p); /* the same, as last found: nothing is asked (while a look is being taken) */
+b32 Proc_Held(Proc *p);      /* it ended and waits (HEAPPOPOTAMUS_HOLD) */
 /* Started: did the tap load in it (its ring says so)? When not, why that
  * is likely, in a sentence (empty if loaded or attached). What the program is made with is not looked
  * at: a runtime with no malloc to tap says so itself (Runtime_TapTrouble) */
