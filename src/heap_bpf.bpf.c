@@ -502,7 +502,9 @@ int spec_out(struct pt_regs *ctx) {
     u64 ret = PT_REGS_RC(ctx);
     u64 addr = value_of(&sp->addr, s->args, ret);
     u64 size = value_of(&sp->size, s->args, ret);
-    if (ret && addr)
+    /* (one that says by an argument where the memory is returns whether it went well: posix_memalign, 0 if it did) */
+    int good = sp->addr.a.src == 7 ? ret != 0 : (u32)ret == 0;
+    if (good && addr)
         emit_saved(Alloc | (sp->allocator << 8), addr, size, s);
     bpf_map_delete_elem(&saved, &k);
     return 0;

@@ -135,6 +135,8 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
 
 ### Fixed
 
+- What `posix_memalign` gives out is seen with jemalloc, mimalloc, tcmalloc,
+  TBB's and musl's allocators, too: its answer 0 was taken for a failure.
 - **Attaching to a program with several threads could bring the kernel down,
   on Linux 7.2 and 7.3**, with every version up to 0.4.1. A fault of newer
   kernels, set off by how much stack our probes used: they use little now,
