@@ -1300,6 +1300,17 @@ else
     skip "globals: it could not be built ($(grep -m1 error "$t/globals.log"))"
 fi
 
+# how tight chunks lie (heap_spread.c): made-up groups against a slow count, and lists laid out on purpose, which say it themselves
+if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/spread.c $globals_srcs -rdynamic -ldl -lm \
+    -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/spread" 2> "$t/spread.log" &&
+    ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer toys/spread.c -o "$t/toy-spread"; then
+    out=$(HEAPPOPOTAMUS_TAP="$(cd "$dist" && pwd)/libheappopotamus.so" ASAN_OPTIONS=detect_leaks=0 "$t/spread" "$t/toy-spread" 2>&1)
+    check "spread: lines, pages and steps are what a slow count and the program itself say ($(echo "$out" | grep ', not \|WRONG\|ERROR' | head -3))" \
+        'echo "$out" | grep -q "^all right$"'
+else
+    skip "spread: it could not be built ($(grep -m1 error "$t/spread.log"))"
+fi
+
 # the grain and the selection changed a hundred times at random: every answer comes, and it ends with 0
 # (under the sanitizers: nothing made for a grain or a selection leaks, or is used after the next)
 if command -v python3 > /dev/null; then
