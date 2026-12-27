@@ -135,12 +135,14 @@ def of_known_numbers(gc):
 def held():
     """what holds an object and is none itself: a static field, a thread's stack, that of a virtual thread that waits"""
     s = Session("com.example.shop.Waiting")
-    s.until(SHOP + "Waiting$Held")
-    text = s.files(SHOP + "Waiting$Held", "1", "values")
-    key = [unescape(x) for x in s.ask("files", T.join([SHOP + "Waiting$Held", "1", "values"])).split(T)][3]
-    first = next((f[4] for f in (l.split(T) for l in key.split(NL)) if len(f) > 4 and re.match(r"o@", unescape(f[4]))), "")
-    panel = s.files(SHOP + "Waiting$Held", "1", "values", "panel", first)
-    expect("held by a virtual thread that waits", "the stack of a virtual thread that waits" in panel, (first, text[:200], panel))
+    s.until(SHOP + "Waiting$InHand")
+    time.sleep(1)
+    s.look()
+    for name, what in (("Held", "the stack of a virtual thread that waits"), ("InHand", "the stack of the thread main"), ("Kept", "Waiting.kept, a static field")):
+        spans = unescape(s.ask("files", T.join([SHOP + "Waiting$" + name, "1", "values"])).split(T)[3])
+        first = next((f[4] for f in (l.split(T) for l in spans.split(NL)) if len(f) > 4 and f[4].startswith("o@")), "")
+        panel = s.files(SHOP + "Waiting$" + name, "1", "values", "panel", first)
+        expect(f"{name} is held by {what}", what in panel, (first, panel))
     s.end()
 
 
