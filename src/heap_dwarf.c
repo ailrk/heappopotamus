@@ -1396,7 +1396,8 @@ internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
                       (df->dies[ec].encoding == 0x06 || df->dies[ec].encoding == 0x08);
         if (letters) {
             u64 each = dims[dim_count - 1];
-            for (u64 i = 0; i < n / each && off + i * each < e->pg->to && !emit_done(e); i++) {
+            u64 first = off < e->pg->from ? (e->pg->from - off) / each : 0;
+            for (u64 i = first; i < n / each && off + i * each < e->pg->to && !emit_done(e); i++) {
                 u64 at = off + i * each;
                 if (!emit_in(e, at, 1) || emit_skips(e, at, each))
                     continue;
