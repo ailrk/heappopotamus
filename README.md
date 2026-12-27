@@ -569,7 +569,8 @@ refused, with a message. `u` puts the old bytes back.
 The panel needs debug info (`cc -g`). Without it, the bytes from the
 cursor on are read as numbers of each size, and the panel says that the
 type is not known. A source file that is gone, or newer than the program,
-is told too. A bit field is named but not read, and of a union the first
+is told too. Where the compiler built a library's function into yours, the
+line is the library's (`boxed.rs:290`); your own line is under it. A bit field is named but not read, and of a union the first
 member is shown.
 
 `heappopotamus index --fields NAME PROG` prints this for the chunks

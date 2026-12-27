@@ -65,6 +65,11 @@ for i in range(400):
     if tell(f"u {i % 16}") == old:
         slot = i % 16
         break
+# until the next look the map is of the program before: no page shows this one's bytes under that one's names
+for asked in (["1"], ["1", "bytes"], ["1", "bytes", "panel", "f0"]):
+    text = unescape(ask("files", T.join([old] + asked)).split(T)[2])
+    if "started another in its place" not in text or "+0000" in text or old in text:
+        wrong.append(f"asked for {asked} between an exec and the next look: {text[:120]!r}")
 news = ask("refresh", view)
 if "started another in its place" not in news:
     wrong.append(f"an exec is not said: {news[:200]!r}")

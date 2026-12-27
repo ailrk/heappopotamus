@@ -1091,7 +1091,8 @@ internal String8 emit_base(Emit *e, Die *d, u8 const *b) {
     case 0x06:
     case 0x08: {
         u8 c = b[0];
-        return c >= 32 && c < 127 ? Str8F(e->arena, "%d '%c'", (i8)c, (char)c) : Str8F(e->arena, "%d", (i8)c);
+        int number = d->encoding == 0x06 ? (int)(i8)c : (int)c; /* 200 is -56 only if it has a sign */
+        return c >= 32 && c < 127 ? Str8F(e->arena, "%d '%c'", number, (char)c) : Str8F(e->arena, "%d", number);
     }
     case 0x07:
     case 0x0e:
@@ -1349,9 +1350,10 @@ internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
         if (!emit_in(e, off, size) || !size || size > 8)
             break;
         i64 v = (i64)GetLE(Rt_PageAt(e->pg, off), (u32)size);
+        u64 bits = size < 8 ? (1ull << (size * 8)) - 1 : ~0ull; /* -1 is as wide as the field, and no wider */
         String8 named = Str8(0, 0);
         for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth && !named.size; k++)
-            if (df->dies[k].tag == T_enumerator && df->dies[k].value == v)
+            if (df->dies[k].tag == T_enumerator && ((u64)(df->dies[k].value ^ v) & bits) == 0)
                 named = df->dies[k].name;
         if (e->typed) {
             TypedField *part =

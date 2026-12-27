@@ -13,6 +13,11 @@ typedef enum {
     RIPE,
     ROTTEN = 7
 } State;
+typedef enum {
+    UNKNOWN = -1,
+    SMALL,
+    BIG
+} Size;
 
 typedef struct Place {
     short row, column;
@@ -33,6 +38,9 @@ typedef struct Fruit {
         long number;
         double real;
     } either;
+    Size size;
+    unsigned char seeds;
+    signed char ripeness;
 } Fruit;
 
 typedef struct Row {
@@ -54,6 +62,9 @@ NOINLINE static Fruit *fruit_new(char const *name, Fruit *next) {
     f->at.column = 9;
     f->next = next;
     f->either.number = 77;
+    f->size = UNKNOWN;
+    f->seeds = 200;
+    f->ripeness = -56;
     return f;
 }
 

@@ -22,6 +22,10 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 ### Fixed
 
 - A union in a program built by GCC has its first member shown.
+- An enum's value below zero is shown by its name, not as 4294967295; an
+  `unsigned char` of 200 is 200, not -56.
+- When a program has started another in its place, a page no longer shows
+  the new one's bytes under the old one's names until the next refresh.
 
 ## 0.4.1
 

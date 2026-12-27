@@ -104,12 +104,15 @@ for says in [
     r"^Fruit$", r'^  name +"pear" +char\[12\]$', r"^> count +-3 +int$", r"^  weight +0\.1 +double$", r"^  price +2\.5 +float$",
     r"^  state +RIPE +State$", r"^  sold +true +(_Bool|bool)$", r"^  sweet +not read: a bit field", r"^  at\.row +0 +short",
     r"^  at\.column +9 +short", r'^ +"from the garden"$', r'^ +"apple", -3, 0\.1, \.\.\.$', r"^  either\.number +77 +long.*if the union holds that",
+    r"^  size +UNKNOWN +Size$", r"^  seeds +200 +unsigned char$", r"^  ripeness +-56 +signed char$",
     rf"^declared  typed\.c:{line_of('typedef struct Fruit')}$", r"^      int count;$", r"^  } Fruit;$",
     rf"^  typed\.c:{line_of('*f = calloc')}, in fruit_new$", r"^  Fruit \*f = calloc\(1, sizeof \*f\);$",
     rf"^  called from typed\.c:{line_of('fruit_new(' + chr(34) + 'pear')}, in main$",
 ]:
     expect(f"the panel does not say {says}", re.search(says, text, re.M), text if not wrong else "")
 expect("the source is not newer, and is said to be", "newer" not in text)
+notes = [x[5] for x in t.text(pear, "1", "bytes")[1] if len(x) > 5]
+expect("the page's own words: with a sign only what has one", any(n.endswith("seeds = 200") for n in notes) and any(n.endswith("ripeness = -56") for n in notes) and any("size = UNKNOWN" in n for n in notes), notes[-4:])
 marked = [text.split(NL)[int(x[0]) - 1] for x in spans if x[3] == "4"]
 expect("marked: the cursor's field and its declaration", [m.split()[:2] for m in marked] == [[">", "count"], ["int", "count;"]], marked)
 links = [x for x in spans if len(x) > 6 and x[6]]
@@ -146,6 +149,10 @@ for field, typed, shown, at, now in [
     ("state", "ROTTEN", "ROTTEN", 28, struct.pack("<i", 7)),
     ("state", "0", "RAW", 28, struct.pack("<i", 0)),
     ("sold", "false", "false", 32, b"\0"),
+    ("size", "BIG", "BIG", None, None),
+    ("size", "-1", "UNKNOWN", None, None),
+    ("seeds", "255", "255", None, None),
+    ("ripeness", "-1", "-1", None, None),
     ("name", "plum", '"plum"', 0, b"plum".ljust(12, b"\0")),
     ("name", '"a fig"', '"a fig"', 0, b"a fig".ljust(12, b"\0")),
     ("name", "elevenchars", '"elevenchars"', 0, b"elevenchars\0"),
@@ -231,8 +238,8 @@ for box in boxes:
     lines = text.split(NL)
     row = lambda words: next((l for l in lines if l.startswith(words)), "")
     names = next((l for l in lines if re.match("chunk +name ", l)), "")
-    expect(f"{box}: the names of the columns", re.match(r"chunk +name +count +weight +price +state +sold +sweet +at\.row +at\.column +note +next +either\.number$", names), names)
-    expect(f"{box}: a chunk's row", re.match(rf'{pear}  "pear" +-3 +0\.1 +2\.5 +RIPE +true +not read: a bit field +0 +9 +0x[0-9a-f]+ +0x[0-9a-f]+ +77$', row(pear)), row(pear))
+    expect(f"{box}: the names of the columns", re.match(r"chunk +name +count +weight +price +state +sold +sweet +at\.row +at\.column +note +next +either\.number +size +seeds +ripeness$", names), names)
+    expect(f"{box}: a chunk's row", re.match(rf'{pear}  "pear" +-3 +0\.1 +2\.5 +RIPE +true +not read: a bit field +0 +9 +0x[0-9a-f]+ +0x[0-9a-f]+ +77 +UNKNOWN +200 +-56$', row(pear)), row(pear))
     starts = lambda l: [m.start() for m in re.finditer(r"(?<=  )\S", l)]
     expect(f"{box}: every value under its name", names and starts(names) == starts(row(pear)), [names, row(pear)])
     # the pear is known by a global (`Fruit *`), the apple by the pear (`struct Fruit *`): one type all the same
@@ -273,7 +280,7 @@ if not pear:
     wrong.append("without debug info: no chunk of fruit_new")
 else:
     text, spans, _ = t.panel(pear[0], "+c")
-    for says in [r"^read as  the bytes from \+0xc on$", r"^  8 bits +-3 +0xfd$", r"^  32 bits +-3 +0xfffffffd$", r"^  in fruit_new$", r"^  its line is not known: no debug info there"]:
+    for says in [r"^read as  the bytes from \+0xc on$", r"^  8 bits +-3 +0xfd$", r"^  32 bits +-3 +0xfffffffd$", r"^  in fruit_new$", r"^  its line is not known: no debug info there", r"^  called from main$"]:
         expect(f"without debug info the panel does not say {says}", re.search(says, text, re.M), text)
     was = t.bytes(pear[0])
     n = next(i for i, l in enumerate(t.panel(pear[0], "+10")[0].split(NL), 1) if l.startswith("  double"))

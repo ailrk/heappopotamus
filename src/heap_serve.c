@@ -1021,7 +1021,14 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             OutStr(o, Str8Lit("\t"));
             if (line.size) {
                 b32 known = b_false, values = Str8Match(tab, Str8Lit(TAB_VALUES));
-                if (!tab.size)
+                if (Proc_Execs(s->proc) != s->execs) {
+                    /* until the next look the map is of the program before: its names over this one's bytes
+                     * would be wrong */
+                    known = b_true;
+                    text = Str8Lit("The program started another in its place (exec) since the map was made. It is "
+                                   "read again at the next refresh.\n");
+                    spans = Str8(0, 0);
+                } else if (!tab.size)
                     known = Map_Page(s->map, s->proc, s->paused, arena, id, k, b_false, &text, &spans);
                 else if (!values && !Str8Match(tab, Str8Lit(TAB_BYTES)))
                     known = b_false; /* a tab no node has */

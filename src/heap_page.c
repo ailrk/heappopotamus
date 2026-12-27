@@ -284,7 +284,12 @@ b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 tex
         /* a name's value, then as any number */
         String8 choices = Str8(0, 0);
         for (String8 rest = names; rest.size;) {
-            String8 value = Str8Eat(&rest, ','), name = Str8Eat(&value, ':');
+            /* (at the last `:`, as a language may write a name with its scope, `Kind::Red`) */
+            String8 choice = Str8Eat(&rest, ',');
+            usize colon = Str8FindByteRev(choice, ':');
+            if (colon == STR8_NOT_FOUND)
+                continue;
+            String8 name = Str8Prefix(choice, colon), value = Str8Skip(choice, colon + 1);
             choices = Str8F(arena, "%.*s%.*s, ", Str8Expand(choices), Str8Expand(name));
             if (Str8Match(name, text)) {
                 text = value;
@@ -1288,6 +1293,9 @@ internal b32 panel_allocated(Pen *pen, Map *map, Proc *p, Model *model, i64 chun
         if (!sym.name.size)
             break;
         String8 caller = call_place(arena, p, look->maps, stack.frames[i], &caller_path, &caller_line);
+        String8 in = Str8Lit("in ");
+        if (Str8HasPrefix(caller, in))
+            caller = Str8Skip(caller, in.size); /* no line: the function alone */
         pen_line(pen, Str8F(arena, "called from %.*s", Str8Expand(caller)), Paint_Comment);
         if (Str8Match(sym.name, Str8Lit("main")))
             break;
