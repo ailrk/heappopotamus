@@ -30,12 +30,13 @@
 <main>
 
 <section class="danger" role="alert">
-  <p><strong>Do not attach heappopotamus to a running program on a Linux newer than 6.6. It can crash the
-    whole machine, and what isn't saved is lost.</strong> This is so for 0.4.1, the download, for every older
-    version, and for the newest source. It happens when several threads of the program allocate at once: a
-    fault in the kernel, which our probes set off. Seen on Linux 7.2 and 7.3; 6.6 held; the versions between and arm64 are
-    not tried. A mend is being worked on.</p>
-  <p>Starting a program with heappopotamus is safe if you never gave it rights with <code>just caps</code> or
+  <p><strong>Do not attach heappopotamus 0.4.1 or older to a running program on a Linux newer than 6.6. It can
+    crash the whole machine, and what isn't saved is lost.</strong> 0.4.1 is the download. It happens when several
+    threads of the program allocate at once: a fault in the kernel, which our probes set off. Seen on Linux 7.2
+    and 7.3, x86-64; 6.6 held.</p>
+  <p>The newest source is mended. With many threads it was tried on Linux 6.6, 7.2 and 7.3, x86-64. The versions
+    between and arm64 are not tried: save your work before you attach there.</p>
+  <p>Starting a program with 0.4.1 is safe if you never gave it rights with <code>just caps</code> or
     <code>setcap</code>. If you did, take them away first, as some programs, Python among them, are then
     started with the same probes: <code>sudo setcap -r path/to/heappopotamus</code></p>
 </section>
@@ -98,8 +99,10 @@ just build           # dist/heappopotamus, its tap, a toy program</code></pre>
   <p>Then open a program:</p>
 <pre><code>lopan ./dist/toy --with dist/heappopotamus
 lopan ./dist/toy --with dist/heappopotamus -- its arguments</code></pre>
-  <p>It can also attach to a program that runs already, on Linux 6.6. <strong>On a newer one it can crash the
-    machine</strong>: see the warning at the top.</p>
+  <p>Built from the newest source it can also attach to a program that runs already, by its process number.
+    It needs rights for that: <code>just caps</code>. <strong>Don't with 0.4.1</strong>: see the warning at the
+    top.</p>
+<pre><code>lopan 1234 --with dist/heappopotamus</code></pre>
 </section>
 
 <section>
