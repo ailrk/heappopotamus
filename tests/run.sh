@@ -348,6 +348,8 @@ if command -v go > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/toy-go" 
         'main\.Record\.Next \(\*main\.Record\) -> pointer to' 'main\.Person\.Name = "person-[0-9]+"' \
         'main\.Person\.Friends \(\[\]\*main\.Person, len 1, cap 1\) -> pointer to' 'main\.Tree\.Key = [0-9]+')
     check "go: a page says what each field is, by Go's types and by its debug info ($out)" '[ -z "$out" ]'
+    out=$(python3 tests/moves.py "$hp" "^Go heap" "$t/toy-go" 2>&1)
+    check "go: nothing where another object may take the place unseen can be changed, and that is said ($out)" '[ -z "$out" ]'
     # a slice's backing array starts after Go's header: the pointer into it is followed for every element
     check "go: debug info types every object a slice points to, not its first (Persons: $(grep -c 'main\.Person\.Name = ' "$t/go-fields"))" \
         '[ "$(grep -c "main\.Person\.Name = " "$t/go-fields")" -ge 300 ]'
@@ -374,6 +376,8 @@ if command -v "$php" > /dev/null && reads php "$("$php" -r 'echo PHP_VERSION;' 2
         'Person\.best = object Person #[0-9]+' '\["host"\] => string "localhost"' '\["port"\] => reference: int 8080' \
         '\[[0-9]+\] => float [0-9.]+' 'text "person-[0-9]+"')
     check "php: a page says what each field is: properties by name, array entries by key ($out)" '[ -z "$out" ]'
+    out=$(python3 tests/moves.py "$hp" "^PHP .Zend. heap" "$(command -v "$php")" toys/php/toy.php 2>&1)
+    check "php: nothing where another object may take the place unseen can be changed, and that is said ($out)" '[ -z "$out" ]'
 else
     skip "php: no php (PHP=path/to/php)"
 fi
@@ -436,6 +440,8 @@ if ${CC:-cc} -g -O0 -fno-omit-frame-pointer -pthread -o "$t/toy-stack" toys/stac
     out=$(IFS='|'; has_all "$t/stack" $vars 'its caller.s frame pointer, saved -> pointer to 0x[0-9a-f]+ .*Stack: main thread' \
         'returns to -> code: middle \(toy-stack\)')
     check "stack: a frame's page says its variables by name, its caller's frame pointer, where it returns to ($out)" '[ -z "$out" ]'
+    out=$(python3 tests/moves.py "$hp" "^Stack: " "$t/toy-stack" 2>&1)
+    check "stack: nothing where another object may take the place unseen can be changed, and that is said ($out)" '[ -z "$out" ]'
     if [ $placed = all ]; then
         check "stack: the heap typed from a variable in a frame (items: $(grep -c 'Item\.label = "item"' "$t/stack") of 40)" \
             '[ "$(grep -c "Item\.label = \"item\"" "$t/stack")" -eq 40 ] && grep -q "Item\.number = 117$" "$t/stack"'
