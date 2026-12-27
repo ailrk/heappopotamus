@@ -13,7 +13,8 @@
  *     rest                             dir    what is not the runtime's: C's, the program's file, what is not known
  *
  * There is no node for an object: there are millions, and a collector that copies moves them all. A type is known by
- * its key, so its box stays where it is; one that is gone keeps its box, which then says so. How big a box is goes by
+ * its key, so its box stays where it is. One of which nothing is left goes, after a moment, to a box of those that are
+ * gone (`gone`), and after a while from the map. How big a box is goes by
  * its bytes (of the program's own: with what they hold), in steps with room between them, so that it does not change with every look.
  *
  * What is not the program's own is closed until the reader goes into it: the box is there, at the size it has with all
@@ -45,6 +46,8 @@ typedef struct {
     HeapType is;
     i32 step;     /* how big its box is (size_step) */
     b32 answered; /* it was in the last answer */
+    u64 empty_ms; /* since when there is none of it; 0: there are some. Map_Clock */
+    b32 lived;    /* there ever were some */
     /* Of the program's own: the bytes of others that are held through it. Of the others: those of its bytes that nothing
      * of the program's holds. (hold_share) */
     u64 holds, loose;
@@ -167,6 +170,22 @@ internal void keep_text(Arena *keep, String8 *was, String8 is) {
         *was = Str8Copy(keep, is);
 }
 
+/* where a type is shown: in its place; with those that are gone; or nowhere */
+typedef enum {
+    In_Place,
+    In_Gone,
+    In_None
+} Shown_In;
+#define EMPTY_STAYS 5000   /* ms in its place: around a collection a type is at nothing for a moment */
+#define GONE_STAYS  120000 /* and so long among those that are gone */
+internal Shown_In shown_in(TypeRow const *row, u64 now) {
+    if (!row->lived)
+        return In_None; /* (what was only just made is in no box of its own: it may be gone by the next look) */
+    if (!row->empty_ms || now - row->empty_ms < EMPTY_STAYS)
+        return In_Place;
+    return now - row->empty_ms < GONE_STAYS ? In_Gone : In_None;
+}
+
 internal u64 type_bytes(HeapType const *t) {
     return t->bytes + t->young_bytes;
 }
@@ -217,6 +236,11 @@ internal void rows_take(Map *map, TypesKept *k, Arena *arena) {
         row->is.young_count += t->young_count;
         row->is.young_bytes += t->young_bytes;
         row->answered = row->answered || !none;
+    }
+    for (u32 i = 0; i < k->count; i++) {
+        TypeRow *row = &k->rows[i];
+        row->lived = row->lived || row->is.count;
+        row->empty_ms = row->is.count ? 0 : row->empty_ms ? row->empty_ms : Max(Map_Clock(), 1ull);
     }
 }
 
@@ -660,16 +684,32 @@ internal void tree_make(Tree *t, TypesKept *k, String8 language, u32 *item_of_ro
         THUNKS,
         LIBRARIES,
         RUNTIME,
-        REST
+        REST,
+        GONE
     };
-    u32 thunks = 0, thunks_lib = 0, libraries = 0, runtime = 0, others = 0;
+    u32 thunks = 0, thunks_lib = 0, libraries = 0, runtime = 0, others = 0, gone = 0;
+    u64 now = Map_Clock();
 
     for (u32 r = 0; r < k->count; r++) {
         TypeRow *row = &k->rows[r];
         HeapType const *is = &row->is;
         b32 own = is->whose == Whose_Own;
+        Shown_In in = shown_in(row, now);
+        item_of_row[r] = ~0u;
+        if (in == In_None)
+            continue;
         u32 parent;
-        if (is->whose != Whose_Runtime && is->kind == Type_Thunk) {
+        if (in == In_Gone) {
+            if (!gone) {
+                gone =
+                    box_add(t, root, Str8Lit("gone"), Str8Lit("nothing now"), Str8Lit("gone"),
+                            Str8Lit("Types of which there were some, and of which none is left. They stay here for two "
+                                    "minutes."));
+                t->items[gone].order = GONE;
+                t->items[gone].shut = b_true;
+            }
+            parent = gone;
+        } else if (is->whose != Whose_Runtime && is->kind == Type_Thunk) {
             if (!thunks) {
                 thunks = box_add(t, root, Str8Lit("thunks"), Str8Lit("not computed yet"), Str8Lit("put off"),
                                  Str8Lit("What was put off until somebody needs it, by the place in the code that "
@@ -692,7 +732,7 @@ internal void tree_make(Tree *t, TypesKept *k, String8 language, u32 *item_of_ro
                 t->items[others].shut = b_true;
             }
             parent = module_box(t, out ? root : others, Str8Lit("own"), is->module);
-            t->items[parent].label = k->said.told;
+            t->items[parent].label = Str8F(arena, "x40: 40 of them are there. %.*s", Str8Expand(k->said.told));
         } else if (is->whose == Whose_Library) {
             if (!libraries) {
                 libraries = box_add(t, root, Str8Lit("libraries"), Str8Lit("the libraries' own"), Str8Lit("libraries"),
@@ -711,13 +751,13 @@ internal void tree_make(Tree *t, TypesKept *k, String8 language, u32 *item_of_ro
         item->leaf = b_true;
         item->row = (i32)r;
         item->own = own;
-        item->big = own && (!others || t->items[parent].parent != others);
+        item->big = own && in == In_Place && (!others || t->items[parent].parent != others);
         item->bytes = is->bytes;
         item->holds = row->holds;
         item->weighs = own ? is->bytes + row->holds : row->loose;
         if (row->answered || row->step < 0) /* (one that is gone keeps its size, too: it may come back) */
             row->step = size_step(row->step, is->bytes + row->holds);
-        item_size(item, row->step);
+        item_size(item, in == In_Gone ? 0 : row->step);
         item_of_row[r] = at;
     }
 
@@ -1118,8 +1158,10 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
         HeapTypeLink const *l = &k->said.links[i];
         if (!link_holds(k, l))
             continue;
-        u32 from = stands_for(b, tree.items[item_of_row[k->row_of[l->from]]].node);
-        u32 to = stands_for(b, tree.items[item_of_row[k->row_of[l->to]]].node);
+        u32 from_item = item_of_row[k->row_of[l->from]], to_item = item_of_row[k->row_of[l->to]];
+        if (from_item == ~0u || to_item == ~0u)
+            continue; /* (of what was only just made) */
+        u32 from = stands_for(b, tree.items[from_item].node), to = stands_for(b, tree.items[to_item].node);
         if (from != to || nodes[from].kind == N_Type) {
             lines[links].pair = (u64)from << 32 | to;
             lines[links++].count = l->count;
@@ -1164,7 +1206,7 @@ b32 Types_About(Map *map, Arena *arena, String8 id, TypeAbout *out) {
     u32 row = (u32)b->tree[node].type;
     out->type = k->rows[row].is;
     out->holds = k->rows[row].holds;
-    u32 *node_of = PushArray(arena, u32, k->count + 1);
+    u32 *node_of = PushArray(arena, u32, k->count + 1); /* (0, the program: a type without a box) */
     for (u32 i = 0; i < b->tree_count; i++)
         if (b->tree[i].type >= 0 && b->tree[i].kind == N_Type)
             node_of[b->tree[i].type] = i;
@@ -1179,7 +1221,9 @@ b32 Types_About(Map *map, Arena *arena, String8 id, TypeAbout *out) {
             if ((side ? from : to) != row)
                 continue;
             u32 other = side ? to : from;
-            ends[count++] = (TypeEnd){ k->rows[other].is, b->tree[stands_for(b, node_of[other])].id, l->count };
+            ends[count++] =
+                (TypeEnd){ k->rows[other].is, node_of[other] ? b->tree[stands_for(b, node_of[other])].id : Str8(0, 0),
+                           l->count };
         }
         Sort(ends, count, sizeof(TypeEnd), link_most, 0);
         *(side ? &out->to : &out->from) = ends;
