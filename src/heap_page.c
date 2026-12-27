@@ -974,6 +974,15 @@ internal void pen_to(Pen *pen, u32 col) {
     pen->col += spaces;
 }
 
+/* the beginning of a row: two places, and in them a triangle if it is the one the cursor is on */
+internal void pen_mark(Pen *pen, b32 here) {
+    if (here)
+        pen_put(pen, Str8Lit("\xe2\x96\xb8"), Paint_Keyword); /* U+25B8 */
+    u32 left = here ? 1 : 2;
+    OutF(&pen->out, "%*s", (int)left, "");
+    pen->col += left;
+}
+
 /* a heading, and what is said after it on its line */
 internal void pen_heading(Pen *pen, String8 heading, String8 says) {
     if (pen->line > 1)
@@ -1174,8 +1183,7 @@ internal void panel_fields(Pen *pen, Map *map, Proc *p, Paged const *of, TypedOb
         pen_line(pen, Str8F(arena, "(%u fields before)", object->before), Paint_Comment);
     for (u32 i = 0; i < object->field_count; i++) {
         TypedField *f = &object->fields[i];
-        OutStr(&pen->out, i == under ? Str8Lit("> ") : Str8Lit("  "));
-        pen->col += 2;
+        pen_mark(pen, i == under);
         /* its name and its value have the key its bytes have on the page: which are which is seen by it */
         String8 key =
             f->len ? Str8F(arena, "f%llx%.*s", (unsigned long long)f->off, Str8Expand(pen->key_tail)) : Str8(0, 0);
@@ -1275,8 +1283,7 @@ internal void panel_runtime(Pen *pen, PageFields const *said, u64 at) {
     for (u32 i = first; i < end; i++) {
         ChunkField *f = &said->items[i];
         b32 here = at >= f->off && at < f->off + f->len;
-        OutStr(&pen->out, here ? Str8Lit("> ") : Str8Lit("  "));
-        pen->col += 2;
+        pen_mark(pen, here);
         pen_put(pen, Str8F(pen->arena, "+0x%llx", (unsigned long long)f->off), Paint_Comment);
         pen_to(pen, 0);
         pen_put(pen, f->note, here ? Paint_Keyword : 0)->key =

@@ -20,6 +20,10 @@ def unescape(s):
 def escape(s):
     return s.replace("\\", "\\\\").replace(T, "\\t").replace(NL, "\\n")
 
+def piece(line, span):
+    """what a span is of its line: its place and length are in bytes"""
+    return line.encode()[int(span[1]) - 1 : int(span[1]) - 1 + int(span[2])].decode()
+
 class Program:
     def __init__(self, path, *argv):
         self.p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -62,10 +66,10 @@ class Program:
         """what the panel shows of a field, and the id it is written by"""
         text, spans, _ = self.panel(chunk, key)
         for n, line in enumerate(text.split(NL), 1):
-            if re.match(r"[> ] " + re.escape(field) + "  ", line):
+            if re.match(r"[▸ ] " + re.escape(field) + "  ", line):
                 for x in spans:
                     if int(x[0]) == n and len(x) > 7 and x[7]:
-                        return line[int(x[1]) - 1 : int(x[1]) - 1 + int(x[2])], x[7]
+                        return piece(line, x), x[7]
                 return line, None
         return None, None
 
@@ -101,7 +105,7 @@ expect("the tab, its pages and its panel", unescape(t.tabs[pear]) == "bytes\t1\t
 text, spans, asked = t.panel(pear, "fc")
 expect("what was asked for comes back", asked == ["1", "bytes", "panel", "fc"], asked)
 for says in [
-    r"^Fruit$", r'^  name +"pear" +char\[12\]$', r"^> count +-3 +int$", r"^  weight +0\.1 +double$", r"^  price +2\.5 +float$",
+    r"^Fruit$", r'^  name +"pear" +char\[12\]$', r"^▸ count +-3 +int$", r"^  weight +0\.1 +double$", r"^  price +2\.5 +float$",
     r"^  state +RIPE +State$", r"^  sold +true +(_Bool|bool)$", r"^  sweet +not read: a bit field", r"^  at\.row +0 +short",
     r"^  at\.column +9 +short", r'^ +"from the garden"$', r'^ +"apple", -3, 0\.1, \.\.\.$', r"^  either\.number +77 +long.*if the union holds that",
     r"^  size +UNKNOWN +Size$", r"^  seeds +200 +unsigned char$", r"^  ripeness +-56 +signed char$",
@@ -113,8 +117,8 @@ for says in [
 expect("the source is not newer, and is said to be", "newer" not in text)
 notes = [x[5] for x in t.text(pear, "1", "bytes")[1] if len(x) > 5]
 expect("the page's own words: with a sign only what has one", any(n.endswith("seeds = 200") for n in notes) and any(n.endswith("ripeness = -56") for n in notes) and any("size = UNKNOWN" in n for n in notes), notes[-4:])
-marked = [text.split(NL)[int(x[0]) - 1] for x in spans if x[3] == "4"]
-expect("marked: the cursor's field and its declaration", [m.split()[:2] for m in marked] == [[">", "count"], ["int", "count;"]], marked)
+marked = [text.split(NL)[int(x[0]) - 1] for x in spans if x[3] == "4"][1:]  # (the triangle, too)
+expect("marked: the cursor's field and its declaration", [m.split()[:2] for m in marked] == [["▸", "count"], ["int", "count;"]], marked)
 links = [x for x in spans if len(x) > 6 and x[6]]
 expect("a link opens the tab of bytes", links and all(x[9:11] == ["bytes", "1"] for x in links if x[6].startswith("0x")), links[:2])
 
@@ -134,19 +138,19 @@ for box, tab in [(pear, "bytes"), ("heap", "bytes"), ("heap", "values")]:
     keyed = {}
     for x in spans:
         if len(x) > 4 and x[4]:
-            keyed.setdefault(x[4], []).append(rows[int(x[0]) - 1][int(x[1]) - 1 : int(x[1]) - 1 + int(x[2])])
+            keyed.setdefault(x[4], []).append(piece(rows[int(x[0]) - 1], x))
     for off, words in [("0", ["name", '"pear"']), ("c", ["count", "-3"]), ("1c", ["state", "RIPE"])]:
         expect(f"{box}, {tab}: the field at {off}", keyed.get(f"f{off}{tail}") == words and f"f{off}{tail}" in on_page, keyed.get(f"f{off}{tail}"))
     expect(f"{box}, {tab}: no key that the page has not", set(keyed) <= on_page, set(keyed) - on_page)
 
 # which element of an array the cursor is in
 text, _, _ = t.panel(t.chunks["rows_new"][0], "f38")
-expect("the fourth row of ten", "4 of 10 in this chunk" in text and re.search(r"^  id +103 ", text, re.M) and re.search(r"^> value +0 ", text, re.M), text)
+expect("the fourth row of ten", "4 of 10 in this chunk" in text and re.search(r"^  id +103 ", text, re.M) and re.search(r"^▸ value +0 ", text, re.M), text)
 
 # letters alone are a text, and are written as one; where no type is declared, none is said to be
 note = t.chunks["note_new"][0]
 text, _, _ = t.panel(note, "+3")
-expect("a chunk of letters is one text", re.search(r'^> \(it\) +"from the garden" +char\[16\]$', text, re.M) and " of 16 in this chunk" not in text and "declared" not in text, text)
+expect("a chunk of letters is one text", re.search(r'^▸ \(it\) +"from the garden" +char\[16\]$', text, re.M) and " of 16 in this chunk" not in text and "declared" not in text, text)
 letters = t.bytes(note)
 done, undo, message = t.write(t.cell(note, "f0", "(it)")[1], "of the garden's")
 expect("written as one", done and t.bytes(note) == b"of the garden's\0", message)
@@ -189,7 +193,7 @@ for field, typed, shown, at, now in [
 # seldom ones: texts in an array are each their own; what is behind a text's 0 stays; letters that are not ASCII
 o = t.chunks["odd_new"][0]
 text, _, _ = t.panel(o, "f0")
-for says in [r'^> names\[0\] +"ann" +char\[6\]$', r'^  names\[1\] +"bob" +char\[6\]$', r'^  names\[2\] +"cyd"', r"^  grid\[1\]\[2\] +12 +int$", r'^  spare +"abc" ',
+for says in [r'^▸ names\[0\] +"ann" +char\[6\]$', r'^  names\[1\] +"bob" +char\[6\]$', r'^  names\[2\] +"cyd"', r"^  grid\[1\]\[2\] +12 +int$", r'^  spare +"abc" ',
              r'^  accent +"été" +char\[10\]$', r"^  wide +not read: 16 bytes wide +long double$", r"^  many +Nbbbbbbbbbb1 "]:
     expect(f"the panel does not say {says}", re.search(says, text, re.M), text)
 types = [l.rindex("  ") for l in text.split(NL) if re.match("  (names|spare|accent)", l)]
@@ -219,8 +223,8 @@ expect("a cut text is not to be written, but in the panel", cut and all(len(x) <
 # a struct of thousands: those around the cursor, and that there are more
 b = t.chunks["big_new"][0]
 text, _, _ = t.panel(b, f"f{64 + 8 * 2000:x}")
-shown = re.findall(r"^[> ] slot\[(\d+)\] +0x", text, re.M)
-expect("of thousands of fields those around the cursor", "> slot[2000]" in text and len(shown) == 120 and "1941 fields before" in text and "more fields after" in text, [shown[:2], len(shown), text[:80]])
+shown = re.findall(r"^[▸ ] slot\[(\d+)\] +0x", text, re.M)
+expect("of thousands of fields those around the cursor", "▸ slot[2000]" in text and len(shown) == 120 and "1941 fields before" in text and "more fields after" in text, [shown[:2], len(shown), text[:80]])
 expect("and at the start", "fields before" not in t.panel(b, "f0")[0] and "more fields after" in t.panel(b, "f0")[0])
 values = t.text("heap", "1", "values")[0]
 expect("the table has the first of them", "Big, 1 row; its first fields" in values and "slot[22]" in values and "slot[23]" not in values)
