@@ -321,6 +321,7 @@ expect("nor the numbers in its lists, which grew most, but are there because of 
 s.end()
 
 # thousands of types: laid out and told in a moment, near (all of it said) as from far away
+# (40 ms; with the sanitizers 350, on a full machine more. What went by the square of them would take many seconds)
 say(1000)
 s = Session("type")
 for scale in ["0.05", "2"]:
@@ -331,7 +332,7 @@ for scale in ["0.05", "2"]:
     s.ask("refresh", NL + T.join(["0", "0", "30000", "30000", scale, "", "150"]))
     took = s.worked() - before
     s.look(scale=scale)
-    expect(f"5,000 types at {scale}: {took} ms", took < 400 and (len(s.nodes) > 5000) == (scale == "2"), len(s.nodes))
+    expect(f"5,000 types at {scale}: {took} ms", took < 1500 and (len(s.nodes) > 5000) == (scale == "2"), len(s.nodes))
     others = [n for n, (up, _) in s.nodes.items() if up == "others"]
     expect(f"many modules: those with little are in one box, {'open' if scale == '2' else 'closed'}", "others" in s.nodes and bool(others) == (scale == "2"), others[:3])
     if os.environ.get("TIMES"):
