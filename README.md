@@ -173,9 +173,11 @@ the program (pid 1234)  560 KB, 11503 chunks
 - **Call sites**: the first function on the stack outside the C library,
   the C++ library and the tap. Functions are named from the ELF symbol
   tables; a program without symbols gets `toy+1234`.
-- **Buckets** hold at most 32 chunks: a region's range is halved until
-  each half holds no more. A bucket keeps its place and its name while
-  what is around it changes.
+- **Buckets** (blocks) hold 32 chunks or fewer when they are new: a
+  region's range is halved until each half holds no more. One that is there
+  stays until it has more than 64, and two are joined at 16. The one you
+  selected or are reading is not cut, up to 1,024 chunks. A bucket keeps its
+  place and its name while what is around it changes.
 - **Pointers**: every aligned word of a chunk (its first kilobyte) that
   falls inside a live chunk. A number that only looks like an address
   counts too, so these are marked as guesses (lopan's dotted underline).

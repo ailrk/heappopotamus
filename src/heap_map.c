@@ -93,6 +93,7 @@ typedef enum {
 typedef struct {
     String8 id, name, hash;
     String8 set; /* a bucket's: of its chunks (where, how big, whose), shown or not: what its parents hash */
+    Range range; /* a bucket's: the addresses it is of (span 0: a shape's, of none) */
     u32 kind;
     u32 parent;
     u32 first, count; /* children: nodes first .. first + count - 1 (a bucket's: its chunks, once it is shown) */
@@ -317,6 +318,7 @@ typedef struct {
     String8 *ids;
     u32 count, cap;
     u32 *first, *n; /* per bucket: position of its first chunk in the group, how many */
+    Range *ranges;  /* and the addresses it is of; span 0: of none (a shape's) */
 } Split;
 
 /* room for one more bucket: a group has far fewer buckets than chunks, so their lists grow as they come
@@ -326,7 +328,9 @@ internal u32 split_add(Arena *arena, Split *s) {
         u32 cap = s->cap ? s->cap * 2 : 16;
         String8 *ids = PushArrayNoZero(arena, String8, cap);
         u32 *first = PushArrayNoZero(arena, u32, cap), *n = PushArrayNoZero(arena, u32, cap);
+        Range *ranges = PushArray(arena, Range, cap);
         if (s->count) {
+            MemCopy(ranges, s->ranges, (usize)s->count * sizeof(Range));
             MemCopy(ids, s->ids, (usize)s->count * sizeof(String8));
             MemCopy(first, s->first, (usize)s->count * sizeof(u32));
             MemCopy(n, s->n, (usize)s->count * sizeof(u32));
@@ -334,37 +338,133 @@ internal u32 split_add(Arena *arena, Split *s) {
         s->ids = ids;
         s->first = first;
         s->n = n;
+        s->ranges = ranges;
         s->cap = cap;
     }
     return s->count++;
 }
 
-internal void split_range(Arena *arena, Chunk const *chunks, Group *g, u32 i0, u32 i1, u64 lo, u64 span, String8 key,
-                          Split *s) {
-    if (i1 - i0 <= BUCKET_MAX || span <= 16) {
-        u32 b = split_add(arena, s);
-        s->ids[b] = Str8F(arena, "%.*s/%llx+%llx", Str8Expand(key), (unsigned long long)lo, (unsigned long long)span);
-        s->first[b] = i0;
-        s->n[b] = i1 - i0;
+internal BuiltBucket *built_find(Build *b, String8 id);
+
+/* The addresses a bucket is of: a range halved from a bigger one, so its span is a power of two and it begins at
+ * a multiple of that. Of two such, one holds the other or they have nothing in common */
+internal b32 range_holds(Range outer, Range inner) {
+    return outer.span >= inner.span && (inner.lo & ~(outer.span - 1)) == outer.lo;
+}
+
+/* What a group is cut by: its chunks, and how it was cut in the build before. Cut by the chunks' number alone, a
+ * bucket went, and two others came, with one chunk more, and whoever had it selected or was reading it lost it. So
+ * one that was there stays: until it has SPLIT_AT chunks, twice what a new one may have; and what was cut is one
+ * again only once it has no more than JOIN_AT. What the reader holds (`held`) is not cut or joined at all */
+typedef struct {
+    Arena *arena;
+    Chunk const *chunks;
+    Group *group;
+    String8 key;
+    Range const *was; /* the buckets it had, by address */
+    u32 was_count;
+    Range held[HELD_MAX];
+    u32 held_count;
+    Split *out;
+} Cut;
+
+/* the first of the buckets it had that begins at `at` or after */
+internal u32 cut_was_from(Cut const *cut, u64 at) {
+    return SortedFrom(cut->was, cut->was_count, lo, at);
+}
+
+/* is this range, with n chunks in it, to be one bucket? */
+internal b32 cut_is_one(Cut const *cut, Range range, u32 n) {
+    if (range.span <= 16)
+        return b_true;
+    for (u32 h = 0; h < cut->held_count; h++) {
+        if (cut->held[h].lo == range.lo && cut->held[h].span == range.span)
+            return n <= HELD_CHUNKS;
+        if (range_holds(range, cut->held[h]))
+            return b_false; /* down to it */
+    }
+    u32 from = cut_was_from(cut, range.lo), count = 0;
+    b32 itself = b_false;
+    for (u32 k = from; k < cut->was_count && count < 2 && range_holds(range, cut->was[k]); k++, count++)
+        itself = cut->was[k].span == range.span;
+    if (itself)
+        return n <= SPLIT_AT;
+    return n <= (count > 1 ? JOIN_AT : BUCKET_MAX);
+}
+
+internal void split_range(Cut *cut, u32 i0, u32 i1, Range range) {
+    Group const *g = cut->group;
+    if (cut_is_one(cut, range, i1 - i0)) {
+        u32 b = split_add(cut->arena, cut->out);
+        cut->out->ids[b] = Str8F(cut->arena, "%.*s/%llx+%llx", Str8Expand(cut->key), (unsigned long long)range.lo,
+                                 (unsigned long long)range.span);
+        cut->out->ranges[b] = range;
+        cut->out->first[b] = i0;
+        cut->out->n[b] = i1 - i0;
         return;
     }
-    u64 mid = lo + span / 2;
-    u32 at = i0;
-    {
-        u32 a = i0, z = i1;
-        while (a < z) {
-            u32 k = (a + z) / 2;
-            if (chunks[g->chunks[k]].addr < mid)
-                a = k + 1;
-            else
-                z = k;
-        }
-        at = a;
+    u64 half = range.span / 2, mid = range.lo + half;
+    u32 at = i0, z = i1;
+    while (at < z) {
+        u32 k = (at + z) / 2;
+        if (cut->chunks[g->chunks[k]].addr < mid)
+            at = k + 1;
+        else
+            z = k;
     }
     if (at > i0)
-        split_range(arena, chunks, g, i0, at, lo, span / 2, key, s);
+        split_range(cut, i0, at, (Range){ range.lo, half });
     if (i1 > at)
-        split_range(arena, chunks, g, at, i1, mid, span / 2, key, s);
+        split_range(cut, at, i1, (Range){ mid, half });
+}
+
+/* the bucket with an id in a build: its range, if it is of the group `key`; false if none */
+internal b32 held_range(Build *was, String8 id, String8 key, Range *range) {
+    if (!was->index.size || !id.size)
+        return b_false;
+    if (Str8HasPrefix(id, Str8Lit("0x"))) {
+        /* a chunk: the bucket it was in */
+        i64 at = Look_ChunkAt(was->look->chunks, was->look->count, Str8ToU64(Str8Skip(id, 2), 16));
+        if (at < 0)
+            return b_false;
+        id = was->buckets[was->bucket_of[at]].id;
+    }
+    BuiltBucket *bucket = built_find(was, id);
+    if (!bucket || !bucket->range.span || bucket->id.size <= key.size || !Str8HasPrefix(bucket->id, key) ||
+        bucket->id.str[key.size] != '/')
+        return b_false;
+    *range = bucket->range;
+    return b_true;
+}
+
+/* a group's chunks, cut into buckets */
+internal void split_group(Arena *arena, Chunk const *chunks, Group *g, String8 key, Build *was, Visible const *vis,
+                          Split *out) {
+    Cut cut = { .arena = arena, .chunks = chunks, .group = g, .key = key, .out = out };
+    for (u32 k = 0; k < was->cut_count; k++) {
+        if (Str8Match(was->cuts[k].key, key)) {
+            cut.was = was->cuts[k].ranges;
+            cut.was_count = was->cuts[k].count;
+            break;
+        }
+    }
+    String8 looked_at[HELD_MAX] = { vis ? vis->sel : Str8(0, 0), vis ? vis->read : Str8(0, 0) };
+    for (u32 k = 0; k < HELD_MAX && cut.was_count; k++)
+        if (held_range(was, looked_at[k], key, &cut.held[cut.held_count]))
+            cut.held_count++;
+
+    /* from the smallest range that all of them are in; or from the bucket that was there and holds that, though
+     * they have become fewer */
+    u64 first = chunks[g->chunks[0]].addr, last = chunks[g->chunks[g->n - 1]].addr, span = 16;
+    while (span && (first ^ last) >= span)
+        span <<= 1;
+    if (!span)
+        span = 1ull << 63;
+    Range all = { first & ~(span - 1), span };
+    u32 after = SortedAfter(cut.was, cut.was_count, lo, all.lo);
+    if (after && range_holds(cut.was[after - 1], all))
+        all = cut.was[after - 1];
+    split_range(&cut, 0, g->n, all);
 }
 
 /* A group's buckets when the look has an order of its own (a shape's): its chunks in that order, a
@@ -962,7 +1062,6 @@ internal int key_cmp(void const *a, void const *b, void *ctx) {
     return x < y ? -1 : x > y;
 }
 
-internal BuiltBucket *built_find(Build *b, String8 id);
 internal b32 view_reads(Visible const *vis);
 
 /* a bucket this big on screen shows its chunks, when the window does not say how big an open
@@ -1536,6 +1635,7 @@ internal void texts_make(Map *map, Build *b, Build *prev, TNode *nodes, u32 firs
             /* a summary: a line per chunk, made when asked for; its hash, of its chunks */
             BuiltBucket *bk = &b->buckets[b->bucket_count++];
             bk->id = bn->id;
+            bk->range = bn->range;
             bk->summary = b_true;
             bk->count = bn->nmembers;
             bk->chunk_of = bn->members;
@@ -1603,6 +1703,7 @@ internal void texts_make(Map *map, Build *b, Build *prev, TNode *nodes, u32 firs
             ArenaPopTo(refs.arena, refs_from); /* mentions are of lines, and far there are none */
         BuiltBucket *bk = &b->buckets[b->bucket_count++];
         bk->id = bn->id;
+        bk->range = bn->range;
         bk->text = Str8Copy(arena, OutString(&t.text));
         bk->paint = Str8Copy(arena, OutString(&t.paint));
         bk->hunks = Str8Copy(arena, OutString(&hunks));
@@ -1882,6 +1983,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     prof("groups");
     /* buckets in each group */
     Split *splits = PushArray(arena, Split, group_count + 1);
+    b->cuts = PushArray(arena, BuiltCut, group_count + 1);
     u32 bucket_total = 0;
     for (u32 g = 0; g < group_count; g++) {
         Group *gr = &groups[g];
@@ -1893,14 +1995,9 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
             bucket_total += s->count;
             continue;
         }
-        u64 first = chunks[gr->chunks[0]].addr, last = chunks[gr->chunks[gr->n - 1]].addr;
-        u64 span = 16;
-        while (span && (first ^ last) >= span)
-            span <<= 1;
-        if (!span)
-            span = 1ull << 63;
         String8 key = view == View_Site ? Str8F(arena, "site-%.*s", Str8Expand(gr->key)) : gr->key;
-        split_range(arena, chunks, gr, 0, gr->n, first & ~(span - 1), span, key, s);
+        split_group(arena, chunks, gr, key, prev, vis, s);
+        b->cuts[b->cut_count++] = (BuiltCut){ key, s->ranges, s->count };
         bucket_total += s->count;
     }
 
@@ -2009,6 +2106,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
             TNode *bn = &nodes[next_bucket++];
             bn->kind = N_Bucket;
             bn->id = splits[g].ids[k];
+            bn->range = splits[g].ranges[k];
             bn->key = Str8Hash(bn->id);
             u64 lo = chunks[gr->chunks[splits[g].first[k]]].addr;
             /* its name says what is in it: the site most of its chunks come from, how many, and where */

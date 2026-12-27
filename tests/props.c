@@ -253,7 +253,7 @@ internal Visible view_random(Rng *r, World const *w, char sel[32]) {
     sel[0] = 0;
     if (w->count && rng_chance(r, 60))
         snprintf(sel, 32, "0x%llx", (unsigned long long)w->chunks[rng_below(r, w->count)].addr);
-    return (Visible){ x, y, x + span, y + span, scales[rng_below(r, ArrayCount(scales))], 150, Str8C(sel) };
+    return (Visible){ x, y, x + span, y + span, scales[rng_below(r, ArrayCount(scales))], 150, Str8C(sel), { 0 } };
 }
 
 internal ViewKind grain_random(Rng *r) {
@@ -296,6 +296,108 @@ internal b32 prop_boxes(Rng *r, u32 size, Why *why) {
         ScratchRelease(t);
         Look_Release(look);
     }
+    Map_Release(map);
+    free(w);
+    return ok;
+}
+
+/* the addresses a bucket's id says it is of (KEY/LO+SPAN, in hex); false if it is no bucket's */
+internal b32 id_range(String8 id, u64 *lo, u64 *span) {
+    usize plus = Str8FindByteRev(id, '+'), slash = Str8FindByteRev(id, '/');
+    if (plus == STR8_NOT_FOUND || slash == STR8_NOT_FOUND || slash > plus)
+        return b_false;
+    *lo = Str8ToU64(Str8Substr(id, slash + 1, plus), 16);
+    *span = Str8ToU64(Str8Skip(id, plus + 1), 16);
+    return *span != 0;
+}
+
+/* the chunks of a bucket of this world: of its addresses, and by call site of the site `of` */
+internal u32 world_in(World const *w, u64 lo, u64 span, ViewKind grain, u32 of) {
+    u32 n = 0;
+    for (u32 i = 0; i < w->count; i++)
+        n += w->chunks[i].addr - lo < span && (grain == View_Address || w->chunks[i].stack == of);
+    return n;
+}
+
+/* A program that goes on allocating and freeing, and a reader who has a bucket selected, or a chunk in it, or its
+ * page open: that bucket is on the map for as long as there is a chunk in it. And one that nobody holds is not cut
+ * for a chunk or two more: it is there while it has more than a new one may have, up to twice that */
+internal b32 prop_steady(Rng *r, u32 size, Why *why) {
+    World *w = (World *)calloc(1, sizeof(World));
+    Given given = { { given_read, given_release, 0 }, w };
+    Map *map = Map_Make();
+    Map_SetRelative(map, b_true);
+    ViewKind grain = grain_random(r);
+    b32 added, ok = b_true;
+    ArenaTemp t = ScratchGet(0, 0);
+    for (u32 i = 0; i < 3; i++)
+        world_step(w, r, size + 2, &added);
+    while (!w->count)
+        world_step(w, r, size + 2, &added);
+    Visible vis = { 0, 0, 3000, 3000, 0.2, 150, { 0 }, { 0 } };
+    Look *look = world_look(w);
+    Map_Build(map, look, &given.memory, grain, &vis);
+    Look_Release(look);
+
+    /* the bucket of some chunk, held in one of three ways */
+    Chunk held = w->chunks[rng_below(r, w->count)];
+    String8 chunk_id = Str8F(t.arena, "0x%llx", (unsigned long long)held.addr), bucket = Str8(0, 0);
+    Index ix;
+    ok = index_read(t.arena, Str8Copy(t.arena, Map_Index(map)), &ix, why);
+    u64 lo = 0, span = 0;
+    for (u32 i = 0; i < ix.count && ok && !bucket.size; i++) {
+        String8 id = Str8Unescape(t.arena, ix.nodes[i].id);
+        u32 under = 0;
+        u64 *addrs = id_range(id, &lo, &span) ? Map_Under(map, t.arena, id, &under) : 0;
+        for (u32 k = 0; k < under; k++)
+            if (addrs[k] == held.addr)
+                bucket = id;
+    }
+    u32 way = rng_below(r, 3);
+    vis.sel = way == 0 ? bucket : way == 1 ? chunk_id : Str8(0, 0);
+    vis.read = way == 2 ? bucket : Str8(0, 0);
+
+    for (u32 step = 0; step < 4 + size * 2 && ok; step++) {
+        String8 before = Str8Copy(t.arena, Map_Index(map));
+        world_step(w, r, size + 2, &added);
+        look = world_look(w);
+        Map_Build(map, look, &given.memory, grain, &vis);
+        Look_Release(look);
+        Index was;
+        ok = index_read(t.arena, before, &was, why) &&
+             index_read(t.arena, Str8Copy(t.arena, Map_Index(map)), &ix, why) && boxes_hold(&ix, why);
+        id_range(bucket, &lo, &span);
+        u32 left = world_in(w, lo, span, grain, held.stack);
+        if (!left)
+            break; /* all of it is freed: there is nothing to hold */
+        b32 chunk_there = Look_ChunkAt(w->chunks, w->count, held.addr) >= 0;
+        if (ok && left && (way != 1 || chunk_there) && index_find(&ix, Str8Unescape(t.arena, bucket)) < 0) {
+            b32 there = b_false;
+            for (u32 i = 0; i < ix.count && !there; i++)
+                there = Str8Match(Str8Unescape(t.arena, ix.nodes[i].id), bucket);
+            if (!there) {
+                WHY(why, "step %u: %.*s is held (%s) and has %u chunks, and went", step, Str8Expand(bucket),
+                    way == 0   ? "selected"
+                    : way == 1 ? "a chunk of it is"
+                               : "read",
+                    left);
+                ok = b_false;
+            }
+        }
+        if (way == 1 && !chunk_there)
+            break; /* nothing holds it any more */
+        for (u32 i = 0; i < was.count && ok && grain == View_Address; i++) {
+            u64 its_lo, its_span;
+            if (!id_range(was.nodes[i].id, &its_lo, &its_span))
+                continue;
+            u32 now = world_in(w, its_lo, its_span, grain, 0);
+            if (now > 32 && now <= 64 && index_find(&ix, was.nodes[i].id) < 0) {
+                WHY(why, "step %u: %.*s has %u chunks, and was cut", step, Str8Expand(was.nodes[i].id), now);
+                ok = b_false;
+            }
+        }
+    }
+    ScratchRelease(t);
     Map_Release(map);
     free(w);
     return ok;
@@ -426,7 +528,7 @@ internal b32 prop_pause(Rng *r, u32 size, Why *why) {
     }
     Memory_Release(kept);
     Look *resumed = world_look(w);
-    Visible all = { 0, 0, 1e9, 1e9, 0.02, 150, Str8(0, 0) };
+    Visible all = { 0, 0, 1e9, 1e9, 0.02, 150, Str8(0, 0), { 0 } };
     Map_Build(map, resumed, &given.memory, grain, &all);
     if (ok && Map_Chunks(map) != w->count) {
         WHY(why, "resumed with %u chunks in the world, the map has %u", w->count, Map_Chunks(map));
@@ -859,7 +961,7 @@ internal void golden(void) {
         Map *map = Map_Make();
         Map_SetRelative(map, b_true);
         Look *look = world_look(w);
-        Visible far = { 0, 0, 1e6, 1e6, 0.02, 150, Str8(0, 0) };
+        Visible far = { 0, 0, 1e6, 1e6, 0.02, 150, Str8(0, 0), { 0 } };
         Map_Build(map, look, &given.memory, g ? View_Site : View_Address, &far);
         printf("==== by %s, far out\n%.*s", names[g], Str8Expand(Map_Index(map)));
         Map_Build(map, look, &given.memory, g ? View_Site : View_Address, 0);
@@ -1044,6 +1146,7 @@ int main(int argc, char **argv) {
     }
     prop_run("boxes: every node one box, inside its parent's, none over another", 300, 12, prop_boxes);
     prop_run("still: the same seen again comes to rest, the same map and no change", 200, 12, prop_still);
+    prop_run("steady: a block held by the reader stays, and none is cut for a chunk more", 300, 12, prop_steady);
     prop_run("pause: the map as it was, its bytes as they were, and the change told after", 200, 10, prop_pause);
     prop_run("shape: what a chunk reaches, those chunks and no other, and their map holds", 300, 12, prop_shape);
     prop_run("names: a structure of a known shape, from any chunk of it, is named for what it is", 400, 12, prop_names);

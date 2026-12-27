@@ -229,8 +229,9 @@ typedef struct {
     b32 built;
     /* what the window shows (wants-view): before it says, nothing but the outline */
     Visible vis;
-    u8 sel[1024]; /* vis.sel's bytes */
-    b32 view_new; /* a view came that shows other chunks: say so at the next `changed` */
+    u8 sel[1024];  /* vis.sel's bytes */
+    u8 read[1024]; /* and vis.read's */
+    b32 view_new;  /* a view came that shows other chunks: say so at the next `changed` */
     /* news (says): what is to be told in the window's log, until it asks */
     Out news;
     u64 lost_told;            /* events lost, as last told */
@@ -1042,6 +1043,11 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
                     known = Map_Page(s->map, s->proc, s->paused, arena, id, k, b_true, &text, &spans);
                 if (!known)
                     text = spans = Str8(0, 0);
+                else if (id.size <= sizeof(s->read)) {
+                    /* what is read is not to be cut or joined under the reader (Cut) */
+                    MemCopy(s->read, id.str, id.size);
+                    s->vis.read = Str8(s->read, id.size);
+                }
                 OutField(o, text);
                 OutStr(o, Str8Lit("\t"));
                 OutField(o, spans);

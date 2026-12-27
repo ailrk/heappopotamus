@@ -533,6 +533,7 @@ typedef struct {
     f64 x0, y0, x1, y1, scale;
     f64 open; /* a box is open (its children shown) when sqrt(w*h)*scale >= open; 0: not said */
     String8 sel;
+    String8 read; /* the box the editor reads: of which a page was asked for last; empty: none */
 } Visible;
 /* the map of what a look found (kept by the map while it is built of it): true if the map is not what
  * it was. `memory`: where the bytes of the chunks shown are read (heap_memory.h). `vis` 0: every chunk

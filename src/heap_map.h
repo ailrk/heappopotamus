@@ -7,7 +7,11 @@
 #include "heap_look.h"
 #include "heap_memory.h"
 
-#define BUCKET_MAX  32   /* chunks in a bucket at most (unless they sit closer than 16 bytes, which they cannot) */
+#define BUCKET_MAX  32   /* chunks in a new bucket at most (unless they sit closer than 16 bytes, which they cannot) */
+#define SPLIT_AT    64   /* one that is there is cut only when it has more than this */
+#define JOIN_AT     16   /* and those cut from one are one again when they have no more than this together */
+#define HELD_CHUNKS 1024 /* one selected or read is not cut, up to this many: they are all shown while it is */
+#define HELD_MAX    2    /* what the reader holds: what is selected, and what the editor reads */
 #define SCAN_MAX    1024 /* bytes of a chunk read for pointers */
 #define HEX_BYTES   64   /* shown */
 #define PTR_LINES   4    /* pointer lines shown per chunk */
@@ -60,10 +64,22 @@ typedef struct {
 
 /* ---- what a build leaves ---- */
 
+typedef struct {
+    u64 lo, span; /* addresses from lo on, so many */
+} Range;
+
+/* how a group was cut into buckets, by address: the next build goes by it */
+typedef struct {
+    String8 key;
+    Range const *ranges;
+    u32 count;
+} BuiltCut;
+
 /* a bucket: its chunks shown (promoted: text, paint and hunks made), or a
  * summary of them, a line each, made only when lopan asks for it */
 typedef struct {
     String8 id, text, paint, hunks;
+    Range range; /* the addresses it is of; span 0: of none (a shape's) */
     b32 summary;
     u32 *chunk_of; /* a summary's chunks (indices into the build's snapshot) */
     u32 count;
@@ -94,6 +110,8 @@ typedef struct {
     u32 place_count;
     BuiltBucket *buckets;
     u32 bucket_count;
+    BuiltCut *cuts; /* by group (none of a shape's) */
+    u32 cut_count;
     u32 *table; /* bucket + 1 by id hash */
     u32 table_cap;
     Memo *memos; /* by address */

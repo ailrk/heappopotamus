@@ -30,6 +30,10 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ### Fixed
 
+- **A block you selected or are reading stays on the map** while there is a
+  chunk in it. A block was cut in two for one chunk more, and the
+  selection was gone with it. One that nobody looks at is cut later now, at
+  64 chunks, and joined again at 16.
 - On arm64 the variables in a stack frame of GCC's are read, and what only
   they point to is typed; a frame on the map is the function's own, where
   before it could hold a part of its neighbour's.
