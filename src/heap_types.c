@@ -102,6 +102,15 @@ typedef struct TypesKept {
     u32 page_count;
     u64 page_of;   /* its type's id and its number, hashed */
     f64 own_scale; /* how much bigger the program's own boxes are drawn */
+    /* the places that make the objects of the type somebody looks at: a runtime may go through all of the program's code for
+     * them, and is asked at each look otherwise */
+    struct {
+        Arena *in;
+        u64 of, asked, took; /* the type's key, hashed; when (Map_Clock), and how long it took; 0: none yet */
+        HeapPlace *places;
+        u32 all;
+        String8 told;
+    } made;
 } TypesKept;
 
 /* ---- asking ---- */
@@ -1439,6 +1448,34 @@ b32 Types_ObjectOf(String8 id, ObjectId *out) {
     return b_true;
 }
 
+u32 Types_Places(Map *map, Proc *p, Runtime const *rt, Chunk const *chunks, u32 n, String8 key, HeapPlace const **out,
+                 String8 *told) {
+    enum {
+        LEAST_MS = 2000,
+        TIMES = 20 /* not again before so many times as long as it took */
+    };
+    TypesKept *kept = map->types;
+    *told = Str8(0, 0);
+    *out = 0;
+    if (!kept || !rt->places)
+        return 0;
+    u64 of = Str8Hash(key) | 1, now = Map_Clock();
+    if (kept->made.of != of || now - kept->made.asked > Max((u64)LEAST_MS, TIMES * kept->made.took)) {
+        if (!kept->made.in)
+            kept->made.in = ArenaAlloc(GB(4));
+        ArenaClear(kept->made.in);
+        kept->made.places = PushArray(kept->made.in, HeapPlace, PLACES_MOST);
+        kept->made.told = Str8(0, 0);
+        kept->made.all = rt->places(p, chunks, n, kept->made.in, key, PLACES_MOST, kept->made.places, &kept->made.told);
+        kept->made.of = of;
+        kept->made.asked = Map_Clock();
+        kept->made.took = kept->made.asked - now;
+    }
+    *out = kept->made.places;
+    *told = kept->made.told;
+    return kept->made.all;
+}
+
 void Types_PageKeep(Map *map, String8 id, u64 k, ObjectRow const *rows, u32 count) {
     TypesKept *kept = map->types;
     if (!kept)
@@ -1480,5 +1517,7 @@ void Types_Release(Map *map) {
         return;
     ArenaRelease(map->types->said_in[0]);
     ArenaRelease(map->types->said_in[1]);
+    if (map->types->made.in)
+        ArenaRelease(map->types->made.in);
     map->types = 0;
 }

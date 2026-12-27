@@ -1160,7 +1160,8 @@ internal b32 source_name(String8 path) {
     usize dot = Str8FindByteRev(name, '.');
     String8 ending = dot == STR8_NOT_FOUND ? Str8(0, 0) : Str8Skip(name, dot + 1);
     String8 known = Str8Lit("c h cc cpp cxx c++ hh hpp hxx h++ inc inl ipp tcc m mm rs go ml mli hs zig nim d di swift "
-                            "f f90 f95 f03 f08 ads adb pas pp cr odin vala s S asm y l re ");
+                            "f f90 f95 f03 f08 java kt scala cs fs py pyi rb php erl hrl ex exs js ts ads adb pas pp "
+                            "cr odin vala s S asm y l re ");
     while (known.size) {
         if (Str8Match(Str8Eat(&known, ' '), ending))
             return ending.size > 0;
@@ -2292,7 +2293,10 @@ internal void type_ends(Pen *pen, String8 topic, String8 none, TypeEnd const *en
         pen_line(pen, Str8F(arena, "and %u types more", count - shown), Paint_Comment);
 }
 
-b32 Map_TypePage(Map *map, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans) {
+internal void made_places(Pen *pen, Map *map, Proc *p, Runtime const *rt, Chunk const *chunks, u32 n, String8 key,
+                          u32 most, b32 panel, u32 *part);
+
+b32 Map_TypePage(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans) {
     TypeAbout about = { 0 };
     if (k != 1 || !Types_About(map, arena, id, &about))
         return b_false;
@@ -2338,6 +2342,11 @@ b32 Map_TypePage(Map *map, Arena *arena, String8 id, u64 k, String8 *text, Strin
         pen_put(&pen, Str8F(arena, "made by %.*s", Str8Expand(t->made)), 0);
         pen_newline(&pen);
     }
+    Chunk *chunks;
+    u32 n;
+    Runtime const *rt = Types_Runtime(arena, map->builds[map->cur].look, &chunks, &n);
+    if (rt)
+        made_places(&pen, map, p, rt, chunks, n, t->key, 30, b_false, 0);
     type_ends(&pen, Str8Lit("pointed to by"), Str8Lit("no type: a variable or a stack may hold them"), about.from,
               about.from_count);
     type_ends(&pen, Str8Lit("points to"), Str8Lit("no type"), about.to, about.to_count);
@@ -2916,6 +2925,67 @@ internal b32 panel_column(Pen *pen, Map *map, HeapObject const *rows, u32 count,
     return b_true;
 }
 
+/* The places in the source where objects of a type are made: how many each made, and its line, if the file is here. *part: whether the
+ * part `source` has begun; it does here, if there is something to say (0: it is no part) */
+internal void made_places(Pen *pen, Map *map, Proc *p, Runtime const *rt, Chunk const *chunks, u32 n, String8 key,
+                          u32 most, b32 panel, u32 *part) {
+    enum {
+        WIDEST = 50
+    };
+    Arena *arena = pen->arena;
+    HeapPlace const *places;
+    String8 told;
+    u32 all = Types_Places(map, p, rt, chunks, n, key, &places, &told), count = Min(all, most), wide = 5;
+    if (!count && !told.size)
+        return;
+    if (part && !(*part)++)
+        object_part(pen, panel, "source");
+    else if (part || count)
+        pen_newline(pen);
+    String8 *where = PushArray(arena, String8, count + 1);
+    b32 counted = b_false;
+    for (u32 i = 0; i < count; i++) {
+        HeapPlace const *at = &places[i];
+        String8 in = at->in.size ? at->in : at->module;
+        where[i] = at->line ? Str8F(arena, "%.*s%s%.*s:%u", Str8Expand(in), in.size ? ", " : "",
+                                    Str8Expand(path_name(at->file)), at->line)
+                            : Str8F(arena, "%.*s", Str8Expand(in.size ? in : path_name(at->file)));
+        where[i] = cut_to(arena, one_line(arena, where[i]), WIDEST);
+        wide = Max(wide, cells(where[i]));
+        counted = counted || at->count;
+    }
+    if (count)
+        pen_columns(pen, Str8F(arena, "%-*s  %-9s  %-8s  the line", (int)wide, counted ? "made at" : "may be made at",
+                               "of them", "bytes"));
+    for (u32 i = 0; i < count; i++) {
+        HeapPlace const *at = &places[i];
+        pen_put(pen, where[i], at->whose == Whose_Own ? 0 : Paint_Comment)->note = at->file;
+        pen_to(pen, wide + 3);
+        pen_put(pen, at->count ? Types_Number(arena, at->count) : Str8Lit("-"),
+                at->count ? Paint_Number : Paint_Comment);
+        pen_to(pen, wide + 3 + 11);
+        pen_put(pen, at->bytes ? Types_Size(arena, at->bytes) : Str8Lit("-"), Paint_Comment);
+        pen_to(pen, wide + 3 + 11 + 10);
+        String8 path = at->file;
+        if (at->line && path.size &&
+            path.str[0] != '/') /* (as its compiler was told it: from where it is run, often) */
+            path = Str8F(arena, "/proc/%d/cwd/%.*s", map->builds[map->cur].look->pid, Str8Expand(path));
+        Source source = at->line ? source_read(arena, path, Str8(0, 0)) : (Source){ 0 };
+        String8 line =
+            source.text.size ? source_shown(arena, Str8Trim(source_line(source.text, at->line))) : Str8(0, 0);
+        pen_put(pen, line.size ? cut_to(arena, line, 80) : Str8Lit("-"), line.size ? Paint_String : Paint_Comment);
+        pen_newline(pen);
+    }
+    if (all > count)
+        pen_line(pen, Str8F(arena, "and %.*s places more", Str8Expand(Types_Number(arena, all - count))),
+                 Paint_Comment);
+    if (told.size) {
+        if (count)
+            pen_newline(pen);
+        pen_line(pen, told, Paint_Comment);
+    }
+}
+
 /* a value of an object's whole, as far as one reads: its text with its lines, or the first of its items. part: `says`, what
  * its runtime says of it at once, is not all of it */
 internal void panel_whole(Pen *pen, Proc *p, Runtime const *rt, Chunk const *chunks, u32 n, HeapObject const *of,
@@ -3153,6 +3223,12 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
             pen_put(&pen, Str8F(arena, "it was made by %.*s", Str8Expand(itself.type.made)), 0);
             pen_newline(&pen);
         }
+        if (it.made.size) {
+            if (!made++)
+                object_part(&pen, panel, "source");
+            pen_put(&pen, Str8F(arena, "it was made by %.*s", Str8Expand(it.made)), 0);
+            pen_newline(&pen);
+        }
         for (u32 i = 0; i < it.field_count; i++) {
             ObjectField const *f = &it.fields[i];
             if (!f->made.size || (field < it.field_count && it.fields[field].made.size && i != field))
@@ -3164,6 +3240,7 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
             pen_put(&pen, f->made, 0);
             pen_newline(&pen);
         }
+        made_places(&pen, map, p, rt, chunks, n, of.key, 8, panel, &made);
 
         /* (beside its type's bytes and values it has none of its own) */
         if (!panel) {

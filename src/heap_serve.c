@@ -1126,7 +1126,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
                     known = !panel.size && k == 1 &&
                             Map_Object(s->map, s->proc, s->paused, arena, id, k, Str8(0, 0), &text, &spans);
                 else if (Str8Match(tab, Str8Lit(TAB_TYPE)))
-                    known = !panel.size && Map_TypePage(s->map, arena, id, k, &text, &spans);
+                    known = !panel.size && Map_TypePage(s->map, s->proc, arena, id, k, &text, &spans);
                 else if (!values && !Str8Match(tab, Str8Lit(TAB_BYTES)))
                     known = b_false; /* a tab no node has */
                 else if (panel.size)

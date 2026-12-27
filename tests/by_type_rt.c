@@ -354,6 +354,24 @@ internal String8 fake_whole(Proc *p, Chunk const *chunks, u32 n, Arena *arena, S
     return Str8(out, most);
 }
 
+/* where nodes are made: a line of this file, as its compiler was told it, and one that isn't here; and where leaves may be */
+internal u32 fake_places(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u32 max, HeapPlace *out,
+                         String8 *told) {
+    Unused(p), Unused(chunks), Unused(n), Unused(arena), Unused(max);
+    b32 node = Str8Match(key, Str8Lit("Main.Node")), leaf = Str8Match(key, Str8Lit("Main.Leaf"));
+    if (Str8Match(key, Str8Lit("Main.Late")))
+        *told = Str8Lit("Built with -places it says where.");
+    if (!node && !leaf)
+        return 0;
+    out[0] = (HeapPlace){ .key = key, .module = Str8Lit("Main"), .in = Str8Lit("insert"), .file = Str8Lit(__FILE__) };
+    out[0].line = __LINE__; /* here a node is made */
+    out[1] = (HeapPlace){ .key = key, .module = Str8Lit("Lib"), .file = Str8Lit("/none/lib.hs"), .line = 7 };
+    out[1].whose = Whose_Library;
+    if (node)
+        out[0].count = 39000, out[0].bytes = 39000 * 32, out[1].count = 1000, out[1].bytes = 32000;
+    return 2;
+}
+
 internal Runtime const Runtime_Fake = { .name = "fake",
                                         .language = "Fake",
                                         .types = fake_types,
@@ -361,5 +379,6 @@ internal Runtime const Runtime_Fake = { .name = "fake",
                                         .value_at = fake_value_at,
                                         .held_by = fake_held_by,
                                         .value_whole = fake_whole,
+                                        .places = fake_places,
                                         .moves = b_true };
 HEAP_RUNTIME_EXPORT(Runtime_Fake);

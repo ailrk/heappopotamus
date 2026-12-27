@@ -303,6 +303,11 @@ typedef struct {
     u64 addr, mark, when;
     u32 twin; /* the how manyeth of its mark on the page */
 } ObjectRow;
+/* The places that make the objects of a type (Runtime.places), the first PLACES_MOST; asked anew only now and then. Good until
+ * the next call. Returns how many there are */
+#define PLACES_MOST 30
+u32 Types_Places(Map *map, Proc *p, Runtime const *rt, Chunk const *chunks, u32 n, String8 key, HeapPlace const **out,
+                 String8 *told);
 void Types_PageKeep(Map *map, String8 id, u64 k, ObjectRow const *rows, u32 count);
 ObjectRow const *Types_PageRow(Map *map, String8 id, u64 k, u64 mark, u32 twin); /* 0: not on that page */
 void Types_ObjectSays(Map *map, String8 id, String8 says); /* what it is called from the next build on */

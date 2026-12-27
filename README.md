@@ -377,6 +377,11 @@ beside. Follow one, and that object gets a box of its own in its type's, for
 as long as you are with it. So one gets from a thunk that piles up to the
 `Session` that keeps it.
 
+`source` says where in the program such objects are made, how many at each
+place, and shows the line, if the file is on this machine. Where the program
+doesn't keep who made an object, it says what would make it do so, and
+`may be made at` the lines that make such ones.
+
 In Haskell a record's fields have their names, `userAgent`, and a record
 unpacked into another has its own: `from.px`. An object doesn't keep them;
 they are read out of the program's own code, from the function GHC makes for

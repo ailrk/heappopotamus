@@ -778,7 +778,7 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32
 b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
 #define TAB_BYTES "bytes" /* the tab's name: what it is asked for by, the same in every language */
 #define TAB_TYPE  "type"  /* the tab of a type's box: how many there are, what points to them, and what they point to */
-b32 Map_TypePage(Map *map, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
+b32 Map_TypePage(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
 #define TAB_OBJECT "value" /* the tab of a single object that the reader follows */
 /* A type's objects as a table, a page of it; the bytes of the same ones; one of them, whole; and what stands beside a cell of the table. Read as the
  * program runs, and only read: its collector may move them (Runtime.values) */

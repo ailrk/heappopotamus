@@ -20,6 +20,11 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   into it (`from.px`), with numbers shown as what they are declared: an Int8,
   a Word, a Char. Read from the program's own code, without special flags; it
   needs GHC 9.8 or newer, or `DuplicateRecordFields`, and symbols.
+- **Which line made it**: beside an object, and on its type's tab, the places in
+  the source where such are made, how many each made, and the line itself. A
+  Haskell program says it if built with `-finfo-table-map
+  -fdistinct-constructor-tables`; Python with `PYTHONTRACEMALLOC=10`, and
+  without it the lines that may have made one.
 - Types of which nothing is left leave the map: for two minutes they stand in
   one small box, `nothing now`.
 - By address, the generations of a Haskell heap say how far they are filled:
