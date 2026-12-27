@@ -185,7 +185,8 @@ def at_work():
     number = lambda text: re.search(r"^id +(\d+)", text, re.M)
     expect("a product that is followed is the same one after collections", way and number(first) and number(then) and number(first)[1] == number(then)[1],
            (way, first[:300], then[:300]))
-    expect("what leaks is said to be growing, and nothing else of the program's", SHOP + "Busy$Session" in grew and not any(i.startswith(SHOP) and
+    wavers = any("Shenandoah" in f for f in flags)  # (it moves objects while they are counted: the README says so)
+    expect("what leaks is said to be growing, and nothing else of the program's", SHOP + "Busy$Session" in grew and not any(not wavers and i.startswith(SHOP) and
            i != SHOP + "Busy$Session" for i in grew), grew)
     s.end()
 

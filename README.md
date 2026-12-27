@@ -337,7 +337,8 @@ heaps of HotSpot (OpenJDK and what is built from it) 17, 21 and 25 with the
 collectors G1, Serial and Parallel, where every class comes out as the JVM's
 own `jcmd PID GC.class_histogram -all` has it; and Shenandoah's, which moves
 objects while the program runs, so that `growing` can be wrong for a look.
-ZGC's isn't, and the map says so. A heap over 512 MB is counted without its
+ZGC's isn't: such a program is shown by call site, and by type the map says
+why. A heap over 512 MB is counted without its
 lines, its values and what is new but in use. What only native code holds
 counts as just made.
 
