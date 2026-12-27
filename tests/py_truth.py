@@ -28,6 +28,10 @@ class Dicted:
 class Watched: pass
 class Text(str): pass
 class Wrong(ValueError): pass
+class Raw(bytes): pass
+class Sized:
+    def __init__(self):
+        self.a = 100000000000000000063; self.b = -(2**64); self.c = 7**400; self.d = 2**30; self.e = 10**27; self.f = 1 << 40000; self.g = -5000
 class Long:
     def __init__(self):
         self.text = 'line %d\n' * 1 % 7 + 'x' * 1000 + '\u00e9\n\u20ac\U0001f600'
@@ -41,6 +45,8 @@ class Long:
 
 keep = []
 long = [Long()]
+raws = [Raw(b'raw-%d' % i) for i in range(9)]
+sized = [Sized()]
 texts = [Text('text %d' % i) for i in range(20)]
 for t in texts: t.more = 'more'
 errors = [Wrong('bad %d' % i, i + 5000) for i in range(20)]
@@ -148,7 +154,7 @@ def measured(**env):
     for p in (truth, told):
         if os.path.exists(p):
             os.remove(p)
-    asks = "__main__.Node next\n__main__.Late a\n__main__.More third\n__main__.Named one\n__main__.Kept 'k0'\n__main__.Dicted key 0\n__main__.Long text\n__main__.Number value\n__main__.Text value\n__main__.Wrong args"
+    asks = "__main__.Node next\n__main__.Late a\n__main__.More third\n__main__.Named one\n__main__.Kept 'k0'\n__main__.Dicted key 0\n__main__.Long text\n__main__.Number value\n__main__.Text value\n__main__.Wrong args\n__main__.Raw value\n__main__.Sized a"
     p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                          env=dict(os.environ, XDG_STATE_HOME=state, HEAPPOPOTAMUS_RUNTIMES=state + "/runtimes", TRUTH=truth, PY_TOLD=told,
                                   PY_ASK="" if len(sys.argv) > 4 else asks.replace("'", '"'), PYTHONDONTWRITEBYTECODE="1", **env))
@@ -234,6 +240,9 @@ for how in [{}, {"PYTHONMALLOC": "malloc"}, {"PYTHONMALLOC": "debug"}, {"PYTHONM
     expect(f"{how}: a number's class, its value", rows("Number") and all(re.fullmatch(r"value=10000000000\d\d", " ".join(r[1:])) for r in rows("Number")), rows("Number")[:3])
     expect(f"{how}: a text's class, and what else it has", len(rows("Text")) == 20 and all(re.fullmatch(r'value="text \d+" more="more"', " ".join(r[1:])) for r in rows("Text")), rows("Text")[:3])
     expect(f"{how}: an exception, what it was made with", len(rows("Wrong")) == 20 and all(r[1].startswith("args=") for r in rows("Wrong")), rows("Wrong")[:3])
+    expect(f"{how}: bytes' class in quotes", len(rows("Raw")) == 9 and all(re.fullmatch(r'value=b"raw-\d"', " ".join(r[1:])) for r in rows("Raw")), rows("Raw")[:3])
+    big = str(7**400)
+    expect(f"{how}: big numbers", rows("Sized") and rows("Sized")[0][1:] == ["a=100000000000000000063", f"b=-{2**64}", f"c={big[:20]}... ({len(big)} digits)", f"d={2**30}", f"e={10**27}", "f=a number of more than 11997 digits", "g=-5000"], rows("Sized"))
     held = {tuple(h) for h in said["H"]}
     expect(f"{how}: who holds it, by its field", {("__main__.Node", "next", "it"), ("__main__.More", "third", "it"), ("__main__.Late", "a", "it"), ("__main__.Named", "one", "it")} <= held, held)
 shutil.rmtree(state, ignore_errors=True)

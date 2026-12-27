@@ -180,19 +180,45 @@ internal PyLayout py_layout(Proc *p, Arena *arena) {
     return *kept;
 }
 
-/* an int's value from its digits (30 bits each), if it fits in 64 bits */
+/* an int's value from its digits (30 bits each); of one with more than sixty of ours the first ones, and how many it has.
+ * What wasn't read whole says only that it is big */
 internal String8 py_int(Arena *arena, PyLayout *l, u8 const *o, u32 have) {
+    enum {
+        MOST = 512, /* of Python's digits: some 4,600 of ours */
+        SHOWN = 60
+    };
     if (have < l->long_tag + 8)
         return Str8(0, 0);
     u64 tag = GetLE(o + l->long_tag, 8), ndigits = tag >> 3, sign = tag & 3;
     if (sign == 1)
         return Str8Lit("0");
-    if (ndigits > 2 || have < l->long_digit + ndigits * 4)
-        return Str8F(arena, "%s(%llu digits)", sign == 2 ? "-" : "", (unsigned long long)ndigits);
-    u64 v = 0;
-    for (u64 d = ndigits; d-- > 0;)
-        v = (v << 30) | (GetLE(o + l->long_digit + d * 4, 4) & 0x3fffffff);
-    return Str8F(arena, "%s%llu", sign == 2 ? "-" : "", (unsigned long long)v);
+    char const *minus = sign == 2 ? "-" : "";
+    if (ndigits > MOST || have < l->long_digit + ndigits * 4)
+        return Str8F(arena, "%sa number of more than %llu digits", minus, (unsigned long long)((ndigits - 1) * 9));
+    u32 digit[MOST];
+    for (u64 d = 0; d < ndigits; d++)
+        digit[d] = (u32)GetLE(o + l->long_digit + d * 4, 4) & 0x3fffffff;
+    /* nine of ours at a time, the last first */
+    u32 nines[MOST + 2], count = 0;
+    for (u64 left = ndigits; left && count < ArrayCount(nines);) {
+        u64 rest = 0;
+        for (u64 d = left; d-- > 0;) {
+            rest = rest << 30 | digit[d];
+            digit[d] = (u32)(rest / 1000000000);
+            rest %= 1000000000;
+        }
+        nines[count++] = (u32)rest;
+        while (left && !digit[left - 1])
+            left--;
+    }
+    Out text = OutMake();
+    for (u32 i = count; i-- > 0;)
+        OutF(&text, i + 1 == count ? "%u" : "%09u", nines[i]);
+    String8 all = OutString(&text);
+    String8 said = all.size <= SHOWN ? Str8F(arena, "%s%.*s", minus, Str8Expand(all))
+                                     : Str8F(arena, "%s%.*s... (%u digits)", minus, 20, all.str, (u32)all.size);
+    OutRelease(&text);
+    return said;
 }
 
 /* a str's text, as UTF-8 (at most max characters), from its kind's units */
@@ -1750,7 +1776,7 @@ internal String8 py_says(PyCensus *c, Arena *arena, u64 addr) {
     }
     if (at != PY_NONE && Str8Match(base, Str8Lit("bytes")) && have > c->l.bytes_data) {
         u64 n = Min(GetLE(o + c->l.bytes_size, 8), (u64)(have - c->l.bytes_data));
-        return Str8F(arena, "b%.*s", Str8Expand(Rt_Text(c->arena, o + c->l.bytes_data, n, PY_SAYS)));
+        return Str8F(arena, "b\"%.*s\"", Str8Expand(Rt_Text(c->arena, o + c->l.bytes_data, n, PY_SAYS)));
     }
     if (at != PY_NONE && Str8Match(base, Str8Lit("int")))
         return Str8Copy(arena, py_int(c->arena, &c->l, o, have));
