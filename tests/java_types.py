@@ -39,10 +39,10 @@ def histogram(jcmd, pid):
 class Session:
     """the window's side of a program that is started here"""
 
-    def __init__(self, *args):
+    def __init__(self, *args, grain="", more=()):
         self.p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                   env=dict(os.environ, XDG_STATE_HOME=state, XDG_CONFIG_HOME=state))
-        self.ask("open", T.join([java, "type", "-Xmx256m", *flags, "-cp", f"{classes}:{jar}", *args]))
+        self.ask("open", T.join([java, grain, "-Xmx256m", *flags, *more, "-cp", f"{classes}:{jar}", *args]))
         self.nodes = {}
 
     def ask(self, word, body=""):
@@ -176,9 +176,32 @@ def at_work():
         expect(f"look {k}: products", "x10,000  " in s.nodes.get(SHOP + "Busy$Product", ""), s.nodes.get(SHOP + "Busy$Product"))
         grew |= {i for i, layer in s.a if layer == "growing"}
     expect("each type in each look", not missing, missing)
+    # one that is followed is found again, though collections have been by
+    spans = unescape(s.ask("files", T.join([SHOP + "Busy$Product", "1", "values"])).split(T)[3])
+    way = next((unescape(x) for l in spans.split(NL) for x in l.split(T) if x.startswith("object/")), "")
+    first = s.files(way, "1", "value") if way else ""
+    time.sleep(4)
+    then = s.files(way, "1", "value") if way else ""
+    number = lambda text: re.search(r"^id +(\d+)", text, re.M)
+    expect("a product that is followed is the same one after collections", way and number(first) and number(then) and number(first)[1] == number(then)[1],
+           (way, first[:300], then[:300]))
     expect("what leaks is said to be growing, and nothing else of the program's", SHOP + "Busy$Session" in grew and not any(i.startswith(SHOP) and
            i != SHOP + "Busy$Session" for i in grew), grew)
     s.end()
+
+
+def never_read():
+    """a collector whose heap isn't read: the program is shown by call site, and by type it says why"""
+    for grain in ("", "type"):
+        s = Session("com.example.shop.Shop", grain=grain, more=["-XX:+UseZGC"])
+        for _ in range(12):
+            time.sleep(0.5)
+            s.look()
+        if grain:
+            expect("never read: by type it says why", "this collector's heap is not read by type" in s.nodes.get(".", ""), s.nodes.get("."))
+        else:
+            expect("never read: it opens by call site", any(i.startswith("site-") for i in s.nodes) and not any(i.startswith("type/") for i in s.nodes), list(s.nodes)[:9])
+        s.end()
 
 
 of_known_numbers(False)
@@ -187,6 +210,8 @@ all_classes()
 at_work()
 if os.path.exists(os.path.join(classes, "com/example/shop/Waiting.class")):  # (JDK 21 on has them)
     held()
+if not flags:
+    never_read()
 shutil.rmtree(state, ignore_errors=True)
 print("; ".join(wrong), end="")
 sys.exit(1 if wrong else 0)

@@ -75,6 +75,7 @@ typedef struct {
     /* the heap by type */
     JvmCollector collector;
     b32 typed;       /* all that is needed for it was found */
+    b32 described;   /* its classes are, whatever its collector */
     u64 heap;        /* the CollectedHeap */
     u32 collections; /* CollectedHeap::_total_collections */
     u32 k_mirror, k_loader, k_vtable, ik_itable, ik_oop_maps, ik_size, cld_loader, cld_klasses, k_next, element_klass;
@@ -326,8 +327,9 @@ internal void jvm_typed_of(Proc *p, Jvm *j, VmTables *v, u64 heap) {
         FIELD(s->count, "ShenandoahHeap::_num_regions");
         FIELD(s->bottom, "ShenandoahHeapRegion::_bottom");
         FIELD(s->top, "ShenandoahHeapRegion::_top");
+        FIELD(s->state, "ShenandoahHeapRegion::_state");
     }
-    j->typed = all && j->ik_size && j->mirror_size;
+    j->typed = j->described = all && j->ik_size && j->mirror_size;
     all = b_true;
     j->threads = vm_struct(v, NAMES("ThreadsSMRSupport::_java_thread_list"), &f), all = all && f;
     j->loaders = vm_struct(v, NAMES("ClassLoaderDataGraph::_head"), &f), all = all && f;
@@ -1011,6 +1013,34 @@ internal int space_cmp(void const *a, void const *b, void *ctx) {
     return x < y ? -1 : x > y;
 }
 
+/* Shenandoah moves objects while the program runs, out of regions it has chosen; what a region is it says in its state. Is
+ * there one that is being emptied? */
+internal b32 moves_now(Proc *p, Jvm *j, Arena *arena) {
+    enum {
+        CHOSEN = 6, /* ShenandoahHeapRegion::RegionState, the same in 17 to 25 */
+        CHOSEN_PINNED = 8
+    };
+    if (j->collector != Gc_Shenandoah)
+        return b_false;
+    b32 ok, chosen = b_false;
+    u64 n = Rt_ReadWord(p, j->heap + j->spaces.count, &ok), table = Rt_ReadWord(p, j->heap + j->spaces.regions, &ok);
+    if (!n || n > (1u << 20))
+        return b_true;
+    ArenaTemp t = ScratchGet(&arena, 1);
+    u64 *src = PushArrayNoZero(t.arena, u64, n), *regions = PushArray(t.arena, u64, n),
+        *states = PushArray(t.arena, u64, n);
+    for (u64 i = 0; i < n; i++)
+        src[i] = table + i * 8;
+    read_words(p, t.arena, src, regions, (u32)n);
+    for (u64 i = 0; i < n; i++)
+        src[i] = regions[i] + j->spaces.state;
+    read_words(p, t.arena, src, states, (u32)n);
+    for (u64 i = 0; i < n; i++)
+        chosen = chosen || (u32)states[i] == CHOSEN || (u32)states[i] == CHOSEN_PINNED;
+    ScratchRelease(t);
+    return chosen;
+}
+
 /* where the objects are now, by address; G1's and Shenandoah's in regions */
 internal JvmSpaceList jvm_spaces(Proc *p, Jvm *j, Arena *arena) {
     JvmSpaceList l = { 0 };
@@ -1391,6 +1421,7 @@ internal void link_add(JvmLinks *l, u32 from, u32 to) {
 
 /* the spaces as they were read, by address */
 typedef struct {
+    u64 when; /* HeapObject.when */
     JvmSpace const *spaces;
     u8 **bytes;
     u32 count;
@@ -1663,13 +1694,15 @@ internal void reach_all(Proc *p, Jvm *j, JvmRead *r, Arena *arena) {
     }
 }
 
+/* this program's heap will never be told by type: why */
 internal b32 jvm_unread(Jvm *j, HeapTypes *out) {
     MemZero(out, sizeof(*out));
-    out->told = Str8Lit(JVM_TOLD);
-    out->hint = !j || !j->typed
-                    ? Str8Lit("this JVM doesn't say how its heap is laid out: OpenJDK's HotSpot, 21 and later, does")
-                    : Str8Lit("this collector's heap isn't read: G1, Serial, Parallel and Shenandoah are");
-    return b_true;
+    out->never =
+        j && j->described && j->collector == Gc_Unread
+            ? Str8Lit("this collector's heap is not read by type; those of G1, Serial, Parallel and Shenandoah are")
+            : Str8Lit(
+                  "this JVM doesn't say how its heap is laid out; OpenJDK's HotSpot does (17, 21 and 25 were tried)");
+    return b_false;
 }
 
 internal void type_count(JvmCensus *c, u32 of, u64 size, b32 young) {
@@ -1687,6 +1720,8 @@ internal b32 heap_read(Proc *p, Jvm *j, JvmSpaceList spaces, Arena *data, JvmRea
         STEP = 32 << 20
     };
     u32 collections = jvm_collections(p, j);
+    if (moves_now(p, j, data))
+        return b_false;
     *r = (JvmRead){ .spaces = spaces.items, .count = spaces.count };
     r->bytes = PushArray(data, u8 *, spaces.count + 1);
     r->starts = PushArray(data, u64 *, spaces.count + 1);
@@ -1698,8 +1733,9 @@ internal b32 heap_read(Proc *p, Jvm *j, JvmSpaceList spaces, Arena *data, JvmRea
             if (!read_to(p, lo + at, r->bytes[i] + at, (u32)Min((u64)STEP, size - at)))
                 r->bytes[i] = 0, at = size;
     }
-    if (jvm_collections(p, j) != collections)
+    if (jvm_collections(p, j) != collections || moves_now(p, j, data))
         return b_false;
+    r->when = collections;
     if (!j->threads || !j->loaders)
         return b_true; /* (then all that is young may be garbage) */
     for (u32 i = 0; i < r->count; i++) {
@@ -2083,6 +2119,7 @@ internal void entries_tell(JvmTeller const *t, JvmFields *l, JvmObject const *ma
 internal HeapObject object_tell(JvmTeller const *t, JvmObject const *x, b32 fields) {
     HeapObject h = { .addr = x->addr, .size = (u32)Min(x->size, 0xffffffffull), .key = key_of(t, x->k) };
     h.mark = mark_of(t, x, b_true);
+    h.when = t->read.when;
     h.says = says_of(t, x);
     if (!fields)
         return h;
@@ -2166,28 +2203,32 @@ internal u32 jvm_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, Strin
     return count;
 }
 
-internal b32 jvm_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark,
+internal b32 jvm_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark, u64 when,
                           HeapObject *out) {
     Unused(chunks), Unused(n);
     JvmTeller t;
     Arena *data;
-    if (!teller_open(p, arena, &t, &data))
+    if (!mark || !teller_open(p, arena, &t, &data))
         return b_false;
-    JvmObject x = object_of(&t, addr);
-    b32 found = x.k && Str8Match(key_of(&t, x.k), key) && mark_of(&t, &x, b_true) == mark;
-    for (u32 i = 0; i < t.read.count && !found; i++) { /* a collection has moved it */
+    JvmObject x = t.read.when == when ? object_of(&t, addr) : (JvmObject){ 0 };
+    b32 stayed = x.k && Str8Match(key_of(&t, x.k), key) && mark_of(&t, &x, b_true) == mark;
+    u32 found = stayed;
+    for (u32 i = 0; i < t.read.count && !stayed && found < 2; i++) { /* a collection has moved it */
         JvmWalker w = space_walker(p, t.j, &t.read, i);
-        while (!found && jvm_next(&w)) {
+        while (found < 2 && jvm_next(&w)) {
             if (!in_use(&t.read, i, w.at) || !Str8Match(key_of(&t, w.k), key))
                 continue;
-            x = (JvmObject){ w.k, w.bytes + w.at, w.lo + w.at, w.size };
-            found = mark_of(&t, &x, b_true) == mark;
+            JvmObject other = { w.k, w.bytes + w.at, w.lo + w.at, w.size };
+            if (mark_of(&t, &other, b_true) != mark)
+                continue;
+            x = other;
+            found++;
         }
     }
-    if (found)
+    if (found == 1) /* (of two that say the same nobody knows which it was) */
         *out = object_tell(&t, &x, b_true);
     ArenaRelease(data);
-    return found;
+    return found == 1;
 }
 
 /* the field of an object at this offset: its name; an array's element: which */
