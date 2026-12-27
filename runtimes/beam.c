@@ -2294,7 +2294,7 @@ internal void beam_binaries_said(Proc *p, BeamCensus *c, Arena *arena, BeamBinar
         if (!refs || refs > (1u << 30) || size > (1ull << 36))
             continue; /* gone meanwhile */
         char const *name = beam_binary_kind(x->used, x->reach, size);
-        u32 is = beam_type(c, x->shared ? among : x->module, Str8C(name), Type_Array);
+        u32 is = beam_type(c, x->shared ? among : x->module, Str8C(name), Type_Bytes);
         HeapType *t = &c->types[is];
         if (x->used) { /* a piece of it, in the process that has it, leads there (of one's own they come one after another) */
             u32 from = beam_type(c, x->module, Str8Lit("binaries"), Type_Value), k = first;
