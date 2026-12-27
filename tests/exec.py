@@ -70,9 +70,16 @@ for asked in (["1"], ["1", "bytes"], ["1", "bytes", "panel", "f0"]):
     text = unescape(ask("files", T.join([old] + asked)).split(T)[2])
     if "started another in its place" not in text or "+0000" in text or old in text:
         wrong.append(f"asked for {asked} between an exec and the next look: {text[:120]!r}")
+# paused, a refresh takes no look: it is not promised that one brings the new program, only going on does
+ask("refresh", "paused" + view)
+text = unescape(ask("files", T.join([old, "1"])).split(T)[2])
+if "until you go on" not in text or "next refresh" in text or "+0000" in text:
+    wrong.append(f"a page in a pause after an exec: {text[:120]!r}")
 news = ask("refresh", view)
 if "started another in its place" not in news:
     wrong.append(f"an exec is not said: {news[:200]!r}")
+if "started another in its place" in ask("files", old + T + "1"):
+    wrong.append("after the next look a page still says that the map is of the program before")
 if ids:
     # refused wherever the new program's memory is; and where a user of its own is at the old address
     # (addresses come again when they are not randomized), that one is whole

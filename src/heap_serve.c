@@ -1025,8 +1025,10 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
                     /* until the next look the map is of the program before: its names over this one's bytes
                      * would be wrong */
                     known = b_true;
-                    text = Str8Lit("The program started another in its place (exec) since the map was made. It is "
-                                   "read again at the next refresh.\n");
+                    text = s->paused ? Str8Lit("The program started another in its place (exec) since the pause began. "
+                                               "The map is of the one before until you go on.\n")
+                                     : Str8Lit("The program started another in its place (exec) since the map was "
+                                               "made. It is read again at the next refresh.\n");
                     spans = Str8(0, 0);
                 } else if (!tab.size)
                     known = Map_Page(s->map, s->proc, s->paused, arena, id, k, b_false, &text, &spans);
