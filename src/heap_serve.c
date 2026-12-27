@@ -227,6 +227,7 @@ typedef struct {
     Map *map;
     ViewKind view;
     b32 types_chosen; /* by type because its runtime can say it, not because somebody asked for it */
+    b32 types_wanted; /* asked for by type, and nothing in the program can say it: by call site until something can */
     b32 view_unsaid;  /* no grain was asked for: by site, unless the first chunks seen have no site to go by */
     u64 built_version, built_ms;
     b32 built;
@@ -658,6 +659,20 @@ internal b32 session_refresh(Session *s) {
                         "call site, for those that are)"));
         }
     }
+    /* asked for by type (as the reader had it last time), and there is nobody to say the types: an empty map says nothing */
+    if (s->view == View_Type && !s->types_chosen && s->look->count && !Look_TypesOf(s->look, 0)) {
+        s->types_wanted = b_true;
+        s->view = View_Site;
+        s->version = 0;
+        say(s, Str8Lit("."),
+            Str8Lit(
+                "shown **by call site**: by type needs a language's runtime that is read by type, and none was found "
+                "in this program"));
+    } else if (s->types_wanted && Look_TypesOf(s->look, 0)) { /* (it is loaded a moment after the start) */
+        s->types_wanted = b_false;
+        s->view = View_Type;
+        s->version = 0;
+    }
     Memory *memory = s->paused ? s->kept : s->live;
     Look *look = s->look;
     if (s->shape) {
@@ -1036,7 +1051,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         /* grain NAME: in place, the program and all that was learned of it kept; the next index whole */
         fields(arena, body, f, 1);
         s->view = view_of(f[0]);
-        s->view_unsaid = s->types_chosen = b_false;
+        s->view_unsaid = s->types_chosen = s->types_wanted = b_false;
         shape_choose(s, f[0]); /* (it asks the map as it was cut, for what is under the box selected) */
         Map_Forget(s->map);
         s->built = b_false;

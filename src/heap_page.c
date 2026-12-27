@@ -1696,7 +1696,7 @@ internal b32 panel_allocated(Pen *pen, Map *map, Proc *p, Model *model, i64 chun
     u32 at = stack.nframes;
     for (u32 i = 0; i < stack.nframes && at == stack.nframes; i++) {
         Symbol sym = Proc_Symbol(p, look->maps, stack.frames[i], arena);
-        String8 unnamed = Str8F(arena, "%.*s+%llx", Str8Expand(sym.module), (unsigned long long)stack.frames[i]);
+        String8 unnamed = Look_Unnamed(p, look->maps, arena, sym.module, stack.frames[i]);
         if (Str8Match(sym.name.size ? sym.name : unnamed, site))
             at = i;
     }

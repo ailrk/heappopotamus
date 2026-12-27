@@ -94,6 +94,8 @@ struct Look {
 Watch *Watch_Make(Proc *p, Model *m);
 void Watch_Release(Watch *w);
 /* the program as it is now. The caller's, until released; a Look is not to outlive its Watch */
+/* what a call in a file without symbols is called: the file, and where in it (`bank+1413`), the same at every start */
+String8 Look_Unnamed(Proc *p, Mappings maps, Arena *arena, String8 module, u64 pc);
 Look *Look_Take(Watch *w);
 Look *Look_Keep(Look *look); /* one more holder */
 void Look_Release(Look *look);

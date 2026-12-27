@@ -180,8 +180,7 @@ internal u32 site_of(Watch *map, Mappings maps, u32 stack) {
         Symbol sym = Proc_Symbol(p, maps, s.frames[i], t.arena);
         if (!sym.module.size || frame_is_runtime(&sym))
             continue;
-        name = sym.name.size ? sym.name
-                             : Str8F(t.arena, "%.*s+%llx", Str8Expand(sym.module), (unsigned long long)s.frames[i]);
+        name = sym.name.size ? sym.name : Look_Unnamed(p, maps, t.arena, sym.module, s.frames[i]);
         pc = s.frames[i];
         found = b_true;
     }
@@ -511,6 +510,14 @@ internal Runtime const *types_of(u64 runtimes, u32 *allocator) {
         }
     }
     return 0;
+}
+
+String8 Look_Unnamed(Proc *p, Mappings maps, Arena *arena, String8 module, u64 pc) {
+    String8 path;
+    u64 in_file;
+    if (!Proc_FileAddress(p, maps, pc, &path, &in_file))
+        in_file = pc;
+    return Str8F(arena, "%.*s+%llx", Str8Expand(module), (unsigned long long)in_file);
 }
 
 Runtime const *Look_TypesOf(Look const *look, u32 *allocator) {

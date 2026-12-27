@@ -765,8 +765,9 @@ internal void tree_make(Tree *t, TypesKept *k, String8 language, u32 *item_of_ro
                                          "made it. Memory that grows here is work that piles up."));
                 t->items[thunks].order = THUNKS;
                 if (k->said.hint.size)
-                    t->items[thunks].label =
-                        Str8F(arena, "%.*s %.*s", Str8Expand(k->said.hint), Str8Expand(t->items[thunks].label));
+                    t->items[thunks].label = Str8F(arena, "%.*s%s %.*s", Str8Expand(k->said.hint),
+                                                   k->said.hint.str[k->said.hint.size - 1] == '.' ? "" : ".",
+                                                   Str8Expand(t->items[thunks].label));
             }
             if (!own && !thunks_lib)
                 thunks_lib = box_add(t, thunks, Str8Lit("thunks/libraries"), Str8Lit("the libraries'"),
