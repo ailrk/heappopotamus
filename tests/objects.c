@@ -81,6 +81,14 @@ int main(int argc, char **argv) {
             printf("held\t%.*s\t%.*s\t%.*s\n", Str8Expand(by[i].key), Str8Expand(of[i].name), Str8Expand(by[i].says));
     }
     rest_ms(1500);
+    /* who holds the first now, by the address it had: at work the collector has been there since */
+    if (count && rt->held_by) {
+        HeapObject by[8];
+        ObjectField of[8];
+        u32 all = rt->held_by(p, chunks, n, arena, x[0].addr, 8, by, of);
+        for (u32 i = 0; i < all && i < 8; i++)
+            printf("later\t%.*s\t%.*s\t%.*s\n", Str8Expand(by[i].key), Str8Expand(of[i].name), Str8Expand(by[i].says));
+    }
     for (u32 i = 0; i < count && rt->value_at; i++) {
         HeapObject now;
         if (rt->value_at(p, chunks, n, arena, key, x[i].addr, x[i].mark, x[i].when, &now))

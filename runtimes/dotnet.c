@@ -347,6 +347,13 @@ typedef struct {
     RtCache modules; /* Module* -> Meta* (as u64), or 1: none found */
     DnType **types;
     u32 type_count, type_cap;
+    /* the objects somebody was last told of: an address they ask about later is of that moment */
+    struct {
+        u64 addr, when, mark;
+        String8 key;
+    } said[256];
+    u32 said_count;
+    u32 deep;     /* how many steps further a mark is being looked for */
     String8 deps; /* PROGRAM.deps.json: which assemblies are packages */
     String8 app;  /* the folder of the program */
     String8 program;
@@ -447,6 +454,19 @@ internal b32 dn_from_dac(Proc *p, Dn *d) {
     return hi > lo && d->object_mt && d->string_mt;
 }
 
+/* a file of /proc's: it says that it is empty, and is read to its end */
+internal String8 proc_text(Arena *arena, String8 path) {
+    ArenaTemp t = ScratchGet(&arena, 1);
+    FILE *f = fopen(Str8CStr(t.arena, path), "re");
+    ScratchRelease(t);
+    if (!f)
+        return Str8(0, 0);
+    u8 *to = PushArrayNoZero(arena, u8, KB(64));
+    usize n = fread(to, 1, KB(64), f);
+    fclose(f);
+    return Str8(to, n);
+}
+
 internal b32 name_begins(String8 name, char const *with) {
     String8 w = Str8C(with);
     return Str8HasPrefix(name, w) && (name.size == w.size || name.str[w.size] == '.');
@@ -460,7 +480,7 @@ internal u8 dn_whose(Proc *p, Dn *d, String8 path, String8 name) {
         d->deps_looked = b_true;
         ArenaTemp t = ScratchGet(&a, 1);
         /* the program: the first argument that ends in .dll, or else the program's own file */
-        String8 cmdline = OS_FileRead(t.arena, Str8F(t.arena, "/proc/%d/cmdline", Proc_Pid(p)));
+        String8 cmdline = proc_text(t.arena, Str8F(t.arena, "/proc/%d/cmdline", Proc_Pid(p)));
         String8 cwd = Str8F(t.arena, "/proc/%d/cwd", Proc_Pid(p)), main = { 0 };
         for (String8 rest = cmdline; rest.size && !main.size;) {
             String8 arg = Str8Eat(&rest, 0);
@@ -1501,7 +1521,7 @@ internal b32 walk_segment(Proc *p, Dn *d, DnHeap *h, Arena *arena, DnSeg *s, u64
 /* how much memory may be taken: a quarter of what is there to be had */
 internal u64 memory_free(void) {
     ArenaTemp t = ScratchGet(0, 0);
-    String8 info = OS_FileRead(t.arena, Str8Lit("/proc/meminfo"));
+    String8 info = proc_text(t.arena, Str8Lit("/proc/meminfo"));
     usize at = Str8FindSubstr(info, Str8Lit("MemAvailable:"));
     u64 kb = at == STR8_NOT_FOUND ? 0 : Str8ToU64(Str8Trim(Str8Prefix(Str8Skip(info, at + 13), 15)), 10);
     ScratchRelease(t);
@@ -2624,6 +2644,22 @@ internal b32 object_fill(Proc *p, Dn *d, DnHeap const *h, Arena *arena, u32 k, b
         told |= x.items[i].says.size && !bare && !Str8Match(x.items[i].says, Str8Lit("null"));
         mark = hash_on(hash_on(mark, bare ? Str8(0, 0) : x.items[i].says), x.items[i].to_key);
     }
+    /* one that only leads to others is told by what those say, up to two steps further */
+    if (!told && d->deep < 2) {
+        d->deep++;
+        for (u32 i = 0; i < Min(x.count, 8u); i++) {
+            u32 to = x.items[i].to ? object_at(h, x.items[i].to) : ~0u;
+            if (to == ~0u)
+                continue;
+            ArenaTemp tmp = ScratchGet(&arena, 1);
+            HeapObject next;
+            object_fill(p, d, h, tmp.arena, to, b_true, &next);
+            told |= next.mark != 0;
+            mark = (mark ^ next.mark) * 0x100000001b3ull;
+            ScratchRelease(tmp);
+        }
+        d->deep--;
+    }
     out->mark = told ? mark | 1 : 0;
     return b_true;
 }
@@ -2640,6 +2676,14 @@ internal void fields_marked(Proc *p, Dn *d, DnHeap const *h, HeapObject *x) {
         x->fields[i].to_mark = to.mark;
         ScratchRelease(t);
     }
+}
+
+internal void object_said(Dn *d, HeapObject const *x) {
+    u32 at = d->said_count++ % ArrayCount(d->said);
+    d->said[at].addr = x->addr;
+    d->said[at].when = x->when;
+    d->said[at].mark = x->mark;
+    d->said[at].key = x->key;
 }
 
 /* what is said of an object, in the arena of who asked (a type's key and names stay as long as the program is read) */
@@ -2662,7 +2706,8 @@ internal u32 dotnet_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, St
                 continue;
             }
             object_fill(p, d, &h, arena, k, b_true, &out[count]);
-            fields_marked(p, d, &h, &out[count++]);
+            fields_marked(p, d, &h, &out[count]);
+            object_said(d, &out[count++]);
         }
     ArenaRelease(own);
     return count;
@@ -2708,9 +2753,30 @@ internal b32 dotnet_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, 
     if (k != ~0u) {
         object_fill(p, d, &h, arena, k, b_true, out);
         fields_marked(p, d, &h, out);
+        object_said(d, out);
     }
     ArenaRelease(own);
     return k != ~0u;
+}
+
+/* Where the object is now that was at addr when somebody was told of it. false: a collection came in between, and it can't
+ * be told from others */
+internal b32 address_now(Proc *p, Dn *d, DnHeap const *h, u64 *addr) {
+    u32 most = Min(d->said_count, (u32)ArrayCount(d->said));
+    for (u32 back = 1; back <= most; back++) {
+        u32 i = (d->said_count - back) % ArrayCount(d->said);
+        if (d->said[i].addr != *addr)
+            continue;
+        if (d->said[i].when == h->when)
+            return b_true;
+        u32 k = object_again(p, d, h, d->said[i].key, *addr, d->said[i].mark, d->said[i].when);
+        if (k == ~0u)
+            return b_false;
+        DnSeg const *s = &h->segs[segment_of(h, k)];
+        *addr = s->at + (u64)h->at[k] * 8;
+        return b_true;
+    }
+    return object_at(h, *addr) != ~0u;
 }
 
 /* a text whole: the object itself, or the one that a field of it leads to */
@@ -2754,7 +2820,8 @@ internal u32 dotnet_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u
     Arena *own = ArenaAlloc(DN_MOST * 4);
     DnHeap h;
     b32 read = heap_read(p, d, &h, own);
-    for (u32 i = 0; read && i < h.seg_count; i++) {
+    b32 found = read && address_now(p, d, &h, &addr);
+    for (u32 i = 0; found && i < h.seg_count; i++) {
         DnSeg const *s = &h.segs[i];
         for (u32 k = s->first; k < s->first + s->count; k++) {
             DnType *t = d->types[h.type[k]];
@@ -2787,10 +2854,13 @@ internal u32 dotnet_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u
             }
         }
     }
-    if (read && !count && max) {
-        out[0] = (HeapObject){
-            .says = Str8Lit("no object: a thread's stack, a handle or the runtime itself, which are not looked at")
-        };
+    if (!count && max) {
+        /* (that nobody holds it is a strong word: a stranger reads a leak) */
+        out[0] =
+            (HeapObject){ .says =
+                              found ? Str8Lit("no object: a thread's stack, a handle or the runtime itself, which are "
+                                              "not looked at")
+                                    : Str8Lit("not known just now: a collection came in between") };
         field_of[0] = (ObjectField){ 0 };
         count = 1;
     }

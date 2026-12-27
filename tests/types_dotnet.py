@@ -89,5 +89,15 @@ fields, rows = one(LIB + "string", 60, "leak")
 first = {f[1]: f[4] for f in rows if f[0] == "object"}
 again = {f[1]: f[4] for f in rows if f[0] == "again"}
 expect("found again it is the same", len(again) > 20 and all(first[i] == x for i, x in again.items()), again)
+# one that only leads to others is known again by what those say; and who holds it is not lost by a collection
+for how in ((), ("leak",), ("work",)):
+    fields, rows = one("Types!Shop.Box<Shop.Box<string>>", 50, *how)
+    again = [f for f in rows if f[0] == "again"]
+    expect(f"boxes in boxes found again {how}", len(again) == 50, (len(again), rows[1][:4]))
+    later = [f[1:] for f in rows if f[0] == "later"]
+    expect(f"its holder a while later {how}", ["Types!Shop.Box<Shop.Box<string>>[]", "[0]", "50 of them"] in later, later)
+# its .deps.json is found, however the program was named
+told = subprocess.run([hp, "index", "--after", "2000", "--by-type", dotnet, os.path.relpath(toy)], capture_output=True, text=True, errors="replace").stdout
+expect("its .deps.json is found", "There is no .deps.json" not in told and "Shop" in told, [l for l in told.split("\n") if "deps.json" in l][:2])
 print("; ".join(wrong), end="")
 sys.exit(1 if wrong else 0)

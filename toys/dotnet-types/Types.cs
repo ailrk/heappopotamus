@@ -20,6 +20,7 @@ namespace Shop {
     public class Pair<A, B> { public A First; public B Second; public class Inner { public A Value; } }
     public class Order { public byte[] Body; public int Id; }
     public class Kept { public object What; }
+    public class Box<T> { public T In; }
     [Flags] public enum Marks : byte { None, Old = 1, Tame = 2, Big = 4 }
     [System.Runtime.CompilerServices.InlineArray(4)] public struct Four { public short First; }
     public class Animal { int id = 1; public int Id => id; }
@@ -63,7 +64,8 @@ public static class Types {
         var handle = GCHandle.Alloc(new Shop.Kept { What = points });
         var dog = new Shop.Dog(); for (int i = 0; i < 4; i++) dog.Paws[i] = (short)(i * 10);
         // (what is seen of a generic struct has to have been seen by itself)
-        object[] boxes = { dog, dog.Pair, dog.Tuple };
+        var boxed = new Shop.Box<Shop.Box<string>>[50]; for (int i = 0; i < 50; i++) boxed[i] = new() { In = new() { In = "in-" + i } };
+        object[] boxes = { dog, dog.Pair, dog.Tuple, boxed };
         var waiting = new List<System.Threading.Tasks.Task<int>>(); for (int i = 0; i < 25; i++) waiting.Add(Waits(i));
         GC.Collect(); GC.Collect();
         Console.WriteLine("ready");
