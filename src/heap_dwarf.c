@@ -1527,7 +1527,7 @@ internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
                 e->decl_line = m->decl_line;
             if (m->value == -2 && e->typed && !emit_skips(e, off, 0))
                 emit_part(e, Value_Other, off, 0, Str8F(e->arena, "%.*s.%.*s", Str8Expand(path), Str8Expand(m->name)),
-                          Str8Lit("a bit field: not read"), dw_name(e->arena, df, dw_at(df, m->type)));
+                          Str8Lit("(bit field)"), dw_name(e->arena, df, dw_at(df, m->type)));
             i64 place = d->tag == T_union && m->value == -1 && !m->decl
                             ? 0
                             : m->value; /* (GCC says none of a union's; a declared one is C++'s static) */
@@ -1547,7 +1547,7 @@ internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
         }
         e->other = other;
         if (opened)
-            emit_close(e, d->tag == T_union ? Str8Lit("a union: one of these") : Str8(0, 0));
+            emit_close(e, d->tag == T_union ? Str8Lit("one of these") : Str8(0, 0));
         break;
     case T_array: {
         i64 el = d->type ? dw_at(df, d->type) : -1;

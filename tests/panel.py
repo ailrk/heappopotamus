@@ -117,10 +117,10 @@ text, spans, asked = t.panel(pear, "fc")
 expect("what was asked for comes back", asked == ["1", "bytes", "panel", "fc"], asked)
 for says in [
     r"^Fruit$", r"^name +offset +size +type +value$", r'^  name +0x00 +12 +char\[12\] +"pear"$', r"^  count +0x0c +4 +int +-3$", r"^  weight +0x10 +8 +double +0\.1$",
-    r"^  price +0x18 +4 +float +2\.5$", r"^  state +0x1c +4 +State +RIPE$", r"^  sold +0x20 +1 +(_Bool|bool) +true$", r"^  sweet +unsigned int +a bit field: not read$",
+    r"^  price +0x18 +4 +float +2\.5$", r"^  state +0x1c +4 +State +RIPE$", r"^  sold +0x20 +1 +(_Bool|bool) +true$", r"^  sweet +unsigned int +\(bit field\)$",
     r"^  at +0x22 +4 +Place +\{ 0, 9 \}$", r"^    row +0x22 +2 +short.* 0$", r"^    column +0x24 +2 +short.* 9$", r'^  note +0x28 +8 +char \* +0x[0-9a-f]+  "from the garden"$',
     r'^  next +0x30 +8 +struct Fruit \* +0x[0-9a-f]+  "apple", -3, 0\.1, \.\.\.$', r'^    name +0x00 +12 +char\[12\] +"apple"$',
-    r"^  either +0x38 +8 +union +a union: one of these$", r"^    number +0x38 +8 +long.* 77$", r"^    real +0x38 +8 +double ",
+    r"^  either +0x38 +8 +union +one of these$", r"^    number +0x38 +8 +long.* 77$", r"^    real +0x38 +8 +double ",
     r"^  size +0x40 +4 +Size +UNKNOWN$", r"^  seeds +0x44 +1 +unsigned char +200$", r"^  ripeness +0x45 +1 +signed char +-56$",
     rf"^declared  typed\.c:{line_of('typedef struct Fruit')}$", r"^      int count;$", r"^  } Fruit;$",
     rf"^  typed\.c:{line_of('*f = calloc')}, in fruit_new$", r"^  Fruit \*f = calloc\(1, sizeof \*f\);$",
@@ -335,7 +335,7 @@ for box in boxes:
     row = lambda words: next((l for l in lines if l.startswith(words)), "")
     names = next((l for l in lines if re.match("chunk +name ", l)), "")
     expect(f"{box}: the names of the columns", re.match(r"chunk +name +count +weight +price +state +sold +sweet +at\.row +at\.column +note +next +either\.number +size +seeds +ripeness$", names), names)
-    expect(f"{box}: a chunk's row", re.match(rf'{pear}  "pear" +-3 +0\.1 +2\.5 +RIPE +true +a bit field: not read +0 +9 +0x[0-9a-f]+ +0x[0-9a-f]+ +77 +UNKNOWN +200 +-56$', row(pear)), row(pear))
+    expect(f"{box}: a chunk's row", re.match(rf'{pear}  "pear" +-3 +0\.1 +2\.5 +RIPE +true +\(bit field\) +0 +9 +0x[0-9a-f]+ +0x[0-9a-f]+ +77 +UNKNOWN +200 +-56$', row(pear)), row(pear))
     starts = lambda l: [m.start() for m in re.finditer(r"(?<=  )\S", l)]
     expect(f"{box}: every value under its name", names and starts(names) == starts(row(pear)), [names, row(pear)])
     # the pear is known by a global (`Fruit *`), the apple by the pear (`struct Fruit *`): one type all the same
