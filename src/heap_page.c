@@ -1596,8 +1596,12 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
     if (!paged_find(b, id, &of)) {
         /* a box of several chunks: the cell's key ends in whose it is (`f18@ADDR`); no key: the page's first */
         Block block;
-        if (!k || !block_find(b, arena, id, &block) || (k - 1) * PAGE_BYTES >= block.total ||
-            (values && (k - 1) * VALUES_ROWS >= block.count))
+        if (!k || !block_find(b, arena, id, &block))
+            return b_false;
+        /* each tab has its own number of pages: of small chunks there are more of values than of bytes */
+        u64 pages =
+            values ? (block.count + VALUES_ROWS - 1) / VALUES_ROWS : (block.total + PAGE_BYTES - 1) / PAGE_BYTES;
+        if (k > pages)
             return b_false;
         usize whose_at = Str8FindByte(key, '@');
         u32 first = values ? (u32)(k - 1) * VALUES_ROWS : block_at(&block, (k - 1) * PAGE_BYTES);

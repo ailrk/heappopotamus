@@ -80,6 +80,7 @@ Fruit *first; /* a global holds them */
 Row *rows;
 Odd *odd;
 Big *big;
+short *small[250];
 
 NOINLINE static Fruit *fruit_new(char const *name, Fruit *next) {
     Fruit *f = calloc(1, sizeof *f);
@@ -132,13 +133,23 @@ NOINLINE static Big *big_new(Row *all, int n) {
     return b;
 }
 
-int main(void) {
+/* small ones, many: more pages of values than of bytes */
+NOINLINE static short *small_new(int n) {
+    short *s = malloc(sizeof *s);
+    *s = (short)n;
+    return s;
+}
+
+int main(int argc, char **argv) {
+    (void)argv;
     first = fruit_new("apple", 0);
     first = fruit_new("pear", first);
     first->note = note_new("from the garden");
     rows = rows_new(10);
     odd = odd_new();
     big = big_new(rows, 10);
+    for (int i = 0; i < 250 && argc > 1; i++) /* asked for by any argument */
+        small[i] = small_new(i);
     for (;;)
         sleep(1);
 }

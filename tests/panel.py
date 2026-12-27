@@ -21,9 +21,9 @@ def escape(s):
     return s.replace("\\", "\\\\").replace(T, "\\t").replace(NL, "\\n")
 
 class Program:
-    def __init__(self, path):
+    def __init__(self, path, *argv):
         self.p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        self.ask("open", path + T + "address")
+        self.ask("open", T.join([path, "address", *argv]))
         self.chunks = {}
         until = time.time() + 20
         while time.time() < until and len(self.chunks.get("fruit_new", [])) < 2:
@@ -317,6 +317,28 @@ os.remove(source)
 os.mkfifo(source)
 expect("a pipe in its place is not read", "not a source file" in t.panel(pear, "f0")[0])
 os.remove(source)
+t.end()
+
+# by call site, 250 small chunks: one page of bytes, three of values, each row once, each with its panel
+t = Program(built, "small")
+t.ask("grain", "site")
+for _ in range(10):
+    t.ask("refresh", NL + T.join(["0", "0", "30000", "30000", "0.1", "", "150"]))
+    index = t.ask("index-delta", "0")
+    tabs = [unescape(l.split(T)[3]) for l in index.split(NL) if l.startswith("a" + T + "site-small_new" + T + "tabs" + T)]
+    if tabs:
+        break
+    time.sleep(0.3)
+expect("the small ones' tabs", tabs == ["bytes\t1\t\tpanel\nvalues\t3\t\tpanel"], tabs)
+told = []
+for k in ["1", "2", "3"]:
+    rows = re.findall(r"^0x([0-9a-f]+) ", t.text("site-small_new", k, "values")[0], re.M)
+    told += rows
+    whole = t.text("site-small_new", k, "values", "panel", "")[0]
+    last = t.text("site-small_new", k, "values", "panel", "+0@" + rows[-1])[0] if rows else ""
+    expect(f"page {k} of values has its panels", "in small_new" in whole and "in small_new" in last, [whole[:60], last[:60]])
+expect("each small one once, by address", len(told) == 250 and told == sorted(set(told), key=lambda a: int(a, 16)), len(told))
+expect("no fourth page, and no second of bytes", not t.text("site-small_new", "4", "values", "panel", "")[0] and not t.text("site-small_new", "2", "bytes", "panel", "")[0])
 t.end()
 
 # without debug info
