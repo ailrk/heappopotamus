@@ -437,7 +437,7 @@ if command -v "$erl" > /dev/null && reads erlang "$("$erl" -noshell -eval 'io:fo
     # as the runtime's own printer reads them
     "$hp" index --after 2500 --texts "$(command -v "$erl")" -noshell -pa "$t" -s toy main > "$t/erl" 2>/dev/null
     check "erlang: every process's heap, named by its pid and its registered name, its terms counted" \
-        'grep -q "${tab}Erlang processes: heaps  [0-9]* [KM]\?B, [0-9]* chunks\?" "$t/erl" && grep -q "${tab}people_keeper <0\.[0-9]*\.0>$" "$t/erl" &&
+        'grep -q "${tab}Erlang processes: heaps  [0-9]* [KM]\?B, \(about [1-9]0% filled\|full\|hardly filled\), [0-9]* chunks\?" "$t/erl" && grep -q "${tab}people_keeper <0\.[0-9]*\.0>$" "$t/erl" &&
          grep -q "${tab}init <0\.0\.0>$" "$t/erl" && grep -q "[0-9]* tuples\\\\n" "$t/erl"'
     "$hp" index --after 2500 --fields '<0.' "$(command -v "$erl")" -noshell -pa "$t" -s toy main > "$t/erl-fields" 2>/dev/null
     out=$(has_all "$t/erl-fields" 'list cell: head \{person,<<"person-[0-9]+">>,[0-9]+,#\{id => [0-9]+,tags => \[alpha,beta\]\}\}' \
