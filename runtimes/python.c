@@ -272,6 +272,7 @@ internal String8 py_short(PyCtx *c, PyLayout *l, u8 const *o, u32 have) {
  * number 36, mapping 3, sequence 10, buffer 2 pointers), then ht_name, ht_slots, ht_qualname, and them.
  * Only if ht_name is a str, else the layout is not this one and nothing is named. *basic: where an
  * instance's values start; 0 names if it keeps none inline */
+#define PY_ADDR_BITS     48 /* no address of a program's is longer: 47 on x86-64, 48 on arm64 */
 #define PY_INLINE_VALUES (1ull << 2)
 internal u32 py_attr_names(PyCtx *c, PyLayout *l, u64 type, String8 **names, u64 *basic) {
     *basic = 0;
@@ -831,7 +832,7 @@ internal u32 py_kind(PyCensus *c, u64 type, u64 flags, u32 *basic) {
 
 /* the type whose object is at `addr`: its place in the forms, PY_NONE if no type is there */
 internal u32 py_form_at(PyCensus *c, u64 addr) {
-    if (addr < 0x10000 || (addr & 7) || addr >> 47)
+    if (addr < 0x10000 || (addr & 7) || addr >> PY_ADDR_BITS)
         return PY_NONE;
     b32 found;
     u64 *slot = Rt_CacheSlot(&c->type_at, addr, &found);
@@ -1181,7 +1182,7 @@ internal void py_whose(PyCensus *c) {
  * interpreter's file is not) */
 internal void py_ref(PyCensus *c, u64 word) {
     u64 start = 0;
-    u32 to = word < 0x10000 || word >> 47 || word & 7 ? PY_NONE : py_block_at(c, word, &start);
+    u32 to = word < 0x10000 || word >> PY_ADDR_BITS || word & 7 ? PY_NONE : py_block_at(c, word, &start);
     if (to == PY_NONE || !c->blocks[to].used || c->blocks[to].type == PY_NONE || word != start + c->blocks[to].off)
         return;
     if (c->ref_count == c->ref_cap) {
@@ -1197,7 +1198,7 @@ internal void py_ref(PyCensus *c, u64 word) {
 /* a block that is no object and belongs to the one that points to it: a list's items, a dict's table */
 internal void py_part(PyCensus *c, u64 word) {
     u64 start = 0;
-    u32 to = word < 0x10000 || word >> 47 ? PY_NONE : py_block_at(c, word, &start);
+    u32 to = word < 0x10000 || word >> PY_ADDR_BITS ? PY_NONE : py_block_at(c, word, &start);
     if (to == PY_NONE || !c->blocks[to].used || c->blocks[to].type != PY_NONE ||
         word - start > Max((u32)c->blocks[to].off, 64u))
         return;
@@ -1261,7 +1262,7 @@ internal void py_frame_refs(PyCensus *c, PyForm const *form, u8 const *o, u32 ha
     u64 code = 0;
     for (u32 at = 72; at + 8 <= form->basic; at += 8) {
         u64 start = 0, word = GetLE(o + at, 8) & ~3ull; /* (3.14 marks in the lowest bits what isn't counted) */
-        u32 to = word < 0x10000 || word >> 47 ? PY_NONE : py_block_at(c, word, &start);
+        u32 to = word < 0x10000 || word >> PY_ADDR_BITS ? PY_NONE : py_block_at(c, word, &start);
         if (to == PY_NONE || !c->blocks[to].used || c->blocks[to].type == PY_NONE ||
             c->forms[c->blocks[to].form].kind == Py_Dict)
             continue;
@@ -1421,7 +1422,8 @@ internal u64 py_array_apart(PyCensus *c, u32 object, u64 *data) {
     u64 nd = GetLE(o + 24, 4);
     u8 const *dims = nd && nd <= 64 ? py_bytes(c, GetLE(o + 32, 8), (u32)nd * 8) : 0;
     u8 const *steps = dims ? py_bytes(c, GetLE(o + 40, 8), (u32)nd * 8) : 0;
-    if (!steps || GetLE(o + 48, 8) || *data < 0x10000 || *data >> 47 || py_block_at(c, *data, &start) != PY_NONE)
+    if (!steps || GetLE(o + 48, 8) || *data < 0x10000 || *data >> PY_ADDR_BITS ||
+        py_block_at(c, *data, &start) != PY_NONE)
         return 0;
     for (u64 i = 0; i < nd; i++) {
         u64 n = GetLE(dims + i * 8, 8), step = GetLE(steps + i * 8, 8);
@@ -1606,7 +1608,7 @@ internal u64 py_addr(PyCensus *c, u32 block) {
 /* the object at an address: its block, PY_NONE if none that was read begins there */
 internal u32 py_object_at(PyCensus *c, u64 addr) {
     u64 start = 0;
-    u32 at = addr < 0x10000 || addr >> 47 || addr & 7 ? PY_NONE : py_block_at(c, addr, &start);
+    u32 at = addr < 0x10000 || addr >> PY_ADDR_BITS || addr & 7 ? PY_NONE : py_block_at(c, addr, &start);
     return at != PY_NONE && c->blocks[at].used && c->blocks[at].type != PY_NONE && addr == start + c->blocks[at].off
                ? at
                : PY_NONE;
@@ -1624,7 +1626,7 @@ internal String8 py_says(PyCensus *c, Arena *arena, u64 addr) {
     } else {
         /* (None, True, the small numbers: in the interpreter's file) */
         have = 64;
-        o = addr & 7 || addr < 0x10000 || addr >> 47 ? 0 : Rt_ReadBytes(c->p, c->arena, addr, have);
+        o = addr & 7 || addr < 0x10000 || addr >> PY_ADDR_BITS ? 0 : Rt_ReadBytes(c->p, c->arena, addr, have);
     }
     if (!o)
         return Str8(0, 0);
@@ -2285,14 +2287,14 @@ typedef struct {
 
 /* one of the interpreter's own hash tables: how many are in it, how many lists, and where these begin. 0 if it is none */
 internal u64 py_table_at(PyCensus *c, u64 addr, u64 *lists, u64 *count) {
-    u8 const *t = addr > 0x10000 && !(addr >> 47) && !(addr & 7) ? Rt_ReadBytes(c->p, c->arena, addr, 32) : 0;
+    u8 const *t = addr > 0x10000 && !(addr >> PY_ADDR_BITS) && !(addr & 7) ? Rt_ReadBytes(c->p, c->arena, addr, 32) : 0;
     if (!t)
         return 0;
     *count = GetLE(t, 8);
     *lists = GetLE(t + 8, 8);
     u64 first = GetLE(t + 16, 8);
     b32 is = *lists >= 16 && *lists <= (1ull << 28) && !(*lists & (*lists - 1)) && *count <= *lists * 4 &&
-             first > 0x10000 && !(first >> 47) && !(first & 7);
+             first > 0x10000 && !(first >> PY_ADDR_BITS) && !(first & 7);
     return is ? first : 0;
 }
 
@@ -2303,17 +2305,17 @@ internal b32 py_table_is_traces(PyCensus *c, u64 begins, u64 lists) {
     u8 const *heads = Rt_ReadBytes(c->p, c->arena, begins, n * 8);
     for (u32 i = 0; heads && i < n && tried < 16; i++) {
         u64 at = GetLE(heads + i * 8, 8), start = 0;
-        u8 const *entry = at > 0x10000 && !(at >> 47) ? Rt_ReadBytes(c->p, c->arena, at, 32) : 0;
+        u8 const *entry = at > 0x10000 && !(at >> PY_ADDR_BITS) ? Rt_ReadBytes(c->p, c->arena, at, 32) : 0;
         u64 key = entry ? GetLE(entry + 16, 8) : 0, value = entry ? GetLE(entry + 24, 8) : 0;
         if (!entry)
             continue;
         tried++;
-        if (key < 0x10000 || key >> 47 || value < 0x10000 || value >> 47 || py_block_at(c, key, &start) == PY_NONE ||
-            start != key)
+        if (key < 0x10000 || key >> PY_ADDR_BITS || value < 0x10000 || value >> PY_ADDR_BITS ||
+            py_block_at(c, key, &start) == PY_NONE || start != key)
             continue; /* (it may have been freed since) */
         u8 const *trace = Rt_ReadBytes(c->p, c->arena, value, 16);
         u64 frames = trace ? GetLE(trace + 8, 8) : 0;
-        u8 const *frame = frames > 0x10000 && !(frames >> 47) ? Rt_ReadBytes(c->p, c->arena, frames, 24) : 0;
+        u8 const *frame = frames > 0x10000 && !(frames >> PY_ADDR_BITS) ? Rt_ReadBytes(c->p, c->arena, frames, 24) : 0;
         if (frame && GetLE(frame + 8, 2) && py_str_at(c, GetLE(frame + 12, 8)).size)
             return b_true;
     }
