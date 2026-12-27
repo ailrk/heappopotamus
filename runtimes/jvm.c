@@ -78,7 +78,7 @@ typedef struct {
     u64 heap;        /* the CollectedHeap */
     u32 collections; /* CollectedHeap::_total_collections */
     u32 k_mirror, k_loader, k_vtable, ik_itable, ik_oop_maps, ik_size, cld_loader, cld_klasses, k_next, element_klass;
-    u32 mirror_size,
+    u32 mirror_size, mirror_klass,
         mirror_statics; /* in a java.lang.Class: how big it is, how many static references are at its end */
     u32 tag_eden;
     JvmSpaces spaces;
@@ -294,6 +294,7 @@ internal void jvm_typed_of(Proc *p, Jvm *j, VmTables *v, u64 heap) {
     FIELD(j->element_klass, "ObjArrayKlass::_element_klass");
     j->ik_size = (u32)vm_type_size(v, "InstanceKlass");
     NUMBER(j->mirror_size, "java_lang_Class::_oop_size_offset");
+    NUMBER(j->mirror_klass, "java_lang_Class::_klass_offset");
     NUMBER(j->mirror_statics, "java_lang_Class::_static_oop_field_count_offset");
     JvmSpaces *s = &j->spaces;
     if (vm_flag(p, v, "UseG1GC", b_false)) {
@@ -495,14 +496,14 @@ internal void field_add(Proc *p, Jvm *j, u64 cp, u32 name, u32 sig, u32 offset, 
 }
 
 /* the same as JDKs before 21 have them: access, name, signature, initial value, offset (in two, with 2 bits of what it is) */
-internal u32 jvm_fields_of_six(Proc *p, Jvm *j, u64 klass, Arena *arena, JvmField *out, u32 max) {
+internal u32 jvm_fields_of_six(Proc *p, Jvm *j, u64 klass, b32 statics, Arena *arena, JvmField *out, u32 max) {
     b32 ok;
     u64 list = Rt_ReadWord(p, klass + j->ik_fields, &ok), cp = Rt_ReadWord(p, klass + j->ik_constants, &ok);
     u32 n = sym_u32(p, klass + j->ik_field_count) & 0xffff, count = 0;
     u8 *b = list && cp && n ? Rt_ReadBytes(p, arena, list + j->array_u2_data, n * 12) : 0;
     for (u32 i = 0; b && i < n && count < max; i++) {
         u8 const *f = b + i * 12;
-        if (!(GetLE(f, 2) & 0x0008))
+        if (!(GetLE(f, 2) & 0x0008) == !statics)
             field_add(p, j, cp, (u32)GetLE(f + 2, 2), (u32)GetLE(f + 4, 2), (u32)GetLE(f + 8, 4) >> 2, arena, out,
                       &count);
     }
@@ -510,9 +511,9 @@ internal u32 jvm_fields_of_six(Proc *p, Jvm *j, u64 klass, Arena *arena, JvmFiel
 }
 
 /* a class's own fields (not static, not injected), from its field stream; into out, at most max */
-internal u32 jvm_own_fields(Proc *p, Jvm *j, u64 klass, Arena *arena, JvmField *out, u32 max) {
+internal u32 jvm_own_fields(Proc *p, Jvm *j, u64 klass, b32 statics, Arena *arena, JvmField *out, u32 max) {
     if (j->fields_of_six)
-        return jvm_fields_of_six(p, j, klass, arena, out, max);
+        return jvm_fields_of_six(p, j, klass, statics, arena, out, max);
     b32 ok;
     u64 stream = Rt_ReadWord(p, klass + j->ik_fields, &ok), cp = Rt_ReadWord(p, klass + j->ik_constants, &ok);
     u8 *len = stream ? Rt_ReadBytes(p, arena, stream, 4) : 0;
@@ -532,7 +533,7 @@ internal u32 jvm_own_fields(Proc *p, Jvm *j, u64 klass, Arena *arena, JvmField *
             unsigned5(b, n, &at); /* its generic signature's */
         if (flags & 16)
             unsigned5(b, n, &at); /* its contention group */
-        if ((access & 0x0008) || (flags & 2) || count >= max)
+        if (!(access & 0x0008) == !!statics || (flags & 2) || count >= max)
             continue; /* static (kept in its class's mirror), or injected (named elsewhere) */
         field_add(p, j, cp, name, sig, offset, arena, out, &count);
     }
@@ -587,7 +588,7 @@ internal JvmKlass *jvm_klass(Proc *p, Jvm *j, u64 klass) {
             JvmField *all = PushArrayNoZero(a, JvmField, 512);
             u32 n = 0;
             for (u64 c = klass; c && n < 512; c = Rt_ReadWord(p, c + j->k_super, &ok))
-                n += jvm_own_fields(p, j, c, a, all + n, 512 - n);
+                n += jvm_own_fields(p, j, c, b_false, a, all + n, 512 - n);
             Sort(all, n, sizeof(JvmField), field_cmp, 0);
             k->fields = all;
             k->field_count = n;
@@ -1059,7 +1060,8 @@ internal JvmSpaceList jvm_spaces(Proc *p, Jvm *j, Arena *arena) {
             l.items[l.count - 1].top = top;
             continue;
         }
-        l.items[l.count++] = (JvmSpace){ lo, top, g1 && tag == j->tag_eden, g1 && tag == j->tag_starts_humongous };
+        /* (Shenandoah's don't say how old they are: all is young then, and in use is what something leads to) */
+        l.items[l.count++] = (JvmSpace){ lo, top, !g1 || tag == j->tag_eden, g1 && tag == j->tag_starts_humongous };
     }
     return l;
 }
@@ -1196,8 +1198,9 @@ internal String8 started_with(Proc *p, Arena *arena, b32 *jar) {
 }
 
 #define JVM_TOLD                                                                                                       \
-    "The program's own are the classes from a folder, or from the jar its main class is in; those of other jars are "  \
-    "libraries', those the JVM loads itself the JDK's."
+    "The program's own are the classes from a folder, from the jar it was started with, and from jars named after "    \
+    "that "                                                                                                            \
+    "one (shop.jar, shop-core.jar); those of other jars are libraries', and those the JVM brings the JDK's."
 
 /* where a class of that name was loaded from, looked for among those of a loader (its ClassLoaderData) */
 internal String8 source_of_named(Proc *p, Jvm *j, Arena *arena, u64 loader, String8 name) {
@@ -1209,6 +1212,26 @@ internal String8 source_of_named(Proc *p, Jvm *j, Arena *arena, u64 loader, Stri
             return klass_source(p, j, arena, k);
     }
     return Str8(0, 0);
+}
+
+/* a jar's name without its version and what kind of file it is: "jenkins-core" of ".../jenkins-core-2.580.jar" */
+internal String8 jar_name(String8 file) {
+    for (usize i = file.size; i > 0; i--)
+        if (file.str[i - 1] == '/') {
+            file = Str8Skip(file, i);
+            break;
+        }
+    for (usize i = 0; i < file.size; i++)
+        if (file.str[i] == '.' ||
+            (file.str[i] == '-' && i + 1 < file.size && file.str[i + 1] >= '0' && file.str[i + 1] <= '9'))
+            return Str8Prefix(file, i);
+    return file;
+}
+
+/* is this jar the one the program was started with, or one it brought that is named after it (shop.jar, shop-core.jar)? */
+internal b32 of_the_program(String8 main_file, String8 jar) {
+    String8 its = jar_name(main_file), name = jar_name(jar);
+    return its.size && Str8HasPrefix(name, its) && (name.size == its.size || name.str[its.size] == '-');
 }
 
 /* whose a class is: the JDK's loaders are the JVM's own (null) and the platform's; what another loads is the program's or a
@@ -1228,10 +1251,11 @@ internal u8 klass_whose(Proc *p, Jvm *j, JvmCensus *c, u64 klass, Arena *arena) 
     while (from.size && (from.str[from.size - 1] == '!' ||
                          (from.size > 1 && from.str[from.size - 1] == '/' && from.str[from.size - 2] == '!')))
         from = Str8Chop(from, 1); /* jar:file:/app.jar!/ */
-    b32 in_jar = from.size > 4 && Str8Match(Str8Skip(from, from.size - 4), Str8Lit(".jar"));
-    b32 mains = c->main_file.size && from.size >= c->main_file.size &&
-                Str8Match(Str8Skip(from, from.size - c->main_file.size), c->main_file);
-    return in_jar && !mains ? Whose_Library : Whose_Own;
+    if (!from.size)
+        return Whose_Library; /* made as the program runs, by one of them: a proxy */
+    String8 ends = Str8Skip(from, from.size - Min(from.size, (usize)4));
+    b32 in_jar = Str8Match(ends, Str8Lit(".jar")) || Str8Match(ends, Str8Lit(".war"));
+    return in_jar && !of_the_program(c->main_file, from) ? Whose_Library : Whose_Own;
 }
 
 /* "Toy$$Lambda/0x00007f00c4001000" and "Toy$$Lambda$14/0x...": the class it is in, and that it is one */
@@ -1401,6 +1425,11 @@ internal u8 const *read_at(JvmRead const *r, u64 addr, u64 len) {
     return i < r->count && addr + len <= r->spaces[i].top ? r->bytes[i] + (addr - r->spaces[i].lo) : 0;
 }
 
+internal JvmWalker space_walker(Proc *p, Jvm *j, JvmRead const *r, u32 i) {
+    u64 size = r->bytes[i] ? r->spaces[i].top - r->spaces[i].lo : 0;
+    return (JvmWalker){ .p = p, .j = j, .bytes = r->bytes[i], .lo = r->spaces[i].lo, .got = size };
+}
+
 /* An object's references, one after another: by its class's maps, an array's elements, a class's own static fields */
 typedef struct {
     JvmKlass const *k;
@@ -1488,8 +1517,9 @@ internal void reach_from_words(Jvm *j, JvmRead *r, u8 const *b, u64 n) {
     }
 }
 
-/* the threads: their objects, and what their stacks hold */
-internal void reach_from_threads(Proc *p, Jvm *j, JvmRead *r) {
+/* the threads, and the part of each one's stack that is in use: a piece at a time to `see`, until it says so */
+typedef b32 (*StackSeen)(void *to, u64 thread, u8 const *bytes, u64 n);
+internal void stacks_walk(Proc *p, Jvm *j, Arena *not_in, StackSeen see, void *to) {
     enum {
         PIECE = KB(64)
     };
@@ -1497,30 +1527,46 @@ internal void reach_from_threads(Proc *p, Jvm *j, JvmRead *r) {
     u64 list = Rt_ReadWord(p, j->threads, &ok);
     u32 n = Min(sym_u32(p, list + j->list_count), 1u << 16);
     u64 at = Rt_ReadWord(p, list + j->list_threads, &ok);
-    ArenaTemp t = ScratchGet(&r->todo_in, 1);
+    ArenaTemp t = ScratchGet(&not_in, 1);
     u8 *piece = PushArrayNoZero(t.arena, u8, PIECE);
     for (u32 i = 0; i < n; i++) {
         u64 thread = Rt_ReadWord(p, at + (u64)i * 8, &ok);
         if (!thread)
             continue;
-        reach(r, handle_ref(p, thread + j->t_object));
+        b32 done = see(to, thread, 0, 0);
         u64 base = Rt_ReadWord(p, thread + j->t_stack, &ok), size = Rt_ReadWord(p, thread + j->t_stack_size, &ok);
         u64 sp = Rt_ReadWord(p, thread + j->t_sp, &ok); /* 0: it runs Java code just now */
         if (!base || size > GB(1))
             continue;
         u64 from = sp > base - size && sp < base ? sp & ~7ull : base - size;
-        for (u64 a = from; a < base; a += PIECE) {
+        for (u64 a = from; a < base && !done; a += PIECE) {
             u32 len = (u32)Min((u64)PIECE, base - a);
             if (read_to(p, a, piece, len)) {
-                reach_from_words(j, r, piece, len);
+                done = see(to, thread, piece, len);
                 continue;
             }
-            for (u64 q = a; q < a + len; q += KB(4)) /* the pages that guard its end can't be read */
-                if (read_to(p, q, piece, (u32)Min((u64)KB(4), a + len - q)))
-                    reach_from_words(j, r, piece, Min((u64)KB(4), a + len - q));
+            for (u64 q = a; q < a + len && !done; q += KB(4)) { /* the pages that guard its end can't be read */
+                u32 page = (u32)Min((u64)KB(4), a + len - q);
+                done = read_to(p, q, piece, page) && see(to, thread, piece, page);
+            }
         }
     }
     ScratchRelease(t);
+}
+
+typedef struct {
+    Proc *p;
+    Jvm *j;
+    JvmRead *read;
+} JvmReach;
+
+internal b32 thread_reaches(void *to, u64 thread, u8 const *bytes, u64 n) {
+    JvmReach *r = to;
+    if (n)
+        reach_from_words(r->j, r->read, bytes, n);
+    else
+        reach(r->read, handle_ref(r->p, thread + r->j->t_object));
+    return b_false;
 }
 
 /* The classes: each one's java.lang.Class (it has the static fields), its loader, and what its code names: strings, lambdas.
@@ -1587,7 +1633,7 @@ internal void reach_all(Proc *p, Jvm *j, JvmRead *r, Arena *arena) {
     for (u32 i = 0; i < r->count; i++) {
         if (r->spaces[i].young || !r->bytes[i])
             continue;
-        JvmWalker w = { .p = p, .j = j, .bytes = r->bytes[i], .got = r->spaces[i].top - r->spaces[i].lo };
+        JvmWalker w = space_walker(p, j, r, i);
         while (jvm_next(&w)) {
             JvmRefs refs = refs_of(w.k, w.bytes + w.at, w.size);
             for (u64 to; refs_next(j, &refs, &to);) {
@@ -1599,7 +1645,7 @@ internal void reach_all(Proc *p, Jvm *j, JvmRead *r, Arena *arena) {
         }
     }
     reach_from_classes(p, j, r);
-    reach_from_threads(p, j, r);
+    stacks_walk(p, j, arena, thread_reaches, &(JvmReach){ p, j, r });
     while (r->todo_count) {
         u64 addr = r->todo[--r->todo_count];
         u32 i = space_of(r, addr);
@@ -1632,12 +1678,106 @@ internal void type_count(JvmCensus *c, u32 of, u64 size, b32 young) {
     *(young ? &type->young_bytes : &type->bytes) += size;
 }
 
-/* one count; false: a collection came between, and what was read is half of one heap and half of another */
-internal b32 jvm_count(Proc *p, Jvm *j, Arena *arena, HeapTypes *out) {
+#define JVM_HELD MB(512) /* a heap up to this is held whole while it is looked at */
+
+/* All of the heap as it is now, and what of it is in use; false: a collection came between, or it is too big to be held.
+ * (All is read before any is looked at: the less time between, the less moves.) data: the reader's to let go */
+internal b32 heap_read(Proc *p, Jvm *j, JvmSpaceList spaces, Arena *data, JvmRead *r) {
     enum {
-        LINKS = 1 << 16,
         STEP = 32 << 20
     };
+    u32 collections = jvm_collections(p, j);
+    *r = (JvmRead){ .spaces = spaces.items, .count = spaces.count };
+    r->bytes = PushArray(data, u8 *, spaces.count + 1);
+    r->starts = PushArray(data, u64 *, spaces.count + 1);
+    r->reached = PushArray(data, u64 *, spaces.count + 1);
+    for (u32 i = 0; i < r->count; i++) {
+        u64 lo = r->spaces[i].lo, size = r->spaces[i].top - lo;
+        r->bytes[i] = PushArrayNoZero(data, u8, size + 8);
+        for (u64 at = 0; at < size; at += STEP)
+            if (!read_to(p, lo + at, r->bytes[i] + at, (u32)Min((u64)STEP, size - at)))
+                r->bytes[i] = 0, at = size;
+    }
+    if (jvm_collections(p, j) != collections)
+        return b_false;
+    if (!j->threads || !j->loaders)
+        return b_true; /* (then all that is young may be garbage) */
+    for (u32 i = 0; i < r->count; i++) {
+        if (!r->spaces[i].young || !r->bytes[i])
+            continue;
+        u64 size = r->spaces[i].top - r->spaces[i].lo;
+        r->starts[i] = PushArray(data, u64, size / 512 + 1);
+        r->reached[i] = PushArray(data, u64, size / 512 + 1);
+        for (JvmWalker w = space_walker(p, j, r, i); jvm_next(&w);)
+            bit_set(r->starts[i], w.at);
+    }
+    reach_all(p, j, r, data);
+    return b_true;
+}
+
+internal u64 spaces_size(JvmSpaceList l) {
+    u64 total = 0;
+    for (u32 i = 0; i < l.count; i++)
+        total += l.items[i].top - l.items[i].lo;
+    return total;
+}
+
+/* is an object of this space in use, as far as is known? */
+internal b32 in_use(JvmRead const *r, u32 space, u64 off) {
+    return !r->spaces[space].young || (r->reached[space] && bit_at(r->reached[space], off));
+}
+
+/* the types of a heap that is held */
+internal void count_held(Proc *p, Jvm *j, JvmCensus *c, JvmRead const *r, Arena *arena, HeapTypes *out) {
+    enum {
+        LINKS = 1 << 16
+    };
+    ArenaTemp t = ScratchGet(&arena, 1);
+    JvmLinks links = { .cap = LINKS, .by_pair = Rt_CacheMake(t.arena, 2 * LINKS) };
+    links.items = PushArrayNoZero(arena, HeapTypeLink, LINKS);
+    for (u32 i = 0; i < r->count; i++) {
+        JvmWalker w = space_walker(p, j, r, i);
+        while (jvm_next(&w)) {
+            b32 used = in_use(r, i, w.at);
+            type_count(c, census_of(p, j, c, w.k), w.size, !used);
+            if (used) /* (garbage holds nothing) */
+                object_links(p, j, c, r, &w, &links);
+        }
+        if (!r->spaces[i].young)
+            out->unread += r->bytes[i] ? w.passed : r->spaces[i].top - r->spaces[i].lo;
+    }
+    out->links = links.items;
+    out->link_count = links.count;
+    ScratchRelease(t);
+}
+
+/* the types of one that is too big for that: space by space, without what refers to what */
+internal void count_by_space(Proc *p, Jvm *j, JvmCensus *c, JvmSpaceList spaces, HeapTypes *out) {
+    enum {
+        STEP = 32 << 20
+    };
+    u64 big = 0;
+    for (u32 i = 0; i < spaces.count; i++)
+        big = Max(big, spaces.items[i].top - spaces.items[i].lo);
+    Arena *data = ArenaAlloc(big + MB(1));
+    for (u32 i = 0; i < spaces.count; i++) {
+        JvmSpace const *s = &spaces.items[i];
+        ArenaClear(data);
+        u64 size = s->top - s->lo;
+        u8 *bytes = PushArrayNoZero(data, u8, size + 8);
+        b32 read = b_true;
+        for (u64 at = 0; at < size && read; at += STEP)
+            read = read_to(p, s->lo + at, bytes + at, (u32)Min((u64)STEP, size - at));
+        JvmWalker w = { .p = p, .j = j, .bytes = bytes, .got = read ? size : 0 };
+        while (jvm_next(&w))
+            type_count(c, census_of(p, j, c, w.k), w.size, s->young && j->collector != Gc_Shenandoah);
+        out->unread += s->young ? 0 : read ? w.passed : size;
+    }
+    ArenaRelease(data);
+}
+
+/* one count; false: a collection came between, and what was read is half of one heap and half of another */
+internal b32 jvm_count(Proc *p, Jvm *j, Arena *arena, HeapTypes *out) {
     MemZero(out, sizeof(*out));
     ArenaTemp t = ScratchGet(&arena, 1);
     JvmCensus *c = jvm_census(p, j);
@@ -1645,92 +1785,25 @@ internal b32 jvm_count(Proc *p, Jvm *j, Arena *arena, HeapTypes *out) {
         c->types[i].count = c->types[i].bytes = c->types[i].young_count = c->types[i].young_bytes = 0;
     u32 collections = jvm_collections(p, j);
     JvmSpaceList spaces = jvm_spaces(p, j, t.arena);
-    u64 total = 0, big = 0;
-    for (u32 i = 0; i < spaces.count; i++) {
-        total += spaces.items[i].top - spaces.items[i].lo;
-        big = Max(big, spaces.items[i].top - spaces.items[i].lo);
-    }
-    b32 linked = total <= MB(512); /* held whole then, for what refers to what */
-    JvmRead read = { .spaces = spaces.items,
-                     .bytes = PushArray(t.arena, u8 *, spaces.count + 1),
-                     .count = spaces.count };
-    read.starts = PushArray(t.arena, u64 *, spaces.count + 1);
-    read.reached = PushArray(t.arena, u64 *, spaces.count + 1);
-    b32 traced = linked && j->threads && j->loaders;
-    Arena *data = ArenaAlloc((linked ? total * 2 : big) + GB(4));
-    b32 whole = b_true;
-    for (u32 pass = 0; pass < 2 && whole; pass++) {
-        /* all is read before any is counted, where it is all held: the less time between, the less moves */
-        for (u32 i = 0; i < spaces.count && whole; i++) {
-            JvmSpace const *s = &spaces.items[i];
-            u64 size = s->top - s->lo;
-            if (linked ? !pass : pass) {
-                if (!linked)
-                    ArenaClear(data);
-                read.bytes[i] = PushArrayNoZero(data, u8, size + 8);
-                for (u64 at = 0; at < size; at += STEP)
-                    if (!read_to(p, s->lo + at, read.bytes[i] + at, (u32)Min((u64)STEP, size - at)))
-                        read.bytes[i] = 0, at = size;
-            }
-            if (!pass)
-                continue;
-            if (!read.bytes[i]) {
-                out->unread += s->young ? 0 : size;
-                continue;
-            }
-            JvmWalker w = { .p = p, .j = j, .bytes = read.bytes[i], .lo = s->lo, .got = size };
-            if (traced && s->young) { /* which of these are in use is found when all are known */
-                read.starts[i] = PushArray(data, u64, size / 512 + 1);
-                read.reached[i] = PushArray(data, u64, size / 512 + 1);
-                while (jvm_next(&w))
-                    bit_set(read.starts[i], w.at);
-                continue;
-            }
-            while (jvm_next(&w))
-                type_count(c, census_of(p, j, c, w.k), w.size, s->young);
-            out->unread += s->young ? 0 : w.passed;
-            if (!linked)
-                read.bytes[i] = 0;
-        }
-        if (linked && !pass)
-            whole = jvm_collections(p, j) == collections;
-    }
-    if (!linked)
+    u64 total = spaces_size(spaces);
+    b32 whole;
+    if (total <= JVM_HELD) {
+        Arena *data = ArenaAlloc(total * 2 + GB(4));
+        JvmRead read;
+        whole = heap_read(p, j, spaces, data, &read);
+        if (whole)
+            count_held(p, j, c, &read, arena, out);
+        ArenaRelease(data);
+    } else {
+        count_by_space(p, j, c, spaces, out);
         whole = jvm_collections(p, j) == collections;
-    if (whole && traced) {
-        reach_all(p, j, &read, data);
-        for (u32 i = 0; i < spaces.count; i++) {
-            if (!spaces.items[i].young || !read.bytes[i])
-                continue;
-            JvmWalker w = { .p = p, .j = j, .bytes = read.bytes[i], .got = spaces.items[i].top - spaces.items[i].lo };
-            while (jvm_next(&w))
-                type_count(c, census_of(p, j, c, w.k), w.size, !bit_at(read.reached[i], w.at));
-        }
     }
-    JvmLinks links = { .cap = LINKS };
-    if (whole && linked) {
-        links.by_pair = Rt_CacheMake(t.arena, 2 * LINKS);
-        links.items = PushArrayNoZero(arena, HeapTypeLink, LINKS);
-        for (u32 i = 0; i < spaces.count; i++) {
-            JvmWalker w = { .p = p,
-                            .j = j,
-                            .bytes = read.bytes[i],
-                            .lo = spaces.items[i].lo,
-                            .got = read.bytes[i] ? spaces.items[i].top - spaces.items[i].lo : 0 };
-            while (jvm_next(&w))
-                if (!read.reached[i] || bit_at(read.reached[i], w.at)) /* (garbage holds nothing) */
-                    object_links(p, j, c, &read, &w, &links);
-        }
-    }
-    ArenaRelease(data);
     ScratchRelease(t);
     if (!whole)
         return b_false;
     out->types = PushArrayNoZero(arena, HeapType, c->count + 1);
     MemCopy(out->types, c->types, c->count * sizeof(HeapType));
     out->count = c->count;
-    out->links = links.items;
-    out->link_count = links.count;
     out->told = Str8Lit(JVM_TOLD);
     return b_true;
 }
@@ -1746,12 +1819,502 @@ internal b32 jvm_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
     return b_false;
 }
 
+/* ---- single objects ---- */
+
+/* one in what was read */
+typedef struct {
+    JvmKlass *k; /* 0: none is there */
+    u8 const *o;
+    u64 addr, size;
+} JvmObject;
+
+typedef struct {
+    Proc *p;
+    Jvm *j;
+    JvmCensus *c;
+    JvmRead read;
+    Arena *arena; /* what is said goes there */
+} JvmTeller;
+
+internal JvmObject object_of(JvmTeller const *t, u64 addr) {
+    JvmObject x = { .addr = addr };
+    u32 i = addr && !(addr & 7) ? space_of(&t->read, addr) : t->read.count;
+    if (i == t->read.count)
+        return x;
+    u64 have = t->read.spaces[i].top - addr;
+    x.o = t->read.bytes[i] + (addr - t->read.spaces[i].lo);
+    JvmKlass *k = have >= 8 ? jvm_klass(t->p, t->j, jvm_klass_of(t->j, x.o)) : 0;
+    x.size = k ? jvm_size(t->j, k, x.o, (u32)Min(have, 0xffffffffull)) : 0;
+    x.k = x.size && x.size <= have ? k : 0;
+    return x;
+}
+
+internal JvmField const *field_named(JvmKlass const *k, char const *name, char const *sig) {
+    for (u32 i = 0; i < k->field_count; i++)
+        if (Str8Match(k->fields[i].name, Str8C(name)) && (!sig || Str8Match(k->fields[i].sig, Str8C(sig))))
+            return &k->fields[i];
+    return 0;
+}
+
+internal JvmObject object_in(JvmTeller const *t, JvmObject const *x, char const *field) {
+    JvmField const *f = x->k ? field_named(x->k, field, 0) : 0;
+    return f && f->offset + 8 <= x->size + 4 ? object_of(t, jvm_ref(t->j, x->o + f->offset)) : (JvmObject){ 0 };
+}
+
+internal i64 number_in(JvmObject const *x, char const *field) {
+    JvmField const *f = x->k ? field_named(x->k, field, "I") : 0;
+    return f && f->offset + 4 <= x->size ? (i32)GetLE(x->o + f->offset, 4) : -1;
+}
+
+internal u64 array_length(Jvm const *j, JvmObject const *x) {
+    return x->k && x->k->layout < 0 ? GetLE(x->o + j->header, 4) : 0;
+}
+
+/* a String's letters, as UTF-8; whole: all of it is here */
+internal String8 letters_of(JvmTeller const *t, JvmObject const *x, u32 most, b32 *whole) {
+    JvmObject v = object_in(t, x, "value");
+    *whole = b_true;
+    if (!v.k || v.k->layout >= 0)
+        return Str8(0, 0);
+    u32 wide = x->k->coder_at && x->o[x->k->coder_at] ? 2 : 1;
+    u64 n = array_length(t->j, &v) / wide, from = array_head(v.k);
+    *whole = n <= most;
+    n = Min(n, (u64)most);
+    u8 *to = PushArrayNoZero(t->arena, u8, n * 3 + 1);
+    usize size = 0;
+    for (u64 i = 0; i < n && from + (i + 1) * wide <= v.size; i++) {
+        u32 ch = (u32)GetLE(v.o + from + i * wide, wide);
+        if (ch < 32 || (ch >= 127 && ch < 160) || (ch >= 0xd800 && ch < 0xe000))
+            ch = '.'; /* what is no letter by itself */
+        if (ch < 0x80) {
+            to[size++] = (u8)ch;
+        } else if (ch < 0x800) {
+            to[size++] = (u8)(0xc0 | ch >> 6);
+            to[size++] = (u8)(0x80 | (ch & 63));
+        } else {
+            to[size++] = (u8)(0xe0 | ch >> 12);
+            to[size++] = (u8)(0x80 | (ch >> 6 & 63));
+            to[size++] = (u8)(0x80 | (ch & 63));
+        }
+    }
+    return Str8(to, size);
+}
+
+internal b32 is_java(JvmKlass const *k, char const *name) {
+    return Str8Match(k->name, Str8C(name));
+}
+
+/* the letter of a box's value (Integer: I); 0: it is none */
+internal u8 boxed_of(JvmKlass const *k) {
+    static char const *const boxes[][2] = { { "java.lang.Integer", "I" },   { "java.lang.Long", "J" },
+                                            { "java.lang.Short", "S" },     { "java.lang.Byte", "B" },
+                                            { "java.lang.Character", "C" }, { "java.lang.Boolean", "Z" },
+                                            { "java.lang.Double", "D" },    { "java.lang.Float", "F" } };
+    for (u32 i = 0; i < ArrayCount(boxes); i++)
+        if (is_java(k, boxes[i][0]))
+            return (u8)boxes[i][1][0];
+    return 0;
+}
+
+/* An object in a few words: a String its text, a box its value, an enum's its name, what holds many how many; else nothing */
+internal String8 says_of(JvmTeller const *t, JvmObject const *x) {
+    Arena *a = t->arena;
+    if (!x->k)
+        return Str8(0, 0);
+    if (x->k->layout < 0)
+        return Str8F(a, "%llu of them", (unsigned long long)array_length(t->j, x));
+    b32 whole;
+    if (is_java(x->k, "java.lang.String")) {
+        String8 text = letters_of(t, x, 60, &whole);
+        return Str8F(a, "\"%.*s\"%s", Str8Expand(text), whole ? "" : "...");
+    }
+    u8 box = boxed_of(x->k);
+    if (box && x->k->value_at && x->k->value_at < x->size)
+        return jvm_prim(a, box, x->o + x->k->value_at);
+    if (x->k->is_mirror && t->j->mirror_klass) {
+        u64 of = GetLE(x->o + t->j->mirror_klass, 8);
+        JvmKlass *k = of ? jvm_klass(t->p, t->j, of) : 0;
+        return k ? k->name : Str8(0, 0);
+    }
+    if (field_named(x->k, "ordinal", "I") && field_named(x->k, "name", "Ljava/lang/String;")) {
+        JvmObject name = object_in(t, x, "name");
+        return name.k ? letters_of(t, &name, 60, &whole) : Str8(0, 0);
+    }
+    if (Str8HasPrefix(x->k->name, Str8Lit("java.util."))) {
+        i64 n = number_in(x, "size");
+        JvmObject map = n < 0 ? object_in(t, x, "map") : (JvmObject){ 0 }; /* a HashSet is one */
+        n = n < 0 && map.k ? number_in(&map, "size") : n;
+        if (n >= 0)
+            return Str8F(a, "%lld of them", (long long)n);
+    }
+    /* one that has a name says it, after what it is */
+    static char const *const names[] = { "name", "title" };
+    for (u32 i = 0; i < ArrayCount(names); i++) {
+        JvmObject name =
+            field_named(x->k, names[i], "Ljava/lang/String;") ? object_in(t, x, names[i]) : (JvmObject){ 0 };
+        if (!name.k)
+            continue;
+        String8 text = letters_of(t, &name, 40, &whole);
+        return Str8F(a, "%.*s \"%.*s\"%s", Str8Expand(t->c->types[census_of(t->p, t->j, t->c, x->k)].name),
+                     Str8Expand(text), whole ? "" : "...");
+    }
+    return Str8(0, 0);
+}
+
+/* What an object is known again by once it was moved: its class and what it says of itself, one step deep, by value. Of an
+ * array its length and its beginning */
+internal u64 mark_of(JvmTeller const *t, JvmObject const *x, b32 deep) {
+    if (!x->k)
+        return 0;
+    Arena *kept = t->arena;
+    ArenaTemp scratch = ScratchGet(&kept, 1);
+    JvmTeller in = *t;
+    in.arena = scratch.arena;
+    Out o = OutMake();
+    OutF(&o, "%.*s", Str8Expand(x->k->name));
+    if (x->k->layout < 0) {
+        b32 refs = ((u32)x->k->layout >> 30) == 2;
+        u64 head = array_head(x->k);
+        OutF(&o, "\t%llu\t", (unsigned long long)array_length(t->j, x));
+        if (!refs && x->size > head)
+            OutStr(&o, Str8((u8 *)x->o + head, Min(x->size - head, (u64)256)));
+    }
+    String8 says = says_of(&in, x);
+    OutF(&o, "\t%.*s", Str8Expand(says));
+    for (u32 i = 0; i < x->k->field_count && !says.size; i++) {
+        JvmField const *f = &x->k->fields[i];
+        u8 c = f->sig.size ? f->sig.str[0] : 'L';
+        u32 n = sig_size(t->j, c);
+        if (f->offset + n > x->size)
+            continue;
+        if (c != 'L' && c != '[') {
+            OutF(&o, "\t%.*s", Str8Expand(jvm_prim(scratch.arena, c, x->o + f->offset)));
+        } else if (deep) {
+            JvmObject to = object_of(&in, jvm_ref(t->j, x->o + f->offset));
+            String8 its = says_of(&in, &to);
+            OutF(&o, "\t%.*s %.*s", Str8Expand(to.k ? to.k->name : Str8Lit("null")), Str8Expand(its));
+        }
+    }
+    u64 mark = Str8Hash(OutString(&o)) | 1;
+    OutRelease(&o);
+    ScratchRelease(scratch);
+    return mark;
+}
+
+internal String8 key_of(JvmTeller const *t, JvmKlass *k) {
+    return t->c->types[census_of(t->p, t->j, t->c, k)].key;
+}
+
+/* a field that refers to `to`: what that says, and the way there */
+internal ObjectField ref_field(JvmTeller const *t, String8 name, u64 off, u64 to) {
+    ObjectField f = { .name = name, .off = (u32)off, .len = off ? (t->j->narrow_oop ? 4 : 8) : 0 };
+    JvmObject x = object_of(t, to);
+    if (!to) {
+        f.says = Str8Lit("null");
+    } else if (x.k) {
+        f.says = says_of(t, &x);
+        f.to = to;
+        f.to_key = key_of(t, x.k);
+        f.to_mark = mark_of(t, &x, b_true);
+    }
+    return f;
+}
+
+#define ITEMS_MOST 32
+
+typedef struct {
+    ObjectField *items;
+    u32 count, cap;
+} JvmFields;
+
+internal void field_push(JvmFields *l, ObjectField f) {
+    if (l->count < l->cap)
+        l->items[l->count++] = f;
+}
+
+/* an array's elements, or the first `n` of one that a list has for its items */
+internal void elements_tell(JvmTeller const *t, JvmFields *l, JvmObject const *x, u64 n, b32 own) {
+    u32 size = 1u << ((u32)x->k->layout & 0x3f), head = array_head(x->k);
+    b32 refs = ((u32)x->k->layout >> 30) == 2;
+    static char const *const prims[][2] = { { "byte[]", "B" },  { "char[]", "C" },   { "double[]", "D" },
+                                            { "float[]", "F" }, { "int[]", "I" },    { "long[]", "J" },
+                                            { "short[]", "S" }, { "boolean[]", "Z" } };
+    u8 type = 0;
+    for (u32 i = 0; i < ArrayCount(prims); i++)
+        type = is_java(x->k, prims[i][0]) ? (u8)prims[i][1][0] : type;
+    for (u64 i = 0; i < Min(n, (u64)ITEMS_MOST) && head + (i + 1) * size <= x->size; i++) {
+        String8 name = Str8F(t->arena, "[%llu]", (unsigned long long)i);
+        u64 off = head + i * size;
+        if (refs) {
+            ObjectField f = ref_field(t, name, off, jvm_ref(t->j, x->o + off));
+            if (!own) /* (another object's bytes) */
+                f.off = f.len = 0;
+            field_push(l, f);
+        } else if (type) {
+            field_push(l,
+                       (ObjectField){
+                           .name = name, .off = (u32)off, .len = size, .says = jvm_prim(t->arena, type, x->o + off) });
+        }
+    }
+}
+
+/* a map's entries, each called by its key: a table of chains of nodes */
+internal void entries_tell(JvmTeller const *t, JvmFields *l, JvmObject const *map) {
+    JvmObject table = object_in(t, map, "table");
+    if (!table.k || table.k->layout >= 0)
+        return;
+    u32 word = t->j->narrow_oop ? 4 : 8, head = array_head(table.k);
+    u64 n = array_length(t->j, &table);
+    for (u64 i = 0, told = 0; i < n && head + (i + 1) * word <= table.size && told < ITEMS_MOST; i++) {
+        JvmObject node = object_of(t, jvm_ref(t->j, table.o + head + i * word));
+        for (u32 hop = 0; node.k && hop < 64 && told < ITEMS_MOST; hop++, told++) {
+            JvmObject key = object_in(t, &node, "key");
+            String8 name = says_of(t, &key);
+            JvmField const *value = field_named(node.k, "value", 0);
+            if (!key.k || !value)
+                break;
+            field_push(l, ref_field(t, name.size ? name : key_of(t, key.k), 0, jvm_ref(t->j, node.o + value->offset)));
+            node = object_in(t, &node, "next");
+        }
+    }
+}
+
+/* an object with its fields; a list or a map with its items first, as that is what its owner put there */
+internal HeapObject object_tell(JvmTeller const *t, JvmObject const *x, b32 fields) {
+    HeapObject h = { .addr = x->addr, .size = (u32)Min(x->size, 0xffffffffull), .key = key_of(t, x->k) };
+    h.mark = mark_of(t, x, b_true);
+    h.says = says_of(t, x);
+    if (!fields)
+        return h;
+    JvmFields l = { .cap = x->k->field_count + ITEMS_MOST };
+    l.items = PushArray(t->arena, ObjectField, l.cap + 1);
+    if (x->k->layout < 0) {
+        elements_tell(t, &l, x, array_length(t->j, x), b_true);
+    } else if (is_java(x->k, "java.util.ArrayList") || is_java(x->k, "java.util.Vector")) {
+        JvmObject items = object_in(t, x, "elementData");
+        i64 n = number_in(x, "size");
+        if (items.k && items.k->layout < 0)
+            elements_tell(t, &l, &items, n < 0 ? array_length(t->j, &items) : (u64)n, b_false);
+    } else if (is_java(x->k, "java.util.HashMap") || is_java(x->k, "java.util.LinkedHashMap")) {
+        entries_tell(t, &l, x);
+    }
+    for (u32 i = 0; i < x->k->field_count && x->k->layout > 0; i++) {
+        JvmField const *f = &x->k->fields[i];
+        u8 c = f->sig.size ? f->sig.str[0] : 'L';
+        u32 n = sig_size(t->j, c);
+        if (f->offset + n > x->size)
+            continue;
+        if (c == 'L' || c == '[')
+            field_push(&l, ref_field(t, f->name, f->offset, jvm_ref(t->j, x->o + f->offset)));
+        else
+            field_push(
+                &l, (ObjectField){
+                        .name = f->name, .off = f->offset, .len = n, .says = jvm_prim(t->arena, c, x->o + f->offset) });
+    }
+    h.fields = l.items;
+    h.field_count = l.count;
+    return h;
+}
+
+/* the heap held for a question about single objects; false: it can't be now */
+internal b32 teller_open(Proc *p, Arena *arena, JvmTeller *t, Arena **data) {
+    Jvm *j = jvm_of(p);
+    if (!j || !j->typed || j->collector == Gc_Unread)
+        return b_false;
+    *t = (JvmTeller){ .p = p, .j = j, .c = jvm_census(p, j), .arena = arena };
+    for (u32 i = 0; i < 4; i++) {
+        ArenaTemp scratch = ScratchGet(&arena, 1);
+        JvmSpaceList now = jvm_spaces(p, j, scratch.arena);
+        u64 total = spaces_size(now);
+        if (total > JVM_HELD) {
+            ScratchRelease(scratch);
+            return b_false;
+        }
+        *data = ArenaAlloc(total * 2 + GB(4));
+        JvmSpaceList kept = { PushArrayNoZero(*data, JvmSpace, now.count + 1), now.count };
+        MemCopy(kept.items, now.items, now.count * sizeof(JvmSpace));
+        ScratchRelease(scratch);
+        if (heap_read(p, j, kept, *data, &t->read))
+            return b_true;
+        ArenaRelease(*data);
+    }
+    return b_false;
+}
+
+internal u32 jvm_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 skip, u32 max,
+                        HeapObject *out) {
+    Unused(chunks), Unused(n);
+    JvmTeller t;
+    Arena *data;
+    if (!teller_open(p, arena, &t, &data))
+        return 0;
+    u32 count = 0;
+    for (u32 i = 0; i < t.read.count && count < max; i++) {
+        JvmWalker w = space_walker(p, t.j, &t.read, i);
+        while (count < max && jvm_next(&w)) {
+            if (!in_use(&t.read, i, w.at) || !Str8Match(key_of(&t, w.k), key))
+                continue;
+            if (skip) {
+                skip--;
+                continue;
+            }
+            JvmObject x = { w.k, w.bytes + w.at, w.lo + w.at, w.size };
+            out[count++] = object_tell(&t, &x, b_true);
+        }
+    }
+    ArenaRelease(data);
+    return count;
+}
+
+internal b32 jvm_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark,
+                          HeapObject *out) {
+    Unused(chunks), Unused(n);
+    JvmTeller t;
+    Arena *data;
+    if (!teller_open(p, arena, &t, &data))
+        return b_false;
+    JvmObject x = object_of(&t, addr);
+    b32 found = x.k && Str8Match(key_of(&t, x.k), key) && mark_of(&t, &x, b_true) == mark;
+    for (u32 i = 0; i < t.read.count && !found; i++) { /* a collection has moved it */
+        JvmWalker w = space_walker(p, t.j, &t.read, i);
+        while (!found && jvm_next(&w)) {
+            if (!in_use(&t.read, i, w.at) || !Str8Match(key_of(&t, w.k), key))
+                continue;
+            x = (JvmObject){ w.k, w.bytes + w.at, w.lo + w.at, w.size };
+            found = mark_of(&t, &x, b_true) == mark;
+        }
+    }
+    if (found)
+        *out = object_tell(&t, &x, b_true);
+    ArenaRelease(data);
+    return found;
+}
+
+/* the field of an object at this offset: its name; an array's element: which */
+internal ObjectField field_at(JvmTeller const *t, JvmObject const *x, u64 off) {
+    ObjectField f = { .off = (u32)off, .len = t->j->narrow_oop ? 4 : 8 };
+    if (x->k->layout < 0)
+        f.name = Str8F(t->arena, "[%llu]", (unsigned long long)((off - array_head(x->k)) / f.len));
+    for (u32 i = 0; i < x->k->field_count; i++)
+        if (x->k->fields[i].offset == off)
+            f.name = x->k->fields[i].name;
+    return f;
+}
+
+/* a class's static field at this offset of its java.lang.Class: "Shop.customers" */
+internal String8 static_at(JvmTeller const *t, JvmObject const *mirror, u64 off) {
+    String8 of = says_of(t, mirror);
+    u64 klass = t->j->mirror_klass ? GetLE(mirror->o + t->j->mirror_klass, 8) : 0;
+    Arena *kept = t->arena;
+    ArenaTemp s = ScratchGet(&kept, 1);
+    JvmField *fields = PushArrayNoZero(s.arena, JvmField, 512);
+    u32 n = klass ? jvm_own_fields(t->p, t->j, klass, b_true, s.arena, fields, 512) : 0;
+    String8 name = Str8Lit("?");
+    for (u32 i = 0; i < n; i++)
+        name = fields[i].offset == off ? fields[i].name : name;
+    String8 says = Str8F(t->arena, "%.*s.%.*s, a static field", Str8Expand(of), Str8Expand(name));
+    ScratchRelease(s);
+    return says;
+}
+
+/* is the object at addr among these words? (A stack: compiled code keeps short references there, too) */
+internal b32 words_hold(Jvm *j, u8 const *bytes, u64 n, u64 addr) {
+    for (u64 at = 0; at + 8 <= n; at += 8) {
+        u64 word = GetLE(bytes + at, 8);
+        if (word == addr)
+            return b_true;
+        if (word && j->narrow_oop && (jvm_ref(j, bytes + at) == addr || jvm_ref(j, bytes + at + 4) == addr))
+            return b_true;
+    }
+    return b_false;
+}
+
+typedef struct {
+    JvmTeller *t;
+    u64 addr;
+    u32 told, count, max;
+    HeapObject *out;
+    ObjectField *field_of;
+} JvmHolding;
+
+internal b32 thread_holds(void *to, u64 thread, u8 const *bytes, u64 n) {
+    JvmHolding *h = to;
+    Jvm *j = h->t->j;
+    if (!words_hold(j, bytes, n, h->addr))
+        return b_false;
+    if (h->told + h->count < h->max) {
+        b32 whole;
+        JvmObject of = object_of(h->t, handle_ref(h->t->p, thread + j->t_object));
+        JvmObject name = object_in(h->t, &of, "name");
+        String8 called = name.k ? letters_of(h->t, &name, 60, &whole) : Str8Lit("?");
+        h->out[h->told + h->count] =
+            (HeapObject){ .says = Str8F(h->t->arena, "the stack of the thread %.*s", Str8Expand(called)) };
+        h->field_of[h->told + h->count] = (ObjectField){ 0 };
+    }
+    h->count++;
+    return b_true;
+}
+
+internal u32 threads_holding(JvmTeller *t, u64 addr, u32 told, u32 max, HeapObject *out, ObjectField *field_of) {
+    JvmHolding h = { t, addr, told, 0, max, out, field_of };
+    if (t->j->threads)
+        stacks_walk(t->p, t->j, t->arena, thread_holds, &h);
+    return h.count;
+}
+
+internal u32 jvm_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 addr, u32 max, HeapObject *out,
+                         ObjectField *field_of) {
+    Unused(chunks), Unused(n);
+    JvmTeller t;
+    Arena *data;
+    if (!teller_open(p, arena, &t, &data))
+        return 0;
+    u32 count = 0;
+    for (u32 i = 0; i < t.read.count; i++) {
+        JvmWalker w = space_walker(p, t.j, &t.read, i);
+        while (jvm_next(&w)) {
+            if (!in_use(&t.read, i, w.at))
+                continue;
+            JvmObject x = { w.k, w.bytes + w.at, w.lo + w.at, w.size };
+            if (x.k->is_stack && words_hold(t.j, x.o, x.size, addr)) {
+                if (count < max) {
+                    out[count] = (HeapObject){ .says = Str8Lit("the stack of a virtual thread that waits") };
+                    field_of[count] = (ObjectField){ 0 };
+                }
+                count++;
+                continue;
+            }
+            JvmRefs refs = refs_of(x.k, x.o, x.size);
+            for (u64 to; refs_next(t.j, &refs, &to);) {
+                if (to != addr)
+                    continue;
+                u64 off = refs.at - (t.j->narrow_oop ? 4 : 8);
+                if (count < max && x.k->is_mirror && off >= (u64)(x.k->layout & ~1)) {
+                    out[count] = (HeapObject){ .says = static_at(&t, &x, off) };
+                    field_of[count] = (ObjectField){ 0 };
+                } else if (count < max) {
+                    out[count] = object_tell(&t, &x, b_false);
+                    field_of[count] = field_at(&t, &x, off);
+                }
+                count++;
+                break; /* (each is told once, by the first of its fields that leads there) */
+            }
+        }
+    }
+    count += threads_holding(&t, addr, count, max, out, field_of);
+    ArenaRelease(data);
+    return count;
+}
+
 internal Runtime const Runtime_Jvm = {
     .name = "jvm",
     .language = "Java",
     .moves = b_true,
     .mapping_fields = jvm_mapping_fields,
     .types = jvm_types,
+    .values = jvm_values,
+    .value_at = jvm_value_at,
+    .held_by = jvm_held_by,
 };
 
 HEAP_RUNTIME_EXPORT(Runtime_Jvm);

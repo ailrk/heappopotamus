@@ -325,6 +325,14 @@ if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x 
             'Toy\$Person\.age = [0-9]+' 'HashMap\$Node\.key -> Integer [0-9]+' 'header: mark word: unlocked' 2>&1)
         check "jvm${flags:+ ($flags)}: a page of the Java heap says what each field is, by its class's names ($out)" '[ -z "$out" ]'
     done
+    # its heap by type: so many of each class as there are known to be, with each collector that is read
+    rel=$("$jbin/java" -version 2>&1 | head -1 | sed 's/^[^"]*"\([0-9]*\).*/\1/')
+    "$jbin/javac" -d "$t/tills" toys/java/shop/org/tills/Till.java && "$jbin/jar" cf "$t/tills.jar" -C "$t/tills" . &&
+        "$jbin/javac" -cp "$t/tills.jar" -d "$t/shop" $(ls toys/java/shop/com/example/shop/*.java | { [ "$rel" -ge 21 ] && cat || grep -v Waiting; })
+    for flags in -XX:+UseG1GC -XX:+UseSerialGC -XX:+UseParallelGC -XX:-UseCompressedOops; do
+        out=$(python3 tests/java_types.py "$hp" "$jbin/java" "$t/shop" "$t/tills.jar" $flags 2>&1)
+        check "jvm ($flags): by type: each class's number, whose it is, its fields, what holds what, a leak ($out)" '[ -z "$out" ]'
+    done
     out=$(python3 tests/moves.py "$hp" "Java heap" "$jbin/java" -cp "$t/java" Toy 2>&1)
     check "jvm: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
 else

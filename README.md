@@ -307,8 +307,8 @@ the tap was loaded.
 ### By type
 
 In a language with a runtime, who allocated says little: it is always the
-runtime. Where the runtime can say what its heap is made of (Haskell, and
-Python 3.12 to 3.14), the map opens by type:
+runtime. Where the runtime can say what its heap is made of (Haskell,
+Python 3.12 to 3.14, and Java), the map opens by type:
 
 ![a Haskell program by type: its module Main with Node, Account and Lazy, how many of each and how big; beside it what is not computed yet, the libraries' own, Haskell's own](docs/img/hs-types.png)
 
@@ -328,6 +328,18 @@ is said apart, as some of it nobody uses any more; the layer `growing`
 leaves it out, and the room the runtime keeps, and what gained less than
 64 KB in the last minute. The lines say which types
 point to which.
+
+**Java**: the program's own are the classes from a folder, from the jar it
+was started with, and from jars named after that one (`shop.jar`,
+`shop-core.jar`); those of other jars are libraries'. What is new counts as
+in use if a thread, a class or something older leads to it. Read are the
+heaps of HotSpot (OpenJDK and what is built from it) 17, 21 and 25 with the
+collectors G1, Serial and Parallel, where every class comes out as the JVM's
+own `jcmd PID GC.class_histogram -all` has it; and Shenandoah's, which moves
+objects while the program runs, so that `growing` can be wrong for a look.
+ZGC's isn't, and the map says so. A heap over 512 MB is counted without its
+lines, its values and what is new but in use. What only native code holds
+counts as just made.
 
 `o` on a type opens the bytes of its objects, a hundred on a page: over each
 its name, its address, its size and what it says of itself, and each field on
