@@ -243,7 +243,7 @@ if [ -x dist/toy-hs ]; then
     if [ -x dist/toy-hs-types-map ] && command -v python3 > /dev/null; then
         out=$(python3 tests/types.py "$hp" dist/toy-hs-types dist/toy-hs-types-map 2>&1)
         check "ghc: by type: each constructor's number, what was put off and where, what holds what ($out)" '[ -z "$out" ]'
-        out=$(python3 tests/moves.py "$hp" "GHC" "$PWD/dist/toy-hs-types" 2>&1)
+        out=$(python3 tests/moves.py "$hp" "^GHC (gen|large|pinned|nonmoving|compact)" "$PWD/dist/toy-hs-types" 2>&1)
         check "ghc: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
     fi
 else
@@ -270,7 +270,7 @@ if [ -x dist/toy-ml ]; then
     out=$(python3 tests/fields.py "$hp" dist/toy-ml 'header: String' 'String "[^"]+" \(' \
         'Float array, float [0-9]+ of [0-9]+: [0-9]' 'field [0-9]+ of a block of tag 0, [0-9]+ fields: int|field [0-9]+ of tag 0, [0-9]+ fields: int' 'pool: size class' 2>&1)
     check "ocaml: a page says what each word is: headers, fields by tag (ints, strings, floats), pools ($out)" '[ -z "$out" ]'
-    out=$(python3 tests/moves.py "$hp" "OCaml (minor|major) heap" "$PWD/dist/toy-ml" 2>&1)
+    out=$(python3 tests/moves.py "$hp" "^OCaml (minor|major) heap" "$PWD/dist/toy-ml" 2>&1)
     check "ocaml: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
     # all of the major heap: as many live blocks in its pools as OCaml's own collector counts
     if [ -x dist/toy-ml-old ]; then
@@ -390,7 +390,7 @@ if command -v "$erl" > /dev/null && reads erlang "$("$erl" -noshell -eval 'io:fo
     out=$(has_all "$t/erl-fields" 'list cell: head \{person,<<"person-[0-9]+">>,[0-9]+,#\{id => [0-9]+,tags => \[alpha,beta\]\}\}' \
         'element [0-9] of [0-9]+: \{value,[0-9.]+\}' 'list cell: head "word-[0-9]+"' 'header: \{' 'stack: ')
     check "erlang: a page says what each term is: tuples, lists, strings, binaries, maps, by atom ($out)" '[ -z "$out" ]'
-    out=$(python3 tests/moves.py "$hp" "Erlang processes" "$(command -v "$erl")" -noshell -pa "$t" -s toy main 2>&1)
+    out=$(python3 tests/moves.py "$hp" "^Erlang processes" "$(command -v "$erl")" -noshell -pa "$t" -s toy main 2>&1)
     check "erlang: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
 else
     skip "erlang: no erl (ERL=path/to/erl)"
@@ -413,7 +413,7 @@ if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null
     out=$(has_all "$t/node-fields" 'Person\.name = "person-[0-9]+"' 'Person\.age = [0-9]+' 'Person\.friends = Array\(1\)' \
         'Object\.key = [0-9]+' 'Object\.left = (Object|null)' '\[[0-9]+\] = Person' 'text "person-[0-9]+"')
     check "node: a page says what each field is: properties by name, from the map's descriptors ($out)" '[ -z "$out" ]'
-    out=$(python3 tests/moves.py "$hp" "V8" "$(command -v "$node")" toys/node/toy.js 2>&1)
+    out=$(python3 tests/moves.py "$hp" "^V8 heap: " "$(command -v "$node")" toys/node/toy.js 2>&1)
     check "node: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
 else
     skip "node: no node (NODE=path/to/node)"
