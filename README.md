@@ -429,8 +429,9 @@ Not the heap of Haskell, Java, .NET, Node.js, OCaml or Erlang, whose
 collectors move objects while you read, nor Go's, PHP's or a thread's
 stack, where another may take the place unseen: the value would go to
 where the object was, or into another. Nor what Python's own allocator gave
-out, unless it is probed (`just caps`). The page says so. 0.4.1 and older
-don't refuse it: don't change values there.
+out, unless it is probed (`just caps`), what malloc gave out unseen (behind
+a wrapper script), or memory a program maps for itself. The page says so.
+0.4.1 and older don't refuse it: don't change values there.
 
 The source lines are read from the path the program's debug info names, only if
 that is a plain file whose name ends as a source's does (`.c`, `.rs`,

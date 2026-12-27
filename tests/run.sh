@@ -75,6 +75,13 @@ field() { # the records of type $1
     grep "^$1$tab" "$t/idx" || true
 }
 
+# ---- a program behind a wrapper ----
+# (only the first program's malloc is watched: what the one in its place got from it, nobody saw given out)
+if command -v python3 > /dev/null; then
+    out=$(python3 tests/moves.py "$hp" "^\[heap\]" /bin/sh -c 'exec "$0"' "$toy" 2>&1)
+    check "behind a wrapper: nothing malloc gave out unseen can be changed, and that is said ($out)" '[ -z "$out" ]'
+fi
+
 # ---- the source ----
 out=$(sh tests/agnostic.sh 2>&1)
 check "src/ names no language ($out)" '[ -z "$out" ]'

@@ -254,11 +254,12 @@ internal b32 hex_bytes(String8 s, u8 *out, u32 *len, u32 max) {
 }
 
 /* Why what is there can't be changed from here; empty: it can, if its mapping lets it. A write is told by an address and
- * the bytes a page showed there, and that says which object it is only of a chunk whose birth is known: malloc's, seen
- * being given out and freed. In a heap whose collector moves things (Runtime.moves) the old bytes still stand where an
- * object was; and of what a runtime finds by walking (Go's objects, PHP's, a stack's frames) nobody says when one went and
- * another, often with the same bytes, took its place. Writes went there, and into others' objects. chunk -1: a mapping
- * without chunks, which may be such a heap (the Java heap) */
+ * the bytes a page showed there, and that says which object it is in two cases only: a chunk whose birth is known,
+ * malloc's, seen being given out and freed; and a variable, which has its place in a file and keeps it. In a heap whose
+ * collector moves things (Runtime.moves) the old bytes still stand where an object was; and of what a runtime finds by
+ * walking (Go's objects, PHP's, a stack's frames), or what lies in memory without chunks, nobody says when one went and
+ * another, often with the same bytes, took its place. (Python's bigger objects: malloc's, where only Python's own
+ * allocator is watched.) Writes went there, and into others' objects. chunk -1: in no chunk */
 internal String8 not_to_change(Build const *b, i64 chunk, u64 addr) {
     String8 moves = Str8Lit("the collector moves what is in it"),
             again = Str8Lit("another may have taken its place, and that can't be told");
@@ -268,19 +269,23 @@ internal String8 not_to_change(Build const *b, i64 chunk, u64 addr) {
         return rt && rt->moves ? moves : rt && rt->walk ? again : Str8(0, 0);
     }
     Mapping *in = Maps_Find(b->look->maps, addr), *before = in ? Maps_Find(b->look->maps, in->lo - 1) : 0;
-    /* (a file's zeroed variables have no name of their own, and lie right behind it) */
-    b32 zeroed = in && !in->path.size && before && before->path.size && before->path.str[0] == '/';
-    for (u32 id = 1; id < Alloc_Count() && id < 64 && in; id++) {
+    if (!in)
+        return again;
+    /* the file it is of: a file's zeroed variables have no name of their own, and lie right behind it */
+    String8 file = !in->path.size && before ? before->path : in->path;
+    b32 variables = file.size && file.str[0] == '/';
+    if (Str8FindSubstr(file, Str8Lit("heappopotamus")) != STR8_NOT_FOUND && variables) {
+        String8 name = Str8PathBase(file);
+        if (Str8HasPrefix(name, Str8Lit("memfd:heappopotamus")) || Str8HasPrefix(name, Str8Lit("libheappopotamus.so")))
+            return Str8Lit("it is heappopotamus' own, by which it watches the program");
+    }
+    for (u32 id = 1; id < Alloc_Count() && id < 64; id++) {
         /* (one that gives no chunks has its heap in mappings, and some of it may come from a file: the JVM's archive) */
         Runtime const *rt = b->look->runtimes >> id & 1 ? Runtime_Of(id) : 0;
-        if (rt && rt->moves && !zeroed && (!in->path.size || !rt->walk))
+        if (rt && rt->moves && (!variables || (in->path.size && !rt->walk)))
             return moves;
-        /* (memory it maps for itself: a language gives its objects out of that, Go's, Python's where nobody watches it.
-         * A stack's frames are chunks, and say so themselves) */
-        if (rt && !rt->regions_first && !in->path.size && !zeroed)
-            return again;
     }
-    return Str8(0, 0);
+    return variables ? Str8(0, 0) : again;
 }
 
 /* may what is there be changed from here? */

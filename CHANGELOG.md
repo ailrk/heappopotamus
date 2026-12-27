@@ -81,9 +81,10 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   probed), or on a thread's stack.** Where
   the object had been moved or freed meanwhile, what you typed went to where
   it had been: mostly to no effect, now and then into another object.
-  Nothing there can be changed any more, and the page says why. What malloc
-  gave out can be, as before. In 0.4.1 and older, don't change values in
-  those.
+  Nothing there can be changed any more, and the page says why. Nor can what
+  malloc gave out unseen (behind a wrapper script), or memory a program maps
+  for itself. What malloc was seen to give out can be, as before, and
+  variables. In 0.4.1 and older, don't change values in anything else.
 - **A block you selected or are reading stays on the map** while there is a
   chunk in it. A block was cut in two for one chunk more, and the
   selection was gone with it. One that nobody looks at is cut later now, at

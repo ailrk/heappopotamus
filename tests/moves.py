@@ -31,8 +31,10 @@ def read(*asked):
 
 
 ask("open", T.join([sys.argv[3], "address", *sys.argv[4:]]))
-heap, malloc, until = [], [], time.time() + 30
-while not (heap and malloc) and time.time() < until:
+heap, malloc, until, since = [], [], time.time() + 30, 0
+# (behind a wrapper malloc isn't watched and gives no chunks: they are not waited for long)
+while not (heap and (malloc or time.time() - since > 8)) and time.time() < until:
+    since = since if heap else time.time()
     time.sleep(1)
     ask("refresh", NL + T.join(["0", "0", "300000", "300000", "20", "", "150"]))
     nodes = {f[1]: f for f in (l.split(T) for l in ask("index-delta", "0").split(NL)) if f[0] == "n"}
