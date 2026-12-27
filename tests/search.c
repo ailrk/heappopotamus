@@ -380,6 +380,11 @@ internal void letters(void) {
         }
         at += 2;
     }
+    /* flags, each a byte: no text */
+    MemSet(bytes + 4096, 1, 300);
+    for (u32 i = 0; i < 300; i++)
+        bytes[5000 + i] = i % 7 != 3;
+    MemSet(bytes + 6000, 4, 100);
     Made m = { { made_read, 0, 0 }, .lo = { 0x1000 },   .size = { 8192 },
                .count = 1,          .bytes = { bytes }, .holes = { hole } };
     Arena *arena = ArenaAlloc(MB(64));

@@ -322,6 +322,8 @@ internal b32 pair_at(u8 const *p) {
     return p[0] >= 0x20 && p[0] < 0x7f && p[1] >= 0x20 && p[1] < 0x7f;
 }
 
+/* What only looks like UTF-16 is made of odd letters: two of ASCII taken as one, a byte twice (01 01 01...), or the Latin
+ * letters with rarer marks (00 01 is one), which in a text stand between others. No text has more than half of them */
 internal void texts16(HeapSearch *s, b32 last) {
     enum {
         PAIRS = 4
@@ -331,7 +333,7 @@ internal void texts16(HeapSearch *s, b32 last) {
     while (i + 2 <= have) {
         while (i + min <= have && !s->kinds[unit_at(buf + i + min - 2)] && !pair_at(buf + i + min - 2))
             i += min;
-        u32 from = i, letters = 0, kinds = 7, c = 0, n = 0, pairs = 0, ascii = 0;
+        u32 from = i, letters = 0, kinds = 7, c = 0, n = 0, pairs = 0, odd = 0;
         while (i + 2 <= have && pairs < PAIRS) {
             u32 kind = s->kinds[c = unit_at(buf + i)];
             n = 2;
@@ -344,17 +346,17 @@ internal void texts16(HeapSearch *s, b32 last) {
                 break;
             kinds &= pair ? kinds : kind;
             pairs = pair ? pairs + 1 : 0;
-            ascii += pair;
+            odd += pair || (c >= 0x100 && c < 0x250) || (c & 0xff) == c >> 8;
             i += n, letters++;
             if (i - from > LONGEST - 4 && pairs < PAIRS) {
-                if (ascii * 2 <= letters)
+                if (odd * 2 <= letters)
                     text_found(s, from, i - from, letters, As_Utf16);
-                from = i, letters = 0, kinds = 7, ascii = 0;
+                from = i, letters = 0, kinds = 7, odd = 0;
             }
         }
         if (pairs == PAIRS) {
             u32 to = i - PAIRS * 2;
-            if (to > from && (ascii - PAIRS) * 2 <= letters - PAIRS)
+            if (to > from && (odd - PAIRS) * 2 <= letters - PAIRS)
                 text_found(s, from, to - from, letters - PAIRS, As_Utf16);
             /* past all of it, and past its last letter with the 0 behind it */
             while (i + 2 <= have && pair_at(buf + i))
@@ -371,7 +373,7 @@ internal void texts16(HeapSearch *s, b32 last) {
             s->from16 = from;
             return;
         }
-        if (i > from && ascii * 2 <= letters)
+        if (i > from && odd * 2 <= letters)
             text_found(s, from, i - from, letters, As_Utf16);
         /* (a letter of another kind begins the next text) */
         if (i + 2 <= have && (i == from || !n || n == ~0u || !letter_kind(c)))
