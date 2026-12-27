@@ -1,0 +1,64 @@
+#!/bin/sh
+# layers.sh [DIR]: what each part of src/ may ask of the others. The program is at the bottom (what it has in memory: a
+# look, its bytes), over it what that memory means (the runtimes' plugins, debug info), then the map and its pages, then
+# lopan's protocol. Below, a line for each file, or a few of one kind: the families of functions it does NOT call, by the
+# beginning of their names. Calls are looked for outside comments.
+#
+# What breaks a rule today stands under it, FILE FAMILY COUNT: so many calls, and no more. A count that is too high now,
+# or an exception nobody needs any more, is an error too, so that the list gets shorter and never longer.
+cd "${1:-.}" || exit 2
+rules='
+proc model walk bpf alloc names helper unwind lines out | Look_ Watch_ Map_ Types_ Dwarf_ Runtime_
+look memory held shape | Map_ Types_ Dwarf_
+dwarf runtime | Look_ Watch_ Map_ Types_
+map types order | Proc_ Model_ Dwarf_ Bpf_
+page | Proc_ Dwarf_ Bpf_ Watch_ Model_
+serve | Dwarf_ Rt_
+runtimes | Look_ Watch_ Map_ Types_ Model_ Bpf_
+'
+allowed='
+bpf Runtime_ 1
+page Dwarf_ 10
+page Model_ 2
+page Proc_ 19
+'
+calls() { # FILE FAMILY: how often it calls one of them, outside comments and its own definitions
+    awk '{ line = $0; out = ""
+           while (line != "") {
+               if (inside) { e = index(line, "*/"); if (!e) { line = ""; break } line = substr(line, e + 2); inside = 0; continue }
+               b = index(line, "/*"); if (!b) { out = out line; break }
+               out = out substr(line, 1, b - 1); line = substr(line, b + 2); inside = 1 }
+           print out }' "$1" | grep -oE "(^|[^A-Za-z0-9_])$2[A-Za-z0-9]+\(" | wc -l
+}
+wrong=0
+seen=$(mktemp)
+trap 'rm -f "$seen"' EXIT
+echo "$rules" | while IFS='|' read -r files families; do
+    for file in $files; do
+        at=src/heap_$file.c
+        [ "$file" = runtimes ] && at=$(echo runtimes/*.c)
+        for one in $at; do
+            [ -f "$one" ] || { echo "$one is in the rules and there is no such file"; continue; }
+            name=$file; [ "$file" = runtimes ] && name=$one
+            for family in $families; do
+                n=$(calls "$one" "$family")
+                [ "$n" = 0 ] || echo "$name $family $n"
+            done
+        done
+    done
+done > "$seen"
+# a new file has to be in a rule
+for f in src/heap_*.c; do
+    case "$f" in *.bpf.c) continue ;; esac
+    name=${f#src/heap_}; name=${name%.c}
+    echo "$rules" | sed 's/|.*//' | tr ' ' '\n' | grep -qx "$name" || echo "$f is in no rule" >> "$seen"
+done
+echo "$allowed" | grep . | sort > "$seen.allowed"
+sort "$seen" > "$seen.now"
+trap 'rm -f "$seen" "$seen.allowed" "$seen.now"' EXIT
+diff "$seen.allowed" "$seen.now" > "$seen" || {
+    echo "layers: < is allowed (tests/layers.sh), > is so"
+    grep '^[<>]' "$seen"
+    wrong=1
+}
+exit $wrong

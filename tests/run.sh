@@ -102,6 +102,8 @@ out=$(sh tests/agnostic.sh 2>&1)
 check "src/ names no language ($out)" '[ -z "$out" ]'
 out=$(sh tests/arch.sh 2>&1)
 check "source: what differs by the machine is asked of arch.h alone ($out)" '[ -z "$out" ]'
+out=$(sh tests/layers.sh 2>&1)
+check "source: each part asks of the others what it may, and no more ($out)" '[ -z "$out" ]'
 
 # the version, and the protocol it speaks: the number `hello` answers, not one of its own
 said=$(printf 'hello\t1\n3' | "$hp" serve 2> /dev/null | tail -1 | cut -f1)
