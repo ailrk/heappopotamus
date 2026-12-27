@@ -635,7 +635,32 @@ typedef struct {
     u32 got, len; /* how many could be read, of how many */
     b32 tab;
     String8 key_tail; /* after each cell's key: whose it is, where a page has several */
+    int digits;       /* an offset's, on all of the page: the rows stand under the numbers at its top (page_ruler) */
 } PageRows;
+
+/* as many digits as the last offset in so many bytes has: the rows line up on every page */
+internal int offset_digits(u64 size) {
+    int digits = 4;
+    while (digits < 16 && size && (size - 1) >> (4 * digits))
+        digits++;
+    return digits;
+}
+
+/* over the rows, which byte of the 16 stands where: `00 01 ... 0f`, and over the letters. A heading from the line's
+ * beginning, so that lopan keeps it in sight */
+internal void page_ruler(Pen *pen, int digits) {
+    Out o = OutMake();
+    OutF(&o, "%*s", 1 + digits + 2, "");
+    for (u32 j = 0; j < 16; j++)
+        OutF(&o, "%02x%s", j, j == 7 ? "  " : j == 15 ? "" : " ");
+    pen_put(pen, OutString(&o), Paint_Heading);
+    /* (no part of the heading: one of three columns would be a table's, and its rows striped) */
+    OutStr(&pen->out, Str8Lit("  "));
+    pen->col += 2;
+    pen_put(pen, Str8Lit("0123456789abcdef"), Paint_Comment);
+    pen_newline(pen);
+    OutRelease(&o);
+}
 
 /* the bytes in rows of 16, a cell for each byte or field */
 internal void page_rows(Pen *pen, Map *map, Proc *p, PageRows const *rows) {
@@ -643,7 +668,7 @@ internal void page_rows(Pen *pen, Map *map, Proc *p, PageRows const *rows) {
     Arena *arena = pen->arena;
     PageFields const *said = rows->said;
     u8 const *bytes = rows->bytes;
-    u64 addr = rows->of->addr, size = rows->of->size, off0 = rows->off0;
+    u64 addr = rows->of->addr, off0 = rows->off0;
     u32 got = rows->got, len = rows->len;
     b32 tab = rows->tab;
     Mapping *in = Maps_Find(b->look->maps, addr + off0);
@@ -662,9 +687,7 @@ internal void page_rows(Pen *pen, Map *map, Proc *p, PageRows const *rows) {
         pen_put(pen, Str8Lit("(not readable)"), Paint_Comment);
         pen_newline(pen);
     }
-    int digits = 4; /* the offsets as wide as the chunk's last, so the rows line up on every page */
-    while (digits < 16 && (size - 1) >> (4 * digits))
-        digits++;
+    int digits = rows->digits;
     /* rows of 16, the pointers to chunks on the map in their colour and named after the row */
     u32 same = 0; /* rows like the one before, folded into one line (as hexdump does) */
     for (u32 off = 0; off < got; off += 16) {
@@ -699,10 +722,12 @@ internal void page_rows(Pen *pen, Map *map, Proc *p, PageRows const *rows) {
         u32 line_no = pen->line;
         span_add(&pen->spans, arena, line_no, 1, (u32)w0, Paint_Comment);
         String8 tail = Str8(0, 0);
+        b32 leads[2] = { 0 };      /* and whether it leads anywhere known */
         String8 in_ptr[2] = { 0 }; /* what each word points to, if a chunk: said with each of its bytes */
         for (u32 w = 0; w + 8 <= row; w += 8) {
             u64 v = GetLE(bytes + off + w, 8);
             i64 to = v >= b->look->chunks[0].addr ? Look_ChunkAt(b->look->chunks, b->look->count, v) : -1;
+            leads[w / 8] = to >= 0 || (v >= 4096 && Maps_Find(b->look->maps, v));
             if (to < 0)
                 continue;
             in_ptr[w / 8] = v == b->look->chunks[to].addr
@@ -712,11 +737,12 @@ internal void page_rows(Pen *pen, Map *map, Proc *p, PageRows const *rows) {
                                         (unsigned long long)(v - b->look->chunks[to].addr));
             u64 base = b->look->chunks[to].addr;
             String8 named = Str8F(arena, "0x%llx", (unsigned long long)base);
-            /* a link over the whole pointer, and over its chunk's name after the row */
+            /* In the editor its bytes are bytes like others, in a colour of their own: the panel says where it leads,
+             * and is the way there. Else a link over the whole of it, and over its chunk's name after the row */
+            if (tab)
+                continue;
             span_link(b, arena, span_add(&pen->spans, arena, line_no, hex0 + w * 3 + (w >= 8) + 1, 23, Paint_Type), to,
                       v);
-            if (tab)
-                continue; /* the panel names it */
             span_link(b, arena, span_add(&pen->spans, arena, line_no, n + (u32)tail.size + 6, (u32)named.size, 0), to,
                       v);
             tail = Str8F(arena, "%.*s  -> %.*s%s", Str8Expand(tail), Str8Expand(named), v == base ? "" : " (inside)");
@@ -743,7 +769,10 @@ internal void page_rows(Pen *pen, Map *map, Proc *p, PageRows const *rows) {
                 note = Str8F(arena, "+0x%llx = 0x%02x %u%.*s%.*s", (unsigned long long)at, v, v, Str8Expand(ch),
                              Str8Expand(in_ptr[j / 8]));
             }
-            Span *hex = span_add(&pen->spans, arena, line_no, hex0 + j * 3 + (j >= 8) + 1, 2, v ? 0 : Paint_Comment);
+            Span *hex = span_add(&pen->spans, arena, line_no, hex0 + j * 3 + (j >= 8) + 1, 2,
+                                 tab && leads[j / 8] ? Paint_Type
+                                 : v                 ? 0
+                                                     : Paint_Comment);
             hex->key = key;
             hex->note = note;
             /* what may be written (its mapping lets it): a field of 1, 2, 4 or 8 bytes whole, as a number;
@@ -760,7 +789,7 @@ internal void page_rows(Pen *pen, Map *map, Proc *p, PageRows const *rows) {
                     hex->edit = edit_id(arena, Write_Byte, addr + at, &bytes[off + j], 1, whose);
                 }
             }
-            span_add(&pen->spans, arena, line_no, asc0 + j + 1, 1, 0)->key = key;
+            span_add(&pen->spans, arena, line_no, asc0 + j + 1, 1, tab && leads[j / 8] ? Paint_Type : 0)->key = key;
         }
         span_add(&pen->spans, arena, line_no, asc0 + 1, row, Paint_String);
         OutStr(&pen->out, Str8(line, n));
@@ -857,6 +886,11 @@ internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id,
     }
     Proc_ReadMany(p, src, bytes, lens, got, shown);
 
+    int digits = 4;
+    for (u32 i = 0; i < shown; i++)
+        digits = Max(digits, offset_digits(look->chunks[block.chunks[first + i]].size));
+    if (tab)
+        page_ruler(&pen, digits);
     for (u32 i = 0; i < shown; i++) {
         u32 at = block.chunks[first + i];
         Chunk const *c = &look->chunks[at];
@@ -876,7 +910,10 @@ internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id,
         if (got[i])
             said = page_fields(map, p, arena, c, site->pc, c->addr, c->addr + c->size, offs[i], bytes[i], got[i]);
 
-        /* whose the rows under it are; it stays in sight above them (Paint_Heading) */
+        /* Whose the rows under it are. A place in from the line's beginning: what stays in sight above is the numbers
+         * of the bytes (page_ruler), and lopan keeps the last heading that begins a line */
+        OutStr(&pen.out, Str8Lit(" "));
+        pen.col++;
         pen_put(&pen, said.type.size ? said.type : where, Paint_Heading);
         OutStr(&pen.out, Str8Lit("  "));
         pen.col += 2;
@@ -891,7 +928,8 @@ internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id,
         if (c->size) {
             Paged of = { at, c->addr, c->size, where };
             String8 key_tail = Str8F(arena, "@%llx", (unsigned long long)c->addr);
-            page_rows(&pen, map, p, &(PageRows){ &of, &said, offs[i], bytes[i], got[i], lens[i], tab, key_tail });
+            page_rows(&pen, map, p,
+                      &(PageRows){ &of, &said, offs[i], bytes[i], got[i], lens[i], tab, key_tail, digits });
         }
     }
     *text = Str8Copy(arena, OutString(&pen.out));
@@ -957,7 +995,9 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32
         pen_put(&pen, note, Paint_Comment);
         pen_newline(&pen);
     }
-    page_rows(&pen, map, p, &(PageRows){ &of, &said, off0, bytes, got, len, tab, { 0 } });
+    if (tab && got)
+        page_ruler(&pen, offset_digits(size));
+    page_rows(&pen, map, p, &(PageRows){ &of, &said, off0, bytes, got, len, tab, { 0 }, offset_digits(size) });
     *text = Str8Copy(arena, OutString(&pen.out));
     *spans = spans_text(arena, &pen.spans);
     OutRelease(&pen.out);
