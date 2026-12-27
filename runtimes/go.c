@@ -2839,7 +2839,8 @@ internal u32 go_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 a
 internal Runtime const Runtime_Go = {
     .name = "go",
     .language = "Go",
-    .no_malloc = "it has no malloc to tap (it maps its memory itself): its heap is walked each look, span by span",
+    .no_malloc = "it has no malloc to tap (it maps its memory itself): its heap is walked each look, span by span, by "
+                 "the program's symbols",
     .read_max = 1024,
     .walk = go_walk,
     .describe = go_describe,

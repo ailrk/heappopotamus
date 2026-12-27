@@ -11,8 +11,8 @@
 
 #define _GNU_SOURCE
 #include "heap.h"
+#include "heap_elf.h"
 
-#include <elf.h>
 #include <string.h>
 
 #include "allocators_txt.h" /* dist/: allocators/NAME.spec, one after another (just build) */
@@ -366,79 +366,31 @@ b32 Alloc_RuntimeFunction(String8 name) {
 
 /* ---- which functions a file has ---- */
 
-/* each function's name in an ELF file, .symtab and .dynsym both: into `out`, a name a line */
-internal void elf_functions(Arena *arena, String8 path, Out *out) {
+/* each function's name in an ELF file: into `out`, a name a line; sections: its sections' names, too */
+internal void elf_functions(Arena *arena, String8 path, Out *out, b32 sections) {
     ArenaTemp t = ScratchGet(&arena, 1);
-    String8 file = OS_FileRead(t.arena, path);
-    if ((usize)file.str & 15) {
-        u8 *aligned = (u8 *)ArenaPushAligned(t.arena, file.size, 16);
-        MemCopy(aligned, file.str, file.size);
-        file.str = aligned;
-    }
-    if (file.size < sizeof(Elf64_Ehdr) || !MemMatch(file.str, ELFMAG, SELFMAG) || file.str[EI_CLASS] != ELFCLASS64) {
-        ScratchRelease(t);
-        return;
-    }
-    Elf64_Ehdr *eh = (Elf64_Ehdr *)file.str;
-    if (eh->e_shoff + (u64)eh->e_shnum * sizeof(Elf64_Shdr) > file.size) {
-        ScratchRelease(t);
-        return;
-    }
-    Elf64_Shdr *sh = (Elf64_Shdr *)(file.str + eh->e_shoff);
-    for (u32 i = 0; i < eh->e_shnum; i++) {
-        if (sh[i].sh_type != SHT_SYMTAB && sh[i].sh_type != SHT_DYNSYM)
-            continue;
-        if (sh[i].sh_link >= eh->e_shnum)
-            continue;
-        Elf64_Shdr *strs = &sh[sh[i].sh_link];
-        if (sh[i].sh_offset + sh[i].sh_size > file.size || strs->sh_offset + strs->sh_size > file.size)
-            continue;
-        Elf64_Sym *syms = (Elf64_Sym *)(file.str + sh[i].sh_offset);
-        u64 n = sh[i].sh_size / sizeof(Elf64_Sym);
-        for (u64 k = 0; k < n; k++) {
-            if (ELF64_ST_TYPE(syms[k].st_info) != STT_FUNC || !syms[k].st_value || syms[k].st_name >= strs->sh_size)
-                continue;
-            char const *name = (char const *)file.str + strs->sh_offset + syms[k].st_name;
-            OutStr(out, Str8(name, strnlen(name, strs->sh_size - syms[k].st_name)));
+    ElfFile file = Elf_ReadPath(t.arena, path);
+    for (ElfSymbols it = { .file = &file }; Elf_NextSymbol(&it);)
+        if (it.is_function) {
+            OutStr(out, it.name);
             OutStr(out, Str8Lit("\n"));
         }
+    String8 name;
+    for (u32 at = 0; sections && Elf_NextSection(&file, &at, &name);) {
+        OutStr(out, name);
+        OutStr(out, Str8Lit("\n"));
     }
     ScratchRelease(t);
 }
 
 u64 Elf_Symbol(String8 path, String8 name, b32 *fixed) {
     ArenaTemp t = ScratchGet(0, 0);
-    String8 file = OS_FileRead(t.arena, path);
+    ElfFile file = Elf_ReadPath(t.arena, path);
     u64 found = 0;
-    *fixed = b_false;
-    if ((usize)file.str & 15) {
-        u8 *aligned = (u8 *)ArenaPushAligned(t.arena, file.size, 16);
-        MemCopy(aligned, file.str, file.size);
-        file.str = aligned;
-    }
-    if (file.size >= sizeof(Elf64_Ehdr) && MemMatch(file.str, ELFMAG, SELFMAG) && file.str[EI_CLASS] == ELFCLASS64) {
-        Elf64_Ehdr *eh = (Elf64_Ehdr *)file.str;
-        *fixed = eh->e_type == ET_EXEC;
-        if (eh->e_shoff + (u64)eh->e_shnum * sizeof(Elf64_Shdr) <= file.size) {
-            Elf64_Shdr *sh = (Elf64_Shdr *)(file.str + eh->e_shoff);
-            for (u32 i = 0; i < eh->e_shnum && !found; i++) {
-                if ((sh[i].sh_type != SHT_SYMTAB && sh[i].sh_type != SHT_DYNSYM) || sh[i].sh_link >= eh->e_shnum)
-                    continue;
-                Elf64_Shdr *strs = &sh[sh[i].sh_link];
-                if (sh[i].sh_offset + sh[i].sh_size > file.size || strs->sh_offset + strs->sh_size > file.size)
-                    continue;
-                Elf64_Sym *syms = (Elf64_Sym *)(file.str + sh[i].sh_offset);
-                u64 n = sh[i].sh_size / sizeof(Elf64_Sym);
-                for (u64 k = 0; k < n && !found; k++) {
-                    if (!syms[k].st_value || syms[k].st_name >= strs->sh_size)
-                        continue;
-                    char const *nm = (char const *)file.str + strs->sh_offset + syms[k].st_name;
-                    if (Str8Match(Str8(nm, strnlen(nm, strs->sh_size - syms[k].st_name)), name))
-                        found = syms[k].st_value;
-                }
-            }
-        }
-    }
+    *fixed = Elf_Fixed(&file);
+    for (ElfSymbols it = { .file = &file }; !found && Elf_NextSymbol(&it);)
+        if (Str8Match(it.name, name))
+            found = it.value;
     ScratchRelease(t);
     return found;
 }
@@ -471,7 +423,7 @@ u32 Alloc_FindNames(String8 funcs, String8 name, String8 *out, u32 max) {
 String8 Elf_Functions(Arena *arena, String8 path) {
     Out o = OutMake();
     OutStr(&o, Str8Lit("\n"));
-    elf_functions(o.arena, path, &o);
+    elf_functions(o.arena, path, &o, b_false);
     String8 all = Str8Copy(arena, OutString(&o));
     OutRelease(&o);
     return all;
@@ -479,7 +431,7 @@ String8 Elf_Functions(Arena *arena, String8 path) {
 
 b32 Elf_HasFunction(String8 path, String8 name) {
     Out o = OutMake();
-    elf_functions(o.arena, path, &o);
+    elf_functions(o.arena, path, &o, b_false);
     String8 all = OutString(&o);
     b32 found = b_false;
     while (all.size && !found)
@@ -493,7 +445,7 @@ u64 Alloc_Detect(String8 const *paths, u32 count) {
     u64 found = 0;
     for (u32 f = 0; f < count; f++) {
         Out o = OutMake();
-        elf_functions(o.arena, paths[f], &o);
+        elf_functions(o.arena, paths[f], &o, b_true);
         String8 all = OutString(&o);
         while (all.size) {
             String8 name = Str8Eat(&all, '\n');

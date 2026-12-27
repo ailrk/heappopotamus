@@ -393,6 +393,11 @@ if command -v go > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/toy-go" 
         'grep -q "is a Go program: .* walked" "$t/goerr" && grep -q "${tab}Go heap: small objects (512 B or less)  " "$t/go" &&
          [ "$(awk -F"$tab" "\$1 == \"n\" && \$4 == \"chunk\" && \$8 == \"main.Record\"" "$t/go" | wc -l)" -eq 50 ] &&
          grep -q "${tab}\[\]\*main.Person (room for [0-9]*)$" "$t/go"'
+    (cd toys/go && GOFLAGS= go build -ldflags='-s -w' -o "$t/toy-go-bare" toy.go) 2> /dev/null
+    "$hp" allocators "$t/toy-go-bare" > "$t/go-bare" 2>&1
+    out=$("$hp" index --after 500 "$t/toy-go-bare" 2>&1 > /dev/null | grep -c "is a Go program: .*symbols")
+    check "go: known as Go without its symbols, too, by a section of its file" \
+        'grep -q "toy-go-bare: go;" "$t/go-bare" && [ "$out" -eq 1 ]'
     "$hp" index --after 1000 --fields main.Record --fields 'pointers, no type said' "$t/toy-go" > "$t/go-fields" 2>/dev/null
     out=$(has_all "$t/go-fields" 'type header: main\.Record' 'main\.Record\.Label = "record-[0-9]+" \(string' \
         'main\.Record\.Next \(\*main\.Record\) -> pointer to' 'main\.Person\.Name = "person-[0-9]+"' \

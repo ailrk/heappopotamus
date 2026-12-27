@@ -11,7 +11,9 @@ A line is a word and what it says; `#` starts a comment.
 allocator NAME            its name, short: what the map and the logs call it
 title TEXT                its region's name on the map (default: NAME)
 detect SYMBOL...          it is there when any of these functions is in the
-                          program or a library it loads
+                          program or a library it loads; or a section of
+                          that name (`.go.buildinfo`), as a program without
+                          symbols still has
 runtime module GLOB...    frames in these files are the allocator's, not the
                           call site (`*` matches any run of characters)
 runtime function GLOB...  so are frames in functions with these names, as

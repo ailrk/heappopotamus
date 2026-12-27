@@ -19,6 +19,22 @@ ElfFile Elf_ReadAndClose(Arena *arena, int fd);
 /* a section by its name (".debug_info"): its bytes, one that is compressed with zlib inflated into the arena; empty if
  * there is none such, or it is not in the file */
 String8 Elf_Section(Arena *arena, ElfFile const *file, char const *name);
+/* its sections' names, one after another: *at 0 to begin with; false: that was the last */
+b32 Elf_NextSection(ElfFile const *file, u32 *at, String8 *name);
+
+/* its symbols, .symtab's and .dynsym's both, one after another: begun as { .file = ... }; false: that was the last */
+typedef struct {
+    ElfFile const *file;
+    u32 section;
+    u64 next;
+    String8 name; /* what was found: never empty */
+    u64 value, size;
+    b32 is_function;
+} ElfSymbols;
+b32 Elf_NextSymbol(ElfSymbols *it);
+/* it lies where its addresses say, and not anywhere (ET_EXEC) */
+b32 Elf_Fixed(ElfFile const *file);
+
 /* where it is in the program's memory, as the file has it; 0 if in none */
 u64 Elf_SectionAddress(ElfFile const *file, char const *name);
 

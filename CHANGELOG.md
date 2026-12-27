@@ -120,6 +120,13 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   on Linux 7.2 and 7.3**, with every version up to 0.4.1. A fault of newer
   kernels, set off by how much stack our probes used: they use little now,
   and keep nothing where another thread could write over it.
+- A Go program without its symbols (`-ldflags=-s`, or stripped, as docker's
+  are) is known as one, and why its heap can't be read is said: it was said
+  that the tap hadn't loaded. A spec can detect by a section's name.
+- **Attaching to a program with many threads could bring the kernel down, on
+  Linux 7.3.** For now probes are put in only on 6.6, where they are known to
+  be safe; elsewhere heappopotamus says so. Programs it starts itself need no
+  probes.
 - A program that a script starts later in its place (a wrapper that gets
   things ready first) has the grain `type` too: it wasn't offered under `g`.
   If you chose no grain, the map goes to it by itself once the program runs. Also if the

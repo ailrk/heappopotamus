@@ -281,7 +281,7 @@ typedef struct {
 typedef struct {
     u32 id; /* 0 glibc's malloc (the tap's, the probes' own); the rest from their specs */
     String8 name, title, source;
-    String8 *detect; /* there if any of these functions is */
+    String8 *detect; /* there if any of these functions is, or of these sections (".text") */
     u32 detect_count;
     String8 *rt_modules, *rt_functions; /* frames of its own, not call sites (GLOB: a prefix and *) */
     u32 rt_module_count, rt_function_count;

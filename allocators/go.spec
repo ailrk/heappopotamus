@@ -5,6 +5,7 @@
 # else it maps is named on the map: its goroutine stacks, the collector's.
 allocator go
 title Go heap
-detect runtime.mallocgc
+# (the section: a program without its symbols has no functions, and is a Go program all the same)
+detect runtime.mallocgc .go.buildinfo
 runtime function runtime.*
 describe go
