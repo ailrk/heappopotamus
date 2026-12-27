@@ -27,6 +27,7 @@
  * libc's data that holds the address of the main heap's top chunk.
  */
 
+#include "arch.h"
 #include "heap.h"
 
 #define PREV_INUSE   1ull
@@ -352,9 +353,10 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
             u8 heads[BATCH][16];
             u8 *dst[BATCH];
             u32 want[BATCH], got[BATCH];
+            u64 page_size = Arch_PageSize();
             for (u64 page = m->lo; page < m->hi;) {
                 u32 n = 0;
-                for (u64 at = page; at + 16 <= m->hi && n < BATCH; at += 4096, n++) {
+                for (u64 at = page; at + 16 <= m->hi && n < BATCH; at += page_size, n++) {
                     src[n] = at;
                     dst[n] = heads[n];
                     want[n] = 16;
@@ -363,7 +365,7 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
                 if (!n)
                     break;
                 Proc_ReadMany(p, src, dst, want, got, n);
-                u64 next = page + (u64)n * 4096;
+                u64 next = page + (u64)n * page_size;
                 for (u32 k = 0; k < n; k++) {
                     if (src[k] < page)
                         continue; /* inside a chunk found earlier in this batch */
@@ -372,11 +374,11 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
                     /* its size: what was mapped, less a little in newer glibc; the next on the next page */
                     u64 end = src[k] + prev + csize;
                     if (got[k] != 16 || !(size & IS_MMAPPED) || (size & 1) || (csize & 15) || csize < 4096 ||
-                        prev > 4096 || (prev & 15) || end > m->hi)
+                        prev > page_size || (prev & 15) || end > m->hi)
                         continue;
                     raw_push(&w, (Raw){ src[k] + prev, csize, b_true, b_true });
                     stats->mmapped++;
-                    page = AlignUpPow2(end, 4096);
+                    page = AlignUpPow2(end, page_size);
                     if (page > next)
                         next = page;
                 }

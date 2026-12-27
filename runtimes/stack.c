@@ -85,7 +85,7 @@ internal b32 st_code(Mappings maps, u64 addr) {
 internal b32 st_record(Mappings maps, u8 const *b, u64 len, u64 lo, u64 hi, u64 off, u64 *up) {
     if (off + ST_RECORD > len)
         return b_false;
-    u64 saved = GetLE(b + off, 8), ret = GetLE(b + off + 8, 8);
+    u64 saved = GetLE(b + off, 8), ret = Arch_ReturnAddress(Arch_Here(), GetLE(b + off + 8, 8));
     if (saved && (saved <= lo + off || saved + ST_RECORD > hi || (saved & 7)))
         return b_false;
     *up = saved;
@@ -162,7 +162,7 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
         ST_ADD(sp, sp + first + ST_RECORD, ST_INNERMOST, th->pc, sp + first);
         u64 at = first; /* the record under the frame being added */
         for (u32 depth = 0; depth < ST_FRAMES_MAX; depth++) {
-            u64 caller = GetLE(b + at, 8), ret = GetLE(b + at + 8, 8);
+            u64 caller = GetLE(b + at, 8), ret = Arch_ReturnAddress(Arch_Here(), GetLE(b + at + 8, 8));
             if (!caller || caller - sp + ST_RECORD > len || !st_record(maps, b, len, sp, hi, caller - sp, &up))
                 break;
             /* the caller's frame: from past this record to past its own; in it, at the call it is back from */

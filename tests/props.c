@@ -1015,6 +1015,14 @@ internal b32 machines_answer(void) {
           Arch_IsFpRegister(&Arch_X86_64, 0x56) && !Arch_IsFpRegister(&Arch_X86_64, 0x6d) },
         { "arm64: x29 is, rbp's number is not",
           Arch_IsFpRegister(&Arch_Arm64, 0x6d) && !Arch_IsFpRegister(&Arch_Arm64, 0x56) },
+        { "arm64: a signed return address, without its signature",
+          Arch_ReturnAddress(&Arch_Arm64, 0x002baaaaaaab1234) == 0xaaaaaaab1234 &&
+              Arch_IsAddress(&Arch_Arm64, Arch_ReturnAddress(&Arch_Arm64, 0xffabfffff7e01234)) },
+        { "x86-64: a return address as it is", Arch_ReturnAddress(&Arch_X86_64, 0x7ffff7e01234) == 0x7ffff7e01234 },
+        { "Go's heap: not at one address on both",
+          Arch_X86_64.go_heap == 0xc000000000 && Arch_Arm64.go_heap == 0x4000000000 },
+        { "a page: a power of two, 4 KB at the least",
+          Arch_PageSize() >= 4096 && !(Arch_PageSize() & (Arch_PageSize() - 1)) },
         { "this machine is one of them", Arch_Here() == &Arch_X86_64 || Arch_Here() == &Arch_Arm64 },
     };
     b32 ok = b_true;

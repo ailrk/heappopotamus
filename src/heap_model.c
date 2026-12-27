@@ -13,6 +13,7 @@
  */
 
 #define _GNU_SOURCE
+#include "arch.h"
 #include "heap.h"
 
 #include <pthread.h>
@@ -213,7 +214,7 @@ internal void model_take(Model *m, TapEvent *e) {
         s.nframes = Min(e->nframes, (u32)TAP_FRAMES);
         MemCopy(s.frames, e->frames, s.nframes * sizeof(u64));
         u64 start = m->ring ? m->ring->start_ns : m->start_ns;
-        u64 len = (e->size + 4095) & ~4095ull; /* the kernel maps whole pages */
+        u64 len = AlignUpPow2(e->size, Arch_PageSize()); /* the kernel maps whole pages */
         if (kind == Tap_Brk) {
             st->brks++;
             st->brk_stack = stacks_id(&m->stacks, &s);

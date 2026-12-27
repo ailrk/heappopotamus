@@ -27,15 +27,22 @@ typedef struct {
     /* debug info's "canonical frame address" (the stack pointer before the call), from the frame pointer: this
      * much above it; 0 where that is not fixed (then a variable placed from it is not read) */
     u32 cfa_from_fp;
+    /* A return address saved on a stack may be signed (arm64's pointer authentication: a signature in the bits
+     * over an address's): b_true, those bits are not the address's */
+    b32 signed_returns;
+    /* where Go's heap begins (its arenas are asked for from here up: Go's src/runtime/malloc.go) */
+    u64 go_heap;
 } Arch;
 
-#define ARCH(name_, addr_bits_, frame_record_, dwarf_fp_, dwarf_sp_, cfa_from_fp_)                                     \
+#define ARCH(name_, addr_bits_, frame_record_, dwarf_fp_, dwarf_sp_, cfa_from_fp_, signed_returns_, go_heap_)          \
     { .name = (name_),                                                                                                 \
       .addr_bits = (addr_bits_),                                                                                       \
       .frame_record = (frame_record_),                                                                                 \
       .dwarf_fp = (dwarf_fp_),                                                                                         \
       .dwarf_sp = (dwarf_sp_),                                                                                         \
-      .cfa_from_fp = (cfa_from_fp_) }
+      .cfa_from_fp = (cfa_from_fp_),                                                                                   \
+      .signed_returns = (signed_returns_),                                                                             \
+      .go_heap = (go_heap_) }
 
 extern Arch const Arch_X86_64, Arch_Arm64;
 
@@ -48,3 +55,8 @@ b32 Arch_IsAddress(Arch const *a, u64 word);
 b32 Arch_FrameBase(Arch const *a, u64 fp, u64 *cfa);
 /* debug info's operation for "in register N", if that is the frame pointer's */
 b32 Arch_IsFpRegister(Arch const *a, u8 dwarf_op);
+/* a return address as it was saved on a stack, without its signature if the machine may put one in */
+u64 Arch_ReturnAddress(Arch const *a, u64 saved);
+/* the bytes of a page of memory here, asked of the system: 4 KB, on arm64 16 or 64 KB too. (Not a runtime's own
+ * pages, nor the map's: those are what they are) */
+u64 Arch_PageSize(void);

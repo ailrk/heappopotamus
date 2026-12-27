@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "arch.h"
 #include "heap_rt.h"
 
 #include <stdio.h>
@@ -23,11 +24,12 @@
  * as Go writes it) when it has one; else Go 1.27's, each read checked.
  */
 
-/* Go reserves its heap arenas (64 MB each) from 0xc000000000 up, on amd64 and arm64 */
+/* Go reserves its heap arenas (64 MB each) from one address up, which is another on each machine (arch.h) */
 internal String8 go_mapping(Proc *p, Mapping const *m, Arena *arena) {
     Unused(arena);
     Unused(p);
-    if (!m->path.size && m->lo >= 0xc000000000ull && m->lo < 0xc000000000ull + (1ull << 40))
+    u64 from = Arch_Here()->go_heap;
+    if (!m->path.size && m->lo >= from && m->lo < from + (1ull << 40))
         return Str8Lit("Go heap arena");
     return Str8(0, 0);
 }

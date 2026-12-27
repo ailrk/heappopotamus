@@ -1,5 +1,8 @@
 /* the machine this is, and what is asked of any (arch.h) */
+#define _GNU_SOURCE
 #include "arch.h"
+
+#include <unistd.h>
 
 Arch const *Arch_Here(void) {
 #if defined(__x86_64__)
@@ -8,7 +11,7 @@ Arch const *Arch_Here(void) {
     return &Arch_Arm64;
 #else
     /* none that is known: its frames are not followed, and any address of 48 bits is taken for one */
-    static Arch const unknown = ARCH("this machine", 48, 0, 0, 0, 0);
+    static Arch const unknown = ARCH("this machine", 48, 0, 0, 0, 0, b_false, 0xc000000000);
     return &unknown;
 #endif
 }
@@ -26,4 +29,15 @@ b32 Arch_FrameBase(Arch const *a, u64 fp, u64 *cfa) {
 
 b32 Arch_IsFpRegister(Arch const *a, u8 dwarf_op) {
     return a->frame_record && dwarf_op == 0x50 + a->dwarf_fp; /* DW_OP_reg0 and its number */
+}
+
+u64 Arch_ReturnAddress(Arch const *a, u64 saved) {
+    return a->signed_returns ? saved & ((1ull << a->addr_bits) - 1) : saved;
+}
+
+u64 Arch_PageSize(void) {
+    static u64 size;
+    if (!size)
+        size = (u64)sysconf(_SC_PAGESIZE);
+    return size;
 }
