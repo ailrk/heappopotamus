@@ -8,6 +8,8 @@
  *     static Runtime const Runtime_Foo = { .name = "foo", .language = "Foo", .describe = foo_describe };
  *     HEAP_RUNTIME_EXPORT(Runtime_Foo);
  *
+ * What it answers for the map by type (Runtime.types and what is under it), and what it may leave out: docs/by-type.md
+ *
  * and is built as a shared library (just runtime runtimes/foo.c, or -fPIC -shared): what it calls of
  * heappopotamus (these, Proc_*, Str8*, arenas) it takes from the program that loads it.
  */

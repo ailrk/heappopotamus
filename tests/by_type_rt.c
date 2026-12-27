@@ -4,6 +4,8 @@
  */
 #include "heap_rt.h"
 
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+
 #include <stdio.h>
 #include <stdlib.h>
 
