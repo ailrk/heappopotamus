@@ -2,6 +2,7 @@
 #include "heap_rt.h"
 
 #include <stdio.h>
+#include <string.h>
 
 /* ================================================================== */
 /* GHC                                                                 */
@@ -912,6 +913,19 @@ internal GhcWalker ghc_walker(GhcCtx *g, Chunk const *c, u8 const *desc, u8 cons
     return found;
 }
 
+/* a letter by its number, as UTF-8 */
+internal u32 letter(u8 *out, u32 c) {
+    if (c < 0x80)
+        return out[0] = (u8)c, 1;
+    if (c < 0x800)
+        return out[0] = (u8)(0xc0 | c >> 6), out[1] = (u8)(0x80 | (c & 0x3f)), 2;
+    if (c < 0x10000)
+        return out[0] = (u8)(0xe0 | c >> 12), out[1] = (u8)(0x80 | (c >> 6 & 0x3f)), out[2] = (u8)(0x80 | (c & 0x3f)),
+               3;
+    out[0] = (u8)(0xf0 | (c >> 18 & 7)), out[1] = (u8)(0x80 | (c >> 12 & 0x3f));
+    return out[2] = (u8)(0x80 | (c >> 6 & 0x3f)), out[3] = (u8)(0x80 | (c & 0x3f)), 4;
+}
+
 /* GHC's names in a program's symbols: `Main_zdwinsert_info` is $winsert of Main */
 internal String8 ghc_zdecode(Arena *arena, String8 z) {
     static struct {
@@ -929,6 +943,25 @@ internal String8 ghc_zdecode(Arena *arena, String8 z) {
         for (u32 c = 0; c < ArrayCount(codes) && i + 1 < z.size && (z.str[i] == 'z' || z.str[i] == 'Z') && !is; c++)
             if (z.str[i] == (u8)codes[c].code[0] && z.str[i + 1] == (u8)codes[c].code[1])
                 is = codes[c].is;
+        if (!is && z.str[i] == 'z' && i + 1 < z.size && z.str[i + 1] >= '0' && z.str[i + 1] <= '9') {
+            /* any other letter by its number, in hex: `z0e4U`, `zf6U` with a 0 before what isn't a digit */
+            u32 number = 0;
+            usize k = i + 1;
+            for (; k < z.size && k < i + 8; k++) {
+                u8 d = z.str[k];
+                if (d >= '0' && d <= '9')
+                    number = number * 16 + d - '0';
+                else if (d >= 'a' && d <= 'f')
+                    number = number * 16 + d - 'a' + 10;
+                else
+                    break;
+            }
+            if (k < z.size && z.str[k] == 'U' && number < 0x110000) {
+                n += letter(out + n, number);
+                i = k;
+                continue;
+            }
+        }
         out[n++] = is ? (u8)*is : z.str[i];
         i += is != 0;
     }
@@ -1087,6 +1120,29 @@ internal HeapType ghc_code_type(GhcCensus *c, u64 info, TypeKind kind) {
     return type;
 }
 
+/* a constructor's name as its table has it, PACKAGE:Module.Name, in its parts; the name an operator's perhaps (`:|`, `.:`) */
+typedef struct {
+    String8 unit, module, name;
+} GhcCon;
+
+internal GhcCon ghc_con(String8 whole) {
+    GhcCon con = { .name = whole };
+    con.unit = Str8Eat(&con.name, ':');
+    usize dot = STR8_NOT_FOUND;
+    for (usize i = 0; i < con.name.size && con.name.str[i] >= 'A' && con.name.str[i] <= 'Z';) {
+        while (i < con.name.size && con.name.str[i] != '.')
+            i++;
+        if (i + 1 >= con.name.size)
+            break;
+        dot = i++;
+    }
+    if (dot != STR8_NOT_FOUND) {
+        con.module = Str8Prefix(con.name, dot);
+        con.name = Str8Skip(con.name, dot + 1);
+    }
+    return con;
+}
+
 /* what type the closures of an info pointer are of: its place in the census */
 internal u32 census_of(GhcCensus *c, u64 info, GhcInfo const *gi) {
     b32 found;
@@ -1096,22 +1152,12 @@ internal u32 census_of(GhcCensus *c, u64 info, GhcInfo const *gi) {
     u32 t = gi->type;
     HeapType type;
     if (gi->name.size) {
-        /* a constructor: PACKAGE:Module.Name, the name an operator's perhaps (`:|`, `.:`) */
-        String8 rest = gi->name, unit = Str8Eat(&rest, ':');
-        usize dot = STR8_NOT_FOUND;
-        for (usize i = 0; i < rest.size && rest.str[i] >= 'A' && rest.str[i] <= 'Z';) {
-            while (i < rest.size && rest.str[i] != '.')
-                i++;
-            if (i + 1 >= rest.size)
-                break;
-            dot = i++;
-        }
-        b32 has = dot != STR8_NOT_FOUND;
+        GhcCon con = ghc_con(gi->name);
         type = (HeapType){ .key = gi->name,
-                           .module = has ? Str8Prefix(rest, dot) : Str8(0, 0),
-                           .name = has ? Str8Skip(rest, dot + 1) : rest,
+                           .module = con.module,
+                           .name = con.name,
                            .kind = Type_Value,
-                           .whose = ghc_own(c->g.p, unit) ? Whose_Own : Whose_Library };
+                           .whose = ghc_own(c->g.p, con.unit) ? Whose_Own : Whose_Library };
         if (Str8HasPrefix(type.module, Str8Lit("GHC.Internal.")))
             type.module = Str8F(c->arena, "GHC.%.*s", Str8Expand(Str8Skip(type.module, 13)));
     } else if (t >= 8 && t <= 14) {
@@ -1140,6 +1186,8 @@ internal u32 census_of(GhcCensus *c, u64 info, GhcInfo const *gi) {
         *slot = at + 1;
     return at;
 }
+
+#include "ghc_records.h"
 
 /* The closure's pointers, for what it holds: where they are from its start, in words. Those of a kind whose layout isn't
  * by its info table (a stack, a thread) are left out */
@@ -1463,7 +1511,9 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
     out->link_count = links.count;
     out->told = Str8Lit(GHC_TOLD);
     out->values_told = Str8Lit(
-        "GHC doesn't keep what a number is that an object has in itself (a strict field). It is taken for a Double or "
+        "GHC doesn't keep what a number is that an object has in itself (a strict field), and here not every one is "
+        "told by "
+        "the program's selectors. It is then taken for a Double or "
         "a Float where nearly all in that place look like one, else shown as an Int: a Word, too, and a Char as its "
         "number. One smaller than a word (Int8, Word16) stands with what was left beside it, and looks bigger.");
     if (!ghc_ipes(p)->count)
@@ -1529,6 +1579,10 @@ internal b32 moment_begin(GhcMoment *m, Proc *p, Chunk const *chunks, u32 n, Are
     *m = (GhcMoment){ .p = p, .arena = arena };
     if (!n)
         return b_false;
+    /* (the first time it reads the symbols of all the program's libraries, a quarter of a second: not in the moment itself) */
+    ArenaTemp before = ScratchGet(&arena, 1);
+    ghc_records(&ghc_census(p, before.arena)->g);
+    ScratchRelease(before);
     u32 allocator = chunks[0].allocator;
     for (u32 time = 0; time < TIMES && n && (time < 4 || OS_NowMs() - begun < MS); time++) {
         m->t = ScratchGet(&arena, 1);
@@ -1662,20 +1716,43 @@ internal void say_text(GhcMoment *m, Out *o, u8 const *bytes, u64 n, u64 whole) 
     OutStr(o, n < whole ? Str8Lit("\"...") : Str8Lit("\""));
 }
 
-/* a letter of a String, as UTF-8 */
-internal u32 letter(u8 *out, u32 c) {
-    if (c < 0x80)
-        return out[0] = (u8)c, 1;
-    if (c < 0x800)
-        return out[0] = (u8)(0xc0 | c >> 6), out[1] = (u8)(0x80 | (c & 0x3f)), 2;
-    if (c < 0x10000)
-        return out[0] = (u8)(0xe0 | c >> 12), out[1] = (u8)(0x80 | (c >> 6 & 0x3f)), out[2] = (u8)(0x80 | (c & 0x3f)),
-               3;
-    out[0] = (u8)(0xf0 | (c >> 18 & 7)), out[1] = (u8)(0x80 | (c >> 12 & 0x3f));
-    return out[2] = (u8)(0x80 | (c >> 6 & 0x3f)), out[3] = (u8)(0x80 | (c & 0x3f)), 4;
-}
-
 internal void say(GhcMoment *m, Out *o, u64 pointer, u32 deep);
+
+/* a number by the constructor it is in, or would be in: `I#` 37, `C#` 'x'; false: it is none of those */
+internal b32 say_boxed(GhcMoment *m, Out *o, String8 box, u64 v) {
+    char const *signed_ones[] = { "I#", "I64#", "I32#", "I16#", "I8#", "IS" };
+    char const *plain_ones[] = { "W#", "W64#", "W32#", "W16#", "W8#", "NS" };
+    for (u32 i = 0; i < ArrayCount(signed_ones); i++) {
+        /* (a small one has only its own bits said to be right) */
+        u32 bits = i == 2 ? 32 : i == 3 ? 16 : i == 4 ? 8 : 64;
+        if (Str8Match(box, Str8C(signed_ones[i]))) {
+            OutF(o, "%lld", (long long)((i64)(v << (64 - bits)) >> (64 - bits)));
+            return b_true;
+        }
+        if (Str8Match(box, Str8C(plain_ones[i]))) {
+            OutF(o, "%llu", (unsigned long long)(v << (64 - bits) >> (64 - bits)));
+            return b_true;
+        }
+    }
+    if (Str8Match(box, Str8Lit("D#"))) {
+        f64 d;
+        MemCopy(&d, &v, 8);
+        OutStr(o, Rt_Real(m->arena, d, 8));
+        return b_true;
+    }
+    if (Str8Match(box, Str8Lit("F#"))) {
+        f32 f;
+        MemCopy(&f, &v, 4);
+        OutStr(o, Rt_Real(m->arena, f, 4));
+        return b_true;
+    }
+    if (Str8Match(box, Str8Lit("C#"))) {
+        u8 c[4];
+        OutF(o, "'%.*s'", (int)letter(c, (u32)v), c);
+        return b_true;
+    }
+    return b_false;
+}
 
 /* a word an object keeps in itself, the `place`th of those, by what was seen there in all objects of its type. A big whole
  * number may be a small one with what was left beside it (an Int8): its bytes are said, too */
@@ -1696,6 +1773,18 @@ internal void say_word(GhcMoment *m, Out *o, u32 type, u32 place, u64 v) {
         if (whole > 0xffffffffll || whole < -0x100000000ll)
             OutF(o, " (0x%llx)", (unsigned long long)v);
     }
+}
+
+/* A field an object keeps in itself, of a word or less: by what it is, if its selector says so (true) */
+internal b32 say_field(GhcMoment *m, Out *o, GhcAt const *at, u32 type, GhcField const *f) {
+    u32 word = f->off / 8;
+    u64 v = word_of(at, word) >> (f->off % 8) * 8;
+    if (f->len < 8)
+        v &= (1ull << f->len * 8) - 1;
+    b32 certain = say_boxed(m, o, f->box, v);
+    if (!certain)
+        say_word(m, o, type, word - 1 - at->gi->ptrs, v);
+    return certain;
 }
 
 /* a list: a String its text, another its first ones and how many there are */
@@ -1765,37 +1854,8 @@ internal void say(GhcMoment *m, Out *o, u64 pointer, u32 deep) {
     }
     u64 v = word_of(&at, 1 + at.gi->ptrs);
     b32 one = at.gi->ptrs == 0 && at.gi->nptrs == 1;
-    char const *signed_ones[] = { "I#", "I64#", "I32#", "I16#", "I8#", "IS" };
-    char const *plain_ones[] = { "W#", "W64#", "W32#", "W16#", "W8#", "NS" };
-    for (u32 i = 0; i < ArrayCount(signed_ones) && one; i++) {
-        /* (a small one has only its own bits said to be right) */
-        u32 bits = i == 2 ? 32 : i == 3 ? 16 : i == 4 ? 8 : 64;
-        if (Str8Match(name, Str8C(signed_ones[i]))) {
-            OutF(o, "%lld", (long long)((i64)(v << (64 - bits)) >> (64 - bits)));
-            return;
-        }
-        if (Str8Match(name, Str8C(plain_ones[i]))) {
-            OutF(o, "%llu", (unsigned long long)(v << (64 - bits) >> (64 - bits)));
-            return;
-        }
-    }
-    if (one && Str8Match(name, Str8Lit("D#"))) {
-        f64 d;
-        MemCopy(&d, &v, 8);
-        OutStr(o, Rt_Real(m->arena, d, 8));
+    if (one && say_boxed(m, o, name, v))
         return;
-    }
-    if (one && Str8Match(name, Str8Lit("F#"))) {
-        f32 f;
-        MemCopy(&f, &v, 4);
-        OutStr(o, Rt_Real(m->arena, f, 4));
-        return;
-    }
-    if (one && Str8Match(name, Str8Lit("C#"))) {
-        u8 c[4];
-        OutF(o, "'%.*s'", (int)letter(c, (u32)v), c);
-        return;
-    }
     String8 module = in_module(m, &at);
     if (Str8Match(name, Str8Lit(":")) && at.gi->ptrs == 2) {
         say_list(m, o, at, deep);
@@ -1841,12 +1901,22 @@ internal void say(GhcMoment *m, Out *o, u64 pointer, u32 deep) {
     }
     if (tuple)
         OutStr(o, Str8Lit("("));
+    GhcNames const *names = ghc_names(&m->c->g, at.info, GHC_DEEP);
     for (u32 i = 0; i < fields && OutString(o).size <= SAYS_MOST; i++) {
         OutStr(o, tuple ? (i ? Str8Lit(", ") : Str8(0, 0)) : Str8Lit(" "));
-        if (i < at.gi->ptrs)
+        if (i < at.gi->ptrs) {
             say(m, o, word_of(&at, 1 + i), deep - 1);
-        else
-            say_word(m, o, census_of(m->c, at.info, at.gi), i - at.gi->ptrs, word_of(&at, 1 + i));
+            continue;
+        }
+        u32 type = census_of(m->c, at.info, at.gi), end = (2 + i) * 8;
+        GhcField const *f = ghc_field_in(names, end - 8, end);
+        if (!f)
+            say_word(m, o, type, i - at.gi->ptrs, word_of(&at, 1 + i));
+        for (; f; f = ghc_field_in(names, f->off + 1, end)) {
+            if (f->off % 8)
+                OutStr(o, Str8Lit(" "));
+            say_field(m, o, &at, type, f);
+        }
     }
     if (tuple)
         OutStr(o, Str8Lit(")"));
@@ -1946,15 +2016,34 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
     u64 first, pointers, all;
     field_places(&at, &first, &pointers, &all);
     all = Min(all, (u64)FIELDS);
-    out->fields = PushArray(m->arena, ObjectField, all + 2);
+    GhcNames const *names = ghc_names(&m->c->g, at.info, GHC_DEEP);
+    out->fields = PushArray(m->arena, ObjectField, all + names->count + 2);
     if (first == 2 && at.gi->type >= 15 && at.gi->type <= 22)
         out->fields[out->field_count++] = (ObjectField){
             .name = Str8Lit("(free)"), .off = 8, .len = 8, .says = Str8Lit("kept for its value"), .kind = Type_Other
         };
     for (u64 i = 0; i < all; i++) {
+        u32 off = (u32)(first + i) * 8;
+        GhcField const *named = ghc_field_in(names, off, off + 8);
+        if (i >= pointers && named) {
+            for (; named; named = ghc_field_in(names, named->off + 1, off + 8)) { /* (small ones: several in a word) */
+                Out o = OutMake();
+                b32 certain = say_field(m, &o, &at, type, named);
+                out->fields[out->field_count++] = (ObjectField){ .name = Str8Copy(m->arena, named->name),
+                                                                 .off = named->off,
+                                                                 .len = named->len,
+                                                                 .says = Str8Copy(m->arena, OutString(&o)),
+                                                                 .kind = Type_Value,
+                                                                 .certain = (u8)certain };
+                OutRelease(&o);
+            }
+            continue;
+        }
         ObjectField *f = &out->fields[out->field_count++];
         u64 v = word_of(&at, (u32)(first + i));
-        *f = (ObjectField){ .off = (u32)(first + i) * 8, .len = 8, .kind = Type_Value };
+        *f = (ObjectField){ .off = off, .len = 8, .kind = Type_Value, .certain = i < pointers };
+        if (named)
+            f->name = Str8Copy(m->arena, named->name);
         if (i >= pointers) {
             Out o = OutMake();
             say_word(m, &o, type, (u32)(i - pointers), v);
@@ -2133,6 +2222,11 @@ internal u32 ghc_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 
                         *by = (HeapObject){ .says = Str8Lit("a Haskell thread's stack") };
                     else if (!object_make(&m, r->read.chunks[i].addr + w.at, b_false, by))
                         continue;
+                    GhcField const *f = w.gi->name.size ? ghc_field_in(ghc_names(&m.c->g, w.info, GHC_DEEP),
+                                                                       (u32)word * 8, (u32)word * 8 + 8)
+                                                        : 0;
+                    if (f)
+                        field_of[count].name = Str8Copy(arena, f->name);
                 }
                 count++;
             }

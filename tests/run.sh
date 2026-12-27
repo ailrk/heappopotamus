@@ -280,6 +280,10 @@ if [ -x dist/toy-hs ]; then
         out=$(python3 tests/moves.py "$hp" "^GHC (gen|large|pinned|nonmoving|compact)" "$PWD/dist/toy-hs-types" 2>&1)
         check "ghc: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
     fi
+    if [ -x dist/toy-hs-records ] && command -v python3 > /dev/null; then
+        out=$(python3 tests/records.py "$hp" dist/toy-hs-records 2>&1)
+        check "ghc: a record's fields by their names, of every shape, as declared; none where it isn't certain ($out)" '[ -z "$out" ]'
+    fi
 else
     skip "ghc: build dist/toy-hs first (just toy-hs)"
 fi

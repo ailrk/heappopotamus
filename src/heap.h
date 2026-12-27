@@ -371,6 +371,7 @@ typedef struct {
     u32 off, len; /* where in the object, in bytes */
     String8 says; /* its value, short: `42`, `"Mozilla/5.0"`, `Just 3`; of what isn't computed yet nothing */
     u8 kind;      /* TypeKind, of what it points to: Type_Thunk, not computed yet */
+    u8 certain;   /* what it says is so, whatever values_told warns of */
     String8 made; /* of a thunk or a function: where in the source it was made; empty if not known */
     u64 to,
         to_mark; /* the object it points to (at the object's own `when`), and that one's mark; 0: none, or nothing of the heap */

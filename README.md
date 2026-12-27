@@ -370,13 +370,21 @@ its name, its address, its size and what it says of itself, and each field on
 a tone of its own. Beside them is the object one stands on: its fields; who
 holds it, and by which field; where in the source what is put off was made. A
 field lights with its bytes. The tab `values` has the same objects as a
-table, the fields as columns, to see one field of them all. (GHC keeps no
-names of fields: they are 1, 2, 3.)
+table, the fields as columns, to see one field of them all.
 
 A click in the bytes or the table chooses and never leads away; the links are
 beside. Follow one, and that object gets a box of its own in its type's, for
 as long as you are with it. So one gets from a thunk that piles up to the
 `Session` that keeps it.
+
+In Haskell a record's fields have their names, `userAgent`, and a record
+unpacked into another has its own: `from.px`. An object doesn't keep them;
+they are read out of the program's own code, from the function GHC makes for
+each field. So it needs a program with its symbols (not stripped), and GHC
+9.8 or newer, or an older one with `DuplicateRecordFields`. Fields without a
+name are 1, 2, 3, as they lie in memory: where there is none in the source,
+where the code doesn't say it for certain (a GADT with several constructors),
+or where the linker left the function out.
 
 This is to look at, not to change: a collector moves the objects as you
 read. One that has moved is found again by what is in it; if it is gone,

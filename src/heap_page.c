@@ -2533,7 +2533,11 @@ internal b32 objects_head(Pen *pen, ObjectsPage const *page, b32 paused) {
                   unnamed ? ". 1, 2, 3: fields as they lie in memory, which may not be the source's order" : ""),
             Paint_Comment);
     pen_newline(pen);
-    if (page->about.values_told.size) {
+    b32 certain = b_true;
+    for (u32 i = 0; i < page->count; i++)
+        for (u32 f = 0; f < page->rows[i].field_count; f++)
+            certain = certain && (page->rows[i].fields[f].certain || field_aside(&page->rows[i].fields[f]));
+    if (page->about.values_told.size && !certain) {
         pen_put(pen, page->about.values_told, Paint_Comment);
         pen_newline(pen);
     }

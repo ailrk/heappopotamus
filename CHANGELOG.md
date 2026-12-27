@@ -16,6 +16,10 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   click in the bytes or the table only chooses, in C's as well. A long text or
   list is cut, with its length beside it; stand on it, and `value` has it whole.
   Read only.
+- **A Haskell record's fields have their names** there, and those unpacked
+  into it (`from.px`), with numbers shown as what they are declared: an Int8,
+  a Word, a Char. Read from the program's own code, without special flags; it
+  needs GHC 9.8 or newer, or `DuplicateRecordFields`, and symbols.
 - Types of which nothing is left leave the map: for two minutes they stand in
   one small box, `nothing now`.
 - By address, the generations of a Haskell heap say how far they are filled:
