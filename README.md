@@ -547,20 +547,25 @@ says what the bytes under it are, field by field:
   from the stack pointer.
 
 In a lopan with the editor (after 0.9.0) a panel stands beside the bytes.
-It shows, for the byte the cursor is on:
+Its parts are tabs, and speak of the byte the cursor is on:
 
-- the struct it is in, with all its fields: name, value and type. A
-  pointer is a link, and under it are the first values of what it leads
-  to. Of an array, it is the element the cursor is in;
-- "read as a type": where the type isn't known, or was guessed wrongly, `e`
-  on "this chunk" or "all of this call site", then a type of the program by
-  its name, its beginning, or its number in the list of those that fit. The
-  bytes are shown by it from then on, as your choice; `-` or `u` takes it
-  back. It holds while the map is open, and writes nothing.
-- where that struct is declared, and its declaration from your source
-  file;
-- the line that allocated the chunk, and the calls that led there;
-- which chunks point to it. Only the chunks on screen are looked through.
+- `fields`: the struct it is in, a table of its fields: name, offset, size,
+  type and value. A struct, a union or an array in it is a row that opens,
+  and so is a pointer: under it stands what it leads to, one step. Of an
+  array of structs it is the element the cursor is in.
+- `read as`: what the bytes may be, the likeliest first: a number, a text, a
+  time, a pointer. They are read from the cursor, and from the beginning of
+  the 8 bytes it is in, so a click into the middle of a `double` finds it.
+  What they can hardly be is left out.
+  Below stands "read as a type": where the type isn't known, or was guessed
+  wrongly, `e` on "this chunk" or "all of this call site", then a type of
+  the program by its name, its beginning, or its number in the list of those
+  that fit. The bytes are shown by it from then on, as your choice; `-` or
+  `u` takes it back. It holds while the map is open, and writes nothing.
+- `source`: where the struct is declared, from your source file; the line
+  that allocated the chunk, and the calls that led there.
+- `pointers`: which chunks point to it, looked for among those on screen,
+  and where it points.
 
 A block, a region or a call site opens too. Its chunks' bytes follow one
 another by address, each under a line that names it, and the panel is
@@ -582,8 +587,7 @@ The panel needs debug info (`cc -g`). Without it, the bytes from the
 cursor on are read as numbers of each size, and the panel says that the
 type is not known. A source file that is gone, or newer than the program,
 is told too. Where the compiler built a library's function into yours, the
-line is the library's (`boxed.rs:290`); your own line is under it. A bit field is named but not read, and of a union the first
-member is shown.
+line is the library's (`boxed.rs:290`); your own line is under it. A bit field is named but not read.
 
 `heappopotamus index --fields NAME PROG` prints this for the chunks
 named `NAME`, without a window.

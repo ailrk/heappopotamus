@@ -376,6 +376,7 @@ typedef enum {
     Value_Enum,    /* one of `names` */
     Value_Bool,    /* one of `names`, and no other number */
     Value_Pointer, /* its value is not said here: what an address is, the map knows */
+    Value_Group,   /* a struct, a union or an array in the struct: what is in it comes after it, a level deeper */
 } ValueKind;
 
 /* a field in parts, for the editor's panel: its name, its value and its type each by themselves */
@@ -384,6 +385,9 @@ typedef struct {
     u32 len; /* 0: where it is is not known (a bit field) */
     ValueKind kind;
     String8 path; /* its name in the struct: "age", "accounts[0]", "home.city" */
+    String8 name; /* and in what it is directly in: "age", "[0]", "city" */
+    u32 level;    /* in how many groups it is */
+    b32 other;    /* a union's member but the first: the same bytes, read otherwise */
     String8 value, type;
     String8 names;   /* an enum's, "NAME:VALUE,NAME:VALUE"; empty if too many */
     String8 leads;   /* a pointer's: what it leads to, said short; empty if not known */

@@ -20,12 +20,12 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   call site, a block, a mapping. It was called a file or a dir.
 - Between releases `heappopotamus version` says the commit, too:
   `0.4.1+a1b2c3d`.
-- **In lopan's editor a panel says what a chunk is**: all the fields of
-  its struct with their values, what its pointers lead to, where the
-  struct is declared, the line that allocated the chunk, and what points
-  to it. The source is shown from your files. Without debug info the bytes
-  are read as numbers of each size. Needs a lopan newer than 0.9.0; an
-  older one shows the pages as before.
+- **In lopan's editor a panel says what a chunk is**, in parts: the fields
+  of its struct in a table, with the structs in it and what its pointers
+  lead to; what the bytes may be read as, the likeliest first; the source,
+  from your files: where the struct is declared and which line allocated the
+  chunk; and the pointers to it and from it. Needs a lopan newer than 0.9.0;
+  an older one shows the pages as before.
 - **Blocks, regions and call sites have pages too**, not chunks alone: the
   bytes of all their chunks, one after another, each named. In the editor
   a second tab, `values`, has a row for each chunk and a column for each

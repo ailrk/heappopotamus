@@ -769,9 +769,14 @@ internal String8 dw_name(Arena *arena, DwFile *df, i64 i) {
             if (d->name.size && !d->c)
                 return d->name; /* named by its language (Go's "*main.Person") */
             return inner >= 0 ? Str8F(arena, "%.*s *", Str8Expand(dw_name(arena, df, inner))) : Str8Lit("void *");
-        case T_array:
-            return Str8F(arena, "%.*s[%llu]", Str8Expand(inner >= 0 ? dw_name(arena, df, inner) : Str8Lit("?")),
-                         (unsigned long long)dw_count(df, i));
+        case T_array: {
+            /* `int[2][3]`: each of its dimensions */
+            String8 name = inner >= 0 ? dw_name(arena, df, inner) : Str8Lit("?");
+            for (u32 k = (u32)i + 1; k < df->count && df->dies[k].depth > d->depth; k++)
+                if (df->dies[k].tag == T_subrange && df->dies[k].depth == d->depth + 1)
+                    name = Str8F(arena, "%.*s[%lld]", Str8Expand(name), (long long)Max(df->dies[k].value, (i64)0));
+            return name;
+        }
         }
         i = inner; /* const, volatile... */
     }
@@ -1100,6 +1105,16 @@ internal void dw_by_pointers(Proc *p, Mappings maps, DwState *s, u32 fi, DwFile 
 
 /* ---- fields ---- */
 
+#define LEVELS_MAX 8
+
+/* a struct, a union or an array whose fields are being gone through */
+typedef struct {
+    String8 path, type;
+    u64 off, size;
+    u32 part;   /* where in the parts it is; NO_FIELD: not among them yet */
+    b32 partly; /* it began with fields that are not wanted */
+} OpenGroup;
+
 typedef struct {
     Proc *p;
     DwFile *df;
@@ -1120,9 +1135,19 @@ typedef struct {
     b32 finding;            /* none is wanted yet: only which one is at `at` */
     u64 at;
     u32 under; /* that one's number; NO_FIELD: not found */
+    /* the structs, unions and arrays the next field is in, the outermost first. Each is a part of its own, before
+     * its first field that is wanted */
+    OpenGroup open[LEVELS_MAX];
+    u32 level;
+    b32 other; /* in a union's member that isn't its first */
 } Emit;
 
 #define NO_FIELD (~0u)
+
+/* the group that is open at the level the next field is in; NULL at the top */
+internal OpenGroup *emit_in_group(Emit *e) {
+    return e->level ? &e->open[e->level - 1] : 0;
+}
 
 internal void emit_add(Emit *e, u64 off, u32 len, String8 note) {
     if (e->typed)
@@ -1131,7 +1156,7 @@ internal void emit_add(Emit *e, u64 off, u32 len, String8 note) {
 }
 
 /* a field in parts; its caller fills in what else is known of it */
-internal TypedField *emit_part(Emit *e, ValueKind kind, u64 off, u32 len, String8 path, String8 value, String8 type) {
+internal TypedField *emit_part_add(Emit *e, TypedField part) {
     if (e->part_count == e->part_cap) {
         u32 cap = e->part_cap ? e->part_cap * 2 : 64;
         TypedField *more = PushArrayNoZero(e->arena, TypedField, cap);
@@ -1139,13 +1164,80 @@ internal TypedField *emit_part(Emit *e, ValueKind kind, u64 off, u32 len, String
         e->parts = more;
         e->part_cap = cap;
     }
-    if (path.size && path.str[0] == '.')
-        path = Str8Skip(path, 1); /* the struct itself has no name there */
-    TypedField *part = &e->parts[e->part_count++];
+    if (part.path.size && part.path.str[0] == '.')
+        part.path = Str8Skip(part.path, 1); /* the struct itself has no name there */
+    e->parts[e->part_count] = part;
+    return &e->parts[e->part_count++];
+}
+
+/* a path's name in the group at a level: `city` of `.home.city`, `[0]` of `.accounts[0]` */
+internal String8 name_in(Emit const *e, u32 level, String8 path) {
+    String8 name = level ? Str8Skip(path, e->open[level - 1].path.size) : path;
+    return name.size && name.str[0] == '.' ? Str8Skip(name, 1) : name;
+}
+
+internal TypedField *emit_part(Emit *e, ValueKind kind, u64 off, u32 len, String8 path, String8 value, String8 type) {
+    for (u32 k = 0; k < e->level; k++) {
+        OpenGroup *g = &e->open[k];
+        if (g->part != NO_FIELD)
+            continue;
+        g->part = e->part_count;
+        emit_part_add(e, (TypedField){ .off = g->off,
+                                       .len = (u32)g->size,
+                                       .kind = Value_Group,
+                                       .path = g->path,
+                                       .name = name_in(e, k, g->path),
+                                       .level = k,
+                                       .type = g->type,
+                                       .other = e->other,
+                                       .decl_line = e->decl_line });
+    }
     b32 read = len && e->pg && Rt_PageHas(e->pg, off, len);
-    *part =
-        (TypedField){ off, len, kind, path, value, type, { 0 }, { 0 }, e->decl_line, read ? Rt_PageAt(e->pg, off) : 0 };
-    return part;
+    return emit_part_add(e, (TypedField){ .off = off,
+                                          .len = len,
+                                          .kind = kind,
+                                          .path = path,
+                                          .name = name_in(e, e->level, path),
+                                          .level = e->level,
+                                          .value = value,
+                                          .type = type,
+                                          .other = e->other,
+                                          .decl_line = e->decl_line,
+                                          .bytes = read ? Rt_PageAt(e->pg, off) : 0 });
+}
+
+/* from here on the fields are in this struct, union or array; false: they are not to be (it is the object itself, or
+ * a base class, which is of its struct) */
+internal b32 emit_open(Emit *e, String8 path, String8 type, u64 off, u64 size) {
+    OpenGroup *in = emit_in_group(e);
+    if (!e->typed || e->finding || !path.size || e->level == LEVELS_MAX || (in && Str8Match(in->path, path)))
+        return b_false;
+    e->open[e->level++] = (OpenGroup){ path, type, off, size, NO_FIELD, e->seen < e->keep_from };
+    return b_true;
+}
+
+/* it is gone through: said is what stands as its value; empty: its first values */
+internal void emit_close(Emit *e, String8 said) {
+    enum {
+        FIRST = 3
+    };
+    OpenGroup *g = &e->open[--e->level];
+    if (g->part == NO_FIELD)
+        return; /* nothing of it was wanted */
+    if (!said.size && !g->partly) {
+        u32 count = 0;
+        for (u32 i = g->part + 1; i < e->part_count && count <= FIRST; i++) {
+            TypedField *f = &e->parts[i];
+            if (f->kind == Value_Group || f->kind == Value_Pointer || f->other || !f->value.size)
+                continue;
+            said = Str8F(e->arena, "%.*s%s%.*s", Str8Expand(said), count ? ", " : "",
+                         Str8Expand(count < FIRST ? f->value : Str8Lit("...")));
+            count++;
+        }
+        if (said.size)
+            said = Str8F(e->arena, "{ %.*s }", Str8Expand(said));
+    }
+    e->parts[g->part].value = said.size ? said : Str8Lit("{ ... }");
 }
 
 /* a field comes by, asked for in parts: is it to be passed over? */
@@ -1381,7 +1473,7 @@ internal String8 pointer_leads(Emit *e, i64 pointee, u64 to) {
     u32 said = 0, left = 0;
     for (u32 i = 0; i < there.part_count; i++) {
         TypedField *part = &there.parts[i];
-        if (part->kind == Value_Pointer || !part->value.size)
+        if (part->kind == Value_Pointer || part->kind == Value_Group || part->other || !part->value.size)
             continue;
         if (said == FIRST) {
             left++;
@@ -1425,6 +1517,8 @@ internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
     case T_union:
         if (d->tag == T_struct && emit_go(e, core, off, path))
             break;
+        b32 opened = emit_open(e, path, dw_name(e->arena, df, t), off, size), other = e->other;
+        u32 union_members = 0;
         for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth; k++) {
             Die *m = &df->dies[k];
             if ((m->tag != T_member && m->tag != T_inheritance) || m->depth != d->depth + 1 || !m->type)
@@ -1433,7 +1527,7 @@ internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
                 e->decl_line = m->decl_line;
             if (m->value == -2 && e->typed && !emit_skips(e, off, 0))
                 emit_part(e, Value_Other, off, 0, Str8F(e->arena, "%.*s.%.*s", Str8Expand(path), Str8Expand(m->name)),
-                          Str8Lit("not read: a bit field"), dw_name(e->arena, df, dw_at(df, m->type)));
+                          Str8Lit("a bit field: not read"), dw_name(e->arena, df, dw_at(df, m->type)));
             i64 place = d->tag == T_union && m->value == -1 && !m->decl
                             ? 0
                             : m->value; /* (GCC says none of a union's; a declared one is C++'s static) */
@@ -1445,16 +1539,15 @@ internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
                 continue;
             }
             String8 name = m->name.size ? m->name : Str8Lit("(anonymous)");
-            u32 parts_before = e->part_count;
+            e->other = other || (d->tag == T_union && union_members++ > 0);
             emit_type(e, dw_at(df, m->type), off + (u64)place,
                       Str8F(e->arena, "%.*s.%.*s", Str8Expand(path), Str8Expand(name)), depth + 1);
-            if (d->tag == T_union) {
-                /* its first member only: which one it holds is not known */
-                for (u32 i = parts_before; i < e->part_count; i++)
-                    e->parts[i].type = Str8F(e->arena, "%.*s, if the union holds that", Str8Expand(e->parts[i].type));
-                break;
-            }
+            if (d->tag == T_union && !e->typed)
+                break; /* its first member only: which one it holds is not known */
         }
+        e->other = other;
+        if (opened)
+            emit_close(e, d->tag == T_union ? Str8Lit("a union: one of these") : Str8(0, 0));
         break;
     case T_array: {
         i64 el = d->type ? dw_at(df, d->type) : -1;
@@ -1470,8 +1563,12 @@ internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
                 dims[dim_count++] = (u64)df->dies[k].value;
         b32 letters = ec >= 0 && df->dies[ec].tag == T_base && es == 1 &&
                       (df->dies[ec].encoding == 0x06 || df->dies[ec].encoding == 0x08);
+        b32 grouped = (!letters || dim_count > 1) && emit_open(e, path, dw_name(e->arena, df, t), off, size);
+        String8 count_said = grouped ? Str8F(e->arena, "%llu of them", (unsigned long long)n) : Str8(0, 0);
         if (letters) {
             u64 each = dims[dim_count - 1];
+            if (grouped)
+                count_said = Str8F(e->arena, "%llu of them", (unsigned long long)(n / each));
             u64 first = off < e->pg->from ? (e->pg->from - off) / each : 0;
             for (u64 i = first; i < n / each && off + i * each < e->pg->to && !emit_done(e); i++) {
                 u64 at = off + i * each;
@@ -1488,11 +1585,15 @@ internal void emit_type(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
                          Str8F(e->arena, "%.*s = \"%.*s\" (char[%llu])", Str8Expand(name),
                                Str8Expand(Rt_Text(e->arena, b, text, 80)), (unsigned long long)each));
             }
+            if (grouped)
+                emit_close(e, count_said);
             break;
         }
         u64 first = off < e->pg->from ? (e->pg->from - off) / es : 0;
         for (u64 i = first; i < n && off + i * es < e->pg->to && i < first + 4096 && !emit_done(e); i++)
             emit_type(e, el, off + i * es, index_path(e->arena, path, dims, dim_count, i), depth + 1);
+        if (grouped)
+            emit_close(e, count_said);
         break;
     }
     case T_pointer:

@@ -52,7 +52,7 @@ class Program:
         """the id of the cell on the panel's row that begins so"""
         text, spans = self.panel(chunk)
         for n, line in enumerate(text.split(NL), 1):
-            if re.match(r"[▸ ] " + row, line):
+            if re.match(r"  " + row, line):
                 return next((x[7] for x in spans if int(x[0]) == n and len(x) > 7 and x[7]), "")
         return ""
 
@@ -77,7 +77,7 @@ if len(t.chunks) == 4:
     for typed in ["Account", "account", "acco", "1"]:
         done, undo, message = t.write(t.edit_on(one, THIS), typed)
         text = t.panel(one)[0]
-        expect(f"{typed!r} picks it", done and "read so as you chose" in text and re.search(r"^▸ number +4711 ", text, re.M) and re.search(r"^  balance +12\.5 ", text, re.M), [message, text])
+        expect(f"{typed!r} picks it", done and "read so as you chose" in text and re.search(r"^  number .* 4711$", text, re.M) and re.search(r"^  balance .* 12\.5$", text, re.M), [message, text])
         expect(f"{typed!r}: no other chunk is read so", "you chose" not in t.panel(more)[0])
         back = undo.split(T)
         done, _, _ = t.write(unescape(back[1]), unescape(back[3]))
@@ -101,7 +101,7 @@ if len(t.chunks) == 4:
     texts = [t.panel(c)[0] for c in t.chunks]
     expect("all of a call site", done and all("read so as you chose" in x for x in texts[:3]) and "you chose" not in texts[3], [message, *texts])
     third = t.panel(three, "+30")[0]
-    expect("three in a row", "3 of 3 in this chunk" in third and re.search(r"^▸ number +502 ", third, re.M), third)
+    expect("three in a row", "3 of 3 in this chunk" in third and re.search(r"^  number .* 502$", third, re.M), third)
     page = unescape(t.ask("files", T.join([one, "1", "bytes"])).split(T)[2])
     expect("the page says whose word it is", "Account, as you chose" in page, page[:200])
 
