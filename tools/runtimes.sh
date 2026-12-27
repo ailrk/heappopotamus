@@ -7,8 +7,10 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+# (and nixpkgs' gcc: OCaml links with the first `gcc` there is, and a program linked by the system's, against an
+# older C library, can't load the tap)
 if [ "${1:-}" != inside ]; then
-    exec nix shell --inputs-from . nixpkgs#ghc nixpkgs#ocaml nixpkgs#jdk21_headless nixpkgs#php nixpkgs#erlang \
+    exec nix shell --inputs-from . nixpkgs#gcc nixpkgs#ghc nixpkgs#ocaml nixpkgs#jdk21_headless nixpkgs#php nixpkgs#erlang \
         --command sh tools/runtimes.sh inside
 fi
 
