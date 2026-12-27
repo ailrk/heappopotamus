@@ -677,22 +677,41 @@ internal u32 proc_execs(Proc *p) {
         p->modules = 0; /* (its files and their symbols are the other program's) */
         p->sym_count = 0;
     }
-    if (!p->mem_fd) {
-        /* (A script may have started its program before its own memory was first noted here. The tap says who
-         * it is in once its ring is mapped there: said, and no ring in this memory, it is another's) */
-        b32 tapped = !p->execs && p->ring && __atomic_load_n(&p->ring->pid, __ATOMIC_ACQUIRE);
+    /* Its memory noted. The program may be another at any moment here (a wrapper starts it at once), and what is read of the
+     * one must not be kept with the memory of the other: that was never seen to change. So the memory is opened first, and
+     * after all that is asked it must still be there */
+    for (u32 time = 0; !p->mem_fd && time < 8; time++) {
         ArenaTemp t = ScratchGet(0, 0);
-        String8 maps = proc_file(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid));
         char path[64];
         snprintf(path, sizeof path, "/proc/%d/mem", p->pid);
-        p->mem_probe = Str8ToU64(Str8Prefix(maps, Min(maps.size, Str8FindByte(maps, '-'))), 16);
-        /* (nothing mapped: read in the middle of an exec, or gone. Asked again the next time, as one given up then would
-         * never be seen to have become another) */
-        int fd = maps.size ? open(path, O_RDONLY | O_CLOEXEC) : 0;
-        p->mem_fd = fd < 0 ? -1 : fd;
-        if (tapped && maps.size && Str8FindSubstr(maps, Str8Lit("memfd:heappopotamus")) == STR8_NOT_FOUND)
-            p->execs++, p->modules = 0, p->sym_count = 0;
+        int fd = open(path, O_RDONLY | O_CLOEXEC), why = errno;
+        String8 maps = proc_file(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid)),
+                ring = Str8Lit("memfd:heappopotamus");
+        u64 probe = Str8ToU64(Str8Prefix(maps, Min(maps.size, Str8FindByte(maps, '-'))), 16);
+        /* It may be another by now, whose own memory was never noted. The tap says who it is in, once its ring is mapped
+         * there: said, and no ring in this memory, it is another's. (Mapped between the two: asked once more) */
+        b32 another = !p->execs && p->ring && __atomic_load_n(&p->ring->pid, __ATOMIC_ACQUIRE) &&
+                      Str8FindSubstr(maps, ring) == STR8_NOT_FOUND;
+        if (another) {
+            maps = proc_file(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid));
+            another = Str8FindSubstr(maps, ring) == STR8_NOT_FOUND;
+        }
+        b32 mapped = maps.size > 0, there = fd >= 0 && mapped && pread(fd, &byte, 1, (off_t)probe) != 0;
         ScratchRelease(t);
+        if (!there) {
+            /* (in the middle of an exec, or gone: asked again the next time) */
+            if (fd >= 0)
+                close(fd);
+            else if (why == EACCES || why == EPERM)
+                p->mem_fd = -1; /* not to be read at all */
+            if (!mapped)
+                break;
+            continue;
+        }
+        p->mem_fd = fd;
+        p->mem_probe = probe;
+        if (another)
+            p->execs++, p->modules = 0, p->sym_count = 0;
     }
     return p->execs;
 }
