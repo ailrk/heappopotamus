@@ -451,6 +451,13 @@ internal String8 proc_file(Arena *arena, String8 path) {
     return text;
 }
 
+i32 Proc_Child(Proc *p, Arena *arena, String8 *name) {
+    String8 all = proc_file(arena, Str8F(arena, "/proc/%d/task/%d/children", p->pid, p->pid));
+    i32 pid = (i32)Str8ToU64(Str8Eat(&all, ' '), 10);
+    *name = pid ? Str8Trim(proc_file(arena, Str8F(arena, "/proc/%d/comm", pid))) : Str8(0, 0);
+    return name->size ? pid : 0;
+}
+
 Proc *Proc_Attach(i32 pid, Arena *arena, String8 *error) {
     *error = Str8(0, 0);
     String8 comm = proc_file(arena, Str8F(arena, "/proc/%d/comm", pid));

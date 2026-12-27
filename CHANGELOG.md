@@ -113,7 +113,10 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   and keep nothing where another thread could write over it.
 - A program that a script starts later in its place (a wrapper that gets
   things ready first) has the grain `type` too: it wasn't offered under `g`.
-  If you chose no grain, the map goes to it by itself once the program runs.
+  If you chose no grain, the map goes to it by itself once the program runs. Also if the
+  runtime is loaded only after the program has had memory for a while, as
+  the JVM's is; but not once you stand on a box. If the script runs the
+  program as its child instead, the map says which one to open.
 - `heappopotamus index` took many times what the program has: gigabytes, for a Go service of 112 MB. It is written
   out as it is made now, and takes about a fourth. With `--texts` or `--fields` it is kept whole, as before.
 - A program in a container, or one whose file was deleted while it runs, has

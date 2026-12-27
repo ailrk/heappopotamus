@@ -237,7 +237,8 @@ typedef struct {
     b32 types_chosen; /* by type because its runtime can say it, not because somebody asked for it */
     b32 types_wanted; /* asked for by type, and nothing in the program can say it: by call site until something can */
     b32 unchosen;     /* nobody asked for a grain since it was opened: another program in its place is looked at anew */
-    b32 view_unsaid;  /* no grain was asked for: by site, unless the first chunks seen have no site to go by */
+    b32 settled;     /* and it stays as it is: somebody stands on a box of it, or its runtime can never say its types */
+    b32 view_unsaid; /* no grain was asked for: by site, unless the first chunks seen have no site to go by */
     u64 built_version, built_ms;
     b32 built;
     /* what the window shows (wants-view): before it says, nothing but the outline */
@@ -739,7 +740,7 @@ internal b32 session_refresh(Session *s) {
             texts_drop(s);     /* they were the other's */
             if (s->unchosen) { /* what was chosen for the first one: a wrapper has no runtime, what it starts may */
                 s->view_unsaid = b_true;
-                s->types_chosen = b_false;
+                s->types_chosen = s->settled = b_false;
                 s->view = View_Site;
                 s->version = 0;
             }
@@ -755,9 +756,15 @@ internal b32 session_refresh(Session *s) {
     }
     /* By site says most at first sight: who allocated what. But chunks found by walking (a program
      * attached to, a runtime's own heap) have no site, and by site would be one box of them all: by
-     * address then, and said so. Chosen once, at the first look that has chunks */
-    if (s->view_unsaid && Look_TypesOf(s->look, 0)) {
+     * address then, and said so. Chosen once, at the first look that has chunks; but for a runtime that comes after them
+     * (the JVM's library does), as long as nobody has begun with the map as it is */
+    s->settled = s->settled || (s->vis.sel.size && !Str8Match(s->vis.sel, Str8Lit(".")));
+    b32 late = s->unchosen && !s->view_unsaid && !s->settled && s->view != View_Type;
+    if ((s->view_unsaid || late) && Look_TypesOf(s->look, 0)) {
         /* a runtime allocates for the whole program: which types there are says more */
+        if (late)
+            say(s, Str8Lit("."),
+                Str8Lit("shown **by type** now: its language's runtime has been loaded (g: the other ways)"));
         s->view_unsaid = b_false;
         s->view = View_Type;
         s->types_chosen = b_true;
@@ -782,12 +789,23 @@ internal b32 session_refresh(Session *s) {
         s->types_wanted = b_true;
         s->view = View_Site;
         s->version = 0;
+        ArenaTemp t = ScratchGet(0, 0);
+        String8 child;
+        i32 pid = Proc_Child(s->proc, t.arena, &child);
         say(s, Str8Lit("."),
-            Str8Lit(
+            Str8F(
+                t.arena,
                 "shown **by call site**: by type needs a language's runtime that is read by type, and none was found "
-                "in this program"));
+                "in this program%.*s",
+                Str8Expand(pid ? Str8F(t.arena,
+                                       ". It runs %.*s (pid %d) as its child, and only the program opened is followed: "
+                                       "open that one itself",
+                                       Str8Expand(child), pid)
+                               : Str8(0, 0))));
+        ScratchRelease(t);
     } else if (s->types_wanted && Look_TypesOf(s->look, 0)) { /* (it is loaded a moment after the start) */
         s->types_wanted = b_false;
+        say(s, Str8Lit("."), Str8Lit("shown **by type** now: its language's runtime has been loaded"));
         s->view = View_Type;
         s->version = 0;
     }
@@ -807,6 +825,7 @@ internal b32 session_refresh(Session *s) {
     /* a runtime that never will say this program's types: by call site then, unless it was asked for by its name */
     if (s->view == View_Type && s->types_chosen && Map_TypesNever(s->map).size) {
         s->types_chosen = b_false;
+        s->settled = b_true;
         say(s, Str8Lit("."),
             Str8F(s->arena, "%.*s: shown **by call site** (g: the other ways)", Str8Expand(Map_TypesNever(s->map))));
         s->view = View_Site;

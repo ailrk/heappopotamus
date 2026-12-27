@@ -143,7 +143,8 @@ b32 Proc_Held(Proc *p);      /* it ended and waits (HEAPPOPOTAMUS_HOLD) */
  * at: a runtime with no malloc to tap says so itself (Runtime_TapTrouble) */
 String8 Proc_TapTrouble(Proc *p, Arena *arena);
 String8 Proc_Name(Proc *p);
-String8 Proc_Program(Proc *p); /* its file */
+String8 Proc_Program(Proc *p);                        /* its file */
+i32 Proc_Child(Proc *p, Arena *arena, String8 *name); /* the first of the programs it runs, as pid; 0: none */
 /* where its threads' stacks are now: the stack pointer of each thread waiting in a system call
  * (/proc/PID/task/TID/syscall; needs the right to ptrace it); those running are not known */
 u64 *Proc_StackPointers(Proc *p, Arena *arena, u32 *count);

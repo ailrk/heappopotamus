@@ -428,6 +428,54 @@ for grain in ["", "type", "site"]:
         expect(f"a wrapper, {grain!r}: its program by type", "own/Main" in s.nodes, list(s.nodes)[:9])
     s.end()
     os.remove(go)
+# a runtime that is loaded when the program has long had memory, as the JVM's is
+source = os.path.join(state, "late.c")
+open(source, "w").write("int table_put(void) { return 1; }\n")
+cc = os.environ.get("CC", "cc").split()
+subprocess.run([*cc, "-shared", "-fPIC", "-o", state + "/late.so", source], check=True)
+open(source, "w").write(f"""#include <dlfcn.h>
+#include <stdlib.h>
+#include <unistd.h>
+char *kept[100];
+int main(void) {{
+    for (int i = 0; i < 100; i++)
+        kept[i] = malloc(100);
+    while (access("{go}", F_OK))
+        usleep(50000);
+    void *late = dlopen("{state}/late.so", RTLD_NOW);
+    for (;;)
+        sleep(late ? 1 : 2);
+}}
+""")
+program = os.path.join(state, "late")
+subprocess.run([*cc, "-o", program, source, "-ldl"], check=True)
+for grain, stands in [("", ""), ("", "site-main"), ("type", ""), ("address", "")]:
+    s = Session(grain)
+    s.look(sel=stands)
+    expect(f"a late runtime, {grain!r}: first without types", "own/Main" not in s.nodes and len(s.nodes) > 1, list(s.nodes)[:9])
+    open(go, "w").close()
+    told, until = s.told, time.time() + 4
+    while "own/Main" not in s.nodes and time.time() < until:
+        time.sleep(0.3)
+        s.look(sel=stands)
+        told += s.told
+    if stands or grain == "address":
+        expect(f"a late runtime, {grain!r} {stands!r}: the map stays under who looks at it", "own/Main" not in s.nodes, list(s.nodes)[:9])
+    else:
+        expect(f"a late runtime, {grain!r}: by type when it is there, and said so", "own/Main" in s.nodes and "shown **by type** now" in told, (list(s.nodes)[:9], told[-300:]))
+    s.end()
+    os.remove(go)
+# a script that runs the program as its child: whose types they are is said
+program = os.path.join(state, "parent")
+open(program, "w").write(f"#!/bin/sh\n{native}\necho done\n")
+os.chmod(program, 0o755)
+s = Session("type")
+s.look()
+child = re.search(r"It runs toy \(pid (\d+)\) as its child", s.told)
+expect("a script with a child: which to open", child, s.told[-400:])
+s.end()
+if child:
+    subprocess.run(["kill", child[1]], stderr=subprocess.DEVNULL)
 program = native
 # asked for by type where nobody can say it: not an empty map, but by call site, and why
 real, state = state, tempfile.mkdtemp()  # (no runtime is found there)
