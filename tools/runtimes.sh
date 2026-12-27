@@ -27,6 +27,7 @@ if [ "${1:-}" != inside ]; then
         --command sh tools/runtimes.sh inside
 fi
 
+unset JAVA_HOME # (GitHub has a JDK of its own there, an older one, and the tests would take that)
 for tool in ghc ocamlopt javac php erl; do
     step command -v $tool
 done
