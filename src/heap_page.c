@@ -648,18 +648,14 @@ internal int offset_digits(u64 size) {
     return digits;
 }
 
-/* over the rows, which byte of the 16 stands where: `00 01 ... 0f`, and over the letters. A heading from the line's
- * beginning, so that lopan keeps it in sight */
+/* over the rows, which byte of the 16 stands where: `00 01 ... 0f`, and over the letters. A ruler, no title: as quiet as
+ * the offsets beside it. Only the empty place over those is a heading, by which lopan keeps the line in sight */
 internal void page_ruler(Pen *pen, int digits) {
     Out o = OutMake();
-    OutF(&o, "%*s", 1 + digits + 2, "");
     for (u32 j = 0; j < 16; j++)
         OutF(&o, "%02x%s", j, j == 7 ? "  " : j == 15 ? "" : " ");
-    pen_put(pen, OutString(&o), Paint_Heading);
-    /* (no part of the heading: one of three columns would be a table's, and its rows striped) */
-    OutStr(&pen->out, Str8Lit("  "));
-    pen->col += 2;
-    pen_put(pen, Str8Lit("0123456789abcdef"), Paint_Comment);
+    pen_put(pen, Str8F(pen->arena, "%*s", 1 + digits + 2, ""), Paint_Heading);
+    pen_put(pen, Str8F(pen->arena, "%.*s  0123456789abcdef", Str8Expand(OutString(&o))), Paint_Comment);
     pen_newline(pen);
     OutRelease(&o);
 }

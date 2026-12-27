@@ -168,7 +168,7 @@ for box in (pear, "heap"):
     lines_of = text.split(NL)
     at = next(i for i, l in enumerate(lines_of) if l.startswith("       00 01 02"))
     ruler, row = lines_of[at], next(l for l in lines_of[at:] if l.startswith("+0000"))
-    expect(f"{box}: the bytes' numbers", ruler == "       00 01 02 03 04 05 06 07  08 09 0a 0b 0c 0d 0e 0f  0123456789abcdef" and [str(at + 1), "1", str(len(ruler) - 18), "6"] in [x[:4] for x in spans], ruler)
+    expect(f"{box}: the bytes' numbers", ruler == "       00 01 02 03 04 05 06 07  08 09 0a 0b 0c 0d 0e 0f  0123456789abcdef" and [x[1:4] for x in spans if x[0] == str(at + 1)] == [["1", "7", "6"], ["8", str(len(ruler) - 7), "1"]], ruler)
     expect(f"{box}: they stand over the bytes and letters", len(ruler) == len(row) and all((a == " ") == (b == " ") for a, b in zip(ruler[7:55], row[7:55])), [ruler, row])
     others = [x for x in spans if x[3] == "6" and x[1] == "1" and x[0] != str(at + 1)]
     expect(f"{box}: no other heading takes their place", not others, others)
