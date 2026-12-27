@@ -9,12 +9,14 @@ Speaks protocol 3, as lopan 0.9.0 does.
 
 ### Fixed
 
-- **Attaching to a running program works with the x86-64 download.** In
-  0.4.0's the kernel refused the probes, and heappopotamus said that
-  rights were missing. Built with Nix or a newer clang it worked. When
-  the kernel refuses them, what it says is shown now.
+- **Attaching to a running program works with the x86-64 download.**
+  With 0.4.0's it did not: the kernel refused the probes, and you were
+  told to run `just caps`, which doesn't help. Update if you attach.
+  When a kernel refuses them now, its own words are shown.
 - **Attached on arm64, each chunk is by the function that allocated it.**
   It was by another one, further out.
+- A script that starts its program in its place is always told so; on a
+  fast machine it could be missed.
 - A Ctrl-Z that came while a byte was written is no longer lost.
 - A big tree in `shape` is no longer drawn anew at each look when it has
   about 130 chunks.
