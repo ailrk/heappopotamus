@@ -224,6 +224,17 @@ expect("no box so small beside the biggest that its name can't be read", all(s.b
 expect("nor a crowd of them", len(tops) < 12, tops)
 s.end()
 
+# it never can: by call site then, and why is said; asked for by name, the reason stands on the map
+say(97)
+s = Session("")
+s.look()
+expect("a runtime that never can: by call site", any(n.startswith("site-") for n in s.nodes) and "not read by type: shown **by call site**" in s.told, [list(s.nodes)[:5], s.told[:300]])
+s.end()
+s = Session("type")
+s.look()
+expect("asked for all the same: why not", "a Fake of this age is not read by type" in s.nodes["."][1] and len(s.nodes) == 1, s.nodes)
+s.end()
+
 # at the first look it can't say yet
 say(99)
 s = Session("type")

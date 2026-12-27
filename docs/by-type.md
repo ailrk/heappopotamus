@@ -29,6 +29,11 @@ again if they don't, and if that doesn't help, answer `false` or 0. The map
 then keeps what you said last. **No answer is better than half of one**: a
 type that is missing from one answer looks as if it had been freed.
 
+If you see that you never will be able to answer for this program (a version
+you don't know, a build without what you need), say why in `never` and
+answer `false`. The program is then shown by call site, and the reason said
+once. Don't guess at a layout you haven't tried.
+
 `chunks` are those your own `walk` gave at the last look; with `also_malloc`
 those of malloc, too; without a walk there are none, and `n` is 0. They may
 be older than a collection.

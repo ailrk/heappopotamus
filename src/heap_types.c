@@ -66,9 +66,10 @@ typedef struct TypesKept {
     Arena *said_in[2]; /* the last answer, and the one before */
     u32 cur;
     HeapTypes said;
-    u32 *row_of;  /* each of said.types: its row */
-    b32 answered; /* there was an answer */
-    b32 since;    /* and one before it: what is new since then is told as new */
+    u32 *row_of;   /* each of said.types: its row */
+    b32 answered;  /* there was an answer */
+    String8 never; /* the runtime said that there never will be one, and why */
+    b32 since;     /* and one before it: what is new since then is told as new */
     u32 allocator;
     u64 asked_ms, cost_ms, serial;
     Resident resident;
@@ -397,7 +398,7 @@ internal void modules_weigh(Map *map, TypesKept *k) {
 /* What the runtime says now, if it is time to ask it: at a new look, and not so often that the asking is what the
  * program's processor is busy with. An answer it can't give now leaves the one before */
 internal void types_ask(Map *map, TypesKept *k, Look const *look, Memory *memory) {
-    if (!memory->live || k->serial == look->serial + 1 || !look->alive)
+    if (!memory->live || k->serial == look->serial + 1 || !look->alive || k->never.size)
         return;
     if (k->answered && Map_Clock() - k->asked_ms < k->cost_ms * ASK_REST)
         return;
@@ -424,6 +425,8 @@ internal void types_ask(Map *map, TypesKept *k, Look const *look, Memory *memory
     k->serial = look->serial + 1;
     k->asked_ms = Map_Clock();
     k->cost_ms = k->asked_ms - t0;
+    if (!answered && said.never.size && !k->never.size)
+        k->never = Str8Copy(map->keep, said.never);
     if (answered) {
         k->since = k->answered;
         k->answered = b_true;
@@ -999,7 +1002,8 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
         String8 how = look->held ? Str8Lit(", ended") : look->alive ? Str8(0, 0) : Str8Lit(", gone");
         tree.items[0].name = Str8F(
             arena, "%.*s (pid %d%.*s)  %.*s", Str8Expand(look->name), look->pid, Str8Expand(how),
-            Str8Expand(!k->answered   ? Str8Lit("its heap can't be read by type yet")
+            Str8Expand(k->never.size  ? k->never
+                       : !k->answered ? Str8Lit("its heap can't be read by type yet")
                        : !b->resident ? Str8Lit("by type")
                                       : Str8F(arena, "%.*s in memory", Str8Expand(size_text(arena, b->resident)))));
         tree.items[0].label = parts_text(aside.arena, b);
@@ -1274,6 +1278,10 @@ String8 Types_Size(Arena *arena, u64 bytes) {
 }
 String8 Types_Number(Arena *arena, u64 n) {
     return number_text(arena, n);
+}
+
+String8 Map_TypesNever(Map *map) {
+    return map->types ? map->types->never : Str8(0, 0);
 }
 
 void Types_Release(Map *map) {

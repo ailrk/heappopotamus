@@ -226,7 +226,8 @@ typedef struct {
     Look *shaped_of;
     Map *map;
     ViewKind view;
-    b32 view_unsaid; /* no grain was asked for: by site, unless the first chunks seen have no site to go by */
+    b32 types_chosen; /* by type because its runtime can say it, not because somebody asked for it */
+    b32 view_unsaid;  /* no grain was asked for: by site, unless the first chunks seen have no site to go by */
     u64 built_version, built_ms;
     b32 built;
     /* what the window shows (wants-view): before it says, nothing but the outline */
@@ -640,6 +641,7 @@ internal b32 session_refresh(Session *s) {
         /* a runtime allocates for the whole program: which types there are says more */
         s->view_unsaid = b_false;
         s->view = View_Type;
+        s->types_chosen = b_true;
         s->version = 0;
     }
     if (s->view_unsaid && s->look->count) {
@@ -667,6 +669,16 @@ internal b32 session_refresh(Session *s) {
         look = s->shaped;
     }
     b32 changed = Map_Build(s->map, look, memory, s->view, &s->vis);
+    /* a runtime that never will say this program's types: by call site then, unless it was asked for by its name */
+    if (s->view == View_Type && s->types_chosen && Map_TypesNever(s->map).size) {
+        s->types_chosen = b_false;
+        say(s, Str8Lit("."),
+            Str8F(s->arena, "%.*s: shown **by call site** (g: the other ways)", Str8Expand(Map_TypesNever(s->map))));
+        s->view = View_Site;
+        s->version = 0;
+        Map_Forget(s->map);
+        changed = Map_Build(s->map, look, memory, s->view, &s->vis) || changed;
+    }
     s->marks_told = b_false;
     s->view_new = b_false;
     ArenaTemp t = ScratchGet(0, 0);
@@ -1024,7 +1036,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         /* grain NAME: in place, the program and all that was learned of it kept; the next index whole */
         fields(arena, body, f, 1);
         s->view = view_of(f[0]);
-        s->view_unsaid = b_false;
+        s->view_unsaid = s->types_chosen = b_false;
         shape_choose(s, f[0]); /* (it asks the map as it was cut, for what is under the box selected) */
         Map_Forget(s->map);
         s->built = b_false;

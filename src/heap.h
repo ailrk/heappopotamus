@@ -390,6 +390,9 @@ typedef struct {
     u64 malloc_bytes,
         malloc_count; /* of chunks of malloc's that are counted among the types, not to be counted twice */
     String8 hint;     /* where what is not computed yet is made isn't known: how it can be; empty: it is known */
+    String8
+        never; /* with `false`: it never will be able to say it of this program, and why, in a sentence: "a Python older
+                       * than 3.12 is not read by type". The program is then shown by call site */
 } HeapTypes;
 
 typedef struct {
@@ -425,7 +428,7 @@ typedef struct {
      * nothing to say */
     u32 (*mapping_fields)(Proc *p, u64 lo, u64 hi, PageView const *page, Arena *arena, ChunkField **out);
     /* its heap by type, for the map by type: what of each there is, counted in the chunks its walk gave (these n,
-     * by address). false: it can't say (now) */
+     * by address). false: it can't say it now; or never (HeapTypes.never) */
     b32 (*types)(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out);
     /* The objects of one of those types, by its key: from the `skip`th on in the order of the walk, at most max, with
      * their fields, all of one reading. Returns how many. Two calls are of two moments: a collection between them
@@ -744,6 +747,7 @@ u64 *Map_Under(Map *map, Arena *arena, String8 id, u32 *count);
 /* the boxes right under the program's in the last build (call sites, or regions and mappings): their
  * ids, their names as the map shows them and their kinds; how many */
 u32 Map_Tops(Map *map, Arena *arena, String8 **ids, String8 **names, String8 **kinds);
+String8 Map_TypesNever(Map *map);          /* by type: why the runtime never can say it; else empty */
 String8 Map_SizeText(Arena *arena, u64 n); /* bytes as the map writes them: 24 B, 108 KB */
 u64 Map_LastMs(Map *map);
 u32 Map_Chunks(Map *map); /* chunks on the map */
