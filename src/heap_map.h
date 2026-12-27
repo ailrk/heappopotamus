@@ -140,6 +140,13 @@ typedef struct {
     u64 *span_lo, *span_hi; /* the mappings without chunks, for their pages */
     String8 *span_name;     /* what the map calls each ("a thread's stack") */
     u32 span_count;
+    /* by type (heap_types.c): no buckets of chunks, but the tree of types; `promoted`: said, not in a closed box */
+    b32 by_type;
+    struct TNode *tree;
+    u32 tree_count;
+    MapRegion *parts; /* what its memory is made of: name, bytes, and the box it is in, if one */
+    u32 part_count;
+    u64 resident, untouched; /* what the kernel says it has; and what is in parts, but in no memory yet */
 } Build;
 
 /* a site's (or a region's) bytes over the last GROW_TICKS steps of GROW_STEP ms, the least and the most of each:
@@ -153,8 +160,10 @@ typedef struct {
 
 struct Map {
     Arena *keep;
+    struct TypesKept
+        *types;    /* by type: what the runtime said last, and each type's place (heap_types.c); 0: never asked */
     GrowRow *grow; /* by no order: few */
-    u32 grow_count, grow_cap;
+    u32 grow_count, grow_cap, grow_next;
     u64 grow_ms[GROW_TICKS]; /* when each moment was (clock_ms) */
     u32 grow_ticks;          /* how many of them there are */
     u64 grow_now;            /* when that look was first built (clock_ms) */
@@ -168,6 +177,49 @@ struct Map {
     u32 *seen_lines;
     u32 seen_cap, seen_count;
 };
+
+/* ---- the tree being built ---- */
+
+typedef enum {
+    N_Root,
+    N_Group,
+    N_Bucket,
+    N_Chunk,
+    N_Mapping, /* a mapping without chunks: its stack, a library, what it mapped itself; a leaf */
+    N_Type     /* by type: a type, or a room; a leaf, of the size it comes with (heap_types.c) */
+} NodeKind;
+
+typedef struct TNode {
+    String8 id, name, hash;
+    String8 set; /* a bucket's: of its chunks (where, how big, whose), shown or not: what its parents hash */
+    Range range; /* a bucket's: the addresses it is of (span 0: a shape's, of none) */
+    u32 kind;
+    u32 parent;
+    u32 first, count; /* children: nodes first .. first + count - 1 (a bucket's: its chunks, once it is shown) */
+    u32 *members;     /* a bucket's chunks (their indexes), shown or not */
+    u32 nmembers;
+    u32 line0, line1;
+    u32 lines; /* a chunk's lines; a bucket's: all of them */
+    u32 chunk; /* a chunk node's chunk */
+    f64 x, y, w, h, head;
+    u64 key;            /* its id's hash (Str8Hash), 0 until it has an id */
+    f64 rx, ry;         /* x, y from the parent's corner */
+    b32 promoted;       /* a bucket: its chunks are nodes; a chunk: it is shown */
+    f64 slot_w, slot_h; /* the room it is given in its parent: its size, or more (kept from before) */
+    f64 column, gap;    /* a container's: how tall its columns may be, and the space between children */
+    u32 col;            /* which of its parent's columns it is in */
+    u64 bytes;          /* a mapping's */
+    /* the look's own order (a shape's) */
+    b32 rows;             /* a group: its buckets in rows, as their chunks' rows say */
+    u32 row;              /* a bucket: its row in the group (a tree's piece: its first level) */
+    b32 across;           /* a bucket: a piece of a tree, each chunk where the look says (its slot, its row) */
+    f64 at;               /* a bucket so: its leftmost chunk's slot */
+    f64 pitch;            /* a tree's group and its buckets: from a level to the next */
+    b32 shut;             /* by type: closed until the reader goes into it */
+    i32 type;             /* by type: which (-1: none) */
+    b32 grows_first;      /* a chain's group: its first chunk is younger than its last (it is pushed at its head) */
+    f64 least_w, least_h; /* the program's: the least size of a site's box (from the build before, then as it is) */
+} TNode;
 
 /* Where the chunks of a look with a shape (look->reach) are drawn (heap_order.c), by chunk */
 typedef struct {
@@ -184,3 +236,48 @@ typedef struct {
 Order Order_Make(Arena *arena, Look const *look, u64 const *was_whole, u32 was_whole_count);
 
 /* "12 KB", "3 MB": a size as people read it */
+
+/* ---- the layout (heap_map.c) ---- */
+
+/* node i's size, and its children in columns, from theirs: children before parents. prev: the build before, which what
+ * was there keeps its place from. lines, ord: of chunks */
+void Flow_Size(TNode *nodes, u32 i, Build *prev, u32 const *lines, Order const *ord);
+void Flow_Place(TNode *nodes, u32 i); /* then x, y, from the root down */
+void Flow_Keep(Build *b, TNode const *nodes, u32 node_count);
+
+/* ---- what gained bytes and kept them (the layer `growing`) ---- */
+
+typedef struct {
+    b32 fresh, tick; /* a look not taken in yet; and the first of a step */
+    b32 known;       /* watched for long enough to say anything */
+    u64 over_ms;     /* over how long */
+} GrowNow;
+GrowNow Grow_Begin(Map *map, u64 serial);
+void Grow_Hold(Map *map, GrowNow const *now, u64 key, u64 bytes); /* what a node has at this look */
+u64 Grow_Gained(Map *map, u64 key);                               /* 0: it stood still, shrank, or goes up and down */
+
+void Layer_Value(Out *o, String8 id, char const *layer, u64 value); /* `a ID LAYER VALUE` */
+u64 Map_Rounded(u64 v, u32 digits);
+Mark *Mark_Find(Mark *marks, u32 n, u64 key);
+int Mark_Cmp(void const *a, void const *b, void *ctx);
+u64 Map_Clock(void);
+
+/* ---- by type (heap_types.c) ---- */
+
+b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis);
+b32 Types_ViewChanges(Build const *b, Visible const *vis); /* would it show others than it does? */
+/* a type at the other end of a pointer */
+typedef struct {
+    HeapType type;
+    String8 id; /* the box that stands for it now */
+    u64 count;
+} TypeEnd;
+typedef struct {
+    HeapType type;
+    TypeEnd *from, *to; /* what points to it, and what it points to: the most first */
+    u32 from_count, to_count;
+} TypeAbout;
+b32 Types_About(Map *map, Arena *arena, String8 id, TypeAbout *out); /* false: no type of the map */
+String8 Types_Size(Arena *arena, u64 bytes);                         /* `1.2 MB` */
+String8 Types_Number(Arena *arena, u64 n);                           /* `40,000` */
+void Types_Release(Map *map);

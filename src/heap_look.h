@@ -119,3 +119,5 @@ b32 Look_HoldsChunk(Chunk const *chunks, u32 n, u64 lo, u64 hi);
 /* the runtime that describes a chunk: its allocator's, or for one of malloc's, a runtime of the
  * program's that describes those too (Python's big objects) */
 Runtime const *Look_RuntimeOf(Look const *look, u32 allocator);
+/* the runtime that can say its heap by type (Runtime.types), and which allocator it is of; 0: none can */
+Runtime const *Look_TypesOf(Look const *look, u32 *allocator);

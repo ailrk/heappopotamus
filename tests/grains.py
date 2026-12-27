@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """grains.py HEAPPOPOTAMUS PROGRAM [CHANGES [SEED]]: the grain and the selection changed many times at
-random (a chunk, a bucket, a site, a region, the program, nothing; `site`, `address`, `shape`), the map
+random (a chunk, a bucket, a site, a region, the program, nothing; `site`, `address`, `shape`, `type`), the map
 asked for after each, then `quit`. Every answer must come, and heappopotamus must end with 0 and nothing
 on its stderr about memory: under the sanitizers (just test), a leak of what was made for a grain or a
 selection, or a use of what the next one dropped, ends it otherwise. Prints what is wrong; exits 1 if
@@ -45,7 +45,7 @@ try:
         sel = rng.choice(ids)
         ask("refresh", view(sel))
         if rng.random() < 0.6:
-            ask("grain", rng.choice(["site", "address", "shape"]))
+            ask("grain", rng.choice(["site", "address", "shape", "type"]))
             ask("refresh", view(sel if rng.random() < 0.5 else ""))
         index = ask("index-delta", "0")
         # what there is to select next: some of every kind of node

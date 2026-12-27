@@ -249,8 +249,11 @@ typedef struct {
 /* the source's own grains (the answer to `open` lists them, the one met first before the others): by
  * call site, as who allocated the memory says most at first sight; `file` too, as a window that does
  * not know them asks for the call sites */
-#define GRAINS "site address shape"
+#define GRAINS       "site address shape"
+#define GRAINS_TYPES "type " GRAINS /* of a program whose runtime can say its heap by type */
 internal ViewKind view_of(String8 grain) {
+    if (Str8Match(grain, Str8Lit("type")))
+        return View_Type;
     return Str8Match(grain, Str8Lit("address")) ? View_Address : View_Site;
 }
 
@@ -258,7 +261,8 @@ internal ViewKind view_of(String8 grain) {
  * has chunks */
 internal b32 grain_unsaid(String8 grain) {
     return !Str8Match(grain, Str8Lit("address")) && !Str8Match(grain, Str8Lit("site")) &&
-           !Str8Match(grain, Str8Lit("file")) && !Str8Match(grain, Str8Lit("shape"));
+           !Str8Match(grain, Str8Lit("file")) && !Str8Match(grain, Str8Lit("shape")) &&
+           !Str8Match(grain, Str8Lit("type"));
 }
 
 /* the grain chosen: `shape` is by site, of what is selected now: a chunk; or a box of the map, its
@@ -618,6 +622,12 @@ internal b32 session_refresh(Session *s) {
     /* By site says most at first sight: who allocated what. But chunks found by walking (a program
      * attached to, a runtime's own heap) have no site, and by site would be one box of them all: by
      * address then, and said so. Chosen once, at the first look that has chunks */
+    if (s->view_unsaid && Look_TypesOf(s->look, 0)) {
+        /* a runtime allocates for the whole program: which types there are says more */
+        s->view_unsaid = b_false;
+        s->view = View_Type;
+        s->version = 0;
+    }
     if (s->view_unsaid && s->look->count) {
         u32 found = 0;
         for (u32 i = 0; i < s->look->count; i++)
@@ -779,15 +789,26 @@ internal void stats_of(Session *s, Arena *arena, Out *o) {
     if (s->bpf)
         stat_row(o, heap, Str8Lit("lost"), Str8F(arena, "%llu", (unsigned long long)Bpf_Lost(s->bpf)), -1, Str8(0, 0),
                  Str8Lit("events the probes' ring had no room for"));
+    /* by type: what all of its memory is made of */
+    u32 part_count = 0;
+    u64 resident = 0;
+    MapRegion const *parts = Map_Parts(s->map, &part_count, &resident);
+    for (u32 i = 0; i < part_count; i++)
+        stat_row(o, Str8Lit("memory"), parts[i].name, bytes_short(arena, parts[i].bytes),
+                 resident ? (f64)parts[i].bytes / (f64)resident : 0, parts[i].id,
+                 Str8F(arena, "%llu bytes: the line is its share of the %.*s the program has in memory",
+                       (unsigned long long)parts[i].bytes, Str8Expand(bytes_short(arena, resident))));
     /* what the runtimes' helpers say (the JVM's heap and classes), after heappopotamus's own */
     u32 hn = 0;
     String8 const *hs = Map_HelperStats(s->map, &hn);
-    String8 by = s->view == View_Site ? Str8Lit("by call site") : Str8Lit("by region");
+    String8 by = s->view == View_Type   ? Str8Lit("by type")
+                 : s->view == View_Site ? Str8Lit("by call site")
+                                        : Str8Lit("by region");
     for (u32 i = 0; i < count && i < 6; i++)
         stat_row(o, by, rg[i].short_name, bytes_short(arena, rg[i].bytes), live ? (f64)rg[i].bytes / (f64)live : 0,
                  rg[i].id,
-                 Str8F(arena, "%.*s\n%u chunks, %llu bytes: the line is its share of the heap", Str8Expand(rg[i].name),
-                       rg[i].chunks, (unsigned long long)rg[i].bytes));
+                 Str8F(arena, "%.*s\n%u %s, %llu bytes: the line is its share of the heap", Str8Expand(rg[i].name),
+                       rg[i].chunks, s->view == View_Type ? "objects" : "chunks", (unsigned long long)rg[i].bytes));
     for (u32 i = 0; i < hn; i++) {
         OutStr(o, hs[i]);
         OutStr(o, Str8Lit("\n"));
@@ -916,7 +937,10 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         OutField(o, f[0]);
         OutStr(o, Str8Lit("\t"));
         OutField(o, Str8F(arena, "%.*s (pid %d)", Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc)));
-        OutStr(o, Str8Lit("\tlayout-given boxes-relative in-sight find\t" GRAINS));
+        /* (a first look says which runtimes it has; the next refresh takes another) */
+        if (!s->look)
+            s->look = Look_Take(s->watch);
+        OutF(o, "\tlayout-given boxes-relative in-sight find\t%s", Look_TypesOf(s->look, 0) ? GRAINS_TYPES : GRAINS);
         return Str8Lit("ok");
     }
     if (!s->proc) {
@@ -1033,6 +1057,8 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
                     spans = Str8(0, 0);
                 } else if (!tab.size)
                     known = Map_Page(s->map, s->proc, s->paused, arena, id, k, b_false, &text, &spans);
+                else if (Str8Match(tab, Str8Lit(TAB_TYPE)))
+                    known = !panel.size && Map_TypePage(s->map, arena, id, k, &text, &spans);
                 else if (!values && !Str8Match(tab, Str8Lit(TAB_BYTES)))
                     known = b_false; /* a tab no node has */
                 else if (panel.size)

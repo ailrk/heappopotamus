@@ -2073,3 +2073,80 @@ done:
     OutRelease(&pen.out);
     return b_true;
 }
+
+/* ---- a type's page (the map by type) ---- */
+
+internal String8 type_whole(Arena *arena, HeapType const *t) {
+    String8 name = t->kind == Type_Thunk && t->made.size ? t->made : t->name.size ? t->name : t->key;
+    return Str8F(arena, "%.*s%s%.*s", Str8Expand(t->module), t->module.size ? "." : "", Str8Expand(name));
+}
+
+internal void type_ends(Pen *pen, String8 topic, String8 none, TypeEnd const *ends, u32 count) {
+    enum {
+        SHOWN = 200,
+        WIDEST = 60
+    };
+    Arena *arena = pen->arena;
+    pen_newline(pen);
+    pen_topic(pen, topic, count ? Str8(0, 0) : none);
+    if (!count)
+        return;
+    u32 shown = Min(count, (u32)SHOWN), wide = 4;
+    for (u32 i = 0; i < shown; i++)
+        wide = Max(wide, Min(cells(type_whole(arena, &ends[i].type)), (u32)WIDEST));
+    u32 cols[3] = { wide + 3, wide + 3 + 14, wide + 3 + 28 };
+    pen_columns(pen, Str8F(arena, "%-*s%-14s%-14s%s", (int)wide + 2, "type", "pointers", "of these", "bytes"));
+    for (u32 i = 0; i < shown; i++) {
+        HeapType const *t = &ends[i].type;
+        pen_put(pen, type_whole(arena, t), Paint_Type)->dst = ends[i].id;
+        pen_to(pen, cols[0]);
+        pen_put(pen, Types_Number(arena, ends[i].count), Paint_Number);
+        pen_to(pen, cols[1]);
+        pen_put(pen, Types_Number(arena, t->count + t->young_count), 0);
+        pen_to(pen, cols[2]);
+        pen_put(pen, Types_Size(arena, t->bytes + t->young_bytes), 0);
+        pen_newline(pen);
+    }
+    if (count > shown)
+        pen_line(pen, Str8F(arena, "and %u types more", count - shown), Paint_Comment);
+}
+
+b32 Map_TypePage(Map *map, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans) {
+    TypeAbout about = { 0 };
+    if (k != 1 || !Types_About(map, arena, id, &about))
+        return b_false;
+    HeapType const *t = &about.type;
+    Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
+    char const *whose = t->whose == Whose_Own       ? "the program's own"
+                        : t->whose == Whose_Library ? "a library's"
+                                                    : "the runtime's own";
+    char const *kind = t->kind == Type_Thunk      ? "not computed yet"
+                       : t->kind == Type_Function ? "a function"
+                       : t->kind == Type_Array    ? "an array"
+                                                  : "a type";
+    pen_topic(&pen, type_whole(arena, t), Str8F(arena, "%s, %s", kind, whose));
+    pen_put(&pen, Types_Number(arena, t->count), Paint_Number);
+    pen_put(&pen, Str8F(arena, " outlived a collection, %.*s", Str8Expand(Types_Size(arena, t->bytes))), 0);
+    if (t->count)
+        pen_put(&pen, Str8F(arena, ", %.*s each", Str8Expand(Types_Size(arena, t->bytes / t->count))), 0);
+    pen_newline(&pen);
+    if (t->young_count) {
+        pen_put(&pen, Types_Number(arena, t->young_count), Paint_Number);
+        pen_put(&pen,
+                Str8F(arena, " just made, %.*s: some of them nobody uses any more, which the next collection finds",
+                      Str8Expand(Types_Size(arena, t->young_bytes))),
+                0);
+        pen_newline(&pen);
+    }
+    if (t->made.size) {
+        pen_put(&pen, Str8F(arena, "made by %.*s", Str8Expand(t->made)), 0);
+        pen_newline(&pen);
+    }
+    type_ends(&pen, Str8Lit("pointed to by"), Str8Lit("no type: a variable or a stack may hold them"), about.from,
+              about.from_count);
+    type_ends(&pen, Str8Lit("points to"), Str8Lit("no type"), about.to, about.to_count);
+    *text = Str8Copy(arena, OutString(&pen.out));
+    *spans = spans_text(arena, &pen.spans);
+    OutRelease(&pen.out);
+    return b_true;
+}

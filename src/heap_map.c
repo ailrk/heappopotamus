@@ -40,13 +40,13 @@
 
 global char const *g_kind_words[] = { "", "grew", "shrank", "new", "removed", "written", "busy" };
 
-internal int mark_key_cmp(void const *a, void const *b, void *ctx) {
+int Mark_Cmp(void const *a, void const *b, void *ctx) {
     Unused(ctx);
     u64 x = ((Mark const *)a)->key, y = ((Mark const *)b)->key;
     return x < y ? -1 : x > y;
 }
 
-internal Mark *mark_find(Mark *marks, u32 n, u64 key) {
+Mark *Mark_Find(Mark *marks, u32 n, u64 key) {
     u32 lo = SortedFrom(marks, n, key, key);
     return lo < n && marks[lo].key == key ? &marks[lo] : 0;
 }
@@ -73,6 +73,7 @@ void Map_Forget(Map *map) {
 }
 
 void Map_Release(Map *map) {
+    Types_Release(map);
     ArenaRelease(map->builds[0].arena);
     ArenaRelease(map->builds[1].arena);
     Look_Release(map->builds[0].look);
@@ -80,45 +81,7 @@ void Map_Release(Map *map) {
     ArenaRelease(map->keep);
 }
 
-/* ---- the tree being built ---- */
-
-typedef enum {
-    N_Root,
-    N_Group,
-    N_Bucket,
-    N_Chunk,
-    N_Mapping /* a mapping without chunks: its stack, a library, what it mapped itself; a leaf */
-} NodeKind;
-
-typedef struct {
-    String8 id, name, hash;
-    String8 set; /* a bucket's: of its chunks (where, how big, whose), shown or not: what its parents hash */
-    Range range; /* a bucket's: the addresses it is of (span 0: a shape's, of none) */
-    u32 kind;
-    u32 parent;
-    u32 first, count; /* children: nodes first .. first + count - 1 (a bucket's: its chunks, once it is shown) */
-    u32 *members;     /* a bucket's chunks (their indexes), shown or not */
-    u32 nmembers;
-    u32 line0, line1;
-    u32 lines; /* a chunk's lines; a bucket's: all of them */
-    u32 chunk; /* a chunk node's chunk */
-    f64 x, y, w, h, head;
-    u64 key;            /* its id's hash (Str8Hash), 0 until it has an id */
-    f64 rx, ry;         /* x, y from the parent's corner */
-    b32 promoted;       /* a bucket: its chunks are nodes; a chunk: it is shown */
-    f64 slot_w, slot_h; /* the room it is given in its parent: its size, or more (kept from before) */
-    f64 column, gap;    /* a container's: how tall its columns may be, and the space between children */
-    u32 col;            /* which of its parent's columns it is in */
-    u64 bytes;          /* a mapping's */
-    /* the look's own order (a shape's) */
-    b32 rows;             /* a group: its buckets in rows, as their chunks' rows say */
-    u32 row;              /* a bucket: its row in the group (a tree's piece: its first level) */
-    b32 across;           /* a bucket: a piece of a tree, each chunk where the look says (its slot, its row) */
-    f64 at;               /* a bucket so: its leftmost chunk's slot */
-    f64 pitch;            /* a tree's group and its buckets: from a level to the next */
-    b32 grows_first;      /* a chain's group: its first chunk is younger than its last (it is pushed at its head) */
-    f64 least_w, least_h; /* the program's: the least size of a site's box (from the build before, then as it is) */
-} TNode;
+/* ---- the tree being built (its nodes: heap_map.h) ---- */
 
 /* of every chunk: where it is on the map. Small, as there is one for each chunk of the heap */
 typedef struct {
@@ -734,7 +697,7 @@ internal f64 sticky(f64 was, f64 now) {
  * The gap between children grows with the container, as lopan's own
  * layout makes it (lopan_layout.c, pack_gap), and the title strip with it:
  * a big region gets a title that can be read from far away. */
-internal void flow_size(TNode *nodes, u32 i, Build *prev, u32 const *lines, Order const *ord) {
+void Flow_Size(TNode *nodes, u32 i, Build *prev, u32 const *lines, Order const *ord) {
     TNode *p = &nodes[i];
     /* a bucket not shown has no nodes for its chunks (a chunk has one only once shown): they are counted */
     b32 counted = p->kind == N_Bucket && !p->promoted;
@@ -742,6 +705,8 @@ internal void flow_size(TNode *nodes, u32 i, Build *prev, u32 const *lines, Orde
     if (p->kind == N_Chunk) {
         p->w = CHUNK_COLS + 4;
         p->h = 2.0 * p->lines + 2;
+    } else if (p->kind == N_Type) {
+        /* (as it was made) */
     } else if (p->kind == N_Mapping) {
         /* as wide as a chunk, taller the bigger it is: a line for each doubling from a page */
         f64 rows =
@@ -947,7 +912,7 @@ internal void flow_size(TNode *nodes, u32 i, Build *prev, u32 const *lines, Orde
                 y = top;
                 colw = 0;
             }
-            k->x = k->rx = x; /* relative to the parent, until flow_place */
+            k->x = k->rx = x; /* relative to the parent, until Flow_Place */
             k->y = k->ry = y;
             y += k->slot_h + gap;
             colw = Max(colw, k->slot_w);
@@ -971,13 +936,22 @@ internal int place_cmp(void const *a, void const *b, void *ctx) {
     return x < y ? -1 : x > y;
 }
 
-internal void flow_place(TNode *nodes, u32 i) {
+void Flow_Place(TNode *nodes, u32 i) {
     TNode *p = &nodes[i];
     for (u32 c = p->first; c < p->first + p->count; c++) {
         nodes[c].x += p->x;
         nodes[c].y += p->y;
-        flow_place(nodes, c);
+        Flow_Place(nodes, c);
     }
+}
+
+void Flow_Keep(Build *b, TNode const *nodes, u32 node_count) {
+    b->places = PushArrayNoZero(b->arena, Place, node_count);
+    for (u32 i = 0; i < node_count; i++)
+        if (nodes[i].key)
+            b->places[b->place_count++] =
+                (Place){ nodes[i].key, nodes[i].slot_w, nodes[i].slot_h, nodes[i].column, nodes[i].gap, nodes[i].col };
+    Sort(b->places, b->place_count, sizeof(Place), place_cmp, 0);
 }
 
 /* ---- the build ---- */
@@ -986,7 +960,7 @@ internal String8 hash_hex(Arena *arena, String8 s) {
     return HashToHex(arena, HashBytes(s));
 }
 
-internal u64 clock_ms(void) {
+u64 Map_Clock(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (u64)ts.tv_sec * 1000 + (u64)ts.tv_nsec / 1000000;
@@ -1237,6 +1211,8 @@ internal void decide(Arena *arena, BucketBox const *bx, u32 n, Visible const *vi
 
 b32 Map_ViewChanges(Map *map, Visible const *vis) {
     Build *b = &map->builds[map->cur];
+    if (b->by_type)
+        return Types_ViewChanges(b, vis);
     if (!b->bucket_count)
         return b_false;
     ArenaTemp t = ScratchGet(0, 0);
@@ -1345,7 +1321,7 @@ internal u64 middle_of(u64 *v, u32 n) {
  * different values there are: with few different ones, a site of 60 KB and one of 2 MB are far apart,
  * where among a thousand buckets' exact sizes they would be the two darkest and look the same. And a
  * value that creeps does not change at every look */
-internal u64 rounded(u64 v, u32 digits) {
+u64 Map_Rounded(u64 v, u32 digits) {
     u64 unit = 1, top = digits == 1 ? 10 : 100;
     while (v / unit >= top)
         unit *= 10;
@@ -1353,9 +1329,14 @@ internal u64 rounded(u64 v, u32 digits) {
 }
 
 internal GrowRow *grow_row(Map *map, u64 key, b32 make) {
-    for (u32 i = 0; i < map->grow_count; i++)
-        if (map->grow[i].key == key)
-            return &map->grow[i];
+    /* (looked for from where the last one was found: they are asked for in the order they came) */
+    for (u32 i = 0; i < map->grow_count; i++) {
+        u32 at = (map->grow_next + i) % map->grow_count;
+        if (map->grow[at].key == key) {
+            map->grow_next = at + 1;
+            return &map->grow[at];
+        }
+    }
     if (!make || map->grow_count >= 4096)
         return 0; /* (thousands of regions: those past them have no growth told) */
     if (map->grow_count == map->grow_cap) {
@@ -1370,6 +1351,66 @@ internal GrowRow *grow_row(Map *map, u64 key, b32 make) {
     MemZero(row, sizeof(*row));
     row->key = key;
     return row;
+}
+
+GrowNow Grow_Begin(Map *map, u64 serial) {
+    /* (one look built again, as in a pause, is said as at the moment it was first built: its values are
+     * of then, and the clock going on changes none of them) */
+    b32 fresh = serial + 1 != map->grow_serial;
+    u64 now = fresh || !map->grow_now ? Map_Clock() : map->grow_now;
+    if (fresh)
+        map->grow_now = now;
+    b32 tick = fresh && (!map->grow_ticks || now - map->grow_ms[map->grow_ticks - 1] >= GROW_STEP);
+    if (tick) {
+        if (map->grow_ticks == GROW_TICKS) {
+            MemMove(map->grow_ms, map->grow_ms + 1, (GROW_TICKS - 1) * sizeof(u64));
+            for (u32 i = 0; i < map->grow_count; i++) {
+                MemMove(map->grow[i].low, map->grow[i].low + 1, (GROW_TICKS - 1) * sizeof(u64));
+                MemMove(map->grow[i].high, map->grow[i].high + 1, (GROW_TICKS - 1) * sizeof(u64));
+            }
+            map->grow_ticks--;
+        }
+        for (u32 i = 0; i < map->grow_count; i++)
+            map->grow[i].low[map->grow_ticks] = map->grow[i].high[map->grow_ticks] = 0;
+        map->grow_ms[map->grow_ticks++] = now;
+    }
+    if (fresh)
+        map->grow_serial = serial + 1;
+    /* over how long: from the oldest moment kept; under one step of it, nothing is known yet */
+    u64 over_ms = map->grow_ticks ? now - map->grow_ms[0] : 0;
+    return (GrowNow){ fresh && map->grow_ticks, tick, over_ms >= GROW_STEP, over_ms };
+}
+
+void Grow_Hold(Map *map, GrowNow const *now, u64 key, u64 bytes) {
+    GrowRow *row = now->fresh ? grow_row(map, key, b_true) : 0;
+    if (!row)
+        return;
+    u32 at = map->grow_ticks - 1;
+    row->low[at] = now->tick ? bytes : Min(row->low[at], bytes);
+    row->high[at] = now->tick ? bytes : Max(row->high[at], bytes);
+}
+
+u64 Grow_Gained(Map *map, u64 key) {
+    GrowRow *row = grow_row(map, key, b_false);
+    if (!row)
+        return 0;
+    u32 ends = Min(3u, (map->grow_ticks + 1) / 2);
+    u64 was = ~0ull, is = ~0ull, fall = 0, top = 0;
+    for (u32 k = 0; k < map->grow_ticks; k++) {
+        if (k < ends)
+            was = Min(was, row->low[k]);
+        if (k + ends >= map->grow_ticks)
+            is = Min(is, row->low[k]);
+        /* (from the most of a step before to the least of this one: within one step it is not
+         * known which came first, and a step up would be taken for a fall) */
+        if (top > row->low[k])
+            fall = Max(fall, top - row->low[k]);
+        top = Max(top, row->high[k]);
+    }
+    /* and a four-hundredth of what it holds, or 64 KB, at the least: less is a chunk or two more in a
+     * site of hundreds, and among few values a little is shaded as much (a hundredth hid a site of
+     * 5,000 chunks that takes one more every second) */
+    return is > was && is - was > fall && ((is - was) * 400 >= is || is - was >= KB(64)) ? is - was : 0;
 }
 
 /* what a box is, in people's words (lopan's attribute `what`): its kind (`dir`, `file`) only says how it is
@@ -1408,7 +1449,7 @@ internal void pages_say(Out *o, String8 id, u64 bytes, u32 chunks) {
 }
 
 /* `a ID LAYER VALUE` */
-internal void layer_value(Out *o, String8 id, char const *layer, u64 value) {
+void Layer_Value(Out *o, String8 id, char const *layer, u64 value) {
     OutStr(o, Str8Lit("a\t"));
     OutField(o, id);
     OutF(o, "\t%s\t%llu\n", layer, (unsigned long long)value);
@@ -1436,51 +1477,22 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
 
     /* The bytes of each site (or region) now: the least and the most of the looks of this step are kept
      * (a step is GROW_STEP long), so a site that goes up and down between two steps is seen to */
-    /* (one look built again, as in a pause, is said as at the moment it was first built: its values are
-     * of then, and the clock going on changes none of them) */
-    b32 fresh_look = look->serial + 1 != map->grow_serial;
-    u64 now = fresh_look || !map->grow_now ? clock_ms() : map->grow_now;
-    if (fresh_look)
-        map->grow_now = now;
-    b32 tick = fresh_look && (!map->grow_ticks || now - map->grow_ms[map->grow_ticks - 1] >= GROW_STEP);
-    if (tick) {
-        if (map->grow_ticks == GROW_TICKS) {
-            MemMove(map->grow_ms, map->grow_ms + 1, (GROW_TICKS - 1) * sizeof(u64));
-            for (u32 i = 0; i < map->grow_count; i++) {
-                MemMove(map->grow[i].low, map->grow[i].low + 1, (GROW_TICKS - 1) * sizeof(u64));
-                MemMove(map->grow[i].high, map->grow[i].high + 1, (GROW_TICKS - 1) * sizeof(u64));
-            }
-            map->grow_ticks--;
-        }
-        for (u32 i = 0; i < map->grow_count; i++)
-            map->grow[i].low[map->grow_ticks] = map->grow[i].high[map->grow_ticks] = 0;
-        map->grow_ms[map->grow_ticks++] = now;
+    GrowNow now = Grow_Begin(map, look->serial);
+    for (u32 i = 1; i < 1 + group_count && now.fresh; i++) {
+        Mark *m = Mark_Find(b->marks, b->mark_count, nodes[i].key);
+        if (nodes[i].kind != N_Mapping)
+            Grow_Hold(map, &now, nodes[i].key, m ? m->bytes : 0);
     }
-    if (fresh_look && map->grow_ticks) {
-        u32 at = map->grow_ticks - 1;
-        for (u32 i = 1; i < 1 + group_count; i++) {
-            Mark *m = mark_find(b->marks, b->mark_count, nodes[i].key);
-            GrowRow *row = nodes[i].kind == N_Mapping ? 0 : grow_row(map, nodes[i].key, b_true);
-            if (!row)
-                continue;
-            u64 bytes = m ? m->bytes : 0;
-            row->low[at] = tick ? bytes : Min(row->low[at], bytes);
-            row->high[at] = tick ? bytes : Max(row->high[at], bytes);
-        }
-        /* (a site with no chunk at this look has no node: it held nothing) */
-        if (!tick)
-            for (u32 i = 0; i < map->grow_count; i++) {
-                b32 here = b_false;
-                for (u32 g = 1; g < 1 + group_count && !here; g++)
-                    here = nodes[g].key == map->grow[i].key;
-                if (!here)
-                    map->grow[i].low[at] = 0;
-            }
-        map->grow_serial = look->serial + 1;
+    /* (a site with no chunk at this look has no node: it held nothing) */
+    for (u32 i = 0; i < map->grow_count && now.fresh && !now.tick; i++) {
+        b32 here = b_false;
+        for (u32 g = 1; g < 1 + group_count && !here; g++)
+            here = nodes[g].key == map->grow[i].key;
+        if (!here)
+            map->grow[i].low[map->grow_ticks - 1] = 0;
     }
-    /* over how long: from the oldest moment kept; under one step of it, nothing is known yet */
-    u64 over_ms = map->grow_ticks ? now - map->grow_ms[0] : 0;
-    b32 known = over_ms >= GROW_STEP;
+    u64 over_ms = now.over_ms;
+    b32 known = now.known;
     u64 youngest = 0;
     for (u32 i = 0; i < n; i++)
         if (chunks[i].born_ns != BORN_BEFORE)
@@ -1520,9 +1532,9 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
         /* (not the program itself: all the map is in its box, and its colour would be all one saw) */
         if (nd->kind == N_Mapping || nd->kind == N_Root || !nd->key)
             continue;
-        Mark *m = mark_find(b->marks, b->mark_count, nd->key);
+        Mark *m = Mark_Find(b->marks, b->mark_count, nd->key);
         if (m && m->bytes) {
-            layer_value(o, nd->id, "memory", rounded(m->bytes, 1));
+            Layer_Value(o, nd->id, "memory", Map_Rounded(m->bytes, 1));
             said_memory += nd->kind == N_Group;
         }
         /* its chunks: all of them (the program), a site's, a bucket's, or itself */
@@ -1547,7 +1559,7 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
             if (c->born_ns != BORN_BEFORE && c->born_ns >= since)
                 fresh += c->size;
         }
-        layer_value(o, nd->id, "age", middle_of(births, count));
+        Layer_Value(o, nd->id, "age", middle_of(births, count));
         said_age += nd->kind == N_Group;
         if (!known)
             continue;
@@ -1558,34 +1570,16 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
              * only what it loses again, however its swing lies in the minute. (Now against a minute ago
              * called it growing whenever it was up now and had been down then.) Its price: growth
              * smaller than the swing it is under is not seen */
-            GrowRow *row = grow_row(map, nd->key, b_false);
-            u32 ends = Min(3u, (map->grow_ticks + 1) / 2);
-            u64 was = ~0ull, is = ~0ull, fall = 0, top = 0;
-            for (u32 k = 0; k < map->grow_ticks && row; k++) {
-                if (k < ends)
-                    was = Min(was, row->low[k]);
-                if (k + ends >= map->grow_ticks)
-                    is = Min(is, row->low[k]);
-                /* (from the most of a step before to the least of this one: within one step it is not
-                 * known which came first, and a step up would be taken for a fall) */
-                if (top > row->low[k])
-                    fall = Max(fall, top - row->low[k]);
-                top = Max(top, row->high[k]);
-            }
-            if (!row)
-                was = is = 0;
-            /* and a four-hundredth of what it holds, or 64 KB, at the least: less is a chunk or two more in a
-             * site of hundreds, and among few values a little is shaded as much (a hundredth hid a site of
-             * 5,000 chunks that takes one more every second) */
-            if (is > was && is - was > fall && ((is - was) * 400 >= is || is - was >= KB(64))) {
-                layer_value(o, nd->id, "growing", rounded(is - was, 1));
+            u64 gained = Grow_Gained(map, nd->key);
+            if (gained) {
+                Layer_Value(o, nd->id, "growing", Map_Rounded(gained, 1));
                 said_growing++;
                 grew[i] = 1;
             }
         } else {
             grew[i] = grew[nd->parent];
             if (grew[i] && fresh) {
-                layer_value(o, nd->id, "growing", rounded(fresh, 1));
+                Layer_Value(o, nd->id, "growing", Map_Rounded(fresh, 1));
             }
         }
     }
@@ -1602,7 +1596,7 @@ internal void prof(char const *what) {
         on = getenv("HEAPPOPOTAMUS_PROF") != 0;
     if (!on)
         return;
-    u64 now = clock_ms();
+    u64 now = Map_Clock();
     if (what)
         OS_EPrintF("  %-28s %5llu ms\n", what, (unsigned long long)(now - last));
     last = now;
@@ -1619,7 +1613,7 @@ internal void texts_make(Map *map, Build *b, Build *prev, TNode *nodes, u32 firs
     Chunk const *chunks = look->chunks;
     u32 n = look->count;
     u32 const *site = look->site;
-    u64 now = clock_ms();
+    u64 now = Map_Clock();
     b->buckets = PushArray(arena, BuiltBucket, count + 1);
     b->memos = PushArray(arena, Memo, b->promoted + 1);
     Out refs = OutMake(), edges = OutMake();
@@ -1847,7 +1841,7 @@ internal void kinds_mark(Build *b, Build *prev, ViewKind view, TNode *nodes, u32
         }
         if (!compare)
             continue;
-        Mark *mw = mark_find(prev->marks, prev->mark_count, pn->key);
+        Mark *mw = Mark_Find(prev->marks, prev->mark_count, pn->key);
         u64 then = mw ? mw->bytes : 0, now_b = bytes[i];
         if (then && now_b * 20 >= then * 21)
             kind[i] = Kind_Grew;
@@ -1861,12 +1855,14 @@ internal void kinds_mark(Build *b, Build *prev, ViewKind view, TNode *nodes, u32
     for (u32 i = 0; i < node_count; i++)
         if (nodes[i].key)
             b->marks[b->mark_count++] = (Mark){ nodes[i].key, bytes[i], kind[i] };
-    Sort(b->marks, b->mark_count, sizeof(Mark), mark_key_cmp, 0);
+    Sort(b->marks, b->mark_count, sizeof(Mark), Mark_Cmp, 0);
     ScratchRelease(aside);
 }
 
 b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const *vis) {
-    u64 t0 = clock_ms();
+    if (view == View_Type)
+        return Types_Build(map, look, memory, vis);
+    u64 t0 = Map_Clock();
     prof(0);
     Build *prev = &map->builds[map->cur];
     map->cur ^= 1;
@@ -2173,9 +2169,9 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     nodes[0].least_w = prev->least_w;
     nodes[0].least_h = prev->least_h;
     for (i64 i = node_count - 1; i >= 0; i--)
-        flow_size(nodes, (u32)i, prev, lines, &ord);
+        Flow_Size(nodes, (u32)i, prev, lines, &ord);
     nodes[0].x = nodes[0].y = 0;
-    flow_place(nodes, 0);
+    Flow_Place(nodes, 0);
     {
         BucketBox *bx = PushArray(arena, BucketBox, bucket_total + 1);
         i64 sel_bucket = -1;
@@ -2337,18 +2333,13 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     prof("hashes, kinds");
     /* boxes again, the chunks shown as they are (pass 2): sizes from the chunks up, then places from the root down */
     for (i64 i = node_count - 1; i >= 0; i--)
-        flow_size(nodes, (u32)i, prev, lines, &ord);
+        Flow_Size(nodes, (u32)i, prev, lines, &ord);
     b->least_w = nodes[0].least_w;
     b->least_h = nodes[0].least_h;
     nodes[0].x = 0;
     nodes[0].y = 0;
-    flow_place(nodes, 0);
-    b->places = PushArrayNoZero(arena, Place, node_count);
-    for (u32 i = 0; i < node_count; i++)
-        if (nodes[i].key)
-            b->places[b->place_count++] =
-                (Place){ nodes[i].key, nodes[i].slot_w, nodes[i].slot_h, nodes[i].column, nodes[i].gap, nodes[i].col };
-    Sort(b->places, b->place_count, sizeof(Place), place_cmp, 0);
+    Flow_Place(nodes, 0);
+    Flow_Keep(b, nodes, node_count);
 
     prof("layout 2, places");
     /* the index */
@@ -2566,7 +2557,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
             if (nodes[i].kind != N_Chunk)
                 continue;
             Memo *mw = memo_find(prev, chunks[nodes[i].chunk].addr);
-            Mark *mk = mark_find(b->marks, b->mark_count, nodes[i].key);
+            Mark *mk = Mark_Find(b->marks, b->mark_count, nodes[i].key);
             if (mw && mw->late && (!mk || !mk->kind)) {
                 sight[ns++] = nodes[i].key;
                 sight[ns++] = nodes[nodes[i].parent].key;
@@ -2590,7 +2581,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     map->last = h;
     prof("hash, rest");
     ScratchRelease(aside);
-    map->last_ms = clock_ms() - t0;
+    map->last_ms = Map_Clock() - t0;
     return changed;
 }
 
@@ -2619,7 +2610,7 @@ u32 Map_Reads(Map *map, u64 const **addr, u8 *const **bytes, u32 const **got) {
 
 String8 Map_Kind(Map *map, String8 id) {
     Build *b = &map->builds[map->cur];
-    Mark *m = mark_find(b->marks, b->mark_count, Str8Hash(id));
+    Mark *m = Mark_Find(b->marks, b->mark_count, Str8Hash(id));
     return m ? Str8C(g_kind_words[m->kind]) : Str8(0, 0);
 }
 
@@ -2686,8 +2677,21 @@ u64 *Map_Under(Map *map, Arena *arena, String8 id, u32 *count) {
 }
 
 u32 Map_Tops(Map *map, Arena *arena, String8 **ids, String8 **names, String8 **kinds) {
-    String8 index = map->builds[map->cur].index;
+    Build *b = &map->builds[map->cur];
+    String8 index = b->index;
     u32 lines = 1, count = 0;
+    if (b->by_type) {
+        /* those further in, too, and in closed boxes: a type is found by its name wherever it is */
+        *ids = PushArray(arena, String8, b->tree_count + 1);
+        *names = PushArray(arena, String8, b->tree_count + 1);
+        *kinds = PushArray(arena, String8, b->tree_count + 1);
+        for (u32 i = 1; i < b->tree_count; i++, count++) {
+            (*ids)[count] = b->tree[i].id;
+            (*names)[count] = b->tree[i].name;
+            (*kinds)[count] = b->tree[i].kind == N_Type ? Str8Lit("file") : Str8Lit("dir");
+        }
+        return count;
+    }
     for (usize i = 0; i < index.size; i++)
         lines += index.str[i] == '\n';
     *ids = PushArray(arena, String8, lines);
@@ -2705,6 +2709,13 @@ u32 Map_Tops(Map *map, Arena *arena, String8 **ids, String8 **names, String8 **k
         (*names)[count++] = Str8Unescape(arena, f[7]);
     }
     return count;
+}
+
+MapRegion const *Map_Parts(Map *map, u32 *count, u64 *resident) {
+    Build *b = &map->builds[map->cur];
+    *count = b->part_count;
+    *resident = b->resident;
+    return b->parts;
 }
 
 u64 Map_LastMs(Map *map) {

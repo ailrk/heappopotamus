@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""by_type.py HEAPPOPOTAMUS PROGRAM PLUGIN: the map by type, of a runtime that is made up (tests/by_type_rt.c, built as
+PLUGIN, taken for the runtime of PROGRAM, a toy with a function table_put). Prints what is wrong; exits 1 if anything
+is."""
+import os, re, shutil, subprocess, sys, tempfile, time
+
+hp, program, plugin = sys.argv[1:4]
+T, NL = "\t", "\n"
+state = tempfile.mkdtemp()
+own = os.path.join(state, "heappopotamus")
+os.makedirs(own + "/allocators")
+os.makedirs(own + "/runtimes")
+open(own + "/allocators/fake.spec", "w").write("allocator fakert\ndetect table_put\ndescribe fake\n")
+shutil.copy(plugin, own + "/runtimes/fake.so")
+step = os.path.join(state, "step")
+wrong = []
+
+
+def expect(what, ok, got=""):
+    if not ok:
+        wrong.append(f"{what}: {str(got)[:600]!r}")
+
+
+def unescape(s):
+    return re.sub(r"\\(.)", lambda m: {"n": NL, "t": T, "r": "\r"}.get(m[1], m[1]), s)
+
+
+def say(n):
+    open(step, "w").write(str(n))
+
+
+class Session:
+    def __init__(self, grain):
+        self.p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  env=dict(os.environ, XDG_STATE_HOME=state, XDG_CONFIG_HOME=state, FAKE_TYPES=step))
+        self.opened = self.ask("open", program + T + grain).split(T)
+
+    def ask(self, word, body=""):
+        b = body.encode()
+        self.p.stdin.write(f"{word}\t{len(b)}\n".encode() + b)
+        self.p.stdin.flush()
+        head = self.p.stdout.readline().decode().rstrip(NL).split(T)
+        return self.p.stdout.read(int(head[1])).decode()
+
+    def look(self, scale="0.05", sel="", flags=""):
+        """a new look at the program, seen from far away or near, and the whole index after it"""
+        self.told = self.ask("refresh", flags + NL + T.join(["0", "0", "30000", "30000", scale, sel, "150"]))
+        self.take(self.ask("index-delta", "0"))
+
+    def take(self, index):
+        self.nodes, self.boxes, self.edges, self.a, self.labels = {}, {}, {}, {}, {}
+        for line in index.split(NL):
+            f = [unescape(x) for x in line.split(T)]
+            if f[0] == "n":
+                self.nodes[f[1]] = (f[2], f[7])
+                expect(f"{f[1]} comes after its parent, or has none", f[1] == "." or f[2] in self.nodes, line)
+            elif f[0] == "b":
+                self.boxes[f[1]] = [float(x) for x in f[2:6]]
+            elif f[0] == "e":
+                self.edges[(f[2], f[3])] = int(f[4])
+            elif f[0] == "a":
+                self.a[(f[1], f[2])] = f[3]
+            elif f[0] == "l":
+                self.labels[f[1]] = f[3]
+
+    def end(self):
+        self.p.stdin.write(b"quit\t0\n")
+        self.p.stdin.close()
+        self.p.wait(10)
+
+
+say(0)
+s = Session("")
+expect("the grain is offered, first", s.opened[-1] == "type site address shape", s.opened)
+s.look()
+name = lambda i: s.nodes.get(i, ("", ""))[1]
+expect("it opens by type without being asked to", name("own/Main") == "Main  1.8 MB", s.nodes)
+expect("a type: how many, how much, in its module", s.nodes.get("type/Main.Node") == ("own/Main", "Node x40,000  1.2 MB"), name("type/Main.Node"))
+expect("the young ones are not among them, but beside", re.search(r"32 B each\. And 3,000 just made", s.labels.get("type/Main.Node", "")), s.labels.get("type/Main.Node"))
+expect("one that has only young ones", name("type/Shop.Till.Receipt") == "Receipt  just made", name("type/Shop.Till.Receipt"))
+expect("what was put off, by who made it", s.nodes.get("type/thunk/Main/0") == ("thunks", "total, Toy.hs:77 x12,000  281 KB"), name("type/thunk/Main/0"))
+expect("by what a type is the program's own", "package main" in s.labels.get("own/Main", ""), s.labels)
+for shut in ["libraries", "runtime", "thunks/libraries"]:
+    expect(f"{shut} is there, and closed", shut in s.nodes and not [n for n, (up, _) in s.nodes.items() if up == shut], s.nodes)
+expect("no box for a type of which there never was one", "type/Main.Never" not in s.nodes, list(s.nodes))
+expect("no node for a chunk", not [n for n in s.nodes if n.startswith(("0x", "site-", "heap"))], list(s.nodes))
+expect("the links, with their number; none to a type there isn't", s.edges == {("type/Main.Node", "type/Main.Node"): 39999, ("type/Main.Node", "type/Main.Leaf"): 41000}, s.edges)
+
+# the first line adds up to what the kernel says
+rss = re.search(r"  ([0-9.]+) (KB|MB) in memory$", name("."))
+parts = [l.split(T) for l in s.told.split(NL) if l.startswith("stat" + T + "memory" + T)]
+sizes = {unescape(p[2]): int(re.search(r"^(\d+) bytes", unescape(p[-1]))[1]) for p in parts}
+expect("its parts are said", rss and {"by type", "room Fake keeps", "C's", "the program's file and its libraries"} <= set(sizes), [name("."), sizes])
+expect("by type is all of them, young ones too", sizes.get("by type") == 11833772, sizes)
+expect("and in a sentence", "by type" in s.labels.get(".", "") and "never touched" in s.labels.get(".", ""), s.labels.get("."))
+
+# gone into, the closed boxes say what is in them; selected, too
+far = dict(s.boxes)
+s.look(scale="2")
+expect("near, all is there", {"type/GHC.Types.:", "libraries/Data.Map.Internal", "type/STACK", "c", "room/kept for later", "unread"} <= set(s.nodes), list(s.nodes))
+expect("a key with what a record is made of", s.nodes.get("type/odd\tkey\n\\") == ("libraries/(no module)", "a\tb\\ x3  300 B"), [n for n in s.nodes if "odd" in n])
+expect("nothing moved by it", all(s.boxes[n] == far[n] for n in far), [(n, far[n], s.boxes.get(n)) for n in far if s.boxes.get(n) != far[n]])
+for n, (up, _) in s.nodes.items():
+    if up:
+        x, y, w, h = s.boxes[n]
+        expect(f"{n} is inside its box", x >= 0 and y >= 0 and x + w <= s.boxes[up][2] and y + h <= s.boxes[up][3], [s.boxes[n], s.boxes[up]])
+kids = {}
+for n, (up, _) in s.nodes.items():
+    kids.setdefault(up, []).append(n)
+for up, ns in kids.items():
+    for i, a in enumerate(ns):
+        for b in ns[i + 1:] if up else []:
+            (ax, ay, aw, ah), (bx, by, bw, bh) = s.boxes[a], s.boxes[b]
+            expect(f"{a} and {b} do not overlap", ax + aw <= bx or bx + bw <= ax or ay + ah <= by or by + bh <= ay, [s.boxes[a], s.boxes[b]])
+s.look(sel="type/GHC.Types.I#")
+expect("selected, its box is open", "type/GHC.Types.I#" in s.nodes and "type/STACK" not in s.nodes, list(s.nodes))
+s.look()
+found = s.ask("find", "10" + T + "data.map")
+expect("a type in a closed box is found by its name", "libraries/Data.Map.Internal" in found, found)
+
+# a type's page
+text, spans = [unescape(x) for x in s.ask("files", "type/Main.Leaf" + T + "1" + T + "type").rstrip(NL).split(T)[2:4]]
+expect("a type's page: what points to it", text.startswith("Main.Leaf  a type, the program's own" + NL + "41,000 outlived a collection, 641 KB, 16 B each" + NL) and re.search(r"^pointed to by\ntype +pointers +of these +bytes\nMain\.Node +41,000 +43,000 +1\.3 MB$", text, re.M) and "points to  no type" in text, text)
+expect("with a way there", any(x.split(T)[5:7] == ["", "type/Main.Node"] for x in spans.split(NL)), spans)
+expect("the tab is said", s.a.get(("type/Main.Leaf", "tabs")) == "type\t1\t\ttint", s.a.get(("type/Main.Leaf", "tabs")))
+for asked in ["type/Main.Leaf" + T + "2" + T + "type", "own/Main" + T + "1" + T + "type", "type/none" + T + "1" + T + "type", "type/Main.Leaf" + T + "1" + T + "bytes", "type/Main.Leaf" + T + "1"]:
+    expect(f"no page: {asked}", s.ask("files", asked).split(T)[2] == "", asked)
+
+
+def change(n):
+    """the runtime says something else from now on: what the next look tells of it"""
+    have = s.ask("index-delta", "0").split(NL)[0].split()[1]
+    say(n)
+    time.sleep(1.1)
+    s.told = s.ask("refresh", NL + T.join(["0", "0", "30000", "30000", "0.05", "", "150"]))
+    return [l.split(T) for l in s.ask("index-delta", have).split(NL) if l.startswith(("node" + T, "drop" + T))]
+
+
+# a nursery that fills is no news, and nothing grows by it
+marks = change(1)
+kinds = {m[1]: m[2] if len(m) > 2 else "" for m in marks}
+expect("only younger ones: nothing is called a change", kinds.get("type/Main.Node") == "shown" and "grew" not in kinds.values(), marks)
+expect("a type that comes is new", kinds.get("type/Main.Late") == "new", marks)
+before = dict(s.boxes)
+kinds = {m[1]: m[2] if len(m) > 2 else "" for m in change(2)}
+expect("what outlived a collection and is more: it grew", kinds.get("type/Main.Leaf") == "grew" and kinds.get("type/Main.Node") != "grew", kinds)
+change(3)
+s.look()
+expect("a key said twice is one type", name("type/Main.Leaf") == "Leaf x41,005  641 KB", name("type/Main.Leaf"))
+expect("one that is gone keeps its box", name("type/Shop.Till.Item") == "Item  none now", name("type/Shop.Till.Item"))
+expect("and all others theirs", all(s.boxes[n] == before[n] for n in before if n != "." and not n.startswith("own/")), [(n, before[n], s.boxes[n]) for n in before if s.boxes[n] != before[n]] )
+change(99)
+s.look()
+expect("when it can't say, what it said last stays", name("type/Main.Leaf") == "Leaf x41,005  641 KB", s.nodes)
+
+# paused, the map is as it was; and the other grains are as ever
+say(2)
+s.look(flags="paused")
+expect("paused: not asked", name("type/Main.Leaf") == "Leaf x41,005  641 KB", name("type/Main.Leaf"))
+s.look()
+s.ask("grain", "site")
+s.look()
+expect("by site as before", any(n.startswith("site-") for n in s.nodes) and "own/Main" not in s.nodes, list(s.nodes)[:9])
+s.ask("grain", "shape")
+s.look()
+s.ask("grain", "type")
+s.look()
+expect("and back", "own/Main" in s.nodes, list(s.nodes)[:9])
+s.end()
+
+# thousands of types: laid out and told in a moment, near (all of it said) as from far away
+say(1000)
+s = Session("type")
+for scale in ["0.05", "2"]:
+    s.look(scale=scale)
+    say(1001 if scale == "2" else 1000)
+    time.sleep(1.1)
+    took = int(s.ask("refresh", NL + T.join(["0", "0", "30000", "30000", scale, "", "150"])).split(NL)[0].split(T)[1])
+    s.look(scale=scale)
+    expect(f"5,000 types at {scale}: {took} ms", took < 400 and (len(s.nodes) > 5000) == (scale == "2"), len(s.nodes))
+    if os.environ.get("TIMES"):
+        print(scale, took, "ms", len(s.nodes), "nodes", file=sys.stderr)
+s.end()
+
+# at the first look it can't say yet
+say(99)
+s = Session("type")
+s.look()
+expect("nothing said yet: that is said", list(s.nodes) == ["."] and "can't be read by type yet" in s.nodes["."][1], s.nodes)
+say(0)
+time.sleep(1.1)
+s.look()
+expect("until it does", "own/Main" in s.nodes, s.nodes)
+s.end()
+shutil.rmtree(state)
+print("; ".join(wrong)[:4000], end="")
+sys.exit(1 if wrong else 0)

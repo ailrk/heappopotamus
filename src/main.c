@@ -33,13 +33,15 @@
 #include <time.h>
 
 internal void usage(void) {
-    OS_EPrintF("usage: heappopotamus serve\n"
-               "       heappopotamus index [--after MS] [--site] [--texts] [--types] [--fields NAME] PROG [ARGS...]\n"
-               "       heappopotamus index [--after MS] [--site] [--texts] [--types] [--fields NAME] --pid PID\n"
-               "       heappopotamus walkcheck [--after MS] PROG [ARGS...]\n"
-               "       heappopotamus allocators [PROG]\n"
-               "       heappopotamus runtimes\n"
-               "       heappopotamus version\n");
+    OS_EPrintF(
+        "usage: heappopotamus serve\n"
+        "       heappopotamus index [--after MS] [--site|--by-type] [--texts] [--types] [--fields NAME] PROG "
+        "[ARGS...]\n"
+        "       heappopotamus index [--after MS] [--site|--by-type] [--texts] [--types] [--fields NAME] --pid PID\n"
+        "       heappopotamus walkcheck [--after MS] PROG [ARGS...]\n"
+        "       heappopotamus allocators [PROG]\n"
+        "       heappopotamus runtimes\n"
+        "       heappopotamus version\n");
 }
 
 /* `--types`: a runtime's heap by type, a line each: `type WHOSE KIND COUNT BYTES YOUNG BYTES KEY MADE`, then its
@@ -132,6 +134,8 @@ internal int cmd_index(int argc, char **argv) {
             after = Str8ToU64(Str8C(argv[++i]), 10);
         else if (Str8Match(a, Str8Lit("--site")))
             view = View_Site;
+        else if (Str8Match(a, Str8Lit("--by-type")))
+            view = View_Type;
         else if (Str8Match(a, Str8Lit("--texts")))
             texts = b_true;
         else if (Str8Match(a, Str8Lit("--types")))

@@ -492,3 +492,15 @@ Runtime const *Look_RuntimeOf(Look const *look, u32 allocator) {
     }
     return 0;
 }
+
+Runtime const *Look_TypesOf(Look const *look, u32 *allocator) {
+    for (u32 id = 1; id < Alloc_Count() && id < 64; id++) {
+        Runtime const *rt = look->runtimes >> id & 1 ? Runtime_Of(id) : 0;
+        if (rt && rt->types) {
+            if (allocator)
+                *allocator = id;
+            return rt;
+        }
+    }
+    return 0;
+}

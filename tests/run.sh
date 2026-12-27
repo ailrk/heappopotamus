@@ -776,6 +776,14 @@ else
     skip "grains: changed at random (no python3)"
 fi
 
+# the map by type, of a runtime made up for it (tests/by_type_rt.c): what it says, and what a new answer moves and tells
+if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc tests/by_type_rt.c -o "$t/fake-types.so" 2> "$t/fake-types.err"; then
+    out=$(python3 tests/by_type.py "$hp" "$toy" "$t/fake-types.so" 2>&1)
+    check "types: modules, types and links as the runtime says them, each in its place ($out)" '[ -z "$out" ]'
+else
+    skip "types: the map by type (no python3, or no compiler: $(head -1 "$t/fake-types.err" 2>/dev/null))"
+fi
+
 # refresh brings the view and answers with the news after its first line
 {
     msg open "$toy${tab}address"

@@ -569,6 +569,7 @@ void Bpf_Detach(Bpf *b); /* the probes taken out: the program runs as before */
 typedef enum {
     View_Address, /* the program > regions of memory > buckets of addresses > chunks */
     View_Site,    /* the program > call sites > buckets of addresses > chunks */
+    View_Type,    /* the program > modules > types, as its runtime says (heap_types.c) */
 } ViewKind;
 
 typedef struct Map Map;
@@ -621,6 +622,8 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32
 #define VALUES_ROWS 100      /* chunks on a page of it */
 b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
 #define TAB_BYTES "bytes" /* the tab's name: what it is asked for by, the same in every language */
+#define TAB_TYPE  "type"  /* the tab of a type's box: how many there are, what points to them, and what they point to */
+b32 Map_TypePage(Map *map, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
 /* what stands beside page K of that tab (`values`: of the other) when the cursor is on the cell of a key (empty: on none): the
  * object it is in, with all its fields, where it is declared and was allocated, what points to it */
 b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 values, u64 k, String8 key, String8 *text,
@@ -651,6 +654,8 @@ typedef struct {
     u32 chunks;
 } MapRegion;
 MapRegion const *Map_Regions(Map *map, u32 *count, u64 *live_bytes);
+/* by type: what the program's memory is made of, so that it adds up to what the kernel says it has; else none */
+MapRegion const *Map_Parts(Map *map, u32 *count, u64 *resident);
 String8 const *Map_HelperStats(Map *map, u32 *count); /* the helpers' `stat` lines, as they said them last */
 
 /* ---- lopan's protocol (heap_serve.c) ---- */
