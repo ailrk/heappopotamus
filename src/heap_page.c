@@ -908,10 +908,8 @@ internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id,
         if (got[i])
             said = page_fields(map, p, arena, c, site->pc, c->addr, c->addr + c->size, offs[i], bytes[i], got[i]);
 
-        /* Whose the rows under it are. A place in from the line's beginning: what stays in sight above is the numbers
-         * of the bytes (page_ruler), and lopan keeps the last heading that begins a line */
-        OutStr(&pen.out, Str8Lit(" "));
-        pen.col++;
+        /* Whose the rows under it are: a title, which lopan puts beside the first of them where there is room (the
+         * tab's flag `aside`), and which doesn't take the place of the numbers it keeps in sight (page_ruler) */
         pen_put(&pen, said.type.size ? said.type : where, Paint_Heading);
         OutStr(&pen.out, Str8Lit("  "));
         pen.col += 2;

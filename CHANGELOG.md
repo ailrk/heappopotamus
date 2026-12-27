@@ -10,7 +10,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - In the editor the bytes have their numbers above them, 00 to 0f, which stay
   in sight. The bytes of a pointer are bytes like the others, in a colour of
   their own; the panel is where it leads from. With a lopan that draws
-  tones, each field's bytes stand on one.
+  tones, each field's bytes stand on one. In a block or a region each
+  chunk's type and address stand beside its first row, where the window has
+  room, else above it. Needs a lopan newer than 0.9.0.
 - **Read these bytes as a type you pick.** Where a chunk's type isn't known,
   or was guessed wrongly, the panel lists the program's types that fit: press
   `e` on "this chunk" or "all of this call site" and type a name, its

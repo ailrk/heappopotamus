@@ -110,7 +110,7 @@ if not pears:
     t.end()
     sys.exit(1)
 pear = pears[0]
-expect("the tab, its pages and its panel", unescape(t.tabs[pear]) == "bytes\t1\t\tpanel tint parts", t.tabs[pear])
+expect("the tab, its pages and its panel", unescape(t.tabs[pear]) == "bytes\t1\t\tpanel tint parts aside", t.tabs[pear])
 
 # what it says
 text, spans, asked = t.panel(pear, "fc")
@@ -170,8 +170,10 @@ for box in (pear, "heap"):
     ruler, row = lines_of[at], next(l for l in lines_of[at:] if l.startswith("+0000"))
     expect(f"{box}: the bytes' numbers", ruler == "       00 01 02 03 04 05 06 07  08 09 0a 0b 0c 0d 0e 0f  0123456789abcdef" and [x[1:4] for x in spans if x[0] == str(at + 1)] == [["1", "7", "6"], ["8", str(len(ruler) - 7), "1"]], ruler)
     expect(f"{box}: they stand over the bytes and letters", len(ruler) == len(row) and all((a == " ") == (b == " ") for a, b in zip(ruler[7:55], row[7:55])), [ruler, row])
-    others = [x for x in spans if x[3] == "6" and x[1] == "1" and x[0] != str(at + 1)]
-    expect(f"{box}: no other heading takes their place", not others, others)
+    # the chunks' titles begin with a heading, too, but aren't all of one: by that lopan puts them beside the bytes, and
+    # keeps the numbers in sight, not them
+    titles = [(lines_of[int(x[0]) - 1], x) for x in spans if x[3] == "6" and x[1] == "1" and x[0] != str(at + 1)]
+    expect(f"{box}: no other heading takes their place", all(int(x[2]) < len(l.encode()) for l, x in titles) and bool(titles) == (box == "heap"), titles[:3])
 # a pointer's bytes are bytes: written, and told apart, but no link; that is the panel's
 text, spans, _ = t.text(pear, "1", "bytes")
 bytes_of = lambda key: [x for x in spans if len(x) > 4 and x[4] == key]
@@ -303,7 +305,7 @@ for box in boxes:
         expect(f"{box}: page {k} of {pages}", text and back == [str(k), "bytes"], back)
         now = None
         for line in text.split(NL):
-            head = re.match(r" (\S.*?)  (0x[0-9a-f]+)  [0-9]+ [KM]?B", line)
+            head = re.match(r"([^\s+].*?)  (0x[0-9a-f]+)  [0-9]+ [KM]?B", line)
             if head:
                 now = head[2]
                 seen.setdefault(now, [head[1], b""])
@@ -390,7 +392,7 @@ for _ in range(10):
     if tabs:
         break
     time.sleep(0.3)
-expect("the small ones' tabs", tabs == ["bytes\t1\t\tpanel tint parts\nvalues\t3\t\tpanel tint parts"], tabs)
+expect("the small ones' tabs", tabs == ["bytes\t1\t\tpanel tint parts aside\nvalues\t3\t\tpanel tint parts"], tabs)
 told = []
 for k in ["1", "2", "3"]:
     rows = re.findall(r"^0x([0-9a-f]+) ", t.text("site-small_new", k, "values")[0], re.M)

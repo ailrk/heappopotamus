@@ -1401,7 +1401,7 @@ internal void pages_say(Out *o, String8 id, u64 bytes, u32 chunks) {
     /* a tab's NAME PAGES SAYS FLAGS, escaped once more as one field */
     OutStr(o, Str8Lit("a\t"));
     OutField(o, id);
-    OutF(o, "\ttabs\t" TAB_BYTES "\\t%llu\\t\\tpanel tint parts", pages);
+    OutF(o, "\ttabs\t" TAB_BYTES "\\t%llu\\t\\tpanel tint parts aside", pages);
     if (chunks)
         OutF(o, "\\n" TAB_VALUES "\\t%u\\t\\tpanel tint parts", (chunks + VALUES_ROWS - 1) / VALUES_ROWS);
     OutStr(o, Str8Lit("\n"));
