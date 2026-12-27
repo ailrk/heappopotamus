@@ -2172,6 +2172,18 @@ b32 Map_TypePage(Map *map, Arena *arena, String8 id, u64 k, String8 *text, Strin
                 0);
         pen_newline(&pen);
     }
+    if (t->count) {
+        pen_put(&pen, Str8Lit("those that nobody uses any more are among them until all of the heap is collected"),
+                Paint_Comment);
+        pen_newline(&pen);
+    }
+    if (about.holds) {
+        pen_put(&pen,
+                Str8F(arena, "about %.*s of the libraries' types are held through these",
+                      Str8Expand(Types_Size(arena, about.holds))),
+                0);
+        pen_newline(&pen);
+    }
     if (t->made.size) {
         pen_put(&pen, Str8F(arena, "made by %.*s", Str8Expand(t->made)), 0);
         pen_newline(&pen);

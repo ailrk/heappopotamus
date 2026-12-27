@@ -34,11 +34,37 @@ internal void many_types(Arena *arena, u32 n, u32 step, HeapTypes *out) {
                                     i % 7 ? Whose_Library : Whose_Own,
                                     i % 5 ? Type_Value : Type_Thunk,
                                     i + step,
-                                    (u64)(i + step) * 24,
+                                    i % 200 < 100 ? (u64)(i + step) * 24 : 8,
                                     0,
                                     0 };
         for (u32 k = 0; k < 4; k++)
-            out->links[i * 4 + k] = (HeapTypeLink){ i, (i * 31 + k * 977) % n, k + 1 };
+            out->links[i * 4 + k] = (HeapTypeLink){ i, (i * 31 + k * 977) % n, i % 200 < 100 ? k + 1 : 0 };
+    }
+}
+
+/* a server of 40 modules with a few bytes each, and the libraries' types beside them, more of them the more it is used */
+internal void a_server(Arena *arena, u32 used, HeapTypes *out) {
+    enum {
+        OWN = 40,
+        LIBRARY = 90
+    };
+    out->types = PushArray(arena, HeapType, OWN + LIBRARY);
+    out->count = OWN + LIBRARY;
+    for (u32 i = 0; i < OWN + LIBRARY; i++) {
+        b32 own = i < OWN;
+        String8 module = Str8F(arena, own ? "Server.Part%u" : "Lib.M%u", own ? i : i % 9);
+        String8 name = Str8F(arena, "T%u", i);
+        u64 count = own ? 1 : 1 + (u64)(i % 7) * 50 * (1 + 200ull * used);
+        out->types[i] = (HeapType){ Str8F(arena, "%.*s.%.*s", Str8Expand(module), Str8Expand(name)),
+                                    module,
+                                    name,
+                                    Str8(0, 0),
+                                    own ? Whose_Own : Whose_Library,
+                                    Type_Value,
+                                    count,
+                                    count * 32,
+                                    0,
+                                    0 };
     }
 }
 
@@ -47,6 +73,10 @@ internal b32 fake_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
     u32 step = step_now();
     if (step == 99)
         return b_false; /* it can't say now */
+    if (step >= 2000) {
+        a_server(arena, step - 2000, out);
+        return b_true;
+    }
     if (step >= 1000) {
         many_types(arena, 5000, step, out);
         return b_true;
@@ -83,18 +113,16 @@ internal b32 fake_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
     if (step == 2)
         all[1].count += 10000, all[1].bytes += 160000; /* a leak */
     if (step >= 10)                                    /* a leak, and a type of which there are a few more each time */
-        all[2].count += step - 10, all[2].bytes += (step - 10) * 40, all[1].count += (step - 10) * 20000,
-            all[1].bytes += (step - 10) * 320000;
+        all[2].count += step - 10, all[2].bytes += (step - 10) * 40, all[7].bytes += (step - 10) * 2000000,
+            all[1].count += (step - 10) * 20000, all[1].bytes += (step - 10) * 320000;
     if (step == 3)
         all[2] = all[1], all[2].key = Str8Lit("Main.Leaf"), all[2].count = 5,
         all[2].bytes = 80; /* a key twice; Item gone */
     out->types = PushArray(arena, HeapType, count);
     MemCopy(out->types, all, count * sizeof(HeapType));
     out->count = count;
-    HeapTypeLink links[] = { { 0, 0, 39999 },
-                             { 0, 1, 41000 },
-                             { 6, 7, 90000 },
-                             { 6, 77, 5 }, /* no such type */
+    HeapTypeLink links[] = { { 1, 6, 500 }, /* a list in each leaf, and in the list numbers */
+                             { 0, 0, 39999 }, { 0, 1, 41000 }, { 6, 7, 90000 }, { 6, 77, 5 }, /* no such type */
                              { 0, 11, 5 } /* one there is none of */ };
     out->link_count = ArrayCount(links);
     out->links = PushArray(arena, HeapTypeLink, out->link_count);

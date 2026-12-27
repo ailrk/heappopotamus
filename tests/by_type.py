@@ -74,31 +74,31 @@ s = Session("")
 expect("the grain is offered, first", s.opened[-1] == "type site address shape", s.opened)
 s.look()
 name = lambda i: s.nodes.get(i, ("", ""))[1]
-expect("it opens by type without being asked to", name("own/Main") == "Main  1.8 MB", s.nodes)
+expect("it opens by type without being asked to", name("own/Main") == "Main  1.8 MB, holds 6.0 MB", s.nodes)
 expect("a type: how many, how much, in its module", s.nodes.get("type/Main.Node") == ("own/Main", "Node  x40,000  1.2 MB"), name("type/Main.Node"))
-expect("the young ones are not among them, but beside", re.search(r"32 B each\. And 3,000 just made", s.labels.get("type/Main.Node", "")), s.labels.get("type/Main.Node"))
-expect("one that has only young ones", name("type/Shop.Till.Receipt") == "Receipt  just made", name("type/Shop.Till.Receipt"))
+expect("the young ones are not among them, but beside", re.search(r"32 B each, dead ones among them until .* And 3,000 just made", s.labels.get("type/Main.Node", "")), s.labels.get("type/Main.Node"))
+expect("one that has only young ones", name("type/Shop.Till.Receipt") == "Receipt  x0  0 B", name("type/Shop.Till.Receipt"))
 expect("what was put off, by who made it", s.nodes.get("type/thunk/Main/0") == ("thunks", "total, Toy.hs:77  x12,000  281 KB"), name("type/thunk/Main/0"))
 expect("by what a type is the program's own", "package main" in s.labels.get("own/Main", ""), s.labels)
 expect("how the places can be known", s.labels.get("thunks", "").startswith("Built with -places it says where. What was put off"), s.labels.get("thunks"))
-for shut in ["libraries", "runtime", "thunks/libraries"]:
+for shut in ["libraries", "runtime", "rest", "thunks/libraries"]:
     expect(f"{shut} is there, and closed", shut in s.nodes and not [n for n, (up, _) in s.nodes.items() if up == shut], s.nodes)
 expect("no box for a type of which there never was one", "type/Main.Never" not in s.nodes, list(s.nodes))
 expect("no node for a chunk", not [n for n in s.nodes if n.startswith(("0x", "site-", "heap"))], list(s.nodes))
-expect("the links, with their number; none to a type there isn't", s.edges == {("type/Main.Node", "type/Main.Node"): 39999, ("type/Main.Node", "type/Main.Leaf"): 41000}, s.edges)
+expect("the links, with their number; none to a type there isn't", s.edges == {("type/Main.Node", "type/Main.Node"): 39999, ("type/Main.Node", "type/Main.Leaf"): 41000, ("type/Main.Leaf", "libraries"): 500}, s.edges)
+expect("what a type of the program's holds of the libraries'", name("type/Main.Leaf") == "Leaf  x41,000  641 KB, holds 6.0 MB" and name("own/Main") == "Main  1.8 MB, holds 6.0 MB", [name("type/Main.Leaf"), name("own/Main")])
 
-# the first line adds up to what the kernel says
-rss = re.search(r"  ([0-9.]+) (KB|MB) in memory$", name("."))
+# the first line adds up to what the kernel says, and so do the boxes: what is missing is said, too
 parts = [l.split(T) for l in s.told.split(NL) if l.startswith("stat" + T + "memory" + T)]
 sizes = {unescape(p[2]): int(re.search(r"^(\d+) bytes", unescape(p[-1]))[1]) for p in parts}
-expect("its parts are said", rss and {"by type", "room Fake keeps", "C's", "the program's file and its libraries"} <= set(sizes), [name("."), sizes])
-expect("by type is all of them, young ones too", sizes.get("by type") == 11833772, sizes)
-expect("and in a sentence", "by type" in s.labels.get(".", "") and "never touched" in s.labels.get(".", ""), s.labels.get("."))
+expect("its parts are said, the most first", {"by type", "just made", "C's", "the program's file and its libraries"} <= set(sizes) and list(sizes.values()) == sorted(sizes.values(), reverse=True), sizes)
+expect("by type is what outlived a collection", sizes.get("by type") == 10056172 and sizes.get("just made") == 1777600, sizes)
+expect("and in a sentence", s.labels.get(".", "").startswith("9.6 MB by type, "), s.labels.get("."))
 
 # gone into, the closed boxes say what is in them; selected, too
 far = dict(s.boxes)
 s.look(scale="2")
-expect("near, all is there", {"type/GHC.Types.:", "libraries/Data.Map.Internal", "type/STACK", "c", "room/kept for later", "unread"} <= set(s.nodes), list(s.nodes))
+expect("near, all is there", {"type/GHC.Types.:", "libraries/Data.Map.Internal", "type/STACK", "c", "files", "young", "room/kept for later", "unread"} <= set(s.nodes), list(s.nodes))
 expect("a key with what a record is made of", s.nodes.get("type/odd\tkey\n\\") == ("libraries/(no module)", "a\tb\\  x3  300 B"), [n for n in s.nodes if "odd" in n])
 expect("nothing moved by it", all(s.boxes[n] == far[n] for n in far), [(n, far[n], s.boxes.get(n)) for n in far if s.boxes.get(n) != far[n]])
 for n, (up, _) in s.nodes.items():
@@ -121,7 +121,7 @@ expect("a type in a closed box is found by its name", "libraries/Data.Map.Intern
 
 # a type's page
 text, spans = [unescape(x) for x in s.ask("files", "type/Main.Leaf" + T + "1" + T + "type").rstrip(NL).split(T)[2:4]]
-expect("a type's page: what points to it", text.startswith("Main.Leaf  a type, the program's own" + NL + "41,000 outlived a collection, 641 KB, 16 B each" + NL) and re.search(r"^pointed to by\ntype +pointers +of these +bytes\nMain\.Node +41,000 +43,000 +1\.3 MB$", text, re.M) and "points to  no type" in text, text)
+expect("a type's page: what points to it", text.startswith("Main.Leaf  a type, the program's own" + NL + "41,000 outlived a collection, 641 KB, 16 B each" + NL + "those that nobody uses any more are among them until all of the heap is collected" + NL + "about 6.0 MB of the libraries' types are held through these" + NL) and re.search(r"^pointed to by\ntype +pointers +of these +bytes\nMain\.Node +41,000 +43,000 +1\.3 MB$", text, re.M) and re.search(r"^points to\ntype .*\nGHC\.Types\.: +500 ", text, re.M), text)
 expect("with a way there", any(x.split(T)[5:7] == ["", "type/Main.Node"] for x in spans.split(NL)), spans)
 expect("the tab is said", s.a.get(("type/Main.Leaf", "tabs")) == "type\t1\t\ttint", s.a.get(("type/Main.Leaf", "tabs")))
 for asked in ["type/Main.Leaf" + T + "2" + T + "type", "own/Main" + T + "1" + T + "type", "type/none" + T + "1" + T + "type", "type/Main.Leaf" + T + "1" + T + "bytes", "type/Main.Leaf" + T + "1"]:
@@ -147,17 +147,17 @@ kinds = {m[1]: m[2] if len(m) > 2 else "" for m in change(2)}
 expect("what outlived a collection and is more: it grew", kinds.get("type/Main.Leaf") == "grew" and kinds.get("type/Main.Node") != "grew", kinds)
 change(3)
 s.look()
-expect("a key said twice is one type", name("type/Main.Leaf") == "Leaf  x41,005  641 KB", name("type/Main.Leaf"))
-expect("one that is gone keeps its box", name("type/Shop.Till.Item") == "Item  none now", name("type/Shop.Till.Item"))
+expect("a key said twice is one type", name("type/Main.Leaf") == "Leaf  x41,005  641 KB, holds 6.0 MB", name("type/Main.Leaf"))
+expect("one that is gone keeps its box", name("type/Shop.Till.Item") == "Item  x0  0 B", name("type/Shop.Till.Item"))
 expect("and all others theirs", all(s.boxes[n] == before[n] for n in before if n != "." and not n.startswith("own/")), [(n, before[n], s.boxes[n]) for n in before if s.boxes[n] != before[n]] )
 change(99)
 s.look()
-expect("when it can't say, what it said last stays", name("type/Main.Leaf") == "Leaf  x41,005  641 KB", s.nodes)
+expect("when it can't say, what it said last stays", name("type/Main.Leaf") == "Leaf  x41,005  641 KB, holds 6.0 MB", s.nodes)
 
 # paused, the map is as it was; and the other grains are as ever
 say(2)
 s.look(flags="paused")
-expect("paused: not asked", name("type/Main.Leaf") == "Leaf  x41,005  641 KB", name("type/Main.Leaf"))
+expect("paused: not asked", name("type/Main.Leaf") == "Leaf  x41,005  641 KB, holds 6.0 MB", name("type/Main.Leaf"))
 s.look()
 s.ask("grain", "site")
 s.look()
@@ -178,6 +178,9 @@ for n in range(11, 24):
 s.look()
 growing = {i for (i, layer) in s.a if layer == "growing"}
 expect("growing: the leak and its module, no room, nothing young", growing == {"type/Main.Leaf", "own/Main"}, growing)
+s.look(scale="2")
+growing = {i for (i, layer) in s.a if layer == "growing"}
+expect("nor the numbers in its lists, which grew most, but are there because of it", growing == {"type/Main.Leaf", "own/Main"}, growing)
 s.end()
 
 # thousands of types: laid out and told in a moment, near (all of it said) as from far away
@@ -190,8 +193,25 @@ for scale in ["0.05", "2"]:
     took = int(s.ask("refresh", NL + T.join(["0", "0", "30000", "30000", scale, "", "150"])).split(NL)[0].split(T)[1])
     s.look(scale=scale)
     expect(f"5,000 types at {scale}: {took} ms", took < 400 and (len(s.nodes) > 5000) == (scale == "2"), len(s.nodes))
+    others = [n for n, (up, _) in s.nodes.items() if up == "others"]
+    expect(f"many modules: those with little are in one box, {'open' if scale == '2' else 'closed'}", "others" in s.nodes and bool(others) == (scale == "2"), others[:3])
     if os.environ.get("TIMES"):
         print(scale, took, "ms", len(s.nodes), "nodes", file=sys.stderr)
+s.end()
+
+# a server that is used: the libraries' types come to be a hundred times what they were beside its many small modules,
+# which must not end up as a strip of boxes without names
+say(2000)
+s = Session("type")
+s.look()
+for used in range(2001, 2005):
+    change(used)
+s.look()
+_, _, w, h = s.boxes["."]
+tops = [n for n, (up, _) in s.nodes.items() if up == "."]
+expect("the map is as wide as a screen, more or less", 0.8 < w / h < 5, [w, h])
+expect("no box so small beside the biggest that its name can't be read", all(s.boxes[n][2] * 5.1 >= max(s.boxes[m][2] for m in tops) for n in tops), [(n, s.boxes[n]) for n in tops])
+expect("nor a crowd of them", len(tops) < 12, tops)
 s.end()
 
 # at the first look it can't say yet
