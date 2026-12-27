@@ -602,6 +602,16 @@ if command -v python3 > /dev/null; then
         out=$(python3 tests/real.py "$hp" "$t/toy-real" 2>&1)
         check "edit: a double, a float, a whole number each gets what was typed, or it is refused ($out)" '[ -z "$out" ]'
     fi
+    # the editor's panel: a program with a field of each kind, by whichever compilers there are
+    panel_tried=""
+    for compiler in "${CC:-cc}" gcc clang; do
+        command -v "${compiler%% *}" > /dev/null || continue
+        case " $panel_tried " in *" $compiler "*) continue ;; esac
+        panel_tried="$panel_tried $compiler"
+        rm -rf "$t/panel" && mkdir "$t/panel"
+        out=$(python3 tests/panel.py "$hp" toys "$compiler" "$t/panel" 2>/dev/null) || out="${out:-it ended with an error}"
+        check "panel ($compiler): fields, where declared and allocated; each kind of value written and undone; a source newer or gone ($out)" '[ -z "$out" ]'
+    done
     out=$(python3 tests/edit.py "$hp" "$toy" 2>&1)
     check "edit: a page's byte written and put back by its undo; a stale write, no value, a read-only mapping refused; a field as a number ($out)" '[ -z "$out" ]'
     # what the bytes are: pointers to chunks, with their size and site; code, by its function

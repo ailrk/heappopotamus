@@ -1269,6 +1269,19 @@ internal GrowRow *grow_row(Map *map, u64 key, b32 make) {
     return row;
 }
 
+/* a node's bytes can be read a page at a time: in a tab of the editor's, with a panel beside it; and as
+ * `pages`, for a lopan from before there were tabs */
+internal void pages_say(Out *o, String8 id, u64 bytes) {
+    unsigned long long pages = (bytes + PAGE_BYTES - 1) / PAGE_BYTES;
+    OutStr(o, Str8Lit("a\t"));
+    OutField(o, id);
+    OutF(o, "\tpages\t%llu\n", pages);
+    /* a tab's NAME PAGES SAYS FLAGS, escaped once more as one field */
+    OutStr(o, Str8Lit("a\t"));
+    OutField(o, id);
+    OutF(o, "\ttabs\t" TAB_BYTES "\\t%llu\\t\\tpanel\n", pages);
+}
+
 /* `a ID LAYER VALUE` */
 internal void layer_value(Out *o, String8 id, char const *layer, u64 value) {
     OutStr(o, Str8Lit("a\t"));
@@ -2255,15 +2268,11 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
              * small chunk has its page too, though its box shows all of it */
             u64 size = chunks[nd->chunk].size;
             if (size) {
-                OutStr(&o, Str8Lit("a\t"));
-                OutField(&o, nd->id);
-                OutF(&o, "\tpages\t%llu\n", (unsigned long long)((size + PAGE_BYTES - 1) / PAGE_BYTES));
+                pages_say(&o, nd->id, size);
             }
         }
         if (nd->kind == N_Mapping && nd->bytes) {
-            OutStr(&o, Str8Lit("a\t"));
-            OutField(&o, nd->id);
-            OutF(&o, "\tpages\t%llu\n", (unsigned long long)((nd->bytes + PAGE_BYTES - 1) / PAGE_BYTES));
+            pages_say(&o, nd->id, nd->bytes);
         }
         b32 leaf = nd->kind == N_Chunk || nd->kind == N_Mapping || (nd->kind == N_Bucket && !nd->promoted);
         /* a summary is a leaf without text, a box with its name; so is a chunk while too far to read */

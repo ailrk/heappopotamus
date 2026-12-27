@@ -5,6 +5,20 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+### New
+
+- **In lopan's editor a panel says what a chunk is**: all the fields of
+  its struct with their values, what its pointers lead to, where the
+  struct is declared, the line that allocated the chunk, and what points
+  to it. The source is shown from your files. Without debug info the bytes
+  are read as numbers of each size. Needs a lopan newer than 0.9.0; an
+  older one shows the pages as before.
+- Text can be written as text, and an enum by its name.
+
+### Fixed
+
+- A union in a program built by GCC has its first member shown.
+
 ## 0.4.1
 
 Speaks protocol 3, as lopan 0.9.0 does.

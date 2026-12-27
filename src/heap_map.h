@@ -26,7 +26,8 @@ enum {
     Paint_String,
     Paint_Number,
     Paint_Keyword,
-    Paint_Type
+    Paint_Type,
+    Paint_Heading
 };
 
 /* a bucket's (or a page's) text being made: its lines, their colours, its links */

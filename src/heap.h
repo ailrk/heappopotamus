@@ -367,6 +367,44 @@ String8 Runtime_TapTrouble(Proc *p, Arena *arena);
 u32 Dwarf_ChunkFields(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks,
                       PageView const *page, Arena *arena, ChunkField **out, String8 *what);
 
+/* what kind of value a field has: how it is shown, and how what is typed for it is read */
+typedef enum {
+    Value_Other,   /* shown, and not to be written from here */
+    Value_Number,  /* a whole number */
+    Value_Real,    /* one with a point */
+    Value_Text,    /* letters, up to a 0 */
+    Value_Enum,    /* one of `names` */
+    Value_Pointer, /* its value is not said here: what an address is, the map knows */
+} ValueKind;
+
+/* a field in parts, for the editor's panel: its name, its value and its type each by themselves */
+typedef struct {
+    u64 off; /* from the chunk's start */
+    u32 len; /* 0: where it is is not known (a bit field) */
+    ValueKind kind;
+    String8 path; /* its name in the struct: "age", "accounts[0]", "home.city" */
+    String8 value, type;
+    String8 names; /* an enum's, "NAME:VALUE,NAME:VALUE"; empty if too many */
+    String8 leads; /* a pointer's: what it leads to, said short; empty if not known */
+    u32 decl_line; /* where the struct's member it is in is declared; 0 if not said */
+} TypedField;
+typedef struct {
+    String8 type;
+    u64 count, index; /* the chunk holds that many of it; this is which (from 0) */
+    u64 off, size;    /* where in the chunk it begins */
+    TypedField *fields;
+    u32 field_count;
+    String8 decl_path; /* the file it is declared in, as the compiler had it; empty if not said */
+    u32 decl_line;
+} TypedObject;
+/* what is at `at` in chunk c, by its debug info (found as Dwarf_ChunkFields finds it), read now: false if
+ * that says nothing */
+b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, u64 at,
+                 Arena *arena, TypedObject *out);
+/* the file (as the compiler had it) and the line the code at pc was compiled from; false if not known. For
+ * a return address ask about the one before it, which is in the call */
+b32 Dwarf_Line(Proc *p, Mappings maps, u64 pc, Arena *arena, String8 *file, u32 *line);
+
 /* the variables of a function's frame on a thread's stack, by its debug info: pc an address in the
  * function (where it is, in that frame), fp its frame pointer (the address of its saved one), frame the
  * address the page's offsets are from. Those whose place is said from the frame's base are given (a
@@ -490,12 +528,18 @@ String8 Map_Text(Map *map, String8 id);  /* a bucket's text; empty if no such */
 String8 Map_Paint(Map *map, String8 id); /* LINE COL LEN CLASS, a line each */
 String8 Map_Hunks(Map *map, String8 id); /* LINE0 LINE1 ONLY_REMOVED OLD, a line each */
 /* page K (from 1) of a chunk's bytes, PAGE_BYTES each, read now: its text, and its spans (what is said
- * of each piece of it, a line each: LINE COL LEN CLASS [KEY [NOTE [DST [EDIT [PAGE]]]]], its bytes' cells
- * and its pointers' links among them: lines from 1 at the page's top); false if no such */
-b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
+ * of each piece of it, a line each: LINE COL LEN CLASS [KEY [NOTE [DST [EDIT [PAGE [TAB [K]]]]]]], its bytes'
+ * cells and its pointers' links among them: lines from 1 at the page's top); false if no such. tab: for the
+ * editor's tab of bytes, which has a panel beside it: without what that says */
+b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32 tab, String8 *text, String8 *spans);
+#define TAB_BYTES "bytes" /* the tab's name: what it is asked for by, the same in every language */
+/* what stands beside page K of that tab when the cursor is on the cell of a key (empty: on none): the
+ * object it is in, with all its fields, where it is declared and was allocated, what points to it */
+b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, u64 k, String8 key, String8 *text,
+              String8 *spans);
 /* a write asked from a page (lopan's `edit`, `write EDIT TEXT`): edit is an id a page's span gave (which
- * bytes, and what they were then), text what to make of them (a byte: its hex digits; a field: a number,
- * or `x:` and its bytes in hex). Done only if the bytes are still what the page showed and their mapping
+ * bytes, what they were then, and how to read what is typed), text what to make of them (a byte: its hex
+ * digits; a field: a number, a name of its enum, letters, or `x:` and its bytes in hex). Done only if the bytes are still what the page showed and their mapping
  * may be written. *undo: the `write` that puts them back; *message: why not, when not */
 b32 Map_PageWrite(Proc *p, Model *model, Arena *arena, String8 edit, String8 text, String8 *undo, String8 *message);
 /* the chunks under a node of the last build (a bucket's, a region's or call site's, the program's: all),

@@ -999,9 +999,10 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         fields(arena, body, f, 2);
         serve_find(s, arena, (u32)Str8ToU64(f[0], 10), f[1], o);
     } else if (Str8Match(word, Str8Lit("files"))) {
-        /* files: a line each, `ID` (a node's own text, the id escaped as a field) or `ID \t K` (page K of its bytes, from 1, read
-         * now: its `pages` attribute says how many); for each, in the order asked, `t ID TEXT SPANS HUNKS
-         * [K]` (empty if it has none: a summary, a mapping's own text, no such page, or gone). A page's
+        /* files: a line each, `ID` (a node's own text, the id escaped as a field), `ID \t K` (page K of its
+         * bytes, from 1, read now: its `pages` attribute says how many), `ID \t K \t TAB` (the same, of a tab
+         * of the editor's) or `ID \t K \t TAB \t panel \t KEY` (what is said beside it of the cell KEY); for
+         * each, in the order asked, `t ID TEXT SPANS HUNKS [K [TAB [panel KEY]]]` (empty if it has none: a summary, a mapping's own text, no such page, or gone). A page's
          * spans carry its bytes' cells and its pointers' links; nothing follows the record */
         String8 rest = body;
         while (rest.size) {
@@ -1009,18 +1010,31 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             if (!id.size)
                 continue;
             id = Str8Unescape(arena, id); /* escaped as a field, so a tab in an id is not taken for a page */
-            u64 k = Str8ToU64(line, 10);
+            /* what is asked for goes back as it came, after the text */
+            String8 rest_of = line, number = Str8Eat(&rest_of, '\t');
+            String8 tab = Str8Unescape(arena, Str8Eat(&rest_of, '\t')), panel = Str8Eat(&rest_of, '\t');
+            String8 key = Str8Unescape(arena, rest_of);
+            u64 k = Str8ToU64(number, 10);
             OutStr(o, Str8Lit("t\t"));
             OutField(o, id);
             OutStr(o, Str8Lit("\t"));
             if (line.size) {
-                if (!Map_Page(s->map, s->proc, s->paused, arena, id, k, &text, &spans))
+                b32 known = b_false;
+                if (!tab.size)
+                    known = Map_Page(s->map, s->proc, s->paused, arena, id, k, b_false, &text, &spans);
+                else if (!Str8Match(tab, Str8Lit(TAB_BYTES)))
+                    known = b_false; /* a tab no node has */
+                else if (panel.size)
+                    known = Map_Panel(s->map, s->proc, s->model, arena, id, k, key, &text, &spans);
+                else
+                    known = Map_Page(s->map, s->proc, s->paused, arena, id, k, b_true, &text, &spans);
+                if (!known)
                     text = spans = Str8(0, 0);
                 OutField(o, text);
                 OutStr(o, Str8Lit("\t"));
                 OutField(o, spans);
                 OutStr(o, Str8Lit("\t\t"));
-                OutField(o, line);
+                OutStr(o, line);
             } else {
                 OutField(o, Map_Text(s->map, id));
                 OutStr(o, Str8Lit("\t"));

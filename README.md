@@ -543,6 +543,27 @@ says what the bytes under it are, field by field:
   are followed by their frame pointers (`-fno-omit-frame-pointer`). On
   arm64 variables are placed in clang's frames only, not in GCC's.
 
+In a lopan with the editor (after 0.9.0) a panel stands beside the bytes.
+It shows, for the byte the cursor is on:
+
+- the struct it is in, with all its fields: name, value and type. A
+  pointer is a link, and under it are the first values of what it leads
+  to. Of an array, it is the element the cursor is in;
+- where that struct is declared, and its declaration from your source
+  file;
+- the line that allocated the chunk, and the calls that led there;
+- which chunks point to it. Only the chunks on screen are looked through.
+
+`e` changes the value under the cursor, in the bytes or in the panel: a
+number, text, or an enum by its name. A value that does not fit is
+refused, with a message. `u` puts the old bytes back.
+
+The panel needs debug info (`cc -g`). Without it, the bytes from the
+cursor on are read as numbers of each size, and the panel says that the
+type is not known. A source file that is gone, or newer than the program,
+is told too. A bit field is named but not read, and of a union the first
+member is shown.
+
 `heappopotamus index --fields NAME PROG` prints this for the chunks
 named `NAME`, without a window.
 
@@ -630,7 +651,7 @@ src/
   heap_order.c         where a shape's chunks are drawn: chains, trees, bands, a table's cells
   heap_held.c          which chunks something points to, asked of all the program's memory
   heap_map.c           the map of a look, in lopan's format (heap_map.h: what its files share)
-  heap_page.c          a chunk's pages: its bytes, and what each field is
+  heap_page.c          a chunk's pages: its bytes, and what each field is; the editor's panel; what is written from them
   heap_out.c           the output buffer all of it is written through
   heap_names.c         a function's name as people read it: C++ and Rust demangled
   heap_walk.c          the chunks a running program already had, read from its heap
@@ -642,6 +663,7 @@ src/
   arch_x86_64.c, arch_arm64.c   each machine's answers, both compiled on both
   arch_*.bpf.h         the same for the probes, one of them in each build
   heap_dwarf.c         debug info (DWARF 4, 5): a chunk's type, its members
+  heap_lines.c         debug info's line numbers (DWARF 2 to 5): the file and line of an address
   heap_helper.c        helpers: programs of yours a spec runs
   heap_serve.c         lopan's remote protocol
   main.c               the `heappopotamus` command

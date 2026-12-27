@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""panel.py HEAPPOPOTAMUS TOYS CC DIR: the editor's panel (`files`, a line `ID K bytes panel KEY`) of toys/typed.c,
+built in DIR: a struct's fields with their values and types, what a pointer leads to, the declaration and
+the allocating line from the source; each kind of value written from it as it is typed and put back by its
+undo, to the byte; what is not such a value refused. And that it says so when the source is newer or gone,
+and when there is no debug info. Prints what was wrong; exits 1 if anything was."""
+import os, re, shutil, struct, subprocess, sys, time
+
+hp, toys, cc, folder = sys.argv[1:5]
+T, NL = "\t", "\n"
+wrong = []
+
+def expect(what, true, shown=""):
+    if not true:
+        wrong.append(f"{what}: {shown!r}" if shown != "" else what)
+
+def unescape(s):
+    return re.sub(r"\\(.)", lambda m: {"n": NL, "t": T}.get(m.group(1), m.group(1)), s)
+
+def escape(s):
+    return s.replace("\\", "\\\\").replace(T, "\\t").replace(NL, "\\n")
+
+class Program:
+    def __init__(self, path):
+        self.p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.ask("open", path + T + "address")
+        self.chunks = {}
+        until = time.time() + 20
+        while time.time() < until and len(self.chunks.get("fruit_new", [])) < 2:
+            time.sleep(0.4)
+            self.ask("refresh", NL + T.join(["0", "0", "30000", "30000", "20", "", "150"]))
+            self.ask("refresh", "")
+            index = self.ask("index-delta", "0")
+            self.tabs = {l.split(T)[1]: l.split(T)[3] for l in index.split(NL) if l.startswith("a" + T) and T + "tabs" + T in l}
+            self.chunks = {}
+            for f in (l.split(T) for l in index.split(NL) if l.startswith("n" + T)):
+                if f[3] == "chunk":
+                    self.chunks.setdefault(f[7].split()[0], []).append(f[1])
+
+    def ask(self, word, body=""):
+        b = body.encode()
+        self.p.stdin.write(f"{word}\t{len(b)}\n".encode() + b)
+        self.p.stdin.flush()
+        head = self.p.stdout.readline().decode().rstrip(NL)
+        return self.p.stdout.read(int(head.split(T)[1])).decode(errors="replace")
+
+    def text(self, *asked):
+        """a `t` record's text, its spans, and what it says was asked"""
+        f = self.ask("files", T.join(asked)).rstrip(NL).split(T)
+        spans = [[unescape(x) for x in l.split(T)] for l in unescape(f[3]).split(NL) if l]
+        return unescape(f[2]), spans, f[5:]
+
+    def panel(self, chunk, key):
+        return self.text(chunk, "1", "bytes", "panel", key)
+
+    def bytes(self, chunk):
+        """a chunk's bytes, from its page"""
+        rows = [l[7:55] for l in self.text(chunk, "1", "bytes")[0].split(NL) if re.match(r"\+[0-9a-f]{4}  ", l)]
+        return bytes.fromhex("".join(rows).replace(" ", ""))
+
+    def cell(self, chunk, key, field):
+        """what the panel shows of a field, and the id it is written by"""
+        text, spans, _ = self.panel(chunk, key)
+        for n, line in enumerate(text.split(NL), 1):
+            if re.match(r"[> ] " + re.escape(field) + "  ", line):
+                for x in spans:
+                    if int(x[0]) == n and len(x) > 7 and x[7]:
+                        return line[int(x[1]) - 1 : int(x[1]) - 1 + int(x[2])], x[7]
+                return line, None
+        return None, None
+
+    def write(self, edit, text):
+        f = [unescape(x) for x in self.ask("edit", T.join(["write", escape(edit), "", escape(text)])).split(T)]
+        return f[0] == "1", f[1].split(T), f[2]
+
+    def end(self):
+        self.p.stdin.close()
+        self.p.wait(10)
+
+source = os.path.join(folder, "typed.c")
+shutil.copy(os.path.join(toys, "typed.c"), source)
+os.utime(source, (1e9, 1e9))
+lines = open(source).read().split(NL)
+line_of = lambda words: next(i for i, l in enumerate(lines, 1) if words in l)
+built = os.path.join(folder, "typed")
+plain = os.path.join(folder, "typed-plain")
+flags = ["-std=gnu11", "-O1", "-fno-omit-frame-pointer"]
+subprocess.run([*cc.split(), *flags, "-g", source, "-o", built], check=True)
+subprocess.run([*cc.split(), *flags, source, "-o", plain], check=True)
+
+t = Program(built)
+pears = [c for c in t.chunks.get("fruit_new", []) if t.bytes(c).startswith(b"pear")]
+if not pears:
+    print("no chunk typed as a Fruit:", t.chunks, end="")
+    t.end()
+    sys.exit(1)
+pear = pears[0]
+expect("the tab, its pages and its panel", unescape(t.tabs[pear]) == "bytes\t1\t\tpanel", t.tabs[pear])
+
+# what it says
+text, spans, asked = t.panel(pear, "fc")
+expect("what was asked for comes back", asked == ["1", "bytes", "panel", "fc"], asked)
+for says in [
+    r"^Fruit$", r'^  name +"pear" +char\[12\]$', r"^> count +-3 +int$", r"^  weight +0\.1 +double$", r"^  price +2\.5 +float$",
+    r"^  state +RIPE +State$", r"^  sold +true +(_Bool|bool)$", r"^  sweet +not read: a bit field", r"^  at\.row +0 +short",
+    r"^  at\.column +9 +short", r'^ +"from the garden"$', r'^ +"apple", -3, 0\.1, \.\.\.$', r"^  either\.number +77 +long.*if the union holds that",
+    rf"^declared  typed\.c:{line_of('typedef struct Fruit')}$", r"^      int count;$", r"^  } Fruit;$",
+    rf"^  typed\.c:{line_of('*f = calloc')}, in fruit_new$", r"^  Fruit \*f = calloc\(1, sizeof \*f\);$",
+    rf"^  called from typed\.c:{line_of('fruit_new(' + chr(34) + 'pear')}, in main$",
+]:
+    expect(f"the panel does not say {says}", re.search(says, text, re.M), text if not wrong else "")
+expect("the source is not newer, and is said to be", "newer" not in text)
+marked = [text.split(NL)[int(x[0]) - 1] for x in spans if x[3] == "4"]
+expect("marked: the cursor's field and its declaration", [m.split()[:2] for m in marked] == [[">", "count"], ["int", "count;"]], marked)
+links = [x for x in spans if len(x) > 6 and x[6]]
+expect("a link opens the tab of bytes", links and all(x[9:11] == ["bytes", "1"] for x in links if x[6].startswith("0x")), links[:2])
+
+# which element of an array the cursor is in
+text, _, _ = t.panel(t.chunks["rows_new"][0], "f38")
+expect("the fourth row of ten", "4 of 10 in this chunk" in text and re.search(r"^  id +103 ", text, re.M) and re.search(r"^> value +0 ", text, re.M), text)
+
+# each kind of value, written as it is typed, and put back
+was = t.bytes(pear)
+for field, typed, shown, at, now in [
+    ("count", "12", "12", 12, struct.pack("<i", 12)),
+    ("weight", "600", "600.0", 16, struct.pack("<d", 600)),
+    ("price", "3", "3.0", 24, struct.pack("<f", 3)),
+    ("price", "-1e3", "-1000.0", 24, struct.pack("<f", -1000)),
+    ("state", "ROTTEN", "ROTTEN", 28, struct.pack("<i", 7)),
+    ("state", "0", "RAW", 28, struct.pack("<i", 0)),
+    ("sold", "false", "false", 32, b"\0"),
+    ("name", "plum", '"plum"', 0, b"plum".ljust(12, b"\0")),
+    ("name", '"a fig"', '"a fig"', 0, b"a fig".ljust(12, b"\0")),
+    ("name", "elevenchars", '"elevenchars"', 0, b"elevenchars\0"),
+    ("at.column", "-2", "-2", None, None),
+]:
+    before, edit = t.cell(pear, "f0", field)
+    done, undo, message = t.write(edit, typed) if edit else (False, [], "no id to write it by")
+    after = t.cell(pear, "f0", field)[0]
+    expect(f"{field} = {typed}", done and after == shown, [done, message, after])
+    if at is not None:
+        expect(f"{field} = {typed}: only its own bytes, and these", t.bytes(pear) == was[:at] + now + was[at + len(now) :], t.bytes(pear))
+    if done:
+        redone, redo, message = t.write(undo[1], undo[3])
+        expect(f"{field}: its undo", redone and t.bytes(pear) == was, message)
+        again, undo, message = t.write(redo[1], redo[3])
+        expect(f"{field}: written again by the undo's undo", again and t.cell(pear, "f0", field)[0] == shown, message)
+        t.write(undo[1], undo[3])
+        expect(f"{field}: and put back", t.bytes(pear) == was)
+
+# what is no such value is refused, and nothing is written
+for field, typed, why in [
+    ("count", "3000000000000", "fits"), ("count", "1.5", "whole"), ("weight", "heavy", "a number"), ("weight", "", ""), ("price", "1e300", "fits"), ("state", "SOUR", "RAW, RIPE, ROTTEN"),
+    ("sold", "maybe", "false, true"), ("name", "twelve chars", "too long"), ("name", "x" * 5000, "too long"),
+]:
+    edit = t.cell(pear, "f0", field)[1]
+    done, _, message = t.write(edit, typed)
+    expect(f"{field} = {typed[:20]!r} is refused", not done and why in message, message)
+edit = t.cell(pear, "f0", "name")[1]
+t.write(t.cell(pear, "f0", "name")[1], "quince")
+done, _, message = t.write(edit, "plum")
+expect("a text changed since is not written over", not done and "changed" in message, message)
+for broken in ["t", "t1", edit[:20], edit.replace("t", "q", 1), edit.split(".")[0] + "." + "00" * 300, "e" + edit[1:]]:
+    expect(f"a broken id: {broken[:30]}", not t.write(broken, "1")[0])
+# what is asked wrongly has no text, and is answered
+for asked in [("1", "bytes", "panel", "fffffffffffffffff"), ("1", "bytes", "panel", "f9999"), ("2", "bytes", "panel", ""), ("0", "bytes"), ("1", "nothing")]:
+    text, _, back = t.text(pear, *asked)
+    expect(f"asked for {asked}", text == "" and back == list(asked), [text[:60], back])
+
+# the source changed since, then gone
+os.utime(source)
+os.utime(built, (1.1e9, 1.1e9))
+expect("a newer source is told", "newer than the program" in t.panel(pear, "f0")[0])
+os.remove(source)
+text = t.panel(pear, "f0")[0]
+expect("a source that is gone is told, its line still said", "not on this machine" in text and "declared  typed.c:" in text, text)
+os.mkfifo(source)
+expect("a pipe in its place is not read", "not a source file" in t.panel(pear, "f0")[0])
+os.remove(source)
+t.end()
+
+# without debug info
+t = Program(plain)
+pear = [c for c in t.chunks.get("fruit_new", []) if t.bytes(c).startswith(b"pear")]
+if not pear:
+    wrong.append("without debug info: no chunk of fruit_new")
+else:
+    text, spans, _ = t.panel(pear[0], "+c")
+    for says in [r"^read as  the bytes from \+0xc on$", r"^  8 bits +-3 +0xfd$", r"^  32 bits +-3 +0xfffffffd$", r"^  in fruit_new$", r"^  its line is not known: no debug info there"]:
+        expect(f"without debug info the panel does not say {says}", re.search(says, text, re.M), text)
+    was = t.bytes(pear[0])
+    n = next(i for i, l in enumerate(t.panel(pear[0], "+10")[0].split(NL), 1) if l.startswith("  double"))
+    edit = [x[7] for x in t.panel(pear[0], "+10")[1] if int(x[0]) == n and len(x) > 7][0]
+    done, undo, message = t.write(edit, "2")
+    expect("read as a double, 2 is 2.0", done and t.bytes(pear[0])[16:24] == struct.pack("<d", 2), message)
+    t.write(undo[1], undo[3])
+    expect("and put back", t.bytes(pear[0]) == was)
+    # at the very end only what is left is read
+    text, _, _ = t.panel(pear[0], f"+{len(was) - 1:x}")
+    expect("the last byte is read as 8 bits alone", "8 bits" in text and "16 bits" not in text and "float" not in text, text)
+t.end()
+print("; ".join(wrong)[:3000], end="")
+sys.exit(1 if wrong else 0)
