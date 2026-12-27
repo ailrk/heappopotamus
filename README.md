@@ -10,6 +10,11 @@ changed bytes light up.
 heappopotamus works with [lopan](https://github.com/ailrk/lopan/): lopan
 draws the map, heappopotamus tells it what to draw.
 
+![the heap of a small bank program: a box for each function that allocated, lines between them; beside the map the bytes of its accounts, coloured by field, and the values of one account](docs/img/editor.png)
+
+The editor beside the map ([below](#the-editor)) needs a lopan newer than
+0.9.0, which isn't out yet. The map itself works with 0.9.0.
+
 ## Try it
 
 Needs lopan 0.9.0 or newer. Both have to speak the same protocol, 3
@@ -34,6 +39,10 @@ program is `bin/heappopotamus`, where the commands below say
 > it for the shell, and what it then says of the memory is wrong.
 >
 > Looking harms nothing.
+
+This page describes the newest source. Not in the download yet: Haskell's
+map by type, the panel in the editor, and reading bytes as a type you
+pick. [CHANGELOG.md](CHANGELOG.md) has the rest.
 
 ```sh
 nix develop            # with flakes turned on; or: direnv allow
@@ -95,7 +104,7 @@ Know this before you attach to a server that is at work. A program
 running in a terminal is stopped as Ctrl-Z would stop it, so its shell
 may put it in the background, where Ctrl-C no longer reaches it and it
 waits if it reads the terminal: `fg` there brings it back. The same
-happens, for a moment, when you change a byte from the pager. If
+happens, for a moment, when you change a value. If
 heappopotamus is ended in between it starts the program again first;
 only a `kill -9` of heappopotamus can leave it stopped (`kill -CONT
 PID` starts it). A stop and a start are signals to the program: a wait
@@ -302,6 +311,8 @@ In a language with a runtime, who allocated says little: it is always the
 runtime. Where the runtime can say what its heap is made of (Haskell, so
 far), the map opens by type:
 
+![a Haskell program by type: its module Main with Node, Account and Lazy, how many of each and how big; beside it what is not computed yet, the libraries' own, Haskell's own](docs/img/hs-types.png)
+
 - the program's own modules, a box each, and in them their types:
   `Node  x40,000  1.2 MB`;
 - `not computed yet`: what was put off until somebody needs it, by the
@@ -348,6 +359,68 @@ what it is made of. The boxes add up to it, with one for what is not known.
 
 An object has no box of its own: there are millions, and the collector
 moves them. `g` goes to the other grains and back.
+
+### The editor
+
+Select a box and press `o`: its bytes open beside the map, a page at a
+time, and the line at the foot says what is under the cursor. lopan 0.9.0
+shows these pages in a window over the map; what follows needs a newer one.
+
+A panel stands beside the bytes. Its parts are tabs, and speak of the byte
+the cursor is on:
+
+- `fields`: the struct it is in, a table of its fields: name, offset, size,
+  type and value. A struct, a union or an array in it is a row that opens,
+  and so is a pointer: under it stands what it leads to, one step. Of an
+  array of structs it is the element the cursor is in.
+- `read as`: what the bytes may be, the likeliest first: a number, a text, a
+  time, a pointer. They are read from the cursor, and from the beginning of
+  the 8 bytes it is in, so a click into the middle of a `double` finds it.
+  What they can hardly be is left out.
+  Below stands "read as a type": where the type isn't known, or was guessed
+  wrongly, `e` on "this chunk" or "all of this call site", then a type of
+  the program by its name, its beginning, or its number in the list of those
+  that fit. The bytes are shown by it from then on, as your choice; `-` or
+  `u` takes it back. It holds while the map is open, and writes nothing.
+- `source`: where the struct is declared, from your source file; the line
+  that allocated the chunk, and the calls that led there.
+- `pointers`: which chunks point to it, looked for among those on screen,
+  and where it points.
+
+A block, a region or a call site opens too. Its chunks' bytes follow one
+another by address, each under a line that names it, and the panel is
+that of the chunk the cursor is in. A second tab, `values`, has them as
+tables: one for each type, with a row for each chunk and a column for each
+field. A chunk of no known type has its size, who allocated it and how it
+begins. The tables have 100 chunks a page, 16 elements of an array and 24
+fields; the panel has the rest.
+
+`e` changes the value under the cursor, in the bytes or in the panel: a
+number, text, or an enum by its name. A value that does not fit is
+refused, with a message. `u` puts the old bytes back.
+
+What malloc gave out can be changed, and the program's variables: of a
+chunk heappopotamus sees when it is freed and another comes in its place.
+Not the heap of Haskell, Java, .NET, Node.js, OCaml or Erlang, whose
+collectors move objects while you read, nor Go's, PHP's or a thread's
+stack, where another may take the place unseen: the value would go to
+where the object was, or into another. The page says so. 0.4.1 and older
+don't refuse it: don't change values there. Nor in Python's heap, in any
+version, unless its allocator is probed (`just caps`): it isn't refused
+yet.
+
+The source lines are read from the path the program's debug info names, only if
+that is a plain file whose name ends as a source's does (`.c`, `.rs`,
+`.go`...). They are then on your screen for whoever sees it.
+
+The panel needs debug info (`cc -g`). Without it, the bytes from the
+cursor on are read as numbers of each size, and the panel says that the
+type is not known. A source file that is gone, or newer than the program,
+is told too. Where the compiler built a library's function into yours, the
+line is the library's (`boxed.rs:290`); your own line is under it. A bit field is named but not read.
+
+`heappopotamus index --fields NAME PROG` prints this for the chunks
+named `NAME`, without a window.
 
 ### A structure's shape
 
@@ -571,8 +644,8 @@ yours instead, which heappopotamus runs without its privileges.
 
 ### What a page says of its bytes
 
-lopan's pager shows a chunk (or a mapping) a page at a time, and the cursor
-says what the bytes under it are, field by field:
+In [the editor](#the-editor) the cursor says what the bytes under it are,
+field by field:
 
 - anyone's: a pointer to a chunk (its size, where it was made), into a
   mapping (a thread's stack, a library's variable), code (its function); a
@@ -612,62 +685,6 @@ says what the bytes under it are, field by field:
   are followed by their frame pointers (`-fno-omit-frame-pointer`). On
   arm64 some variables in clang's frames are not placed: those it counts
   from the stack pointer.
-
-In a lopan with the editor (after 0.9.0) a panel stands beside the bytes.
-Its parts are tabs, and speak of the byte the cursor is on:
-
-- `fields`: the struct it is in, a table of its fields: name, offset, size,
-  type and value. A struct, a union or an array in it is a row that opens,
-  and so is a pointer: under it stands what it leads to, one step. Of an
-  array of structs it is the element the cursor is in.
-- `read as`: what the bytes may be, the likeliest first: a number, a text, a
-  time, a pointer. They are read from the cursor, and from the beginning of
-  the 8 bytes it is in, so a click into the middle of a `double` finds it.
-  What they can hardly be is left out.
-  Below stands "read as a type": where the type isn't known, or was guessed
-  wrongly, `e` on "this chunk" or "all of this call site", then a type of
-  the program by its name, its beginning, or its number in the list of those
-  that fit. The bytes are shown by it from then on, as your choice; `-` or
-  `u` takes it back. It holds while the map is open, and writes nothing.
-- `source`: where the struct is declared, from your source file; the line
-  that allocated the chunk, and the calls that led there.
-- `pointers`: which chunks point to it, looked for among those on screen,
-  and where it points.
-
-A block, a region or a call site opens too. Its chunks' bytes follow one
-another by address, each under a line that names it, and the panel is
-that of the chunk the cursor is in. A second tab, `values`, has them as
-tables: one for each type, with a row for each chunk and a column for each
-field. A chunk of no known type has its size, who allocated it and how it
-begins. The tables have 100 chunks a page, 16 elements of an array and 24
-fields; the panel has the rest.
-
-`e` changes the value under the cursor, in the bytes or in the panel: a
-number, text, or an enum by its name. A value that does not fit is
-refused, with a message. `u` puts the old bytes back.
-
-What malloc gave out can be changed, and the program's variables: of a
-chunk heappopotamus sees when it is freed and another comes in its place.
-Not the heap of Haskell, Java, .NET, Node.js, OCaml or Erlang, whose
-collectors move objects while you read, nor Go's, PHP's or a thread's
-stack, where another may take the place unseen: the value would go to
-where the object was, or into another. The page says so. 0.4.1 and older
-don't refuse it: don't change values there. Nor in Python's heap, in any
-version, unless its allocator is probed (`just caps`): it isn't refused
-yet.
-
-The lines are read from the path the program's debug info names, only if
-that is a plain file whose name ends as a source's does (`.c`, `.rs`,
-`.go`...). They are then on your screen for whoever sees it.
-
-The panel needs debug info (`cc -g`). Without it, the bytes from the
-cursor on are read as numbers of each size, and the panel says that the
-type is not known. A source file that is gone, or newer than the program,
-is told too. Where the compiler built a library's function into yours, the
-line is the library's (`boxed.rs:290`); your own line is under it. A bit field is named but not read.
-
-`heappopotamus index --fields NAME PROG` prints this for the chunks
-named `NAME`, without a window.
 
 ## How it works
 

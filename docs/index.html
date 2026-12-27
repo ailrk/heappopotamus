@@ -37,6 +37,10 @@
     <figcaption>Each box is a function, with the memory it allocated inside. New chunks are green; freed ones disappear.</figcaption>
   </figure>
   <figure class="shot">
+    <img src="img/editor.png" width="1400" height="860" alt="The heap of a small bank program. Beside the map, the bytes of its accounts, each field in a colour; under them the fields of one account with their values, its last payment opened" loading="lazy">
+    <figcaption>What's in the memory: a bank's accounts as bytes, each field in its colour, and one account's values. A pointer opens to show what it leads to. Press e to change a value. This needs the program's debug info, and a lopan newer than 0.9.0 and the newest source of heappopotamus: neither is in a download yet.</figcaption>
+  </figure>
+  <figure class="shot">
     <img src="img/c-chunk.png" width="1400" height="860" alt="Chunks of a linked list, each with its call site, size, first bytes, and a pointer line that links to the next chunk" loading="lazy">
     <figcaption>The chunks of a linked list. Each shows where it was allocated, its size, its first bytes and its pointers. Click a pointer to go to the chunk it points to.</figcaption>
   </figure>
@@ -52,11 +56,11 @@
   </div>
   <div class="pair">
     <figure class="shot">
-      <img src="img/hs-block.png" width="650" height="400" alt="A block of GHC's heap selected: its closures by constructor, Main.Node, each with its pointers and words" loading="lazy">
-      <figcaption>A Haskell program. Each closure is named by its constructor.</figcaption>
+      <img src="img/hs-types.png" width="650" height="400" alt="A Haskell program by type: its module Main with Node, Account and Lazy, how many of each and how big; beside it what is not computed yet, the libraries' own, Haskell's own" loading="lazy">
+      <figcaption>A Haskell program, by type: how many of each and how big. Your own modules come first, then the libraries' types and GHC's. What isn't computed yet has a box of its own. Not in the download yet.</figcaption>
     </figure>
     <figure class="shot">
-      <img src="img/py-objects.png" width="650" height="400" alt="Python objects on the map, each named by its type: a Person selected, with lines to the objects it points to" loading="lazy">
+      <img src="img/py-objects.png" width="650" height="400" alt="Python objects on the map, each named by its type: a Person selected, with its bytes and a line to what it points to" loading="lazy">
       <figcaption>A Python program. Each object is named by its type, your own classes too.</figcaption>
     </figure>
   </div>
@@ -109,6 +113,10 @@ lopan 1234 --with dist/heappopotamus</code></pre>
   </div>
   <p>Only the chunks on screen are read, so big heaps stay quick to look at: with 100,000 chunks, a
     refresh takes about 33 ms.</p>
+  <p>You can change what <code>malloc</code> gave out, and the program's variables. The heaps of
+    Haskell, Java, .NET, Node.js, OCaml, Erlang, Go and PHP are for reading only in the newest source: an
+    object there may have moved, or be gone, by the time you press Enter. 0.4.1 doesn't refuse it: see
+    <a href="#try">above</a>.</p>
 </section>
 
 <section>
@@ -117,8 +125,8 @@ lopan 1234 --with dist/heappopotamus</code></pre>
     <tr><th>glibc malloc</th><td>built in: the tap, or probes</td></tr>
     <tr><th>jemalloc, mimalloc</th><td>probes on their functions, stock or prefixed</td></tr>
     <tr><th>Python</th><td>pymalloc probed; every object named by its type</td></tr>
-    <tr><th>GHC</th><td>its heap walked each look, by generation; closures by constructor</td></tr>
-    <tr><th>OCaml 5.2 to 5.5</th><td>its heap walked: the young and the major heap, blocks by tag, strings with their text, closures by their code</td></tr>
+    <tr><th>GHC</th><td>the map opens by type; or its heap by generation, closures by constructor</td></tr>
+    <tr><th>OCaml 5</th><td>its heap walked: the young and the major heap, blocks by tag, strings with their text, closures by their code</td></tr>
     <tr><th>JVM</th><td>the Java heap read from the inside: on its pages each object by its class, its fields by name</td></tr>
     <tr><th>Go</th><td>its heap walked at each refresh: every object a chunk, named by its type where that is known</td></tr>
     <tr><th>.NET</th><td>its GC heap read from the inside: each object by its type, its fields by name</td></tr>

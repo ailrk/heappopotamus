@@ -1,8 +1,8 @@
 #!/bin/sh
 # docs/shots.sh: the page's film and pictures, taken again (docs/img/live.mp4, live-poster.png,
-# c-chunk.png, shape.png, growing.png, py-objects.png, hs-block.png). From the repository's top, after `just build`:
+# editor.png, c-chunk.png, shape.png, growing.png, py-objects.png, hs-types.png). From the repository's top, after `just build`:
 #   LOPAN_APP=/path/to/lopan-app docs/shots.sh
-# Needs ffmpeg and ImageMagick, python3, and for hs-block.png `just toy-hs` (a ghc). It takes about two
+# Needs ffmpeg and ImageMagick, python3, and for hs-types.png `just toy-hs` (a ghc). It takes about two
 # minutes, most of it the layer `growing` waiting to see growth.
 set -eu
 app=${LOPAN_APP:?LOPAN_APP: where lopan-app is}
@@ -27,14 +27,20 @@ ffmpeg -y -loglevel error -framerate 2 -i "$t/f%02d.png" -vf "scale=1120:688:fla
     -pix_fmt yuv420p -crf 26 -movflags +faststart docs/img/live.mp4
 png "$t/f08.png" docs/img/live-poster.png '1120x688!'
 
+# the editor beside the map: an account's bytes and fields, its last payment folded open (needs a lopan after 0.9.0)
+cc -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer -o "$t/bank" toys/bank.c
+look="refresh; sh sleep 1; refresh; wait 1"
+shoot "$t/bank" --with "$hp" --size 1400x860 --script "$look; sh sleep 3; $look; fit; $look; goto site-account_new; $look; type o; wait 2; $look; key escape; type \\; click 1327 516; wait 2; $look; fit; wait 2; $look; click 834 582; $look; wait 12; shot $t/editor.png"
+png "$t/editor.png" docs/img/editor.png
+
 # a shape: a tree of 127, nothing selected
-shoot "$t/toy-shape" --with "$hp" --size 1300x800 --script "$settle; pick site-up_first_new; type g; type 3; $settle; fit; refresh; key escape; refresh; sh sleep 1; refresh; sh sleep 1; refresh; shot $t/shape.png"
+shoot "$t/toy-shape" --with "$hp" --size 1040x640 --script "$settle; pick site-up_first_new; type g; type 3; $settle; type \\; fit; refresh; key escape; refresh; sh sleep 1; refresh; fit; refresh; wait 12; shot $t/shape.png"
 png "$t/shape.png" docs/img/shape.png 650x400
 
 # the layer `growing`, after 45 seconds of the toy
 script="$settle"
 for i in 1 2 3 4 5 6 7 8 9; do script="$script; sh sleep 5; refresh"; done
-shoot dist/toy --with "$hp" --size 1300x800 --script "$script; fit; refresh; layer growing; refresh; sh sleep 1; refresh; shot $t/growing.png"
+shoot dist/toy --with "$hp" --size 1300x800 --script "$script; fit; refresh; layer growing; refresh; sh sleep 1; refresh; wait 12; shot $t/growing.png"
 png "$t/growing.png" docs/img/growing.png 650x400
 
 # chunks of the toy's list, near: one selected, its pointers' lines (the toy's addresses are the same each run)
@@ -59,9 +65,10 @@ p.stdin.close(); p.wait(20)
 PY
 )
 [ -n "$bucket" ] || { echo "shots: no bucket holds $chunk" >&2; exit 1; }
-shoot dist/toy --with "$hp" --grain address --size 1400x860 --script "$settle; goto $bucket; refresh; sh sleep 1; refresh; goto $chunk; refresh; sh sleep 1; refresh; pick $chunk; refresh; sh sleep 1; refresh; shot $t/c-chunk.png"
+shoot dist/toy --with "$hp" --grain address --size 1400x860 --script "$settle; goto $bucket; refresh; sh sleep 1; refresh; goto $chunk; refresh; sh sleep 1; refresh; pick $chunk; refresh; sh sleep 1; refresh; wait 12; shot $t/c-chunk.png"
 png "$t/c-chunk.png" docs/img/c-chunk.png
-# where a chunk of a name is: `BUCKET CHUNK`, of the one in the middle of those named so
+# where a chunk of a name is: `BUCKET CHUNK`, of the third of those named so (the first ones lie where they lay
+# at the last start; later ones move with the length of the environment)
 where() { # NAME PROGRAM [ARG...]
     rm -rf "$t/state" "$t/config"
     XDG_STATE_HOME="$t/state" XDG_CONFIG_HOME="$t/config" timeout 200 python3 - "$hp" "$@" << 'PY'
@@ -78,7 +85,7 @@ for _ in range(3):
     ask("refresh", "\n" + "\t".join(["0", "0", "300000", "300000", "3", "", "150"])); time.sleep(0.3)
 found = [f for f in (l.split("\t") for l in ask("index-delta", "0").split("\n")) if f[0] == "n" and f[3] == "chunk" and re.fullmatch(name, f[7])]
 if found:
-    print(found[len(found) // 2][2], found[len(found) // 2][1])
+    print(found[min(2, len(found) - 1)][2], found[min(2, len(found) - 1)][1])
 p.stdin.close(); p.wait(20)
 PY
 }
@@ -86,22 +93,21 @@ near() { # BUCKET CHUNK: the window's script that goes to a chunk and selects it
     echo "$settle; goto $1; refresh; sh sleep 1; refresh; goto $2; refresh; sh sleep 1; refresh; pick $2; refresh; sh sleep 1; refresh"
 }
 
-# Python's objects, each named by its type (each one a chunk of malloc's: PYTHONMALLOC=malloc)
+# Python's objects, each named by its type (each one a chunk of malloc's: PYTHONMALLOC=malloc). The python3 on
+# the PATH has to be the program itself: nix's with packages is a wrapper, and what it starts isn't tapped
 py=$(realpath "$(command -v python3)") # (as lopan names it: the file, not a link to it)
 export PYTHONMALLOC=malloc PYTHONHASHSEED=0 # (and its heap the same at each start)
 at=$(where 'Person' "$py" "$(realpath toys/toy.py)")
 [ -n "$at" ] || { echo "shots: no Person among Python's objects" >&2; exit 1; }
-shoot "$py" --with "$hp" --grain address --size 1300x800 --script "$(near $at); shot $t/py.png" -- "$(realpath toys/toy.py)"
+shoot "$py" --with "$hp" --grain address --size 1040x640 --script "$(near $at); type \\; wait 12; shot $t/py.png" -- "$(realpath toys/toy.py)"
 unset PYTHONMALLOC PYTHONHASHSEED
 png "$t/py.png" docs/img/py-objects.png 650x400
 
-# a block of GHC's heap, its closures by constructor (dist/toy-hs: `just toy-hs`, where there is a ghc)
-if [ -x dist/toy-hs ]; then
-    at=$(where 'gen 0: Main\.Node x[0-9]+' "$(realpath dist/toy-hs)")
-    [ -n "$at" ] || { echo "shots: no block of Main.Node in GHC's heap" >&2; exit 1; }
-    shoot dist/toy-hs --with "$hp" --grain address --size 1300x800 --script "$(near $at); shot $t/hs.png"
-    png "$t/hs.png" docs/img/hs-block.png 650x400
+# a Haskell program's map by type, as it opens
+if [ -x dist/toy-hs-types ]; then
+    shoot dist/toy-hs-types --with "$hp" --size 1040x640 --script "$look; sh sleep 3; $look; type \\; fit; $look; fit; $look; wait 12; shot $t/hs.png"
+    png "$t/hs.png" docs/img/hs-types.png
 else
-    echo "shots: no dist/toy-hs (just toy-hs): docs/img/hs-block.png is left as it was" >&2
+    echo "shots: no dist/toy-hs-types (just toy-hs): docs/img/hs-types.png is left as it was" >&2
 fi
-ls -la docs/img/hs-block.png docs/img/py-objects.png docs/img/live.mp4 docs/img/live-poster.png docs/img/shape.png docs/img/growing.png docs/img/c-chunk.png
+ls -la docs/img/editor.png docs/img/hs-types.png docs/img/py-objects.png docs/img/live.mp4 docs/img/live-poster.png docs/img/shape.png docs/img/growing.png docs/img/c-chunk.png
