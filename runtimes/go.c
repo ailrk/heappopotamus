@@ -279,6 +279,7 @@ internal GoType *go_type(Proc *p, Go *g, u64 addr) {
 
 typedef struct {
     u64 start, npages, elemsize, nelems, freeindex, bits, large;
+    u64 at; /* where it was read */
     u8 spanclass;
 } GoSpan;
 
@@ -286,6 +287,15 @@ internal int go_span_cmp(void const *a, void const *b, void *ctx) {
     Unused(ctx);
     u64 x = ((GoSpan const *)a)->start, y = ((GoSpan const *)b)->start;
     return x < y ? -1 : x > y;
+}
+
+/* is it what it was when it was read? buf: room for one */
+internal b32 go_span_still(Proc *p, Go *g, GoSpan const *was, u8 *buf) {
+    u64 src = was->at;
+    u32 len = g->span_size, got = 0;
+    Proc_ReadMany(p, &src, &buf, &len, &got, 1);
+    return got == len && go_field(g, buf, S_STATE) == GO_SPAN_INUSE && go_field(g, buf, S_START) == was->start &&
+           go_field(g, buf, S_NPAGES) == was->npages && go_field(g, buf, S_ELEMSIZE) == was->elemsize;
 }
 
 internal Chunk *go_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
@@ -326,9 +336,11 @@ internal Chunk *go_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
             u8 const *s = dst[j];
             if (!want[j] || got[j] != g->span_size || go_field(g, s, S_STATE) != GO_SPAN_INUSE)
                 continue;
-            GoSpan sp = { go_field(g, s, S_START),     go_field(g, s, S_NPAGES),       go_field(g, s, S_ELEMSIZE),
-                          go_field(g, s, S_NELEMS),    go_field(g, s, S_FREEINDEX),    go_field(g, s, S_ALLOCBITS),
-                          go_field(g, s, S_LARGETYPE), (u8)go_field(g, s, S_SPANCLASS) };
+            GoSpan sp = { go_field(g, s, S_START),        go_field(g, s, S_NPAGES),
+                          go_field(g, s, S_ELEMSIZE),     go_field(g, s, S_NELEMS),
+                          go_field(g, s, S_FREEINDEX),    go_field(g, s, S_ALLOCBITS),
+                          go_field(g, s, S_LARGETYPE),    src[j],
+                          (u8)go_field(g, s, S_SPANCLASS) };
             /* checked: a span's objects fit in its pages, its pages are where they are said to be */
             if (!sp.start || (sp.start & (GO_PAGE - 1)) || !sp.npages || sp.npages > (1u << 20) || !sp.elemsize ||
                 !sp.nelems || sp.nelems * sp.elemsize > sp.npages * GO_PAGE || sp.freeindex > sp.nelems || !sp.bits)
@@ -338,6 +350,25 @@ internal Chunk *go_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
     }
     /* by address, so their objects are too (the map wants them so) */
     Sort(spans, nuse, sizeof(GoSpan), go_span_cmp, 0);
+    /* they are read while the program takes them back and hands them out anew, so two may lie over each other, of which one
+     * is no more. Those are read once more: the one that is still in use there stays */
+    u64 end = 0;
+    for (u32 i = 0; i < nuse; i++) {
+        u64 to = spans[i].start + spans[i].npages * GO_PAGE;
+        b32 over = spans[i].start < end || (i + 1 < nuse && spans[i + 1].start < to);
+        end = Max(end, to);
+        if (over && !go_span_still(p, g, &spans[i], buf))
+            spans[i].npages = 0;
+    }
+    u32 apart = 0;
+    end = 0;
+    for (u32 i = 0; i < nuse; i++) {
+        if (!spans[i].npages || spans[i].start < end) /* (both still are: it is another moment by now) */
+            continue;
+        end = spans[i].start + spans[i].npages * GO_PAGE;
+        spans[apart++] = spans[i];
+    }
+    nuse = apart;
     /* their allocBits, and their objects in use */
     RtChunks out = { 0 };
     u8 *bits_buf = PushArrayNoZero(arena, u8, (u64)BATCH * 1024);

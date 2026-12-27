@@ -61,6 +61,8 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
 
 ### Fixed
 
+- Go: while a program grows fast, objects that were no more could be shown
+  over living ones.
 - **A changed value could go to a wrong place in the heap of Haskell, Java,
   .NET, Node.js, OCaml, Erlang, Go, PHP or Python (where its allocator isn't
   probed), or on a thread's stack.** Where
