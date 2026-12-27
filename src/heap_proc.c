@@ -686,7 +686,10 @@ internal u32 proc_execs(Proc *p) {
         char path[64];
         snprintf(path, sizeof path, "/proc/%d/mem", p->pid);
         p->mem_probe = Str8ToU64(Str8Prefix(maps, Min(maps.size, Str8FindByte(maps, '-'))), 16);
-        p->mem_fd = maps.size ? open(path, O_RDONLY | O_CLOEXEC) : -1;
+        /* (nothing mapped: read in the middle of an exec, or gone. Asked again the next time, as one given up then would
+         * never be seen to have become another) */
+        int fd = maps.size ? open(path, O_RDONLY | O_CLOEXEC) : 0;
+        p->mem_fd = fd < 0 ? -1 : fd;
         if (tapped && maps.size && Str8FindSubstr(maps, Str8Lit("memfd:heappopotamus")) == STR8_NOT_FOUND)
             p->execs++, p->modules = 0, p->sym_count = 0;
         ScratchRelease(t);
