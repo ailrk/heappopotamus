@@ -381,7 +381,7 @@ if ${CC:-cc} -g -O0 -fno-omit-frame-pointer -pthread -o "$t/toy-stack" toys/stac
     # "canonical address": neither is read there: arch.h)
     vars="counted = 40"
     [ "$(uname -m)" != x86_64 ] && ! ${CC:-cc} --version 2>/dev/null | grep -qi clang && vars=""
-    [ "$(uname -m)" = x86_64 ] && vars='name = "frame-local" \(char\[16\]\)|ratio = 7$|total = 12345|answer = 42|counted = 40'
+    [ "$(uname -m)" = x86_64 ] && vars='name = "frame-local" \(char\[16\]\)|ratio = 7\.0$|total = 12345|answer = 42|counted = 40'
     out=$(IFS='|'; has_all "$t/stack" $vars 'its caller.s frame pointer, saved -> pointer to 0x[0-9a-f]+ .*Stack: main thread' \
         'returns to -> code: middle \(toy-stack\)')
     check "stack: a frame's page says its variables by name, its caller's frame pointer, where it returns to ($out)" '[ -z "$out" ]'
