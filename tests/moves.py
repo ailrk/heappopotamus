@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """moves.py HEAPPOPOTAMUS WORD PROGRAM [ARG...]: in a heap whose collector moves its objects nothing is offered to be
 changed, on no page, in no tab and no panel, that is said on the page, and a write asked for all the same is refused.
-WORD (a pattern) is in the names of that heap's regions ("GHC", "V8", ".NET GC heap"). What is malloc's can still be changed. Prints
+WORD (a pattern) is in the names of that heap's regions ("^V8 heap: ", ".NET GC heap"). What is malloc's can still be changed. Prints
 what is wrong; exits 1 if anything is."""
 import os, re, subprocess, sys, tempfile, time
 
@@ -37,16 +37,16 @@ while not (heap and malloc) and time.time() < until:
     ask("refresh", NL + T.join(["0", "0", "300000", "300000", "20", "", "150"]))
     nodes = {f[1]: f for f in (l.split(T) for l in ask("index-delta", "0").split(NL)) if f[0] == "n"}
 
-    def within(f):
-        names = ""
-        while f:
-            names += " " + f[7]
-            f = nodes.get(f[2])
-        return names
+    def within(f, pattern):
+        """is one of the boxes it is in called so? (not itself: a C++ function may be called V8Inspector)"""
+        while f := nodes.get(f[2]):
+            if re.search(pattern, f[7]):
+                return True
+        return False
 
     leaves = [f for f in nodes.values() if f[3] == "chunk" or f[1].startswith("map-")]
-    heap = [f[1] for f in leaves if re.search(word, within(f))]
-    malloc = [f[1] for f in leaves if f[3] == "chunk" and "Stack:" not in within(f) and not re.search(word, within(f))]
+    heap = [f[1] for f in leaves if within(f, word) or f[1].startswith("map-") and re.search(word, f[7])]
+    malloc = [f[1] for f in leaves if f[3] == "chunk" and not within(f, "Stack:") and not within(f, word)]
 
 if not heap:
     wrong.append(f"no part of the heap ({word})")
