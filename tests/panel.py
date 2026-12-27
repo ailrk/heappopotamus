@@ -115,6 +115,13 @@ expect("marked: the cursor's field and its declaration", [m.split()[:2] for m in
 links = [x for x in spans if len(x) > 6 and x[6]]
 expect("a link opens the tab of bytes", links and all(x[9:11] == ["bytes", "1"] for x in links if x[6].startswith("0x")), links[:2])
 
+# a newer lopan says after the key which of its cells the cursor is on (and may say more one day): the same panel
+for box, key in [(pear, "fc"), ("heap", "fc@" + pear[2:]), (pear, ""), ("heap", "")]:
+    asked_so_far = t.text(box, "1", "bytes", "panel", key)[0]
+    for more in [["0"], ["1"], [""], ["1", "something", "new"]]:
+        said, _, back = t.text(box, "1", "bytes", "panel", key, *more)
+        expect(f"{box}: asked with {more} after the key", asked_so_far and said == asked_so_far and back == ["1", "bytes", "panel", key, *more], [said[:80], back])
+
 # which element of an array the cursor is in
 text, _, _ = t.panel(t.chunks["rows_new"][0], "f38")
 expect("the fourth row of ten", "4 of 10 in this chunk" in text and re.search(r"^  id +103 ", text, re.M) and re.search(r"^> value +0 ", text, re.M), text)

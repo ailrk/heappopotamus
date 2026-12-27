@@ -1013,7 +1013,8 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             /* what is asked for goes back as it came, after the text */
             String8 rest_of = line, number = Str8Eat(&rest_of, '\t');
             String8 tab = Str8Unescape(arena, Str8Eat(&rest_of, '\t')), panel = Str8Eat(&rest_of, '\t');
-            String8 key = Str8Unescape(arena, rest_of);
+            /* (after the key a newer lopan says which of its cells it is; it is the same thing here) */
+            String8 key = Str8Unescape(arena, Str8Eat(&rest_of, '\t'));
             u64 k = Str8ToU64(number, 10);
             OutStr(o, Str8Lit("t\t"));
             OutField(o, id);
