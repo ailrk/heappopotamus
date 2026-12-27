@@ -399,6 +399,9 @@ if command -v go > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/toy-go" 
     out=$(has_all "$t/go-fields2" 'main\.Record\.Label = "record-[0-9]+"' 'main\.Record\.Next \(\*main\.Record\) -> pointer to' \
         '\[[0-9]+\] \(\*main\.Person\) -> pointer to')
     check "go: without debug info, by Go's own types ($out)" '[ -z "$out" ]'
+    # by type: so many of each, single ones with their fields, what holds them; what `append` left behind said apart
+    out=$(python3 tests/go_types.py "$hp" "$t/toy-go" "$t/toy-go-nodwarf" 2>&1)
+    check "go: the heap by type ($out)" '[ -z "$out" ]'
 else
     skip "go: no Go toolchain (or the toy did not build)"
 fi

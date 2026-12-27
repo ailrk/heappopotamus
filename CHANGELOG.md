@@ -24,6 +24,10 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   there are of each, and what they hold: `Report  x20  4.8 KB, holds 130 MB`
   in a script with pandas. It needs no privileges and no PYTHONMALLOC: the
   objects are read where Python keeps them.
+- **So does a Go program's** (built with Go 1.22 or later, tried with 1.26 and 1.27): your
+  types, how many there are of each, their fields by name, a map by its entries, a
+  closure by what it holds, and who holds it: a field, a variable, a goroutine's stack.
+  What is dropped and not collected yet is said apart.
 - **A Haskell program's map opens by type**: its own modules and in them
   their types, how many of each and how many bytes; what was put off and not
   computed yet, by the place that made it; the libraries' types and the

@@ -330,7 +330,7 @@ the tap was loaded.
 
 In a language with a runtime, who allocated says little: it is always the
 runtime. Where the runtime can say what its heap is made of (Haskell,
-Python 3.12 to 3.14, and Java), the map opens by type:
+Python 3.12 to 3.14, Java, and Go from 1.22), the map opens by type:
 
 ![a Haskell program by type: its module Main with Node, Account and Lazy, how many of each and how big; beside it what is not computed yet, the libraries' own, Haskell's own](docs/img/hs-types.png)
 
@@ -402,6 +402,23 @@ installed (`yt-dlp`), it is the package its script calls. A list's items
 and a dict's table are counted with the list and the dict. There are no
 dead objects among them: Python lets go of what nobody uses at once, but
 for what points to itself in a circle.
+
+Go says the type of few objects: of those over 512 bytes that hold pointers.
+The others are told by what points to them: a field, a slice, an interface,
+a map, a closure each say what they lead to. Each is checked against its size and
+against the bits that tell Go's collector where pointers are. Most of what is
+in use gets its type so: 94 to 97 % in a web service, 98 to 99 % in Go's own compiler
+at work. What
+only a goroutine's stack leads to, and is small, gets none, and is said as not
+known: where thousands of goroutines each hold
+their own, that can be much of it. Yours is what is in `main` or in the module you built. What nothing
+leads to any more, and no collection has taken yet, is said apart as well.
+A map is one thing with its entries, and shows them. What holds an object may be
+a variable, or `the stack of goroutine 19`. A heap of millions of objects is read at once
+(again, if a collection came in between) and worked through in some looks; the copy takes no more than a quarter of the memory
+your machine has left. The program needs its symbols (no `-ldflags=-s`); without
+debug info (`-w`) less is found. Tried with Go 1.26 and 1.27; before 1.22 the map opens
+by call site.
 
 An object has no box of its own: there are millions, and Haskell's collector
 moves them. `g` goes to the other grains and back.

@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -21,6 +22,18 @@ type Record struct {
 	Next    *Record
 }
 
+// one that nothing but a goroutine's stack leads to; so big that Go puts its type before it, else nobody could tell
+type Guest struct {
+	Name string
+	Came time.Time
+	Now  time.Time
+	Goes time.Time
+	Room [600]byte
+}
+
+// so small that Go puts several into one block of 16 bytes
+type Coin struct{ Cents int32 }
+
 type Tree struct {
 	Left, Right *Tree
 	Key         int
@@ -33,6 +46,9 @@ var (
 	index   = map[string]*Person{}
 	big     []int64
 	words   []string
+	later   func() string // a closure: it holds a Person
+	coins   []*Coin
+	purse   sync.Map // what is in it is kept as `any`, in a tree of its own
 )
 
 func insert(t *Tree, k int) *Tree {
@@ -45,6 +61,11 @@ func insert(t *Tree, k int) *Tree {
 		t.Right = insert(t.Right, k)
 	}
 	return t
+}
+
+//go:noinline
+func invite(name string) *Guest {
+	return &Guest{Name: name, Came: time.Date(1969, 7, 20, 20, 17, 40, 250e6, time.UTC), Now: time.Now()}
 }
 
 func main() {
@@ -74,6 +95,22 @@ func main() {
 	for i := 0; i < 100; i++ {
 		words = append(words, fmt.Sprintf("word-%d", i))
 	}
+	for i := 0; i < 90; i++ {
+		coins = append(coins, &Coin{int32(i)})
+	}
+	for i := 0; i < 40; i++ {
+		purse.Store(fmt.Sprint("coin-", i), &Coin{int32(1000 + i)})
+	}
+	gone, asleep := make(chan bool), make(chan bool)
+	go func() {
+		guest := invite("nobody but this stack")
+		asleep <- true
+		<-gone
+		fmt.Println(guest.Name)
+	}()
+	<-asleep
+	oldest := people[49]
+	later = func() string { return oldest.Name }
 	for {
 		time.Sleep(time.Second)
 	}
