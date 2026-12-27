@@ -636,8 +636,8 @@ if command -v addr2line > /dev/null && command -v objcopy > /dev/null && command
         objcopy --dump-section .debug_line="$t/line" "$t/lined" 2> /dev/null
         objcopy --dump-section .debug_line_str="$t/line_str" "$t/lined" 2> /dev/null
         objdump -h "$t/lined" | awk '$2 == ".text" { print $4, $3 }' > "$t/code"
-        python3 -c 'import sys; at, n = (int(x, 16) for x in open(sys.argv[1]).read().split()); print(*map(hex, range(at, at + n)), sep="\n")' \
-            "$t/code" > "$t/addresses"
+        read -r at n < "$t/code"
+        seq $((0x$at)) $((0x$at + 0x$n - 1)) | xargs printf '0x%x\n' > "$t/addresses"
         "$t/lines" "$t/line" "$t/line_str" "$PWD" 2000 < "$t/addresses" > "$t/ours" 2> "$t/lines.err"
         addr2line -e "$t/lined" < "$t/addresses" | sed 's/ (disc.*//; s/^??:.*/?/; s/.*:[0?]$/?/' > "$t/theirs"
         check "lines: DWARF $version, each address has the line addr2line says ($(diff "$t/ours" "$t/theirs" | grep -c '^<') of $(grep -vc '^?' "$t/ours") differ; $(head -c 200 "$t/lines.err"))" \
