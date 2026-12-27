@@ -228,6 +228,7 @@ typedef struct {
     ViewKind view;
     b32 types_chosen; /* by type because its runtime can say it, not because somebody asked for it */
     b32 types_wanted; /* asked for by type, and nothing in the program can say it: by call site until something can */
+    b32 unchosen;     /* nobody asked for a grain since it was opened: another program in its place is looked at anew */
     b32 view_unsaid;  /* no grain was asked for: by site, unless the first chunks seen have no site to go by */
     u64 built_version, built_ms;
     b32 built;
@@ -254,7 +255,23 @@ typedef struct {
  * call site, as who allocated the memory says most at first sight; `file` too, as a window that does
  * not know them asks for the call sites */
 #define GRAINS       "site address shape"
-#define GRAINS_TYPES "type " GRAINS /* of a program whose runtime can say its heap by type */
+#define GRAINS_TYPES "type " GRAINS /* of a program whose runtime can say its heap by type, or may once it is there */
+
+/* May its heap be said by type? The window has the list of grains from the answer to `open` alone. A script is mostly a
+ * wrapper, though, which gets things ready and then starts the program in its place: its runtime isn't there yet then, and
+ * by type is offered before anybody can say it. Until somebody can, the map is by call site (types_wanted) */
+internal b32 types_offered(Session *s) {
+    if (Watch_SaysTypes(s->watch))
+        return b_true;
+    ArenaTemp t = ScratchGet(0, 0);
+    FILE *f = fopen(Str8CStr(t.arena, Proc_Program(s->proc)), "rb");
+    b32 script = f && fgetc(f) == '#' && fgetc(f) == '!';
+    if (f)
+        fclose(f);
+    ScratchRelease(t);
+    return script;
+}
+
 internal ViewKind view_of(String8 grain) {
     if (Str8Match(grain, Str8Lit("type")))
         return View_Type;
@@ -549,7 +566,7 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
         s->live = Memory_Live(s->proc);
         Map_SetRelative(s->map, b_true);
         s->view = view_of(grain);
-        s->view_unsaid = grain_unsaid(grain);
+        s->view_unsaid = s->unchosen = grain_unsaid(grain);
         shape_choose(s, grain);
         return b_true;
     }
@@ -608,7 +625,7 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
     if (trouble.size)
         say(s, Str8Lit("."), trouble);
     s->view = view_of(grain);
-    s->view_unsaid = grain_unsaid(grain);
+    s->view_unsaid = s->unchosen = grain_unsaid(grain);
     shape_choose(s, grain);
     return b_true;
 }
@@ -625,6 +642,12 @@ internal b32 session_refresh(Session *s) {
         u32 execs = Proc_Execs(s->proc);
         if (execs != s->execs) {
             s->execs = execs;
+            if (s->unchosen) { /* what was chosen for the first one: a wrapper has no runtime, what it starts may */
+                s->view_unsaid = b_true;
+                s->types_chosen = b_false;
+                s->view = View_Site;
+                s->version = 0;
+            }
             if (!s->bpf)
                 say(s, Str8Lit("."),
                     Str8Lit("the program started another in its place (exec). What that one gets from malloc is not "
@@ -978,7 +1001,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         OutField(o, f[0]);
         OutStr(o, Str8Lit("\t"));
         OutField(o, Str8F(arena, "%.*s (pid %d)", Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc)));
-        OutF(o, "\tlayout-given boxes-relative in-sight find\t%s", Watch_SaysTypes(s->watch) ? GRAINS_TYPES : GRAINS);
+        OutF(o, "\tlayout-given boxes-relative in-sight find\t%s", types_offered(s) ? GRAINS_TYPES : GRAINS);
         return Str8Lit("ok");
     }
     if (!s->proc) {
@@ -1051,7 +1074,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         /* grain NAME: in place, the program and all that was learned of it kept; the next index whole */
         fields(arena, body, f, 1);
         s->view = view_of(f[0]);
-        s->view_unsaid = s->types_chosen = s->types_wanted = b_false;
+        s->unchosen = s->view_unsaid = s->types_chosen = s->types_wanted = b_false;
         shape_choose(s, f[0]); /* (it asks the map as it was cut, for what is under the box selected) */
         Map_Forget(s->map);
         s->built = b_false;

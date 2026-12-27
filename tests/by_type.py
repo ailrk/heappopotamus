@@ -366,6 +366,31 @@ time.sleep(1.1)
 s.look()
 expect("until it does", "own/Main" in s.nodes, s.nodes)
 s.end()
+# a wrapper, which starts the program in its place later: by type is offered before there is a runtime, and comes with it
+native, go = program, os.path.join(state, "go")
+program = os.path.join(state, "wrapper")
+open(program, "w").write(f"#!/bin/sh\nwhile ! [ -e {go} ]; do sleep 0.1; done\nexec {native}\n")
+os.chmod(program, 0o755)
+for grain in ["", "type", "site"]:
+    s = Session(grain)
+    expect(f"a wrapper, opened by {grain!r}: by type is offered", s.opened[-1] == "type site address shape", s.opened)
+    s.look()
+    expect(f"a wrapper, {grain!r}: no types before there is a runtime", "own/Main" not in s.nodes, list(s.nodes)[:9])
+    open(go, "w").close()
+    until = time.time() + 8
+    while grain != "site" and "own/Main" not in s.nodes and time.time() < until:
+        time.sleep(0.3)
+        s.look()
+    if grain == "site":
+        time.sleep(1.5)
+        s.look()
+        expect("a wrapper, by site as asked for: it stays so", "own/Main" not in s.nodes, list(s.nodes)[:9])
+        expect("and leads to the types", s.ask("grain", "type") is not None and (s.look() or "own/Main" in s.nodes), list(s.nodes)[:9])
+    else:
+        expect(f"a wrapper, {grain!r}: its program by type", "own/Main" in s.nodes, list(s.nodes)[:9])
+    s.end()
+    os.remove(go)
+program = native
 # asked for by type where nobody can say it: not an empty map, but by call site, and why
 real, state = state, tempfile.mkdtemp()  # (no runtime is found there)
 s = Session("type")

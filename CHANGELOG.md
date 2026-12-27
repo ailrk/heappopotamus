@@ -89,6 +89,9 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   Linux 7.3.** For now probes are put in only on 6.6, where they are known to
   be safe; elsewhere heappopotamus says so. Programs it starts itself need no
   probes.
+- A program that a script starts later in its place (a wrapper that gets
+  things ready first) has the grain `type` too: it wasn't offered under `g`.
+  If you chose no grain, the map goes to it by itself once the program runs.
 - `heappopotamus index` took many times what the program has: gigabytes, for a Go service of 112 MB. It is written
   out as it is made now, and takes about a fourth. With `--texts` or `--fields` it is kept whole, as before.
 - A program in a container, or one whose file was deleted while it runs, has

@@ -259,7 +259,7 @@ if [ -x dist/toy-hs ]; then
         'grep -q "Data.Map.Internal.Bin x" "$t/hs" && grep -q "Main.Person" "$t/hs"'
     check "ghc: its heap in parts: the young (gen 0, the nursery), the old, large objects" \
         'grep -q "^n${tab}alloc-ghc-gen0${tab}.${tab}dir${tab}.*GHC gen 0, young (the nursery)  [0-9]* [KM]\?B, \(about [1-9]0% filled\|full\|hardly filled\), [0-9]* chunks\?" "$t/hs" &&
-         grep -q "^n${tab}alloc-ghc-gen1${tab}.${tab}dir${tab}.*GHC gen 1, old  [0-9.]* [KM]\?B, [a-z0-9% ]*, " "$t/hs" && grep -q "^n${tab}alloc-ghc-large${tab}" "$t/hs"'
+         grep -q "^n${tab}alloc-ghc-gen1${tab}.${tab}dir${tab}.*GHC gen 1, old  [0-9.]* [KM]\?B, \([a-z0-9% ]*, \)\?[0-9]* chunk" "$t/hs" && grep -q "^n${tab}alloc-ghc-large${tab}" "$t/hs"'
     # started by a script that puts it in its own place (exec), as nix's wrappers do: its heap is read all the same
     printf '#!/bin/sh\nexec %s "$@"\n' "$(realpath dist/toy-hs)" > "$t/hs-wrapper" && chmod +x "$t/hs-wrapper"
     "$hp" index --after 1000 "$t/hs-wrapper" > "$t/hs-wrapped" 2> /dev/null
