@@ -837,6 +837,14 @@ else
     skip "types: the map by type (no python3, or no compiler: $(head -1 "$t/fake-types.err" 2>/dev/null))"
 fi
 
+# a Python heap by type (3.11 on), against a program whose numbers are known
+if command -v python3 > /dev/null && python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+    out=$(python3 tests/py_types.py "$hp" "$(command -v python3)" 2>&1)
+    check "python by type: each class, how many, and what they hold ($out)" '[ -z "$out" ]'
+else
+    skip "python by type (no python3 of 3.11 or later)"
+fi
+
 # refresh brings the view and answers with the news after its first line
 {
     msg open "$toy${tab}address"

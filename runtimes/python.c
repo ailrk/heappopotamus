@@ -598,6 +598,688 @@ internal u32 py_fields(Proc *p, Chunk const *ch, PageView const *page, Arena *ar
     return n;
 }
 
+/* ================================================================== */
+/* the heap by type                                                    */
+/* ================================================================== */
+
+/*
+ * CPython keeps what is 512 bytes or less in pools of its own (pymalloc), 16 KB each at a multiple of that, in memory it
+ * maps for itself; what is bigger is malloc's. A pool begins with a header whose numbers have to agree with each other
+ * (its blocks' size, how far it is filled, how many are in use), so the pools are found by looking at every 16 KB of the
+ * program's own memory, without knowing where the interpreter keeps its list of them: that has moved with nearly every
+ * version. Free blocks are in a list that begins in the header; all others are in use.
+ *
+ * A block is an object if it has a reference count and a type where one has them (py_describe). The others belong to an
+ * object that points to them: a list's items, a dict's table. They are counted with it.
+ */
+#define PY_POOL      KB(16)
+#define PY_POOL_HEAD 48
+#define PY_SMALL     512
+#define PY_NONE      0xffffffffu
+
+typedef struct {
+    u64 addr;
+    u8 *bytes;
+    u32 got;
+    u32 size, count; /* of a block; how many blocks were ever given out */
+    u32 first;       /* its first block's place among all blocks */
+} PyPool;
+
+typedef struct {
+    u32 type; /* PY_NONE: no object; else its place in the types */
+    u8 off;   /* where in the block the object begins; of no object: where what is in it does */
+    u8 used, claimed;
+} PyBlock;
+
+typedef struct {
+    HeapType is;
+    u32 basic, item;   /* an object's bytes, and those of each of its items (tp_basicsize, tp_itemsize) */
+    b32 inline_values; /* its attributes are behind that, in the same block (3.13 on) */
+    b32 list;
+    b32 leaf; /* it refers to nothing: a number, letters */
+    b32 shut; /* what it refers to is the program's as a whole, and not held by who has it: a module, a class, a function */
+} PyType;
+
+typedef struct {
+    Proc *p;
+    Arena *arena; /* for the time of the counting */
+    PyLayout l;
+    PyPool *pools; /* by address */
+    u32 pool_count;
+    u32 *pool_table, pool_table_cap; /* a pool's place + 1, by its address (open addressing) */
+    Chunk *big;                      /* malloc's chunks, by address; each is one block, after the pools' */
+    u8 **big_bytes;
+    u32 *big_got, big_count, big_first;
+    PyBlock *blocks;
+    u32 *
+        of; /* of a block that is no object: the object it belongs to (its block) + 1; of an object, who holds it + 1 */
+    u32 block_count;
+    PyType *types;
+    u32 type_count, type_cap;
+    RtCache type_at; /* a type object's address -> its place + 1; 0: it is none */
+    RtCache by_key;
+    PyCtx names;
+} PyCensus;
+
+/* where the pool at an address stands in the table, or would */
+internal u32 *py_pool_slot(PyCensus *c, u64 addr) {
+    u32 mask = c->pool_table_cap - 1, at = (u32)((addr / PY_POOL) * 0x9e3779b97f4a7c15ull >> 32) & mask;
+    while (c->pool_table[at] && c->pools[c->pool_table[at] - 1].addr != addr)
+        at = (at + 1) & mask;
+    return &c->pool_table[at];
+}
+
+/* the block an address is in: its place, and where it begins; PY_NONE if in none */
+internal u32 py_block_at(PyCensus *c, u64 addr, u64 *start) {
+    u32 in = *py_pool_slot(c, addr & ~(u64)(PY_POOL - 1));
+    if (in) {
+        PyPool *pool = &c->pools[in - 1];
+        u64 off = addr - pool->addr;
+        if (off < PY_POOL_HEAD || (off - PY_POOL_HEAD) / pool->size >= pool->count)
+            return PY_NONE;
+        u32 at = (u32)((off - PY_POOL_HEAD) / pool->size);
+        *start = pool->addr + PY_POOL_HEAD + (u64)at * pool->size;
+        return pool->first + at;
+    }
+    u32 at = SortedAfter(c->big, c->big_count, addr, addr);
+    if (!at || addr >= c->big[at - 1].addr + c->big[at - 1].size)
+        return PY_NONE;
+    *start = c->big[at - 1].addr;
+    return c->big_first + at - 1;
+}
+
+/* a block's bytes, as they were read */
+internal u8 const *py_block_bytes(PyCensus *c, u32 block, u64 *size, u32 *got) {
+    if (block >= c->big_first) {
+        u32 at = block - c->big_first;
+        *size = c->big[at].size;
+        *got = c->big_got[at];
+        return c->big_bytes[at];
+    }
+    u32 lo = SortedAfter(c->pools, c->pool_count, first, block) - 1;
+    PyPool *pool = &c->pools[lo];
+    *size = *got = pool->size;
+    return pool->bytes + PY_POOL_HEAD + (usize)(block - pool->first) * pool->size;
+}
+
+/* bytes of the program: from what was read already, if they are there */
+internal u8 const *py_bytes(PyCensus *c, u64 addr, u32 n) {
+    u64 start = 0, size;
+    u32 got, block = py_block_at(c, addr, &start);
+    if (block != PY_NONE) {
+        u8 const *bytes = py_block_bytes(c, block, &size, &got);
+        if (addr + n <= start + got)
+            return bytes + (addr - start);
+    }
+    return Rt_ReadBytes(c->p, c->arena, addr, n);
+}
+
+/* a str object's text, if it is a short plain one */
+internal String8 py_str_at(PyCensus *c, u64 addr) {
+    u8 const *head = addr && !(addr & 7) ? py_bytes(c, addr, 56) : 0;
+    u32 kind = 0, at = head ? py_str_data(&c->l, head, 56, &kind) : 0;
+    u64 n = head ? GetLE(head + c->l.str_length, 8) : 0;
+    if (!at || kind != 1 || n > 4096)
+        return Str8(0, 0);
+    u8 const *text = py_bytes(c, addr + at, (u32)n);
+    return text ? Str8Copy(c->arena, Str8((u8 *)text, n)) : Str8(0, 0);
+}
+
+/* what a dict has under a key that is a str; 0: nothing (its table as it is since 3.11: py_dict_keys) */
+internal u64 py_dict_get(PyCensus *c, u64 dict, String8 key) {
+    u8 const *d = dict && !(dict & 7) ? py_bytes(c, dict, c->l.dict_values + 8) : 0;
+    u64 keys = d ? GetLE(d + c->l.dict_keys, 8) : 0, values = d ? GetLE(d + c->l.dict_values, 8) : 0;
+    u8 const *k = keys && !(keys & 7) ? py_bytes(c, keys, 32) : 0;
+    if (!k || values || k[8] < 3 || k[8] > 24 || k[9] > 27 || k[10] > 1)
+        return 0;
+    u64 used = GetLE(k + 24, 8), entry = k[10] ? 16 : 24, at = keys + 32 + (1ull << k[9]);
+    if (used > (1u << 16))
+        return 0;
+    u8 const *e = py_bytes(c, at, (u32)(used * entry));
+    for (u64 i = 0; e && i < used; i++) {
+        u8 const *one = e + i * entry + (k[10] ? 0 : 8);
+        if (GetLE(one, 8) && Str8Match(py_str_at(c, GetLE(one, 8)), key))
+            return GetLE(one + 8, 8);
+    }
+    return 0;
+}
+
+#define PY_TYPE_DICT 264 /* tp_dict, and tp_flags (168): where they are in every version since 3.8 */
+#define PY_HEAP_TYPE (1ull << 9)
+#define PY_COLLECTED (1ull << 14)
+
+/* the type whose object is at `addr`: its place in the types, PY_NONE if no type is there */
+internal u32 py_type_at(PyCensus *c, u64 addr) {
+    if (addr < 0x10000 || (addr & 7) || addr >> 47)
+        return PY_NONE;
+    b32 found;
+    u64 *slot = Rt_CacheSlot(&c->type_at, addr, &found);
+    if (found)
+        return *slot ? (u32)*slot - 1 : PY_NONE;
+    String8 name = py_type_name(&c->names, addr);
+    u8 const *t = name.size ? py_bytes(c, addr, PY_TYPE_DICT + 8) : 0;
+    u32 at = PY_NONE;
+    if (t) {
+        u64 flags = GetLE(t + (c->l.tp_flags ? c->l.tp_flags : 168), 8);
+        String8 module = Str8(0, 0);
+        if (flags & PY_HEAP_TYPE)
+            module = py_str_at(c, py_dict_get(c, GetLE(t + PY_TYPE_DICT, 8), Str8Lit("__module__")));
+        usize dot = Str8FindByteRev(name, '.');
+        if (dot != STR8_NOT_FOUND) {
+            if (!module.size)
+                module = Str8Prefix(name, dot);
+            name = Str8Skip(name, dot + 1);
+        }
+        if (!module.size)
+            module = Str8Lit("builtins");
+        static char const *const leaves[] = { "str", "int", "float", "bytes", "bool", "complex", "NoneType" };
+        b32 leaf = b_false;
+        for (u32 i = 0; i < ArrayCount(leaves); i++)
+            leaf = leaf || (Str8Match(module, Str8Lit("builtins")) && Str8Match(name, Str8C(leaves[i])));
+        HeapType is = { .key = Str8F(c->arena, "%.*s.%.*s", Str8Expand(module), Str8Expand(name)),
+                        .module = module,
+                        .name = name,
+                        .whose = Whose_Library,
+                        .kind = Type_Value };
+        /* (a class made twice is one to the reader) */
+        b32 known;
+        u64 *key = Rt_CacheSlot(&c->by_key, Str8Hash(is.key), &known);
+        if (key && known) {
+            at = (u32)*key - 1;
+        } else {
+            if (c->type_count == c->type_cap) {
+                u32 cap = Max(c->type_cap * 2, 256u);
+                PyType *more = PushArray(c->arena, PyType, cap);
+                if (c->type_count)
+                    MemCopy(more, c->types, c->type_count * sizeof(PyType));
+                c->types = more;
+                c->type_cap = cap;
+            }
+            at = c->type_count++;
+            static char const *const shuts[] = { "module", "type", "function", "code", "frame", "method" };
+            b32 shut = b_false;
+            for (u32 i = 0; i < ArrayCount(shuts); i++)
+                shut = shut || (Str8Match(module, Str8Lit("builtins")) && Str8Match(name, Str8C(shuts[i])));
+            c->types[at] = (PyType){ .is = is, .leaf = leaf, .shut = shut };
+            if (key)
+                *key = at + 1;
+            c->types[at].list = Str8Match(is.key, Str8Lit("builtins.list"));
+        }
+        PyType *type = &c->types[at];
+        type->basic = Max(type->basic, (u32)Min(GetLE(t + 32, 8), (u64)MB(1)));
+        type->item = Max(type->item, (u32)Min(GetLE(t + 40, 8), (u64)MB(1)));
+        type->inline_values = type->inline_values || (c->l.tp_flags && flags & PY_INLINE_VALUES);
+    }
+    if (slot)
+        *slot = at == PY_NONE ? 0 : at + 1;
+    return at;
+}
+
+/* the object in a block, if there is one: after the collector's header, or that and a place for its dict */
+internal PyBlock py_block_read(PyCensus *c, u8 const *b, u64 size) {
+    for (u32 off = 0; off <= 32 && off + 16 <= size; off += 16) {
+        u64 refs = GetLE(b + off, 8);
+        /* (the count is in the lower half; an address in its place is not one) */
+        if (!refs || (refs >> 32 & 0xffff))
+            continue;
+        u32 type = py_type_at(c, GetLE(b + off + 8, 8));
+        if (type != PY_NONE)
+            return (PyBlock){ type, (u8)off, 1, 0 };
+    }
+    return (PyBlock){ PY_NONE, 0, 1, 0 };
+}
+
+/* the pools there are, and what is in them */
+internal void py_pools_read(PyCensus *c, Chunk const *chunks, u32 n) {
+    enum {
+        BATCH = 1024
+    };
+    Mappings maps = Proc_Maps(c->p, c->arena);
+    u32 cap = 0;
+    u8 *heads = PushArrayNoZero(c->arena, u8, BATCH * PY_POOL_HEAD);
+    u64 src[BATCH];
+    u8 *dst[BATCH];
+    u32 want[BATCH], got[BATCH];
+    for (u32 i = 0; i < BATCH; i++) {
+        dst[i] = heads + (usize)i * PY_POOL_HEAD;
+        want[i] = PY_POOL_HEAD;
+    }
+    for (u32 m = 0; m < maps.count; m++) {
+        Mapping const *map = &maps.maps[m];
+        if (!map->anonymous || !map->readable || !map->writable ||
+            (map->path.size && map->path.str[0] == '[' && !Str8HasPrefix(map->path, Str8Lit("[anon"))))
+            continue;
+        for (u64 at = AlignUpPow2(map->lo, PY_POOL); at + PY_POOL <= map->hi;) {
+            u32 count = 0;
+            for (; count < BATCH && at + PY_POOL <= map->hi; at += PY_POOL) {
+                /* (not in one of malloc's own) */
+                u32 k = SortedAfter(chunks, n, addr, at);
+                if (k && at < chunks[k - 1].addr + chunks[k - 1].size && chunks[k - 1].size > PY_POOL) {
+                    at = AlignUpPow2(chunks[k - 1].addr + chunks[k - 1].size, PY_POOL) - PY_POOL;
+                    continue;
+                }
+                src[count++] = at;
+            }
+            Proc_ReadMany(c->p, src, dst, want, got, count);
+            for (u32 i = 0; i < count; i++) {
+                /* ref, freeblock, nextpool, prevpool; arenaindex, szidx, nextoffset, maxnextoffset */
+                u8 const *h = dst[i];
+                u64 used = GetLE(h, 8), size = (GetLE(h + 36, 4) + 1) * 16;
+                u64 next = GetLE(h + 40, 4), most = GetLE(h + 44, 4);
+                if (got[i] < PY_POOL_HEAD || size > PY_SMALL || !used || used > (PY_POOL - PY_POOL_HEAD) / size ||
+                    most != PY_POOL - size || next < PY_POOL_HEAD || next > PY_POOL || (next - PY_POOL_HEAD) % size ||
+                    used > (next - PY_POOL_HEAD) / size)
+                    continue;
+                if (c->pool_count == cap) {
+                    cap = Max(cap * 2, 1024u);
+                    PyPool *more = PushArrayNoZero(c->arena, PyPool, cap);
+                    if (c->pool_count)
+                        MemCopy(more, c->pools, c->pool_count * sizeof(PyPool));
+                    c->pools = more;
+                }
+                c->pools[c->pool_count++] =
+                    (PyPool){ .addr = src[i], .size = (u32)size, .count = (u32)((next - PY_POOL_HEAD) / size) };
+            }
+        }
+    }
+    c->pool_table_cap = 64;
+    while (c->pool_table_cap < c->pool_count * 2)
+        c->pool_table_cap *= 2;
+    c->pool_table = PushArray(c->arena, u32, c->pool_table_cap);
+    for (u32 from = 0; from < c->pool_count; from += BATCH) {
+        u32 count = Min((u32)BATCH, c->pool_count - from);
+        for (u32 i = 0; i < count; i++) {
+            PyPool *pool = &c->pools[from + i];
+            src[i] = pool->addr;
+            dst[i] = pool->bytes = PushArrayNoZero(c->arena, u8, PY_POOL + 8);
+            want[i] = PY_POOL;
+        }
+        Proc_ReadMany(c->p, src, dst, want, got, count);
+        for (u32 i = 0; i < count; i++) {
+            PyPool *pool = &c->pools[from + i];
+            pool->got = got[i];
+            if (got[i] < PY_POOL)
+                pool->count = 0; /* gone meanwhile */
+            pool->first = c->block_count;
+            c->block_count += pool->count;
+            *py_pool_slot(c, pool->addr) = from + i + 1;
+        }
+    }
+}
+
+/* Before 3.13 an instance's values are in a block of their own, which the instance points to from before its header (a
+ * place that has its dict, once it has one). They begin a little into that block, and what is before them is never written:
+ * there is what was there before, and it may look like an object. So these blocks are known by their instances alone */
+internal void py_values_mark(PyCensus *c) {
+    b32 tagged =
+        c->l.version >= 0x030c0000; /* 3.12: one word for either, the values' address less 1; 3.11: two words */
+    if (c->l.version >= 0x030d0000)
+        return;
+    for (u32 i = 0; i < c->block_count; i++) {
+        if (c->blocks[i].type == PY_NONE || c->blocks[i].off != 32)
+            continue;
+        u64 size, start = 0;
+        u32 got;
+        u8 const *b = py_block_bytes(c, i, &size, &got);
+        u64 word = GetLE(b + (tagged ? 8 : 0), 8);
+        if (!word || (tagged && !(word & 1)))
+            continue;
+        word += tagged;
+        u32 at = py_block_at(c, word, &start);
+        if (at != PY_NONE && at != i && c->blocks[at].used && word - start < 256)
+            c->blocks[at] = (PyBlock){ PY_NONE, (u8)(word - start), 1, 0 };
+    }
+}
+
+/* everything read, and each block told for what it is; false: this is not a Python whose memory is known */
+internal b32 py_census(PyCensus *c, Proc *p, Arena *arena, Chunk const *chunks, u32 n) {
+    enum {
+        BATCH = 1024
+    };
+    u64 const most = GB(2),
+              each = MB(64); /* read of all of malloc's chunks, and of one: past it a chunk counts, but not
+                                            * what it points to */
+    *c = (PyCensus){ .p = p, .arena = arena, .l = py_layout(p, arena) };
+    if (c->l.version < 0x030b0000)
+        return b_false; /* (dicts were otherwise before 3.11, and with them the way to a class's module) */
+    c->type_at = Rt_CacheMake(arena, 1 << 18);
+    c->by_key = Rt_CacheMake(arena, 1 << 16);
+    c->names = (PyCtx){ p, arena, Rt_CacheMake(arena, 1 << 18) };
+    py_pools_read(c, chunks, n);
+    /* malloc's, but for those that are pools seen being given out (attached, each of its blocks is a chunk) */
+    c->big = PushArrayNoZero(arena, Chunk, n + 1);
+    for (u32 i = 0; i < n; i++) {
+        if (!*py_pool_slot(c, chunks[i].addr & ~(u64)(PY_POOL - 1)))
+            c->big[c->big_count++] = chunks[i];
+    }
+    c->big_first = c->block_count;
+    c->block_count += c->big_count;
+    c->big_bytes = PushArray(arena, u8 *, c->big_count + 1);
+    c->big_got = PushArray(arena, u32, c->big_count + 1);
+    u64 src[BATCH], total = 0;
+    u32 want[BATCH];
+    for (u32 from = 0; from < c->big_count; from += BATCH) {
+        u32 count = Min((u32)BATCH, c->big_count - from);
+        for (u32 i = 0; i < count; i++) {
+            u64 size = Min(c->big[from + i].size, each);
+            if (total + size > most)
+                size = Min(size, 64ull);
+            total += size;
+            src[i] = c->big[from + i].addr;
+            want[i] = (u32)size;
+            c->big_bytes[from + i] = PushArray(arena, u8, size + 48);
+        }
+        Proc_ReadMany(p, src, c->big_bytes + from, want, c->big_got + from, count);
+    }
+    c->blocks = PushArray(arena, PyBlock, c->block_count + 1);
+    c->of = PushArray(arena, u32, c->block_count + 1);
+    for (u32 i = 0; i < c->pool_count; i++) {
+        PyPool *pool = &c->pools[i];
+        /* those in the list of the free ones: marked first (`claimed`, taken back) */
+        u64 free_at = pool->count ? GetLE(pool->bytes + 8, 8) : 0;
+        for (u32 steps = 0; free_at && steps <= pool->count; steps++) {
+            u64 off = free_at - pool->addr;
+            if (off < PY_POOL_HEAD || off >= PY_POOL || (off - PY_POOL_HEAD) % pool->size ||
+                (off - PY_POOL_HEAD) / pool->size >= pool->count)
+                break;
+            PyBlock *b = &c->blocks[pool->first + (off - PY_POOL_HEAD) / pool->size];
+            if (b->claimed)
+                break;
+            b->claimed = 1;
+            free_at = GetLE(pool->bytes + off, 8);
+        }
+        for (u32 k = 0; k < pool->count; k++) {
+            PyBlock *b = &c->blocks[pool->first + k];
+            if (b->claimed)
+                *b = (PyBlock){ PY_NONE, 0, 0, 0 };
+            else
+                *b = py_block_read(c, pool->bytes + PY_POOL_HEAD + (usize)k * pool->size, pool->size);
+        }
+    }
+    for (u32 i = 0; i < c->big_count; i++)
+        c->blocks[c->big_first + i] = py_block_read(c, c->big_bytes[i], c->big_got[i]);
+    py_values_mark(c);
+    return c->pool_count || c->type_count;
+}
+
+/* is a file one of the program's own? Not what came with Python, nor what was installed */
+internal b32 py_own_file(String8 file) {
+    return file.size && Str8FindSubstr(file, Str8Lit("/site-packages/")) == STR8_NOT_FOUND &&
+           Str8FindSubstr(file, Str8Lit("/dist-packages/")) == STR8_NOT_FOUND &&
+           Str8FindSubstr(file, Str8Lit("/lib/python3")) == STR8_NOT_FOUND &&
+           Str8FindSubstr(file, Str8Lit("/lib64/python3")) == STR8_NOT_FOUND && file.str[0] != '<';
+}
+
+internal String8 py_package(String8 module) {
+    usize dot = Str8FindByte(module, '.');
+    return dot == STR8_NOT_FOUND ? module : Str8Prefix(module, dot);
+}
+
+/* A program that was installed is a few lines in a bin folder which call a package that lies with all the others. Then that
+ * package is the program: the one it was started by the name of (python -m), or that the functions of those lines are of */
+internal String8 py_installed(PyCensus *c, u64 dict) {
+    String8 package = py_str_at(c, py_dict_get(c, dict, Str8Lit("__package__")));
+    if (package.size)
+        return py_package(package);
+    if (Str8FindSubstr(py_str_at(c, py_dict_get(c, dict, Str8Lit("__file__"))), Str8Lit("/bin/")) == STR8_NOT_FOUND)
+        return Str8(0, 0);
+    u8 const *d = py_bytes(c, dict, c->l.dict_values + 8);
+    u8 const *k = d ? py_bytes(c, GetLE(d + c->l.dict_keys, 8), 32) : 0;
+    u64 used = k ? GetLE(k + 24, 8) : 0, entry = k && k[10] ? 16 : 24;
+    u8 const *e = used && used <= 256 && k[9] < 16
+                      ? py_bytes(c, GetLE(d + c->l.dict_keys, 8) + 32 + (1ull << k[9]), (u32)(used * entry))
+                      : 0;
+    for (u64 i = 0; e && i < used; i++) {
+        u64 value = GetLE(e + i * entry + entry - 8, 8);
+        u8 const *o = value && !(value & 7) ? py_bytes(c, value, 24) : 0;
+        u32 type = o ? py_type_at(c, GetLE(o + 8, 8)) : PY_NONE;
+        if (type == PY_NONE || !Str8Match(c->types[type].is.key, Str8Lit("builtins.function")))
+            continue;
+        String8 module = py_str_at(c, py_dict_get(c, GetLE(o + 16, 8), Str8Lit("__name__"))); /* func_globals */
+        if (module.size && !Str8Match(module, Str8Lit("__main__")))
+            return py_package(module);
+    }
+    return Str8(0, 0);
+}
+
+/* whose the types are: each module's file says it, and the modules are objects, too */
+internal void py_whose(PyCensus *c) {
+    RtCache own = Rt_CacheMake(c->arena, 1 << 14);
+    String8 program = Str8(0, 0);
+    b32 found;
+    u64 *slot = Rt_CacheSlot(&own, Str8Hash(Str8Lit("__main__")), &found);
+    if (slot)
+        *slot = 1;
+    for (u32 i = 0; i < c->block_count; i++) {
+        PyBlock *b = &c->blocks[i];
+        if (b->type == PY_NONE || !Str8Match(c->types[b->type].is.key, Str8Lit("builtins.module")))
+            continue;
+        u64 size;
+        u32 got;
+        u8 const *bytes = py_block_bytes(c, i, &size, &got);
+        u64 dict = b->off + 24u <= got ? GetLE(bytes + b->off + 16, 8) : 0;
+        String8 name = py_str_at(c, py_dict_get(c, dict, Str8Lit("__name__")));
+        if (Str8Match(name, Str8Lit("__main__")) && !program.size)
+            program = py_installed(c, dict);
+        if (name.size && py_own_file(py_str_at(c, py_dict_get(c, dict, Str8Lit("__file__")))) &&
+            (slot = Rt_CacheSlot(&own, Str8Hash(name), &found)))
+            *slot = 1;
+    }
+    for (u32 i = 0; i < c->type_count; i++) {
+        slot = Rt_CacheSlot(&own, Str8Hash(c->types[i].is.module), &found);
+        if ((found && slot && *slot) || (program.size && Str8Match(py_package(c->types[i].is.module), program)))
+            c->types[i].is.whose = Whose_Own;
+    }
+}
+
+/* How far a block is to be looked at for pointers: to the end of the object (or of what belongs to it). Behind it are
+ * leftovers of what was in the block before, and an old pointer there would claim what is another's */
+internal u32 py_extent(PyCensus *c, u32 object, u32 block, u8 const *b, u32 got) {
+    PyType const *type = &c->types[c->blocks[object].type];
+    u32 off = c->blocks[object].off;
+    if (block == object) {
+        if (type->inline_values || off + 24 > got)
+            return got;
+        u64 items = type->item ? GetLE(b + off + 16, 8) : 0;
+        if (items >> 63)
+            items = 0 - items;
+        return (u32)Min((u64)got, off + type->basic + Min(items, (u64)got) * type->item);
+    }
+    /* a list's items: it has room for more than there are */
+    if (type->list) {
+        u64 size;
+        u32 its;
+        u8 const *list = py_block_bytes(c, object, &size, &its);
+        if (off + c->l.list_size + 8 <= its)
+            return (u32)Min((u64)got, GetLE(list + off + c->l.list_size, 8) * 8);
+    }
+    return got;
+}
+
+typedef struct {
+    RtCache by_pair;
+    HeapTypeLink *items;
+    u32 count, cap;
+} PyLinks;
+
+/* what the words of a block point to: other objects (a link from type to type), and blocks that are no objects, which
+ * are its object's: counted with it, and looked through for it. depth: how far from the object itself */
+internal void py_block_links(PyCensus *c, PyLinks *links, u32 block, u32 object, u32 depth) {
+    u32 owner = c->blocks[object].type;
+    u64 size;
+    u32 got;
+    u8 const *b = py_block_bytes(c, block, &size, &got);
+    PyBlock const *self = &c->blocks[block];
+    u32 end = py_extent(c, object, block, b, got);
+    for (u32 at = self->type == PY_NONE ? self->off : 0; at + 8 <= end; at += 8) {
+        if (self->type != PY_NONE && (at == self->off || at == self->off + 8u))
+            continue;                                   /* its count, its type */
+        u64 word = GetLE(b + at, 8) & ~1ull, start = 0; /* (a mark in the lowest bit: 3.12's values of an instance) */
+        if (word < 0x10000 || word >> 47)
+            continue;
+        u32 to = py_block_at(c, word, &start);
+        if (to == PY_NONE || to == block || !c->blocks[to].used)
+            continue;
+        PyBlock *target = &c->blocks[to];
+        if (target->type == PY_NONE) {
+            /* (values begin a little after their block does) */
+            if (target->claimed || word - start > Max(target->off, 64u) || depth >= 3)
+                continue;
+            target->claimed = 1;
+            c->of[to] = object + 1;
+            u64 its;
+            u32 its_got;
+            (void)py_block_bytes(c, to, &its, &its_got);
+            c->types[owner].is.bytes += its;
+            py_block_links(c, links, to, object, depth + 1);
+        } else if (word == start + target->off) {
+            b32 found;
+            u64 *slot = Rt_CacheSlot(&links->by_pair, ((u64)owner << 32 | target->type) + 1, &found);
+            if (!slot || (!found && links->count == links->cap))
+                continue;
+            if (!found) {
+                links->items[links->count++] = (HeapTypeLink){ owner, target->type, 0 };
+                *slot = links->count;
+            }
+            links->items[*slot - 1].count++;
+        }
+    }
+}
+
+/* What the program's own objects hold: from each of them along the pointers, through what isn't the program's, all of
+ * them a step at a time, so that what two could hold is the nearer one's. Each object is held once */
+internal void py_holds(PyCensus *c) {
+    u32 *queue = PushArrayNoZero(c->arena, u32, c->block_count + 1), head = 0, tail = 0;
+    /* (`of`, of an object: the type it is held by + 1) */
+    for (u32 i = 0; i < c->block_count; i++)
+        if (c->blocks[i].type != PY_NONE && c->types[c->blocks[i].type].is.whose == Whose_Own) {
+            c->of[i] = c->blocks[i].type + 1;
+            queue[tail++] = i;
+        }
+    while (head < tail) {
+        u32 object = queue[head++], holder = c->of[object] - 1;
+        u32 parts[64], part_count = 1; /* it, and the blocks that belong to it */
+        parts[0] = object;
+        for (u32 k = 0; k < part_count; k++) {
+            u64 size;
+            u32 got;
+            u8 const *b = py_block_bytes(c, parts[k], &size, &got);
+            u32 end = py_extent(c, object, parts[k], b, got);
+            for (u32 at = k ? c->blocks[parts[k]].off : 0; at + 8 <= end; at += 8) {
+                if (!k && (at == c->blocks[object].off || at == c->blocks[object].off + 8u))
+                    continue;
+                u64 word = GetLE(b + at, 8) & ~1ull, start = 0;
+                if (word < 0x10000 || word >> 47)
+                    continue;
+                u32 to = py_block_at(c, word, &start);
+                if (to == PY_NONE || !c->blocks[to].used)
+                    continue;
+                PyBlock const *target = &c->blocks[to];
+                if (target->type == PY_NONE) {
+                    b32 there = c->of[to] != object + 1;
+                    for (u32 q = 0; q < part_count && !there; q++)
+                        there = parts[q] == to;
+                    if (!there && part_count < ArrayCount(parts))
+                        parts[part_count++] = to;
+                    continue;
+                }
+                PyType *type = &c->types[target->type];
+                if (word != start + target->off || c->of[to] || type->shut)
+                    continue;
+                c->of[to] = holder + 1;
+                if (!type->leaf)
+                    queue[tail++] = to;
+            }
+        }
+    }
+    for (u32 i = 0; i < c->block_count; i++) {
+        PyBlock const *b = &c->blocks[i];
+        u32 object = b->type != PY_NONE ? i : c->of[i] - 1; /* (a part: its object's) */
+        if (!b->used || (b->type == PY_NONE && !b->claimed))
+            continue;
+        u32 holder = c->of[object], type = c->blocks[object].type;
+        if (!holder || c->types[type].is.whose == Whose_Own)
+            continue;
+        u64 size;
+        u32 got;
+        (void)py_block_bytes(c, i, &size, &got);
+        c->types[holder - 1].is.holds += size;
+        c->types[type].is.held += size;
+    }
+}
+
+internal b32 py_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
+    enum {
+        LINKS = 1 << 16
+    };
+    Arena *aside = ArenaAlloc(GB(64));
+    PyCensus c;
+    MemZero(out, sizeof(*out));
+    if (!py_census(&c, p, aside, chunks, n)) {
+        ArenaRelease(aside);
+        return b_false;
+    }
+    py_whose(&c);
+    PyLinks links = { .by_pair = Rt_CacheMake(aside, 2 * LINKS), .cap = LINKS };
+    links.items = PushArrayNoZero(arena, HeapTypeLink, LINKS);
+    u64 size;
+    u32 got;
+    for (u32 i = 0; i < c.block_count; i++) {
+        PyBlock *b = &c.blocks[i];
+        if (!b->used || b->type == PY_NONE)
+            continue;
+        (void)py_block_bytes(&c, i, &size, &got);
+        c.types[b->type].is.count++;
+        c.types[b->type].is.bytes += size;
+        if (!c.types[b->type].leaf)
+            py_block_links(&c, &links, i, i, 0);
+    }
+    py_holds(&c);
+    /* what no object was found to point to: the interpreter's own, or a C module's */
+    HeapType rest = { .key = Str8Lit("no object"),
+                      .name = Str8Lit("memory that is no object"),
+                      .whose = Whose_Runtime,
+                      .kind = Type_Other };
+    u64 pooled = 0;
+    for (u32 i = 0; i < c.block_count; i++) {
+        PyBlock *b = &c.blocks[i];
+        if (!b->used)
+            continue;
+        (void)py_block_bytes(&c, i, &size, &got);
+        b32 mallocs = i >= c.big_first;
+        b32 counted = b->type != PY_NONE || b->claimed || !mallocs;
+        if (b->type == PY_NONE && !b->claimed && !mallocs)
+            rest.count++, rest.bytes += size;
+        if (!mallocs)
+            pooled += size;
+        else if (counted && !c.big[i - c.big_first].allocator)
+            out->malloc_count++, out->malloc_bytes += size; /* (what is nobody's stays malloc's) */
+    }
+    out->types = PushArrayNoZero(arena, HeapType, c.type_count + 1);
+    for (u32 i = 0; i < c.type_count; i++) {
+        HeapType t = c.types[i].is;
+        t.key = Str8Copy(arena, t.key);
+        t.module = Str8Copy(arena, t.module);
+        t.name = Str8Copy(arena, t.name);
+        out->types[out->count++] = t;
+    }
+    out->types[out->count++] = rest;
+    out->links = links.items;
+    out->link_count = links.count;
+    out->rooms = PushArray(arena, HeapRoom, 1);
+    out->rooms[out->room_count++] =
+        (HeapRoom){ Str8Lit("free in Python's pools"),
+                    Str8Lit("16 KB each, for objects of one size: what is freed in one stays there for the next"),
+                    (u64)c.pool_count * PY_POOL - pooled };
+    out->counted = b_true;
+    out->holds_known = b_true;
+    out->told =
+        Str8Lit("The program's own: classes of the script, and of modules that neither came with Python nor were "
+                "installed.");
+    ArenaRelease(aside);
+    return b_true;
+}
+
 internal Runtime const Runtime_Python = {
     .name = "python",
     .language = "Python",
@@ -605,6 +1287,7 @@ internal Runtime const Runtime_Python = {
     .describe = py_describe,
     .also_malloc = b_true,
     .fields = py_fields,
+    .types = py_types,
 };
 
 HEAP_RUNTIME_EXPORT(Runtime_Python);

@@ -14,6 +14,10 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   was made. A link leads from object to object. Read only.
 - Types of which nothing is left leave the map: for two minutes they stand in
   one small box, `nothing now`.
+- **A Python program's map opens by type** (3.11 on): your classes, how many
+  there are of each, and what they hold: `Report  x20  4.8 KB, holds 130 MB`
+  in a script with pandas. It needs no privileges and no PYTHONMALLOC: the
+  objects are read where Python keeps them.
 - **A Haskell program's map opens by type**: its own modules and in them
   their types, how many of each and how many bytes; what was put off and not
   computed yet, by the place that made it; the libraries' types and the

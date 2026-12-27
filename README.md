@@ -66,7 +66,7 @@ The map starts by call site: each box is a function, with the chunks it
 allocated (`list_push  62 KB, 2000 chunks`). Some chunks have no known call
 site: those allocated before you attached, and the heaps of runtimes
 such as Go's. When most are so, the map starts by address, and the log says
-so. A Haskell program's map starts by type (below). Press `g` to switch.
+so. A Haskell or a Python program's map starts by type (below). Press `g` to switch.
 
 The program's output goes to `~/.local/state/heappopotamus/NAME.log`.
 When it ends it waits there (with its memory) until you close the map,
@@ -307,8 +307,8 @@ the tap was loaded.
 ### By type
 
 In a language with a runtime, who allocated says little: it is always the
-runtime. Where the runtime can say what its heap is made of (Haskell, so
-far), the map opens by type:
+runtime. Where the runtime can say what its heap is made of (Haskell, and
+Python from 3.11 on), the map opens by type:
 
 ![a Haskell program by type: its module Main with Node, Account and Lazy, how many of each and how big; beside it what is not computed yet, the libraries' own, Haskell's own](docs/img/hs-types.png)
 
@@ -347,7 +347,8 @@ A type of yours is often small, and what it holds is not: strings, lists,
 maps, all types of the libraries. `Session  x860  121 KB, holds 372 KB`
 says how much of those is there through it. It is an estimate: how many
 pointers go from one type to another is known, not which object holds
-which. The size of a box and the layer `growing` go by the two together,
+which. (In Python it is no estimate: each object is followed to what it
+points to, and counted once, with the nearest of yours.) The size of a box and the layer `growing` go by the two together,
 so what grows leads to your type and not to a string.
 
 If you have many modules, those with less than 16 KB stand together in one
@@ -356,7 +357,14 @@ closed box.
 The first line says how much memory the program has, as `top` does, and
 what it is made of. The boxes add up to it, with one for what is not known.
 
-An object has no box of its own: there are millions, and the collector
+In Python a type is yours if its class is in your script, or in a module
+that neither came with Python nor was installed. If the program itself was
+installed (`yt-dlp`), it is the package its script calls. A list's items
+and a dict's table are counted with the list and the dict. There are no
+dead objects among them: Python lets go of what nobody uses at once, but
+for what points to itself in a circle.
+
+An object has no box of its own: there are millions, and Haskell's collector
 moves them. `g` goes to the other grains and back.
 
 ### The editor
