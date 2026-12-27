@@ -2131,8 +2131,8 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                 most = region_short(arena, rkey, rname, View_Address);
             }
             bn->name = best_n == splits[g].n[k]
-                           ? Str8F(arena, "%.*s x%u  %llx", Str8Expand(most), best_n, (unsigned long long)lo)
-                           : Str8F(arena, "%.*s x%u +%u  %llx", Str8Expand(most), best_n, splits[g].n[k] - best_n,
+                           ? Str8F(arena, "%.*s  x%u  %llx", Str8Expand(most), best_n, (unsigned long long)lo)
+                           : Str8F(arena, "%.*s  x%u +%u  %llx", Str8Expand(most), best_n, splits[g].n[k] - best_n,
                                    (unsigned long long)lo);
             /* where a structure begins is said from far too */
             for (u32 j = 0; look->head && j < splits[g].n[k]; j++) {

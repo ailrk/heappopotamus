@@ -431,7 +431,7 @@ How a bucket looks depends on how close it is, so that lopan has to ask
 for as little as possible:
 
 - far: a box with its name, the call site most of its chunks come from,
-  how many, and its address (`tree_insert x21 555555585c10`); lopan
+  how many, and its address (`tree_insert  x21  555555585c10`); lopan
   asks nothing for it
 - closer (two and a half times as big as lopan opens a box): its chunks,
   as boxes with their call sites, still without text
