@@ -135,12 +135,13 @@ internal String8 beam_atom(Proc *p, Beam *b, u64 index) {
         u8 *ab = ok && atom ? Rt_ReadBytes(p, t.arena, atom, 40) : 0;
         i64 len = ab && GetLE(ab + 16, 4) == index ? (i16)GetLE(ab + 24, 2) : -1;
         /* its name: its bytes (OTP 27), or a binary term on no process's heap (OTP 28: a header, its
-         * length in bits, its bytes) */
+         * length in bits, its bytes). The bytes lie anywhere, so where they are may look like a term by its
+         * low bits (one in four does): it is one only if there is a header that says this length */
         u64 at = ab ? GetLE(ab + 32, 8) : 0;
         if (B_PRIMARY(at) == B_BOXED) {
             u8 *hb = Rt_ReadBytes(p, t.arena, B_PTR(at), 16);
-            at = hb && ((GetLE(hb, 8) >> 2) & 15) == H_HEAP_BITS && GetLE(hb + 8, 8) / 8 == (u64)len ? B_PTR(at) + 16
-                                                                                                     : 0;
+            if (hb && ((GetLE(hb, 8) >> 2) & 15) == H_HEAP_BITS && GetLE(hb + 8, 8) / 8 == (u64)len)
+                at = B_PTR(at) + 16;
         }
         u8 *text = at && len > 0 && len <= 255 ? Rt_ReadBytes(p, t.arena, at, (u32)len) : 0;
         if (text)
