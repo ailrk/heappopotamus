@@ -367,6 +367,9 @@ typedef struct {
     u32 size;
     String8 key;  /* its type */
     String8 says; /* itself in a few words, as a field that points to it shows it */
+    /* Where its bytes are what it is, a text or a buffer: those, without its header and wherever they are (a ByteString's are
+     * not in it). Its panel begins with them. data_len 0: it is no such thing */
+    u64 data, data_len;
     ObjectField *fields;
     u32 field_count;
 } HeapObject;

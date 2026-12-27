@@ -168,6 +168,8 @@ for cell, which in [("o@77.0", 0), ("o@77.1", 1), ("o@0.0", 2), ("f0@0.1", 3)]:
     text, _ = files("type/Main.Leaf", "1", "values", "panel", cell)
     expect(f"beside {cell} it is that one", f"leaf {which} " in text, text)
     expect("a place that is no field stands beside the row alone, and isn't counted", re.search(r"^\(free\) +kept +-\n2 +last", text, re.M), text)
+text, _ = files("type/Main.Leaf", "1", "values", "panel", "o@0.1")
+expect("one that is its bytes begins with them, in hex and as text", re.search(r"^bytes\n\+0000  7f 45 4c 46 .{36}  \.ELF.{12}\n\+0010 ", text, re.M) and "and 88 B more" in text and text.index("bytes\n") < text.index("fields\n") and "as it lies in memory" in text, text[:900])
 text, _ = files("type/Main.Leaf", "1", "values", "panel", "o@0.0")
 expect("one that says nothing, held by nothing", text.startswith("Leaf  16 bytes") and "nothing was found that holds it" in text, text)
 

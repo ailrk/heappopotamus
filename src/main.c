@@ -45,6 +45,18 @@ internal void usage(void) {
                "       heappopotamus version\n");
 }
 
+/* a big heap is read in parts, one at each asking (HeapTypes.working): asked until it is whole */
+internal b32 types_whole(Runtime const *rt, Proc *p, Chunk const *its, u32 n, Arena *arena, HeapTypes *heap) {
+    for (u32 part = 0; part < 10000; part++) {
+        MemZero(heap, sizeof(*heap));
+        if (rt->types(p, its, n, arena, heap))
+            return b_true;
+        if (!heap->working)
+            break;
+    }
+    return b_false;
+}
+
 /* `--types`: a runtime's heap by type, a line each: `type WHOSE KIND COUNT BYTES YOUNG BYTES KEY MADE`, then its
  * links and rooms */
 internal void index_types(Look *look, Proc *p, Arena *arena) {
@@ -57,11 +69,11 @@ internal void index_types(Look *look, Proc *p, Arena *arena) {
         Chunk *its = PushArrayNoZero(arena, Chunk, look->count + 1);
         u32 n = 0;
         for (u32 i = 0; i < look->count; i++)
-            if (look->chunks[i].allocator == id)
+            if (look->chunks[i].allocator == id || (rt->also_malloc && !look->chunks[i].allocator))
                 its[n++] = look->chunks[i];
         HeapTypes heap;
         u64 begun = OS_NowMs();
-        if (!rt->types(p, its, n, arena, &heap)) {
+        if (!types_whole(rt, p, its, n, arena, &heap)) {
             OS_WriteAll(OS_STDOUT, Str8Lit("types: not now\n"));
             continue;
         }
@@ -134,10 +146,10 @@ internal void index_values(Look *look, Proc *p, Arena *arena, String8 named) {
         Chunk *its = PushArrayNoZero(arena, Chunk, look->count + 1);
         u32 n = 0;
         for (u32 i = 0; i < look->count; i++)
-            if (look->chunks[i].allocator == id)
+            if (look->chunks[i].allocator == id || (rt->also_malloc && !look->chunks[i].allocator))
                 its[n++] = look->chunks[i];
         HeapTypes heap;
-        if (!rt->types(p, its, n, arena, &heap))
+        if (!types_whole(rt, p, its, n, arena, &heap))
             continue;
         String8 key = Str8(0, 0);
         for (u32 i = 0; i < heap.count && !key.size; i++) {

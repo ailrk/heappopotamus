@@ -2473,6 +2473,31 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
         if (!panel)
             Types_ObjectSays(map, id, it.says.size ? it.says : name);
 
+        /* what is its bytes begins with them */
+        u32 data_size = (u32)Min(it.data_len, (u64)BYTES);
+        u8 const *data = data_size ? Rt_ReadBytes(p, arena, it.data, data_size) : 0;
+        if (data) {
+            object_part(&pen, panel, "bytes");
+            int digits = offset_digits(it.data_len);
+            for (u32 row = 0; row < data_size; row += 16) {
+                u32 have = Min(16u, data_size - row);
+                pen_put(&pen, Str8F(arena, "+%0*x", digits, row), Paint_Comment);
+                pen_to(&pen, (u32)digits + 4);
+                String8 hex = Str8(0, 0), letters = Str8(PushArray(arena, u8, 17), have);
+                for (u32 b = 0; b < have; b++) {
+                    hex = Str8F(arena, "%.*s%s%02x", Str8Expand(hex), !b ? "" : b == 8 ? "  " : " ", data[row + b]);
+                    letters.str[b] = data[row + b] >= 32 && data[row + b] < 127 ? data[row + b] : '.';
+                }
+                pen_put(&pen, hex, 0);
+                pen_to(&pen, (u32)digits + 4 + 48 + 2);
+                pen_put(&pen, letters, Paint_String);
+                pen_newline(&pen);
+            }
+            if (it.data_len > data_size)
+                pen_line(&pen, Str8F(arena, "and %.*s more", Str8Expand(Types_Size(arena, it.data_len - data_size))),
+                         Paint_Comment);
+        }
+
         object_part(&pen, panel, "fields");
         u32 wide = 5, says_wide = 5;
         for (u32 i = 0; i < it.field_count; i++) {
@@ -2596,7 +2621,7 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
             pen_newline(&pen);
         }
 
-        object_part(&pen, panel, "bytes");
+        object_part(&pen, panel, data ? "as it lies in memory" : "bytes");
         if (bytes && same) {
             pen_columns(&pen, Str8Lit("offset  in hex              what"));
             for (u32 at = 0; at + 8 <= size; at += 8) {

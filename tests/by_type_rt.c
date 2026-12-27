@@ -199,6 +199,8 @@ internal void a_node(Arena *arena, u32 i, u32 step, HeapObject *out) {
                                     .to_key = i % 2 ? Str8Lit("thunk/Main/0") : Str8(0, 0) };
 }
 
+internal u64 g_data_at; /* some memory of the program's */
+
 /* the first two say the same, the others nothing. Each step they are where another was before */
 internal void a_leaf(Arena *arena, u32 i, u32 step, HeapObject *out) {
     *out = (HeapObject){ .addr = 0x9000 + (i + step) % 4 * 16,
@@ -213,6 +215,10 @@ internal void a_leaf(Arena *arena, u32 i, u32 step, HeapObject *out) {
     out->fields[1] = (ObjectField){ .name = Str8Lit("(free)"), .off = 0, .len = 8, .says = Str8Lit("kept") };
     out->fields[2] = (ObjectField){ .off = 8, .len = 0, .says = Str8Lit("last") };
     out->field_count = 3;
+    if (i == 3) { /* one that is its bytes: they are this library's own text, as nothing of the toy's is known here */
+        out->data = g_data_at;
+        out->data_len = 600;
+    }
 }
 
 internal u32 fake_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 skip, u32 max,
@@ -242,6 +248,8 @@ internal b32 fake_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, St
         *out = (HeapObject){ .addr = addr, .size = 24, .when = when, .mark = mark, .key = Str8Lit("GHC.Types.:") };
         return b_true;
     }
+    Mappings maps = Proc_Maps(p, arena); /* (the program's own file begins there) */
+    g_data_at = maps.count ? maps.maps[0].lo : 0;
     if (Str8Match(key, Str8Lit("Main.Leaf")) && when == step_now())
         for (u32 i = 0; i < 4; i++) {
             a_leaf(arena, i, (u32)when, out);

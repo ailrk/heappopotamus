@@ -3,6 +3,7 @@
 For whoever writes `types` and what goes with it in `runtimes/NAME.c`. The
 declarations, with a line on each field, are in `src/heap.h` (`HeapType` to
 `HeapTypes`, `ObjectField`, `HeapObject`, and the end of `Runtime`).
+How far each language is: [by-type-status.md](by-type-status.md).
 Haskell's is in `runtimes/ghc.c`; `tests/by_type_rt.c` is a made-up one that
 says what a test wants.
 
@@ -101,6 +102,10 @@ Other languages leave them alone.
 - **`says` of an object** is what a pointer to it shows: a string its text, a
   list `3 of them`. At most 80 letters. Empty, and the type's name is shown.
 - **`addr`** is where the object begins, header and all; `size` from there.
+- **`data`, `data_len`** for what is its bytes: a string, a byte array, a
+  buffer. Where they are, without the header, wherever that is. What stands
+  beside such an object begins with them, in hex and as text; beside all
+  others the fields come first. Leave them 0 for an array of objects.
 - **`mark`** is for collectors that move objects: a hash of the content, by
   value and never by address, by which the object is found again. If yours
   doesn't move, 0 will do, and `value_at` looks whether an object of that type

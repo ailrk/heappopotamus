@@ -1,0 +1,20 @@
+# By type: how far each language is
+
+Which language's map by type can be relied on, and for what. A line is
+changed by whoever knows it, with the day. "Tested" means by somebody who
+didn't write it. Last change: 2026-12-27.
+
+| language | which types, how many | their values | tested | tried on a real program | versions | what it can't, or still lacks |
+|---|---|---|---|---|---|---|
+| Haskell | exact, also with `-N`, `--nonmoving-gc` and one generation | yes; always the right object | types yes; values: the objects right, some numbers wrong | noodleOS, a web server | GHC 9.10, 9.12 | fields smaller than a word and some Doubles are told wrongly; names of fields; with `-N4` under load the values can seldom be read |
+| Python | exact | yes, by name | types yes; values not yet | a pandas script, yt-dlp | 3.12, 3.13, 3.14 | 3.11, 3.15 and builds without the GIL open by call site; two objects of one class at one address, one after the other, can't be told apart |
+| Go | 95 to 99 % of what is in use | yes, by name | not yet | Go's own compiler, a made-up web service | 1.27 | before 1.22, and programs without symbols; what only a stack holds isn't said to be held |
+| Java | being built | | | | | |
+| .NET | being built | | | | | |
+| Erlang (BEAM) | not begun | | | | | |
+| C | being built | the table by call site, which can be changed as well | | | | |
+
+Before a line may say "stable": tested by somebody else, types and values;
+a real program at rest, where nothing grows, and at work, where no type
+vanishes; the versions that were really tried named, and what isn't tried
+opening by call site with the reason (`never`).
