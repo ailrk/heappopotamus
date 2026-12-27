@@ -98,6 +98,7 @@ typedef struct {
     u8 *bytes;
     b32 late;       /* paused, and read after the pause began (not kept from before it) */
     Described desc; /* what its runtime says it is (heap_runtime.c) */
+    String8 where;  /* the name its text was made with (its node's may be what it is, later) */
 } Shown;
 
 typedef struct {
@@ -1638,7 +1639,7 @@ internal void texts_make(Map *map, Build *b, Build *prev, TNode *nodes, u32 firs
     u32 const *site = look->site;
     u64 now = Map_Clock();
     b->buckets = PushArray(arena, BuiltBucket, count + 1);
-    b->memos = PushArray(arena, Memo, b->promoted + 1);
+    b->memos = PushArray(arena, Memo, map->out ? 1 : b->promoted + 1);
     Out refs = OutMake(), edges = OutMake();
     for (u32 bi = first; bi < first + count; bi++) {
         TNode *bn = &nodes[bi];
@@ -1681,6 +1682,7 @@ internal void texts_make(Map *map, Build *b, Build *prev, TNode *nodes, u32 firs
             usize text_from = OutString(&t.text).size;
             cn->line0 = t.line + 1;
             Shown *sh = &shown_of[info[cn->chunk].shown - 1];
+            sh->where = cn->name;
             chunk_text(arena, &t, chunks, n, info, shown_of, nodes, cn->chunk, cn->name,
                        lines_most(look, &chunks[cn->chunk]));
             if (sh->desc.kind.size)
@@ -1695,9 +1697,10 @@ internal void texts_make(Map *map, Build *b, Build *prev, TNode *nodes, u32 firs
             cn->hash = hash_hex(arena, text);
 
             /* what it was: kept, and what changed shown for a while */
-            Memo *memo = &b->memos[b->memo_count++];
+            Memo *memo =
+                &b->memos[map->out ? 0 : b->memo_count++]; /* (written out, there is no next build to keep it for) */
             memo->addr = chunks[cn->chunk].addr;
-            memo->text = Str8Copy(arena, text);
+            memo->text = map->out ? Str8(0, 0) : Str8Copy(arena, text);
             memo->late = sh->late;
             Memo *was = memo_find(prev, memo->addr);
             if (was && was->late)
@@ -1725,15 +1728,17 @@ internal void texts_make(Map *map, Build *b, Build *prev, TNode *nodes, u32 firs
         BuiltBucket *bk = &b->buckets[b->bucket_count++];
         bk->id = bn->id;
         bk->range = bn->range;
-        bk->text = Str8Copy(arena, OutString(&t.text));
-        bk->paint = Str8Copy(arena, OutString(&t.paint));
         bk->hunks = Str8Copy(arena, OutString(&hunks));
+        if (!map->out) { /* (else made again when it is written: text_again) */
+            bk->text = Str8Copy(arena, OutString(&t.text));
+            bk->paint = Str8Copy(arena, OutString(&t.paint));
+        }
         /* of its text and of what is shown as changed in it: lopan keeps both until the hash
          * changes, so marks that have had their time go when they do */
         {
             HashCtx ctx;
             HashBegin(&ctx);
-            HashUpdate(&ctx, bk->text);
+            HashUpdate(&ctx, OutString(&t.text));
             HashUpdate(&ctx, bk->hunks);
             bn->hash = HashToHex(arena, HashEnd(&ctx));
         }
@@ -1744,6 +1749,41 @@ internal void texts_make(Map *map, Build *b, Build *prev, TNode *nodes, u32 firs
     Sort(b->memos, b->memo_count, sizeof(Memo), memo_cmp, 0);
     *refs_out = refs;
     *edges_out = edges;
+}
+
+/* a shown bucket's text and paint once more, as they were made: of what was read then */
+internal void text_again(Build *b, TNode *nodes, u32 bucket, ChunkInfo *info, Shown *shown_of, TextOut *t) {
+    ArenaTemp tmp = ScratchGet(&b->arena, 1);
+    TNode *bn = &nodes[bucket];
+    usize refs = ArenaPos(t->refs.arena), edges = ArenaPos(t->edges.arena);
+    ArenaPopTo(t->text.arena, t->text.from);
+    ArenaPopTo(t->paint.arena, t->paint.from);
+    t->line = 0;
+    for (u32 c = bn->first; c < bn->first + bn->count; c++) {
+        u32 ci = nodes[c].chunk;
+        chunk_text(tmp.arena, t, b->look->chunks, b->look->count, info, shown_of, nodes, ci,
+                   shown_of[info[ci].shown - 1].where, lines_most(b->look, &b->look->chunks[ci]));
+    }
+    ArenaPopTo(t->refs.arena, refs); /* (said already) */
+    ArenaPopTo(t->edges.arena, edges);
+    ScratchRelease(tmp);
+}
+
+/* the index so far, written out and let go of (Map_Out): once there is some of it, or all */
+internal void index_flush(Map *map, Out *o, b32 all) {
+    if (!map->out || (!all && OutString(o).size < MB(1)))
+        return;
+    OS_WriteAll(map->out, OutString(o));
+    ArenaPopTo(o->arena, o->from);
+}
+
+/* a long part of it that is there already */
+internal void index_add(Map *map, Out *o, String8 part) {
+    index_flush(map, o, b_true);
+    if (map->out)
+        OS_WriteAll(map->out, part);
+    else
+        OutStr(o, part);
 }
 
 /* What kind of change each node had since the build before (none of one look built again: the view only
@@ -2390,6 +2430,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         OutF(&o, "\t%s\t%.*s\t%u\t%u\t", kinds[nd->kind], Str8Expand(nd->hash), nd->line0, nd->line1);
         OutField(&o, nd->name);
         OutStr(&o, Str8Lit("\n"));
+        index_flush(map, &o, b_false);
     }
     u32 emitted = 0;
     b->span_lo = PushArrayNoZero(arena, u64, node_count + 1);
@@ -2456,9 +2497,10 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         OutField(&o, nd->id);
         OutF(&o, "\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%u\t%u\n", x, y, nd->w, nd->h, leaf ? 0 : nd->head, text ? 1 : 0,
              text ? CHUNK_COLS : 0);
+        index_flush(map, &o, b_false);
     }
     layers_say(map, b, &o, nodes, node_count, groups, group_count);
-    OutStr(&o, OutString(&edges));
+    index_add(map, &o, OutString(&edges));
     /* Which site's chunks point to which other's, of all there are: the chunks shown say their own pointers alone, and
      * of a site whose holders are not in sight the window would say that nothing holds it. Not beside what is said chunk
      * by chunk */
@@ -2515,28 +2557,40 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
             OutField(&o, nodes[(u32)pair[i]].id);
             OutF(&o, "\t%u\tscan\n", same - i);
             i = same;
+            index_flush(map, &o, b_false);
         }
     }
-    OutStr(&o, OutString(&refs));
+    index_add(map, &o, OutString(&refs));
     /* the texts of the buckets whose chunks can be read, sent along (t records): lopan keeps them as if it
      * had asked, so it asks nothing for them, a round trip each saved. In a delta a bucket's t goes only
      * when the bucket changed (it is one of its records) */
     if (b->texts) {
+        TextOut again = { 0 };
+        if (map->out)
+            again = (TextOut){ .text = OutMake(), .paint = OutMake(), .refs = refs, .edges = edges };
         for (u32 bi = 0; bi < b->bucket_count; bi++) {
             BuiltBucket *bk = &b->buckets[bi];
             if (bk->summary)
                 continue;
+            if (map->out)
+                text_again(b, nodes, bucket_first + bi, info, shown_of, &again);
             OutStr(&o, Str8Lit("t\t"));
             OutField(&o, bk->id);
             OutStr(&o, Str8Lit("\t"));
-            OutField(&o, bk->text);
+            OutField(&o, map->out ? OutString(&again.text) : bk->text);
             OutStr(&o, Str8Lit("\t"));
-            OutField(&o, bk->paint);
+            OutField(&o, map->out ? OutString(&again.paint) : bk->paint);
             OutStr(&o, Str8Lit("\t"));
             OutField(&o, bk->hunks);
             OutStr(&o, Str8Lit("\n"));
+            index_flush(map, &o, b_false);
+        }
+        if (map->out) {
+            OutRelease(&again.text);
+            OutRelease(&again.paint);
         }
     }
+    index_flush(map, &o, b_true);
     b->index = Str8Copy(arena, OutString(&o));
     OutRelease(&o);
     OutRelease(&refs);
@@ -2688,6 +2742,9 @@ b32 Map_InSight(Map *map, String8 id) {
 
 String8 Map_Index(Map *map) {
     return map->builds[map->cur].index;
+}
+void Map_Out(Map *map, i32 fd) {
+    map->out = fd;
 }
 /* a summary's lines, made now that they are asked for: each chunk's first line */
 internal void summary_make(Map *map, BuiltBucket *bk) {

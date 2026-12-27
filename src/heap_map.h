@@ -173,6 +173,7 @@ struct Map {
     u32 cur;
     Hash last;
     u64 last_ms;
+    i32 out;        /* the index is written there as it is made, and not kept (Map_Out); 0: kept */
     b32 relative;   /* boxes from their parent's corner (lopan's boxes-relative) */
     u64 *seen_addr; /* each chunk's lines the last time its text was made, by address (open addressing) */
     u32 *seen_lines;

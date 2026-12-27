@@ -837,6 +837,38 @@ else
     skip "grains: changed at random (no python3)"
 fi
 
+# `index` shows every chunk, and goes out as it is made: it takes some of what the map is long, and not many times that
+cat > "$t/many.c" << 'C'
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+int main(void) {
+    static char *text[60000];
+    for (int i = 0; i < 60000; i++) {
+        text[i] = malloc(24 + i % 80);
+        snprintf(text[i], 24, "text %d", i);
+    }
+    return (int)sleep(60);
+}
+C
+if command -v python3 > /dev/null && ${CC:-cc} -O0 "$t/many.c" -o "$t/many" 2> "$t/many.err"; then
+    out=$(python3 - "$hp" "$t/many" << 'PY'
+import resource, subprocess, sys
+p = subprocess.Popen([sys.argv[1], "index", "--after", "1000", sys.argv[2]], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+said = chunks = 0
+for line in p.stdout:
+    said += len(line)
+    chunks += line.startswith(b"n\t0x")
+p.wait()
+print(chunks, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024, said // 2**20)
+PY
+)
+    most=${out#* } most=${most% *}
+    check "index: 60,000 chunks are all there, and it takes no more than twice the length of what it says (chunks, MB, MB said: $out)" '[ "${out%% *}" -ge 60000 ] && [ "$most" -lt $((${out##* } * 2)) ]'
+else
+    skip "index: what it takes (no python3, or no compiler: $(head -1 "$t/many.err" 2> /dev/null))"
+fi
+
 # the map by type, of a runtime made up for it (tests/by_type_rt.c): what it says, and what a new answer moves and tells
 if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc tests/by_type_rt.c -o "$t/fake-types.so" 2> "$t/fake-types.err"; then
     out=$(python3 tests/by_type.py "$hp" "$toy" "$t/fake-types.so" 2>&1)

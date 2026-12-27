@@ -292,6 +292,8 @@ internal int cmd_index(int argc, char **argv) {
     Memory *memory = Memory_Live(p);
     /* (asked for the types alone, the map isn't made: with every box open it takes many times what the heap has) */
     b32 mapped = !(types || values.size) || texts || nfields;
+    if (mapped && !texts && !nfields)
+        Map_Out(map, OS_STDOUT);
     if (mapped)
         Map_Build(map, look, memory, view, 0);
     String8 trouble = Runtime_TapTrouble(p, arena);

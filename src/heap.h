@@ -740,6 +740,9 @@ typedef struct {
  * it was. `memory`: where the bytes of the chunks shown are read (heap_memory.h). `vis` 0: every chunk
  * shown. A look built again (a pause, the view moved in it) has no changes to tell */
 b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const *vis);
+/* before its only build: the index goes to the file as it is made, and neither it nor the chunks' texts are kept, which are
+ * many times what the program has. Map_Index and Map_Text then have nothing */
+void Map_Out(Map *map, i32 fd);
 /* would `vis` show other chunks than the last build did? */
 b32 Map_ViewChanges(Map *map, Visible const *vis);
 void Map_SetRelative(Map *map, b32 relative); /* boxes from their parent's corner (lopan's boxes-relative) */
