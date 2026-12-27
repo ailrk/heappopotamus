@@ -16,7 +16,7 @@
  *   +0 next  +8 next_obj (its free list)  +16 owner  +24 sz (its size class)
  *
  * then its slots, after some words left over (wastage_sizeclass). A slot's
- * header is 0 when free; else tag (bits 0-7), colour (8-9), size in words
+ * header says that it is free (oc_free); else tag (bits 0-7), colour (8-9), size in words
  * (10 up). A block whose colour is caml_global_heap_state.GARBAGE is dead,
  * not swept yet. The minor heaps (each domain's, where blocks are born) are
  * between caml_minor_heaps_start and caml_minor_heaps_end.
@@ -37,9 +37,18 @@ internal u64 oc_wosize(u64 hd) {
     return hd >> 10;
 }
 
+/* a slot's header that says it is free: how many slots are, from it on (0: it is a block's). Up to 5.4 a free
+ * slot's is 0; since 5.5 it is that of an abstract block that is not to be marked, its size the free slots after
+ * it (whose own headers are what was there before) */
+internal u32 oc_free(u64 hd) {
+    if (!hd)
+        return 1;
+    return (hd & 0xff) == 251 && (hd >> 8 & 3) == 3 ? (u32)Min(oc_wosize(hd) + 1, OC_POOL_W) : 0;
+}
+
 /* a header that fits a slot of class sz: the smallest class its block fits is sz */
 internal b32 oc_fits(u64 hd, u32 sz) {
-    if (!hd)
+    if (oc_free(hd))
         return b_true;
     u64 whole = oc_wosize(hd) + 1;
     return whole <= oc_wsize[sz] && (sz == 0 || whole > oc_wsize[sz - 1]);
@@ -53,26 +62,39 @@ internal u64 oc_read_global(Proc *p, char const *name, u32 word) {
 
 #define OC_MINOR 0x100 /* a chunk's class: a piece of a minor heap, not a pool */
 
-/* domain 0's minor heap, what is live in it (from young_ptr up to young_end, where it fills from):
- * all_domains[0].state, its young_ptr (+8) and young_end (+24). 0 if not found */
-internal b32 oc_young(Proc *p, u64 *lo, u64 *hi) {
-    u64 table = oc_read_global(p, "all_domains", 0);
-    b32 ok = b_false;
-    u64 state = table ? Rt_ReadWord(p, table + 8, &ok) : 0;
-    if (!ok || !state)
-        return b_false;
-    u8 buf[32];
-    u8 *dst = buf;
+/* is it a domain's state: its young_ptr (+8), young_start and young_end are in order, and in the program's
+ * minor heaps */
+internal b32 oc_state(Proc *p, u64 state, u64 heaps_lo, u64 heaps_hi, u64 *young, u64 *young_end) {
+    u8 buf[32], *dst = buf;
     u32 want = 32, got = 0;
+    if (!state || (state & 7))
+        return b_false;
     Proc_ReadMany(p, &state, &dst, &want, &got, 1);
-    if (got != 32)
-        return b_false;
     u64 ptr = GetLE(buf + 8, 8), start = GetLE(buf + 16, 8), end = GetLE(buf + 24, 8);
-    if (!(start <= ptr && ptr <= end) || end - start > (1ull << 32))
+    if (got != 32 || !start || start > ptr || ptr > end || start < heaps_lo || end > heaps_hi)
         return b_false;
-    *lo = ptr;
-    *hi = end;
+    *young = ptr;
+    *young_end = end;
     return b_true;
+}
+
+/* domain 0's minor heap, what is live in it (from young_ptr up to young_end, where it fills from):
+ * all_domains[0].state, its young_ptr (+8), young_start and young_end. all_domains is an array up to 5.2 and a
+ * pointer to one since; the state is its second word up to 5.3 and its third since (runtime/domain.c). Which it
+ * is, the state says: its three addresses are in order, and in the program's minor heaps. False if none is */
+internal b32 oc_young(Proc *p, u64 *lo, u64 *hi) {
+    u64 heaps_lo = oc_read_global(p, "caml_minor_heaps_start", 0),
+        heaps_hi = oc_read_global(p, "caml_minor_heaps_end", 0);
+    u64 bases[2] = { Proc_SymbolAddress(p, Str8Lit("all_domains")), oc_read_global(p, "all_domains", 0) };
+    if (!bases[0])
+        return b_false;
+    for (u32 k = 0; k < 4; k++) {
+        b32 ok = b_false;
+        u64 base = bases[k / 2], state = base && !(base & 7) ? Rt_ReadWord(p, base + (k % 2 ? 16 : 8), &ok) : 0;
+        if (ok && oc_state(p, state, heaps_lo, heaps_hi, lo, hi))
+            return b_true;
+    }
+    return b_false;
 }
 
 /* the live part of the minor heap, in pieces: the blocks that start in each window of a pool's size,
@@ -115,6 +137,7 @@ internal Chunk *ocaml_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, 
     u64 young_lo = oc_read_global(p, "caml_minor_heaps_start", 0);
     u64 young_hi = oc_read_global(p, "caml_minor_heaps_end", 0);
     RtChunks out = { 0 };
+    u64 known = 0; /* a domain's state, seen to be one */
     oc_minor(p, allocator, arena, &out);
     enum {
         BATCH = 512
@@ -145,9 +168,17 @@ internal Chunk *ocaml_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, 
                 if (src[j] < page || got[j] != 32)
                     continue;
                 u64 base = src[j], nx = GetLE(heads[j], 8), next_obj = GetLE(heads[j] + 8, 8);
-                u64 sz = GetLE(heads[j] + 24, 4); /* a sizeclass: an unsigned int, then padding */
-                if (sz >= OC_CLASSES || (nx & 4095))
+                /* a sizeclass: its low byte is all of it since 5.5 (what is after it there is left over), and
+                 * all that counts of the unsigned int it was */
+                u64 sz = heads[j][24];
+                /* (no block is of one word; and a pool is a domain's: without asking whose, other memory was
+                 * taken for a pool of 1-word blocks) */
+                if (!sz || sz >= OC_CLASSES || (nx & 4095))
                     continue;
+                u64 owner = GetLE(heads[j] + 16, 8), y0, y1;
+                if (owner != known && !oc_state(p, owner, young_lo, young_hi, &y0, &y1))
+                    continue;
+                known = owner;
                 u64 first = base + (OC_POOL_HEAD + oc_wastage[sz]) * 8, slot = oc_wsize[sz] * 8ull;
                 if (next_obj && (next_obj < first || next_obj >= base + OC_POOL || (next_obj - first) % slot))
                     continue;
@@ -158,7 +189,7 @@ internal Chunk *ocaml_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, 
                 u32 hw[2] = { 8, 8 }, hg[2] = { 0, 0 };
                 Proc_ReadMany(p, hs, hd, hw, hg, 2);
                 if (hg[0] != 8 || hg[1] != 8 || !oc_fits(GetLE(hb[0], 8), (u32)sz) ||
-                    !oc_fits(GetLE(hb[1], 8), (u32)sz))
+                    (oc_free(GetLE(hb[0], 8)) < 2 && !oc_fits(GetLE(hb[1], 8), (u32)sz)))
                     continue;
                 if (!GetLE(hb[0], 8) && !GetLE(hb[1], 8) && !next_obj)
                     continue; /* nothing to tell it from zeroes */
@@ -315,8 +346,11 @@ internal void ocaml_describe(Proc *p, Chunk const *chunks, u8 *const *bytes, u32
             Out lines = OutMake();
             for (u32 at = first; at + slot <= OC_POOL; at += slot) {
                 u64 hd = GetLE(b + at, 8);
-                if (!hd) {
-                    free++;
+                u32 none = oc_free(hd);
+                if (none) {
+                    none = Min(none, (u32)(OC_POOL - at) / slot);
+                    free += none;
+                    at += (none - 1) * slot;
                     continue;
                 }
                 if (c.garbage && (hd & (3ull << 8)) == c.garbage) {
@@ -421,9 +455,10 @@ internal void oc_block_fields(OcCtx *c, RtFields *f, PageView const *page, u64 a
         u64 info = GetLE(fb + 8, 8);
         env = (info << 8) >> 9;
     }
-    for (u64 i = 0; i < wo; i++) {
+    /* (the page's words alone: what is no block may say any size, and counting to it never ended) */
+    for (u64 i = from > fields_at ? (from - fields_at) / 8 : 0; i < wo && fields_at + i * 8 < to; i++) {
         u64 off = fields_at + i * 8;
-        if (off + 8 <= from || off >= to)
+        if (off + 8 <= from)
             continue;
         if (off < base || off + 8 > base + got)
             continue;
@@ -507,13 +542,19 @@ internal u32 ocaml_fields(Proc *p, Chunk const *ch, PageView const *page, Arena 
             Rt_FieldAdd(&f, arena, OC_POOL_HEAD * 8, first - OC_POOL_HEAD * 8,
                         Str8Lit("pool: unused (its slots' slack)"), 0);
         for (u64 at = first; at + slot <= OC_POOL && at < to; at += slot) {
-            if (at + slot <= from || at + 8 > got)
+            if (at + 8 > got)
                 continue;
             u64 hd = GetLE(bytes + at, 8);
-            if (!hd) {
-                Rt_FieldAdd(&f, arena, at, slot, Str8F(arena, "a free slot (%u words)", oc_wsize[sz]), 0);
+            u32 none = oc_free(hd);
+            if (none) { /* (each told: a slot is what is there next) */
+                for (u32 k = 0; k < none && at + slot <= OC_POOL; k++, at += slot)
+                    if (at + slot > from && at < to)
+                        Rt_FieldAdd(&f, arena, at, slot, Str8F(arena, "a free slot (%u words)", oc_wsize[sz]), 0);
+                at -= slot;
                 continue;
             }
+            if (at + slot <= from)
+                continue;
             oc_block_fields(&c, &f, page, at, hd);
             u64 used = (oc_wosize(hd) + 1) * 8;
             if (used < slot && at + slot > from)
