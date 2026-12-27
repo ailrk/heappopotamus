@@ -72,7 +72,7 @@
     the program in it is <code>bin/heappopotamus</code>. Or build it:</p>
 <pre><code>git clone https://github.com/ailrk/heappopotamus
 cd heappopotamus
-nix develop          # or: direnv allow
+nix develop          # with flakes turned on; or: direnv allow
 just build           # dist/heappopotamus, its tap, a toy program
 just caps            # optional: to attach to running programs (eBPF)</code></pre>
   <p>Then open a program, or attach to one by its process number:</p>
@@ -112,8 +112,8 @@ lopan 1234 --with dist/heappopotamus</code></pre>
     <tr><th>jemalloc, mimalloc</th><td>probes on their functions, stock or prefixed</td></tr>
     <tr><th>Python</th><td>pymalloc probed; every object named by its type</td></tr>
     <tr><th>GHC</th><td>its heap walked each look, by generation; closures by constructor</td></tr>
-    <tr><th>OCaml 5</th><td>its heap walked: the young and the major heap, blocks by tag, strings with their text, closures by their code</td></tr>
-    <tr><th>JVM</th><td>the Java heap and code heaps named, the classes that take the most of it, from the JVM itself</td></tr>
+    <tr><th>OCaml 5.2 to 5.5</th><td>its heap walked: the young and the major heap, blocks by tag, strings with their text, closures by their code</td></tr>
+    <tr><th>JVM</th><td>the Java heap read from the inside: on its pages each object by its class, its fields by name</td></tr>
     <tr><th>Go</th><td>its heap walked at each refresh: every object a chunk, named by its type where that is known</td></tr>
     <tr><th>.NET</th><td>its GC heap read from the inside: each object by its type, its fields by name</td></tr>
     <tr><th>Node.js</th><td>V8's heap walked: each object by its constructor's name, its properties by name</td></tr>

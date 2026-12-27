@@ -439,8 +439,8 @@ yours, and with a program, which it has.
 | **Python** | probes on pymalloc (`_PyObject_Malloc`...); each object named by its type (`str`, `dict`, your classes), read from its header | its type names for what goes through malloc (`PYTHONMALLOC=malloc`: everything) |
 | **GHC** | its heap walked each look, from the block descriptors at the start of each megablock, in regions by kind: `gen 0, young (the nursery)`, `gen 1, old`, large objects, pinned, compact; each block group's closures by constructor (`Data.Map.Internal.Bin x85`) | all of it: walking needs no probes |
 | **Go** | its heap walked at each refresh: every object a chunk, named by its type where that is known; its other mappings named as Go names them (its stacks, the collector's) | all of it |
-| **OCaml 5** | (5.2 to 5.5; of 5.0 and 5.1 the young alone) its heap walked each look: the minor heap's live blocks (the young) and the major heap's pools, each block by its tag (records and variants by tag and fields, strings with their text, closures by their code: `Closure camlToy.fun_1006`, custom blocks by their ops); big blocks among malloc's | all of it |
-| **JVM** | the JVM asked by a helper (`helpers/jvm`, with its own `jcmd`): the Java heap and the code heaps as regions, the heap's use and the classes that take the most of it in the stats panel | all of it |
+| **OCaml 5.2 to 5.5** | its heap walked each look: the minor heap's live blocks (the young) and the major heap's pools, each block by its tag (records and variants by tag and fields, strings with their text, closures by their code: `Closure camlToy.fun_1006`, custom blocks by their ops); big blocks among malloc's; of 5.0 and 5.1 the young heap alone | all of it |
+| **JVM** (HotSpot) | the Java heap and the code heaps as regions; the Java heap's pages tell it object by object, each by its class, its fields by name and value (with the G1 collector); in the stats panel the heap's use and the classes that take the most of it, asked of the JVM by a helper (`helpers/jvm`, with its own `jcmd`) | all of it |
 | **.NET** (CoreCLR) | its GC heap read from the inside: each object by its type, its fields by name | all of it |
 | **Node.js** (V8) | its heap walked page by page: each object by its constructor's name, its properties by name and value | all of it |
 | **Erlang and Elixir** (the BEAM) | each process's heap (young and old) a chunk, by its pid and registered name; its terms as Erlang prints them | all of it |
@@ -540,7 +540,8 @@ says what the bytes under it are, field by field:
   frame a chunk named by its function; its page says its variables by
   name (from the debug info), its caller's frame pointer, where it
   returns to. A thread is read where it waits in a system call; frames
-  are followed by their frame pointers (`-fno-omit-frame-pointer`).
+  are followed by their frame pointers (`-fno-omit-frame-pointer`). On
+  arm64 variables are placed in clang's frames only, not in GCC's.
 
 `heappopotamus index --fields NAME PROG` prints this for the chunks
 named `NAME`, without a window.
