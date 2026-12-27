@@ -15,6 +15,10 @@ Speaks protocol 3, as lopan 0.9.0 does.
   With 0.4.0's it did not: the kernel refused the probes, and you were
   told to run `just caps`, which doesn't help. Update if you attach.
   When a kernel refuses them now, its own words are shown.
+- **What you type into a number in the map is what the program gets.**
+  600 or -3 typed into a `double` or a `float` wrote another number, and
+  1.5 into an `int` too. A field is read by its type now, and what does
+  not fit it is refused. A `double` is shown with its point (`600.0`).
 - **Attached on arm64, each chunk is by the function that allocated it.**
   It was by another one, further out.
 - **OCaml 5.2 to 5.5 are read whole**: 0.4.0 read the young heap of 5.3
