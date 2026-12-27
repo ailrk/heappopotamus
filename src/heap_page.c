@@ -1223,6 +1223,17 @@ internal Span *panel_pointer(Pen *pen, Map *map, Proc *p, u64 to, String8 edit) 
     return span;
 }
 
+/* beside a page of several chunks: the way to the one it is about, which has a box of its own if there is room for it */
+internal void panel_chunk_link(Pen *pen, Build *b, i64 chunk) {
+    if (!pen->key_tail.size || chunk < 0 || !b->buckets[b->bucket_of[chunk]].promoted)
+        return;
+    u64 addr = b->look->chunks[chunk].addr;
+    pen_put(pen, Str8Lit("its own box: "), Paint_Comment);
+    Span *link = pen_put(pen, Str8F(pen->arena, "0x%llx", (unsigned long long)addr), Paint_Type);
+    span_link(b, pen->arena, link, chunk, addr);
+    pen_newline(pen);
+}
+
 /* a field's value, to be changed there if it can be; at most `width` letters of it */
 internal Span *pen_field(Pen *pen, Map *map, Proc *p, Paged const *of, TypedField const *f, b32 writable, String8 whose,
                          u32 width) {
@@ -1265,6 +1276,10 @@ typedef struct {
     u32 level;
     b32 writable;
     String8 key_tail, whose;
+    /* of an object of a runtime's (told): its value is said in `field`, as text */
+    b32 told;
+    String8 key, dst, note;
+    u32 paint;
 } FieldRow;
 
 /* a field's row: name, offset, size, type, value */
@@ -1274,8 +1289,9 @@ internal void field_row(Pen *pen, Map *map, Proc *p, FieldRow const *row, u32 co
     b32 group = f->kind == Value_Group;
     /* its name and its value have the key its bytes have on the page: which are which is seen by it. (A group's bytes
      * are its fields') */
-    String8 key = f->len && !group ? Str8F(arena, "f%llx%.*s", (unsigned long long)f->off, Str8Expand(row->key_tail))
-                                   : Str8(0, 0);
+    String8 key = row->told          ? row->key
+                  : f->len && !group ? Str8F(arena, "f%llx%.*s", (unsigned long long)f->off, Str8Expand(row->key_tail))
+                                     : Str8(0, 0);
     u32 in = 2 * (row->level + 1);
     OutF(&pen->out, "%*s", (int)in, "");
     pen->col += in;
@@ -1291,6 +1307,11 @@ internal void field_row(Pen *pen, Map *map, Proc *p, FieldRow const *row, u32 co
     pen_to(pen, cols[3]);
     if (group) {
         pen_put(pen, f->value, Paint_Comment);
+    } else if (row->told) {
+        Span *value = pen_put(pen, f->value, row->paint);
+        value->key = key;
+        value->dst = row->dst;
+        value->note = row->note;
     } else {
         pen_field(pen, map, p, &row->of, f, row->writable, row->whose, ~0u)->key = key;
         if (f->leads.size) {
@@ -1301,15 +1322,43 @@ internal void field_row(Pen *pen, Map *map, Proc *p, FieldRow const *row, u32 co
     pen_newline(pen);
 }
 
+/* a table of fields, each column as wide as its widest. before, more: there are others, not shown */
+internal void fields_table(Pen *pen, Map *map, Proc *p, FieldRow const *rows, u32 count, u32 before, b32 more) {
+    enum {
+        WIDEST_NAME = 34,
+        WIDEST_TYPE = 30
+    };
+    Arena *arena = pen->arena;
+    u32 name = 4, type = 4, sizes = 4, offs = 6;
+    for (u32 i = 0; i < count; i++) {
+        TypedField const *f = rows[i].field;
+        name = Max(name, Min(2 * (rows[i].level + 1) + cells(f->name), (u32)WIDEST_NAME));
+        type = Max(type, Min(cells(f->type), (u32)WIDEST_TYPE));
+        offs = Max(offs, (u32)Str8F(arena, "0x%02llx", (unsigned long long)f->off).size);
+        sizes = Max(sizes, (u32)Str8F(arena, "%u", f->len).size);
+    }
+    u32 cols[4] = { name + 3, 0, 0, 0 };
+    cols[1] = cols[0] + offs + 2;
+    cols[2] = cols[1] + sizes + 2;
+    cols[3] = cols[2] + type + 2;
+
+    pen_columns(pen, Str8F(arena, "%-*s%-*s%-*s%-*s%s", (int)cols[0] - 1, "name", (int)(cols[1] - cols[0]), "offset",
+                           (int)(cols[2] - cols[1]), "size", (int)(cols[3] - cols[2]), "type", "value"));
+    if (before)
+        pen_line(pen, Str8F(arena, "(%u fields before)", before), Paint_Comment);
+    for (u32 i = 0; i < count; i++)
+        field_row(pen, map, p, &rows[i], cols);
+    if (more)
+        pen_line(pen, Str8Lit("(more fields after)"), Paint_Comment);
+}
+
 /* the fields of the object the cursor is in, a table: what is in a struct of its own under that, a place further in,
  * and what a pointer leads to under the pointer, one step, for the first of them */
 internal void panel_fields(Pen *pen, Map *map, Proc *p, Paged const *of, TypedObject const *object, u64 at,
                            b32 writable, String8 whose) {
     enum {
         FOLLOWED = 8,
-        OF_EACH = 8,
-        WIDEST_NAME = 34,
-        WIDEST_TYPE = 30
+        OF_EACH = 8
     };
     Build *b = &map->builds[map->cur];
     Look *look = b->look;
@@ -1318,7 +1367,9 @@ internal void panel_fields(Pen *pen, Map *map, Proc *p, Paged const *of, TypedOb
     FieldRow *rows = PushArray(arena, FieldRow, cap + 1);
     for (u32 i = 0; i < object->field_count; i++) {
         TypedField const *f = &object->fields[i];
-        rows[count++] = (FieldRow){ f, *of, f->level, writable, pen->key_tail, whose };
+        rows[count++] = (FieldRow){
+            .field = f, .of = *of, .level = f->level, .writable = writable, .key_tail = pen->key_tail, .whose = whose
+        };
         b32 here = at >= f->off && at < f->off + f->len;
         /* (a union may have many at the cursor's bytes: one more than the first few is all there is room for) */
         if (f->kind != Value_Pointer || !f->bytes || followed >= FOLLOWED + (here ? 1u : 0u))
@@ -1337,33 +1388,17 @@ internal void panel_fields(Pen *pen, Map *map, Proc *p, Paged const *of, TypedOb
         for (u32 k = 0; k < target->field_count && k < OF_EACH && count < cap; k++) {
             TypedField const *t = &target->fields[k];
             if (!t->level) /* what is directly in it, and no deeper */
-                rows[count++] = (FieldRow){ t, its, f->level + 1, may_change(b, chunk, c->addr), tail, its_whose };
+                rows[count++] = (FieldRow){ .field = t,
+                                            .of = its,
+                                            .level = f->level + 1,
+                                            .writable = may_change(b, chunk, c->addr),
+                                            .key_tail = tail,
+                                            .whose = its_whose };
         }
     }
 
-    /* each column as wide as its widest */
-    u32 name = 4, type = 4, sizes = 4, offs = 6;
-    for (u32 i = 0; i < count; i++) {
-        TypedField const *f = rows[i].field;
-        name = Max(name, Min(2 * (rows[i].level + 1) + cells(f->name), (u32)WIDEST_NAME));
-        type = Max(type, Min(cells(f->type), (u32)WIDEST_TYPE));
-        offs = Max(offs, (u32)Str8F(arena, "0x%02llx", (unsigned long long)f->off).size);
-        sizes = Max(sizes, (u32)Str8F(arena, "%u", f->len).size);
-    }
-    u32 cols[4] = { name + 3, 0, 0, 0 };
-    cols[1] = cols[0] + offs + 2;
-    cols[2] = cols[1] + sizes + 2;
-    cols[3] = cols[2] + type + 2;
-
     pen_part(pen, Str8Lit("fields"));
-    pen_columns(pen, Str8F(arena, "%-*s%-*s%-*s%-*s%s", (int)cols[0] - 1, "name", (int)(cols[1] - cols[0]), "offset",
-                           (int)(cols[2] - cols[1]), "size", (int)(cols[3] - cols[2]), "type", "value"));
-    if (object->before)
-        pen_line(pen, Str8F(arena, "(%u fields before)", object->before), Paint_Comment);
-    for (u32 i = 0; i < count; i++)
-        field_row(pen, map, p, &rows[i], cols);
-    if (object->more)
-        pen_line(pen, Str8Lit("(more fields after)"), Paint_Comment);
+    fields_table(pen, map, p, rows, count, object->before, object->more);
 }
 
 /* ---- bytes read as what they may be ---- */
@@ -1873,8 +1908,12 @@ internal void values_table(Pen *pen, Map *map, Proc *p, ValueRow *rows, u32 coun
     u32 col = 1 + chunk_width + 2;
     for (u32 c = 0; c < columns; c++) {
         pen_to(pen, col);
-        pen_put(pen, shape->fields[c].path.size ? shape->fields[c].path : Str8Lit("(it)"), Paint_Heading)->note =
-            shape->fields[c].type;
+        Span *head = pen_put(pen, shape->fields[c].path.size ? shape->fields[c].path : Str8Lit("(it)"), Paint_Heading);
+        head->note = shape->fields[c].type;
+        /* (a column is told by its first row's) */
+        if (shape->fields[c].len)
+            head->key = Str8F(arena, "h%llx@%llx", (unsigned long long)shape->fields[c].off,
+                              (unsigned long long)look->chunks[rows[first].chunk].addr);
         col += widths[c] + 2;
     }
     if (!typed) {
@@ -1897,35 +1936,39 @@ internal void values_table(Pen *pen, Map *map, Proc *p, ValueRow *rows, u32 coun
         Paged of = { row->chunk, c->addr, c->size, where };
         String8 whose = edit_whose(b, p, arena, row->chunk);
 
-        /* the chunk is a link; as a cell it is the object's first byte, and has its panel */
+        /* No cell is a link: a click chooses, and the panel beside has the ways on. The chunk's cell is the object's first
+         * byte, as is all of the row that is no field */
+        String8 row_key = Str8F(arena, "+%llx@%llx", (unsigned long long)row->object.off, (unsigned long long)c->addr);
         Span *name = pen_put(pen, Str8F(arena, "0x%llx", (unsigned long long)c->addr), Paint_Type);
-        span_link(b, arena, name, row->chunk, c->addr);
-        name->key = Str8F(arena, "+%llx@%llx", (unsigned long long)row->object.off, (unsigned long long)c->addr);
+        name->key = row_key;
         name->note = Str8F(arena, "%.*s, %.*s", Str8Expand(Map_SizeText(arena, c->size)), Str8Expand(where));
         if (typed && row->object.count > 1)
-            pen_put(pen, Str8F(arena, "[%llu]", (unsigned long long)row->object.index), Paint_Comment);
+            pen_put(pen, Str8F(arena, "[%llu]", (unsigned long long)row->object.index), Paint_Comment)->key = row_key;
         col = 1 + chunk_width + 2;
         for (u32 k = 0; k < columns; k++) {
             TypedField *f = &row->object.fields[k];
             pen_to(pen, col);
             Span *cell = pen_field(pen, map, p, &of, f, may_change(b, row->chunk, c->addr), whose, WIDEST);
-            if (f->len)
-                cell->key = Str8F(arena, "f%llx@%llx", (unsigned long long)f->off, (unsigned long long)c->addr);
+            cell->dst = Str8(0, 0);
+            cell->page = cell->tab_page = 0;
+            cell->key =
+                f->len ? Str8F(arena, "f%llx@%llx", (unsigned long long)f->off, (unsigned long long)c->addr) : row_key;
             String8 more = f->leads.size ? f->leads : cell->note.size ? cell->note : f->value;
             cell->note = Str8F(arena, "%.*s = %.*s (%.*s)", Str8Expand(f->path), Str8Expand(more), Str8Expand(f->type));
             col += widths[k] + 2;
         }
         if (!typed) {
             pen_to(pen, col);
-            pen_put(pen, Map_SizeText(arena, c->size), Paint_Number);
+            pen_put(pen, Map_SizeText(arena, c->size), Paint_Number)->key = row_key;
             pen_to(pen, col + 10);
-            pen_put(pen, where.size > 24 ? Str8F(arena, "%.*s...", 21, where.str) : where, 0);
+            pen_put(pen, where.size > 24 ? Str8F(arena, "%.*s...", 21, where.str) : where, 0)->key = row_key;
             pen_to(pen, col + 10 + 26);
-            pen_put(pen, row->says, Paint_Comment);
+            pen_put(pen, row->says, Paint_Comment)->key = row_key;
         }
         pen_newline(pen);
         if (row->left) {
-            pen_put(pen, Str8F(arena, "(%u more in this chunk: open it for them)", row->left), Paint_Comment);
+            pen_put(pen, Str8F(arena, "(%u more in this chunk: open it for them)", row->left), Paint_Comment)->key =
+                row_key;
             pen_newline(pen);
         }
     }
@@ -2043,7 +2086,9 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
         }
         return Map_Panel(map, p, model, arena, Str8F(arena, "0x%llx", (unsigned long long)chunk), b_false,
                          off / PAGE_BYTES + 1,
-                         Str8F(arena, "+%llx@%llx", (unsigned long long)off, (unsigned long long)chunk), text, spans);
+                         Str8F(arena, "%c%llx@%llx", key.size && key.str[0] == 'h' ? 'h' : '+', (unsigned long long)off,
+                               (unsigned long long)chunk),
+                         text, spans);
     }
     if (!of.size || !k || (k - 1) * PAGE_BYTES >= of.size)
         return b_false;
@@ -2056,6 +2101,7 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
     Look *look = b->look;
     b32 writable = may_change(b, of.chunk, of.addr + at);
     String8 whose = edit_whose(b, p, arena, of.chunk);
+    b32 column = key.size && key.str[0] == 'h'; /* the head of one, in the table of values */
     Chunk const *c = of.chunk >= 0 ? &look->chunks[of.chunk] : 0;
     u64 site_pc = c ? look->sites[look->site[of.chunk]].pc : 0;
     usize tail_at = Str8FindByte(key, '@');
@@ -2077,23 +2123,37 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
         Dwarf_Object(p, look->maps, c, site_pc, look->chunks, look->count, at, PANEL_FIELDS, b_true, arena, &object);
     /* What says most about a cell comes first: that part is what opens. Before the parts, what it is, which is seen
      * with each */
-    if (typed) {
+    if (typed && column) {
+        for (u32 i = 0; i < object.field_count; i++) {
+            TypedField const *f = &object.fields[i];
+            if (f->off != at || f->kind == Value_Group || f->other)
+                continue;
+            pen_topic(&pen, f->path.size ? f->path : Str8Lit("(it)"),
+                      Str8F(arena, "a field of %.*s: %.*s, %u byte%s at 0x%02llx", Str8Expand(object.type),
+                            Str8Expand(f->type), f->len, f->len == 1 ? "" : "s",
+                            (unsigned long long)(f->off - object.off)));
+            break;
+        }
+    } else if (typed) {
         String8 which = object.count > 1 ? Str8F(arena, "%llu of %llu in this chunk",
                                                  (unsigned long long)object.index + 1, (unsigned long long)object.count)
                                          : Str8(0, 0);
         if (object.chosen)
             which = Str8F(arena, "%.*s%sread so as you chose", Str8Expand(which), which.size ? "; " : "");
         pen_topic(&pen, object.type, which);
+        panel_chunk_link(&pen, b, of.chunk);
         panel_fields(&pen, map, p, &of, &object, at, writable, whose);
     } else if (said.by_runtime) {
         panel_runtime(&pen, &said, at);
     } else if (c) {
         pen_topic(&pen, of.where, Str8Lit("of what type is not known"));
+        panel_chunk_link(&pen, b, of.chunk);
     }
-    panel_read_as(&pen, map, p, &of, at, writable, whose);
+    if (!column)
+        panel_read_as(&pen, map, p, &of, at, writable, whose);
     if (!c)
         goto done; /* a mapping: nobody allocated it as a chunk, and nothing is known to point into it */
-    if (!said.by_runtime) {
+    if (!said.by_runtime && !column) {
         pen_newline(&pen);
         panel_types(&pen, map, p, of.chunk);
     }
@@ -2122,6 +2182,8 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
         }
         pen_newline(&pen);
     }
+    if (column)
+        goto done;
     b32 has_line = panel_allocated(&pen, map, p, model, of.chunk);
     if (!typed && !said.by_runtime && has_line)
         pen_line(&pen, Str8Lit("its type is not known: its debug info doesn't settle it"), Paint_Comment);
@@ -2285,16 +2347,6 @@ internal u32 value_paint(ObjectField const *f, String8 says) {
     return f->to ? Paint_Type : 0;
 }
 
-/* when: the object's whose field it is */
-internal Span *pen_value(Pen *pen, Map *map, ObjectField const *f, u64 when, u32 widest) {
-    Arena *arena = pen->arena;
-    String8 says = field_says(map, arena, f);
-    Span *span = pen_put(pen, cut_to(arena, says, widest), value_paint(f, says));
-    if (f->to && f->to_key.size)
-        span->dst = Types_ObjectId(arena, f->to, f->to_mark, when, f->to_key);
-    return span;
-}
-
 /* a place in the object that is no field of the program's: a runtime calls it so in brackets, `(free)` */
 internal b32 field_aside(ObjectField const *f) {
     return Str8HasPrefix(f->name, Str8Lit("("));
@@ -2362,15 +2414,20 @@ b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, 
             }
         }
         u32 number = (u32)Types_Number(arena, first + count).size;
-        String8 heads = Str8F(arena, "%-*s  ", (int)number, "#");
+        /* a column's name is a cell, too: the panel says what the column is */
+        pen_put(&pen, Str8Lit("#"), Paint_Heading)->key = Str8Lit("c#");
+        u32 at = number + 3;
         for (u32 f = 0; f < columns; f++) {
             if (!names[f].size)
                 continue;
             widths[f] = Max(widths[f], cells(names[f]));
-            heads = Str8F(arena, "%.*s%.*s%*s", Str8Expand(heads), Str8Expand(names[f]),
-                          (int)(widths[f] - cells(names[f]) + 2), "");
+            pen_to(&pen, at);
+            pen_put(&pen, names[f], Paint_Heading)->key = Str8F(arena, "c%u", f);
+            at += widths[f] + 2;
         }
-        pen_columns(&pen, Str8F(arena, "%.*sbytes", Str8Expand(heads)));
+        pen_to(&pen, at);
+        pen_put(&pen, Str8Lit("bytes"), Paint_Heading)->key = Str8Lit("cbytes");
+        pen_newline(&pen);
         ObjectRow *kept = PushArray(arena, ObjectRow, count + 1);
         u32 more = 0;
         for (u32 i = 0; i < count; i++) {
@@ -2380,9 +2437,10 @@ b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, 
             for (u32 q = 0; q < i; q++)
                 kept[i].twin += rows[q].mark == row->mark;
             String8 whose = Str8F(arena, "@%llx.%u", (unsigned long long)row->mark, kept[i].twin);
-            Span *itself = pen_put(&pen, Types_Number(arena, first + i + 1), Paint_Type);
-            itself->key = Str8F(arena, "o%.*s", Str8Expand(whose));
-            itself->dst = Types_ObjectId(arena, row->addr, row->mark, row->when, about.type.key);
+            /* No cell is a link: a click chooses, and the panel beside has the ways on */
+            String8 row_key = Str8F(arena, "o%.*s", Str8Expand(whose));
+            Span *itself = pen_put(&pen, Types_Number(arena, first + i + 1), Paint_Comment);
+            itself->key = row_key;
             itself->note = row->says;
             u32 col = number + 3;
             for (u32 f = 0; f < row->field_count && f < OBJECT_COLUMNS; f++) {
@@ -2390,18 +2448,18 @@ b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, 
                 if (field_aside(field))
                     continue;
                 pen_to(&pen, col);
-                Span *cell = pen_value(&pen, map, field, row->when, OBJECT_WIDEST);
+                String8 says = field_says(map, arena, field);
+                Span *cell = pen_put(&pen, cut_to(arena, says, OBJECT_WIDEST), value_paint(field, says));
                 cell->key = Str8F(arena, "f%u%.*s", f, Str8Expand(whose));
                 cell->note = Str8F(arena, "%.*s = %.*s%s%.*s", Str8Expand(field_name(arena, &rows[i], f)),
-                                   Str8Expand(field_says(map, arena, field)), field->made.size ? ", made by " : "",
-                                   Str8Expand(field->made));
+                                   Str8Expand(says), field->made.size ? ", made by " : "", Str8Expand(field->made));
                 col += widths[f] + 2;
             }
             if (columns > row->field_count) /* (an array shorter than others) */
                 for (u32 f = row->field_count; f < columns; f++)
                     col += names[f].size ? widths[f] + 2 : 0;
             pen_to(&pen, col);
-            pen_put(&pen, Str8F(arena, "%u", row->size), Paint_Comment);
+            pen_put(&pen, Str8F(arena, "%u", row->size), Paint_Comment)->key = row_key;
             pen_newline(&pen);
             more = Max(more, row->field_count);
         }
@@ -2428,6 +2486,75 @@ internal void object_part(Pen *pen, b32 panel, char const *name) {
     }
 }
 
+/* beside the head of a column: what it is, by the rows of this page. False: there are none */
+internal b32 panel_column(Pen *pen, Map *map, HeapObject const *rows, u32 count, String8 which) {
+    enum {
+        TYPES = 8
+    };
+    Arena *arena = pen->arena;
+    if (!count)
+        return b_false;
+    if (Str8Match(which, Str8Lit("#"))) {
+        pen_topic(pen, which, Str8Lit("which one of them it is, counted as they lie in memory. No field of theirs"));
+        return b_true;
+    }
+    if (Str8Match(which, Str8Lit("bytes"))) {
+        u64 all = 0;
+        for (u32 i = 0; i < count; i++)
+            all += rows[i].size;
+        pen_topic(pen, which,
+                  Str8F(arena, "what each takes by itself, without what it points to. On this page %.*s",
+                        Str8Expand(Types_Size(arena, all))));
+        return b_true;
+    }
+    u32 f = (u32)Str8ToU64(which, 10), have = 0, different = 0, waiting = 0, types = 0;
+    String8 name = Str8(0, 0), keys[TYPES], *said = PushArray(arena, String8, count);
+    u32 of_type[TYPES] = { 0 };
+    for (u32 i = 0; i < count; i++) {
+        if (f >= rows[i].field_count || field_aside(&rows[i].fields[f]))
+            continue;
+        ObjectField const *field = &rows[i].fields[f];
+        if (!name.size || field->name.size)
+            name = field_name(arena, &rows[i], f);
+        have++;
+        if (field->kind == Type_Thunk) {
+            waiting++;
+            continue;
+        }
+        String8 says = field_says(map, arena, field);
+        b32 seen = b_false;
+        for (u32 q = 0; q < different && !seen; q++)
+            seen = Str8Match(said[q], says);
+        if (!seen)
+            said[different++] = says;
+        u32 t = 0;
+        while (t < types && !Str8Match(keys[t], field->to_key))
+            t++;
+        if (field->to_key.size && t < TYPES) {
+            if (t == types) {
+                keys[t] = field->to_key;
+                types++;
+            }
+            of_type[t]++;
+        }
+    }
+    if (!have)
+        return b_false;
+    pen_topic(pen, name,
+              different ? Str8F(arena, "a field; on this page %u of them, %u different", have, different)
+                        : Str8F(arena, "a field; on this page %u of them", have));
+    if (waiting)
+        pen_line(pen, Str8F(arena, "%u not computed yet", waiting), 0);
+    for (u32 t = 0; t < types; t++) {
+        pen_to(pen, 0);
+        pen_put(pen, key_name(map, arena, keys[t]), Paint_Type)->dst = Str8F(arena, "type/%.*s", Str8Expand(keys[t]));
+        pen_to(pen, 0);
+        pen_put(pen, Str8F(arena, "%u", of_type[t]), Paint_Comment);
+        pen_newline(pen);
+    }
+    return b_true;
+}
+
 b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 key, String8 *text,
                String8 *spans) {
     enum {
@@ -2438,7 +2565,30 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
     ObjectId of;
     b32 panel = !Types_ObjectOf(id, &of);
     u32 field = ~0u;
-    if (panel) {
+    Chunk *chunks;
+    u32 n;
+    Runtime const *rt = Types_Runtime(arena, map->builds[map->cur].look, &chunks, &n);
+    if (!rt || !rt->value_at)
+        return b_false;
+    Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
+    if (panel && Str8FindByte(key, '@') == STR8_NOT_FOUND) {
+        /* no cell of a row's: a column's head, or none, and then it is about the first of the page */
+        TypeAbout about;
+        if (!k || !rt->values || !Types_About(map, arena, id, &about) ||
+            (k - 1) * OBJECTS_ROWS >= Max(about.type.count, 1ull))
+            return b_false;
+        b32 column = key.size > 1 && key.str[0] == 'c';
+        HeapObject *rows = PushArray(arena, HeapObject, OBJECTS_ROWS);
+        u32 count =
+            rt->values(p, chunks, n, arena, about.type.key, (k - 1) * OBJECTS_ROWS, column ? OBJECTS_ROWS : 1, rows);
+        if (!count || column) {
+            if (!column || !panel_column(&pen, map, rows, count, Str8Skip(key, 1)))
+                pen_line(&pen, Str8Lit("none could be read just now"), Paint_Comment);
+            goto done;
+        }
+        of = (ObjectId){ .addr = rows->addr, .mark = rows->mark, .when = rows->when, .key = about.type.key };
+        key = Str8F(arena, "o@%llx.0", (unsigned long long)rows->mark);
+    } else if (panel) {
         usize at = Str8FindByte(key, '@'), dot = Str8FindByte(key, '.');
         if (at == STR8_NOT_FOUND || dot == STR8_NOT_FOUND || dot < at || !Str8HasPrefix(id, Str8Lit("type/")))
             return b_false;
@@ -2451,13 +2601,9 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
         if (key.str[0] == 'f')
             field = (u32)Str8ToU64(Str8Skip(Str8Prefix(key, at), 1), 10);
     }
-    Chunk *chunks;
-    u32 n;
-    Runtime const *rt = Types_Runtime(arena, map->builds[map->cur].look, &chunks, &n);
-    if (!rt || !rt->value_at)
-        return b_false;
+    /* its fields have the key of their cells in the table: which are which is seen by it */
+    String8 tail = panel ? Str8Skip(key, Str8FindByte(key, '@')) : Str8(0, 0);
     HeapObject it = { 0 };
-    Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
     String8 name = key_name(map, arena, of.key);
     if (!rt->value_at(p, chunks, n, arena, of.key, of.addr, of.mark, of.when, &it)) {
         pen_topic(&pen, name,
@@ -2470,8 +2616,13 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
             Str8F(arena, "%u bytes%s%s", it.size, rt->moves ? ", only to look at: the collector moves it" : "",
                   paused ? ", read now and not at the pause" : "");
         pen_topic(&pen, it.says.size ? cut_to(arena, it.says, 80) : name, where);
-        if (!panel)
+        if (panel) {
+            pen_put(&pen, Str8Lit("its own box: "), Paint_Comment);
+            pen_put(&pen, name, Paint_Type)->dst = Types_ObjectId(arena, it.addr, it.mark, it.when, of.key);
+            pen_newline(&pen);
+        } else {
             Types_ObjectSays(map, id, it.says.size ? it.says : name);
+        }
 
         /* what is its bytes begins with them */
         u32 data_size = (u32)Min(it.data_len, (u64)BYTES);
@@ -2499,24 +2650,27 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
         }
 
         object_part(&pen, panel, "fields");
-        u32 wide = 5, says_wide = 5;
-        for (u32 i = 0; i < it.field_count; i++) {
-            wide = Max(wide, Min(cells(field_name(arena, &it, i)), 30u));
-            says_wide = Max(says_wide, Min(cells(field_says(map, arena, &it.fields[i])), 60u));
-        }
-        if (it.field_count)
-            pen_columns(&pen, Str8F(arena, "%-*s  %-*s  type", (int)wide, "field", (int)says_wide, "value"));
-        else
-            pen_line(&pen, Str8Lit("it has none"), Paint_Comment);
+        u32 wide = 5;
+        FieldRow *fields = PushArray(arena, FieldRow, it.field_count + 1);
         for (u32 i = 0; i < it.field_count; i++) {
             ObjectField const *f = &it.fields[i];
-            pen_put(&pen, field_name(arena, &it, i), i == field ? Paint_Keyword : 0);
-            pen_to(&pen, wide + 3);
-            pen_value(&pen, map, f, it.when, 60);
-            pen_to(&pen, wide + 3 + says_wide + 2);
-            pen_put(&pen, f->to_key.size ? key_name(map, arena, f->to_key) : Str8Lit("-"), Paint_Comment);
-            pen_newline(&pen);
+            String8 says = field_says(map, arena, f), called = field_name(arena, &it, i);
+            TypedField *shown = PushStruct(arena, TypedField);
+            *shown = (TypedField){ .off = f->off, .len = f->len, .kind = Value_Other, .path = called, .name = called };
+            shown->value = cut_to(arena, says, 60);
+            shown->type = f->to_key.size ? key_name(map, arena, f->to_key) : Str8Lit("-");
+            fields[i] = (FieldRow){ .field = shown, .told = b_true, .paint = value_paint(f, says) };
+            fields[i].key = Str8F(arena, "f%u%.*s", i, Str8Expand(tail));
+            if (f->to && f->to_key.size)
+                fields[i].dst = Types_ObjectId(arena, f->to, f->to_mark, it.when, f->to_key);
+            if (f->made.size)
+                fields[i].note = Str8F(arena, "made by %.*s", Str8Expand(f->made));
+            wide = Max(wide, Min(cells(called), 30u));
         }
+        if (it.field_count)
+            fields_table(&pen, map, p, fields, it.field_count, 0, b_false);
+        else
+            pen_line(&pen, Str8Lit("it has none"), Paint_Comment);
 
         object_part(&pen, panel, "held by");
         HeapObject *holders = PushArray(arena, HeapObject, HOLDERS);
@@ -2627,7 +2781,7 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
             for (u32 at = 0; at + 8 <= size; at += 8) {
                 pen_put(&pen, Str8F(arena, "+0x%02x", at), Paint_Comment);
                 pen_to(&pen, 9);
-                pen_put(&pen, Str8F(arena, "0x%016llx", (unsigned long long)GetLE(bytes + at, 8)), 0);
+                Span *word = pen_put(&pen, Str8F(arena, "0x%016llx", (unsigned long long)GetLE(bytes + at, 8)), 0);
                 pen_to(&pen, 29);
                 String8 what = at ? Str8Lit("-") : Str8F(arena, "says that it is a %.*s", Str8Expand(name));
                 u32 its = ~0u;
@@ -2637,7 +2791,9 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
                 if (its != ~0u)
                     what = Str8F(arena, "%.*s  %.*s", Str8Expand(field_name(arena, &it, its)),
                                  Str8Expand(cut_to(arena, field_says(map, arena, &it.fields[its]), 40)));
-                pen_put(&pen, what, its == ~0u ? Paint_Comment : 0);
+                Span *said = pen_put(&pen, what, its == ~0u ? Paint_Comment : 0);
+                if (its != ~0u)
+                    word->key = said->key = Str8F(arena, "f%u%.*s", its, Str8Expand(tail));
                 pen_newline(&pen);
             }
             if (it.size > size)
@@ -2646,6 +2802,7 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
             pen_line(&pen, Str8Lit("(moved as it was read)"), Paint_Comment);
         }
     }
+done:
     *text = Str8Copy(arena, OutString(&pen.out));
     *spans = spans_text(arena, &pen.spans);
     OutRelease(&pen.out);

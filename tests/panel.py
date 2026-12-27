@@ -324,7 +324,9 @@ for box in boxes:
     expect(f"{box}: the bytes are the chunk's", seen.get(pear, ["", b""])[1] == t.bytes(pear))
     key = "f10@" + pear[2:]
     here, _, back = t.text(box, "1", "bytes", "panel", key)
-    expect(f"{box}: the panel is the chunk's own", here and here == t.panel(pear, "f10")[0] and back[3] == key, here[:200])
+    way = f"its own box: {pear}\n"  # (beside a page of several chunks alone, where there is one)
+    expect(f"{box}: the panel is the chunk's own", here and here.replace(way, "") == t.panel(pear, "f10")[0] and back[3] == key, here[:200])
+    expect(f"{box}: and has the way to its box", way in here, here[:200])
     done, undo, message = t.write(cells[key], "7") if key in cells else (False, [], "no cell")
     expect(f"{box}: a value written there", done and t.bytes(pear) == was[:16] + struct.pack("<d", 7) + was[24:], message)
     if done:
@@ -358,6 +360,10 @@ for box in boxes:
     expect(f"{box}: a value written in the table", done and re.search(r"\[3\] +103 +-9$", t.text(box, "1", "values")[0], re.M), message)
     if done:
         t.write(undo[1], undo[3])
+    expect(f"{box}: no cell of the table is a link, a click chooses", not [x for x in spans if len(x) > 6 and x[6]], [x for x in spans if len(x) > 6 and x[6]][:3])
+    head = [x[4] for x in spans if len(x) > 5 and x[3] == "6" and x[5] == "float"]
+    told = t.text(box, "1", "values", "panel", head[0])[0] if head else ""
+    expect(f"{box}: beside a column's head, what it is", re.match(r"price  a field of (struct )?Fruit: float, 4 bytes at 0x18\n", told) and "source\n" in told and "read as" not in told, told[:300] or head)
     expect(f"{box}: a panel with no cell under the cursor", t.text(box, "1", "values", "panel", "")[0])
     for k in ["0", "2", "99999999999999999999"]:
         expect(f"{box}: no page {k} of values", not t.text(box, k, "values")[0] and not t.text(box, k, "values", "panel", "")[0])
