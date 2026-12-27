@@ -351,7 +351,7 @@ internal String8 type_name(Arena *arena, HeapType const *t) {
     /* a thunk has no name of its own: where it was made says which it is */
     String8 name = t->kind == Type_Thunk && t->made.size ? t->made : t->name.size ? t->name : t->key;
     if (t->count)
-        return Str8F(arena, "%.*s x%.*s  %.*s", Str8Expand(name), Str8Expand(number_text(arena, t->count)),
+        return Str8F(arena, "%.*s  x%.*s  %.*s", Str8Expand(name), Str8Expand(number_text(arena, t->count)),
                      Str8Expand(size_text(arena, t->bytes)));
     return Str8F(arena, "%.*s  %s", Str8Expand(name), t->young_count ? "just made" : "none now");
 }
@@ -517,7 +517,7 @@ internal void tree_make(Tree *t, TypesKept *k, String8 language, u32 *item_of_ro
         rooms[room_count++].bytes = k->said.unread;
     }
     rooms[room_count].id = Str8Lit("c");
-    rooms[room_count].name = Str8F(arena, "C's own x%.*s", Str8Expand(number_text(arena, k->c_chunks)));
+    rooms[room_count].name = Str8F(arena, "C's own  x%.*s", Str8Expand(number_text(arena, k->c_chunks)));
     rooms[room_count].note =
         Str8Lit("What was got from malloc: by C libraries, and by the runtime. By call site (g) it "
                 "is shown chunk by chunk.");

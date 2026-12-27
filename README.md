@@ -289,8 +289,8 @@ In a language with a runtime, who allocated says little: it is always the
 runtime. Where the runtime can say what its heap is made of (Haskell, so
 far), the map opens by type:
 
-- the program's own modules, a box each, and in them their types: `Node
-  x40,000  1.2 MB`;
+- the program's own modules, a box each, and in them their types:
+  `Node  x40,000  1.2 MB`;
 - `not computed yet`: what was put off until somebody needs it, by the
   place in the source that made it, if the program was built with that
   (GHC: `-finfo-table-map`);

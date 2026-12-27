@@ -75,10 +75,10 @@ expect("the grain is offered, first", s.opened[-1] == "type site address shape",
 s.look()
 name = lambda i: s.nodes.get(i, ("", ""))[1]
 expect("it opens by type without being asked to", name("own/Main") == "Main  1.8 MB", s.nodes)
-expect("a type: how many, how much, in its module", s.nodes.get("type/Main.Node") == ("own/Main", "Node x40,000  1.2 MB"), name("type/Main.Node"))
+expect("a type: how many, how much, in its module", s.nodes.get("type/Main.Node") == ("own/Main", "Node  x40,000  1.2 MB"), name("type/Main.Node"))
 expect("the young ones are not among them, but beside", re.search(r"32 B each\. And 3,000 just made", s.labels.get("type/Main.Node", "")), s.labels.get("type/Main.Node"))
 expect("one that has only young ones", name("type/Shop.Till.Receipt") == "Receipt  just made", name("type/Shop.Till.Receipt"))
-expect("what was put off, by who made it", s.nodes.get("type/thunk/Main/0") == ("thunks", "total, Toy.hs:77 x12,000  281 KB"), name("type/thunk/Main/0"))
+expect("what was put off, by who made it", s.nodes.get("type/thunk/Main/0") == ("thunks", "total, Toy.hs:77  x12,000  281 KB"), name("type/thunk/Main/0"))
 expect("by what a type is the program's own", "package main" in s.labels.get("own/Main", ""), s.labels)
 for shut in ["libraries", "runtime", "thunks/libraries"]:
     expect(f"{shut} is there, and closed", shut in s.nodes and not [n for n, (up, _) in s.nodes.items() if up == shut], s.nodes)
@@ -98,7 +98,7 @@ expect("and in a sentence", "by type" in s.labels.get(".", "") and "never touche
 far = dict(s.boxes)
 s.look(scale="2")
 expect("near, all is there", {"type/GHC.Types.:", "libraries/Data.Map.Internal", "type/STACK", "c", "room/kept for later", "unread"} <= set(s.nodes), list(s.nodes))
-expect("a key with what a record is made of", s.nodes.get("type/odd\tkey\n\\") == ("libraries/(no module)", "a\tb\\ x3  300 B"), [n for n in s.nodes if "odd" in n])
+expect("a key with what a record is made of", s.nodes.get("type/odd\tkey\n\\") == ("libraries/(no module)", "a\tb\\  x3  300 B"), [n for n in s.nodes if "odd" in n])
 expect("nothing moved by it", all(s.boxes[n] == far[n] for n in far), [(n, far[n], s.boxes.get(n)) for n in far if s.boxes.get(n) != far[n]])
 for n, (up, _) in s.nodes.items():
     if up:
@@ -146,17 +146,17 @@ kinds = {m[1]: m[2] if len(m) > 2 else "" for m in change(2)}
 expect("what outlived a collection and is more: it grew", kinds.get("type/Main.Leaf") == "grew" and kinds.get("type/Main.Node") != "grew", kinds)
 change(3)
 s.look()
-expect("a key said twice is one type", name("type/Main.Leaf") == "Leaf x41,005  641 KB", name("type/Main.Leaf"))
+expect("a key said twice is one type", name("type/Main.Leaf") == "Leaf  x41,005  641 KB", name("type/Main.Leaf"))
 expect("one that is gone keeps its box", name("type/Shop.Till.Item") == "Item  none now", name("type/Shop.Till.Item"))
 expect("and all others theirs", all(s.boxes[n] == before[n] for n in before if n != "." and not n.startswith("own/")), [(n, before[n], s.boxes[n]) for n in before if s.boxes[n] != before[n]] )
 change(99)
 s.look()
-expect("when it can't say, what it said last stays", name("type/Main.Leaf") == "Leaf x41,005  641 KB", s.nodes)
+expect("when it can't say, what it said last stays", name("type/Main.Leaf") == "Leaf  x41,005  641 KB", s.nodes)
 
 # paused, the map is as it was; and the other grains are as ever
 say(2)
 s.look(flags="paused")
-expect("paused: not asked", name("type/Main.Leaf") == "Leaf x41,005  641 KB", name("type/Main.Leaf"))
+expect("paused: not asked", name("type/Main.Leaf") == "Leaf  x41,005  641 KB", name("type/Main.Leaf"))
 s.look()
 s.ask("grain", "site")
 s.look()
