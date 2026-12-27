@@ -110,6 +110,8 @@ expect("traced: Order", places.get("shop.Order") == ORDERS, places.get("shop.Ord
 expect("traced: Line, by the nearest of the program's own lines", places.get("shop.Line") == LINES, places.get("shop.Line"))
 expect("traced: each object its line", all(m.split(":")[0] in ("load, shop.py", "one, shop.py", "Store.fill, shop.py", "<module>, main.py") for m in made["shop.Order"]), made)
 expect("traced: strings, too", places["builtins.str"].get(("shop", "Order.__init__", "shop.py", 5)) == 368, places["builtins.str"])
+places, said, made = asked(PYTHONTRACEMALLOC="10", PYTHONMALLOC="debug")
+expect("traced, with the allocator's checks on: Order", places.get("shop.Order") == ORDERS, places.get("shop.Order"))
 shutil.rmtree(state, ignore_errors=True)
 print("; ".join(wrong)[:4000], end="")
 sys.exit(1 if wrong else 0)

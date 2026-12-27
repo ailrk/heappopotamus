@@ -64,6 +64,12 @@ watchers = [weakref.ref(w) for w in watched]
 words = b"".join(struct.pack("<Q", id(n)) for n in nodes[:8])
 false = [bytes(bytearray(words + b"%d" % i)) for i in range(110)]
 letters = [(words + b"%d" % i).decode("latin-1") for i in range(110)]
+# an instance with a weak reference to it and a dict of its own: both lie before it (3.12), and where the heap is low in the
+# memory (a Python that isn't position independent: Ubuntu's) the first looks like a count, the other leads to an object
+class Both: pass
+both = [Both() for i in range(60)]
+for i, o in enumerate(both): vars(o)["k%d" % i] = i + 6000
+to_both = [weakref.ref(o) for o in both]
 raw = array.array("Q", [id(n) for n in nodes])
 '''
 
@@ -188,9 +194,10 @@ if len(sys.argv) > 4:
     shutil.rmtree(state, ignore_errors=True)
     sys.exit()
 
-for how in [{}, {"PYTHONMALLOC": "malloc"}]:
+# (with the allocator's checks each block has its size and a sign before it; developer mode puts them on)
+for how in [{}, {"PYTHONMALLOC": "malloc"}, {"PYTHONMALLOC": "debug"}, {"PYTHONMALLOC": "malloc_debug"}, {"PYTHONDEVMODE": "1"}]:
     true, said, _ = measured(**how)
-    for key in ["Node", "Late", "More", "Named", "Kept", "Listed", "Number", "Dicted", "Watched"]:
+    for key in ["Node", "Late", "More", "Named", "Kept", "Listed", "Number", "Dicted", "Watched", "Both"]:
         key = "__main__." + key
         want, got = true["T"][key][0], said["T"].get(key, [0])[0]
         expect(f"{how} {key}", want == got, [want, got])
@@ -201,7 +208,7 @@ for how in [{}, {"PYTHONMALLOC": "malloc"}]:
     for a, b, n in [("collections.deque", "builtins.str", 970), ("builtins.generator", "builtins.str", 60)]:
         expect(f"{how} {a} -> {b}", said["L"].get((a, b)) == n <= true["L"].get((a, b), 0), [said["L"].get((a, b)), true["L"].get((a, b)), n])
     # (attributes set by way of __dict__ may lie in the instance all the same: 3.13 on)
-    more = {k: n for k, n in said["L"].items() if k not in true["L"] and k[0] not in UNSEEN and k[0] != "builtins.tuple" and k != ("__main__.Dicted", "builtins.str")}
+    more = {k: n for k, n in said["L"].items() if k not in true["L"] and k[0] not in UNSEEN and k[0] != "builtins.tuple" and k not in {("__main__.Dicted", "builtins.str"), ("__main__.Both", "builtins.int")}}
     expect(f"{how}: no reference that isn't there", not [k for k in more if "__main__" in k[0] + k[1] or k[0] in ("builtins.str", "builtins.bytes", "array.array")], more)
     expect(f"{how}: a weak one is none", ("weakref.ReferenceType", "__main__.Watched") not in said["L"])
     expect(f"{how}: each found again where it was", not said["W"], said["W"])

@@ -27,7 +27,13 @@ typedef struct {
 } PyCtx;
 
 internal b32 py_is_type(PyCtx *c, u64 t) {
-    /* its type's type's ... is a fixed point within a few steps: `type` */
+    /* its type is one whose objects are types: it says so itself (tp_flags, at 168 in every version). A dict's address,
+     * which any word may be, leads to `type` as well, by a step more */
+    b32 there;
+    u64 of = Rt_ReadWord(c->p, t + 8, &there);
+    if (!there || !of || (of & 7) || !(Rt_ReadWord(c->p, of + 168, &there) >> 31 & 1) || !there)
+        return b_false;
+    /* and its type's type's ... is a fixed point within a few steps: `type` */
     u64 x = t;
     for (u32 i = 0; i < 4; i++) {
         b32 ok;
@@ -661,6 +667,7 @@ typedef struct {
     u32 type, kind;
     u32 members, basic; /* an object's own members, from here to there: what its built-in type doesn't have */
     u32 watchers;       /* of its own members, the one with its weak references; 0: none */
+    u32 before;         /* so many bytes lie before an object: the collector's header, and a place for its dict */
     b32 inline_values;  /* its attributes are behind that, in the same block (3.13 on) */
 } PyForm;
 
@@ -687,6 +694,7 @@ typedef struct {
     RtCache type_at; /* a type object's address -> its form's place + 1; 0: it is none */
     RtCache by_key;
     PyCtx names;
+    b32 padded;      /* PYTHONMALLOC=debug, or developer mode: bytes before what a block is asked for (py_pad) */
     String8 program; /* the installed package that is the program (py_installed); empty: none */
 } PyCensus;
 
@@ -698,6 +706,19 @@ internal u32 *py_pool_slot(PyCensus *c, u64 addr) {
     return &c->pool_table[at];
 }
 
+/* The allocator's checks (PYTHONMALLOC=debug, developer mode): each block begins with how much was asked for, whose
+ * allocator it is, `r`, `m` or `o`, and seven bytes 0xfd. An object too big for the pools has that twice, as it is got
+ * from another allocator that is checked as well. How many bytes that is; 0: they are off */
+#define PY_PAD 16u
+internal b32 py_pad_here(u8 const *b, u32 got) {
+    return got >= PY_PAD && GetLE(b + 8, 8) >> 8 == 0xfdfdfdfdfdfdfdull;
+}
+internal u32 py_pad(PyCensus const *c, u8 const *b, u32 got) {
+    return !c->padded || !py_pad_here(b, got)                           ? 0
+           : got >= 2 * PY_PAD && py_pad_here(b + PY_PAD, got - PY_PAD) ? 2 * PY_PAD
+                                                                        : PY_PAD;
+}
+
 /* the block an address is in: its place, and where it begins; PY_NONE if in none */
 internal u32 py_block_at(PyCensus *c, u64 addr, u64 *start) {
     u32 in = *py_pool_slot(c, addr & ~(u64)(PY_POOL - 1));
@@ -707,28 +728,40 @@ internal u32 py_block_at(PyCensus *c, u64 addr, u64 *start) {
         if (off < PY_POOL_HEAD || (off - PY_POOL_HEAD) / pool->size >= pool->count)
             return PY_NONE;
         u32 at = (u32)((off - PY_POOL_HEAD) / pool->size);
-        *start = pool->addr + PY_POOL_HEAD + (u64)at * pool->size;
-        return pool->first + at;
+        *start = pool->addr + PY_POOL_HEAD + (u64)at * pool->size +
+                 py_pad(c, pool->bytes + PY_POOL_HEAD + (usize)at * pool->size, pool->size);
+        return addr < *start ? PY_NONE : pool->first + at;
     }
     u32 at = SortedAfter(c->big, c->big_count, addr, addr);
     if (!at || addr >= c->big[at - 1].addr + c->big[at - 1].size)
         return PY_NONE;
-    *start = c->big[at - 1].addr;
-    return c->big_first + at - 1;
+    *start = c->big[at - 1].addr + py_pad(c, c->big_bytes[at - 1], c->big_got[at - 1]);
+    return addr < *start ? PY_NONE : c->big_first + at - 1;
 }
 
 /* a block's bytes, as they were read */
 internal u8 const *py_block_bytes(PyCensus *c, u32 block, u64 *size, u32 *got) {
+    u8 const *bytes;
     if (block >= c->big_first) {
         u32 at = block - c->big_first;
         *size = c->big[at].size;
         *got = c->big_got[at];
-        return c->big_bytes[at];
+        bytes = c->big_bytes[at];
+    } else {
+        u32 lo = SortedAfter(c->pools, c->pool_count, first, block) - 1;
+        PyPool *pool = &c->pools[lo];
+        *size = *got = pool->size;
+        bytes = pool->bytes + PY_POOL_HEAD + (usize)(block - pool->first) * pool->size;
     }
-    u32 lo = SortedAfter(c->pools, c->pool_count, first, block) - 1;
-    PyPool *pool = &c->pools[lo];
-    *size = *got = pool->size;
-    return pool->bytes + PY_POOL_HEAD + (usize)(block - pool->first) * pool->size;
+    u32 pad = py_pad(c, bytes, *got);
+    if (pad) {
+        /* (its highest byte first; behind what was asked for there is the allocator's own again) */
+        u64 asked = 0;
+        for (u32 i = 0; i < 8; i++)
+            asked = asked << 8 | bytes[pad - PY_PAD + i];
+        *got = (u32)Min((u64)(*got - pad), asked);
+    }
+    return bytes + pad;
 }
 
 /* bytes of the program: from what was read already, if they are there */
@@ -773,9 +806,10 @@ internal u64 py_dict_get(PyCensus *c, u64 dict, String8 key) {
     return 0;
 }
 
-#define PY_TYPE_DICT 264 /* tp_dict, and tp_flags (168): where they are in every version since 3.8 */
-#define PY_HEAP_TYPE (1ull << 9)
-#define PY_COLLECTED (1ull << 14)
+#define PY_TYPE_DICT  264 /* tp_dict, and tp_flags (168): where they are in every version since 3.8 */
+#define PY_HEAP_TYPE  (1ull << 9)
+#define PY_COLLECTED  (1ull << 14)
+#define PY_PRE_HEADER (3ull << 3) /* its dict's place, or that of its weak references, is before the object */
 
 #define PY_TYPE_BASE 256 /* tp_base */
 #define PY_TYPE_WEAK 208 /* tp_weaklistoffset */
@@ -901,6 +935,7 @@ internal u32 py_form_at(PyCensus *c, u64 addr) {
         PyForm form = { .type = at,
                         .basic = (u32)Min(GetLE(t + 32, 8), (u64)MB(1)),
                         .watchers = (u32)GetLE(t + PY_TYPE_WEAK, 8),
+                        .before = (flags & PY_COLLECTED ? 16 : 0) + (flags & PY_PRE_HEADER ? 16 : 0),
                         .inline_values = c->l.tp_flags && flags & PY_INLINE_VALUES };
         form.kind = py_kind(c, addr, flags, &form.members);
         c->forms[c->form_count] = form;
@@ -919,7 +954,8 @@ internal PyBlock py_block_read(PyCensus *c, u8 const *b, u64 size) {
         if (!refs || (refs >> 32 & 0xffff))
             continue;
         u32 form = py_form_at(c, GetLE(b + off + 8, 8));
-        if (form != PY_NONE)
+        /* (where the heap is low in the memory, an address looks like a count: then the place must be right, too) */
+        if (form != PY_NONE && c->forms[form].before == off)
             return (PyBlock){ c->forms[form].type, form, (u8)off, 1, 0 };
     }
     return (PyBlock){ .type = PY_NONE, .used = 1 };
@@ -1036,6 +1072,18 @@ internal String8 py_never(Arena *arena, PyLayout const *l) {
     return Str8(0, 0);
 }
 
+/* are the allocator's checks on (py_pad)? */
+internal b32 py_padded(PyCensus *c) {
+    u32 seen = 0, padded = 0;
+    for (u32 i = 0; i < c->pool_count && seen < 4096; i++)
+        for (u32 k = 0; k < c->pools[i].count && k < 16 && c->pools[i].size >= 32; k++, seen++)
+            padded += py_pad_here(c->pools[i].bytes + PY_POOL_HEAD + (usize)k * c->pools[i].size, c->pools[i].size);
+    for (u32 i = 0; i < c->big_count && !c->pool_count && seen < 4096; i++)
+        if (c->big_got[i] >= 32)
+            seen++, padded += py_pad_here(c->big_bytes[i], c->big_got[i]);
+    return padded > seen / 2;
+}
+
 /* everything read, and each block told for what it is; false: this is not a Python whose memory is known */
 internal b32 py_census(PyCensus *c, Proc *p, Arena *arena, Chunk const *chunks, u32 n) {
     enum {
@@ -1076,6 +1124,7 @@ internal b32 py_census(PyCensus *c, Proc *p, Arena *arena, Chunk const *chunks, 
         }
         Proc_ReadMany(p, src, c->big_bytes + from, want, c->big_got + from, count);
     }
+    c->padded = py_padded(c);
     c->blocks = PushArray(arena, PyBlock, c->block_count + 1);
     c->of = PushArray(arena, u32, c->block_count + 1);
     for (u32 i = 0; i < c->pool_count; i++) {
@@ -1097,12 +1146,17 @@ internal b32 py_census(PyCensus *c, Proc *p, Arena *arena, Chunk const *chunks, 
             PyBlock *b = &c->blocks[pool->first + k];
             if (b->claimed)
                 *b = (PyBlock){ .type = PY_NONE };
-            else
-                *b = py_block_read(c, pool->bytes + PY_POOL_HEAD + (usize)k * pool->size, pool->size);
+            else {
+                u8 const *bytes = pool->bytes + PY_POOL_HEAD + (usize)k * pool->size;
+                u32 pad = py_pad(c, bytes, pool->size);
+                *b = py_block_read(c, bytes + pad, pool->size - pad);
+            }
         }
     }
-    for (u32 i = 0; i < c->big_count; i++)
-        c->blocks[c->big_first + i] = py_block_read(c, c->big_bytes[i], c->big_got[i]);
+    for (u32 i = 0; i < c->big_count; i++) {
+        u32 pad = py_pad(c, c->big_bytes[i], c->big_got[i]);
+        c->blocks[c->big_first + i] = py_block_read(c, c->big_bytes[i] + pad, c->big_got[i] - pad);
+    }
     py_values_mark(c);
     return c->pool_count || c->type_count;
 }
@@ -1599,10 +1653,13 @@ enum {
 /* where an object is */
 internal u64 py_addr(PyCensus *c, u32 block) {
     u32 off = c->blocks[block].off;
-    if (block >= c->big_first)
-        return c->big[block - c->big_first].addr + off;
+    if (block >= c->big_first) {
+        u32 at = block - c->big_first;
+        return c->big[at].addr + py_pad(c, c->big_bytes[at], c->big_got[at]) + off;
+    }
     PyPool *pool = &c->pools[SortedAfter(c->pools, c->pool_count, first, block) - 1];
-    return pool->addr + PY_POOL_HEAD + (u64)(block - pool->first) * pool->size + off;
+    u64 at = PY_POOL_HEAD + (u64)(block - pool->first) * pool->size;
+    return pool->addr + at + py_pad(c, pool->bytes + at, pool->size) + off;
 }
 
 /* the object at an address: its block, PY_NONE if none that was read begins there */
