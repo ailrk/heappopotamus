@@ -25,7 +25,7 @@ typedef struct {
     /* the frame pointer's and the stack pointer's numbers in debug info (DWARF) */
     u32 dwarf_fp, dwarf_sp;
     /* debug info's "canonical frame address" (the stack pointer before the call), from the frame pointer: this
-     * much above it; 0 where that is not fixed (then a variable placed from it is not read) */
+     * much above it; 0 where that is not fixed (then the program's unwind tables say it: Dwarf_FrameBase) */
     u32 cfa_from_fp;
     /* A return address saved on a stack may be signed (arm64's pointer authentication: a signature in the bits
      * over an address's): b_true, those bits are not the address's */

@@ -410,6 +410,10 @@ b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk cons
  * a return address ask about the one before it, which is in the call */
 b32 Dwarf_Line(Proc *p, Mappings maps, u64 pc, Arena *arena, String8 *file, u32 *line);
 
+/* a frame's canonical address, where it ends (its caller's begins there), from its frame pointer: fixed by the
+ * machine, or by its file's unwind tables. pc: where the function is, in the call it waits for. false: not said */
+b32 Dwarf_FrameBase(Proc *p, Mappings maps, u64 pc, u64 fp, u64 *base);
+
 /* the variables of a function's frame on a thread's stack, by its debug info: pc an address in the
  * function (where it is, in that frame), fp its frame pointer (the address of its saved one), frame the
  * address the page's offsets are from. Those whose place is said from the frame's base are given (a

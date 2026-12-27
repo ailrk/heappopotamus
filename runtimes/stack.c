@@ -24,9 +24,9 @@
  * thread's has its frames and no more.
  *
  * What of this is the machine's (the record's shape, whether a frame can be followed at all) is in
- * arch.h; a chunk here is cut at the records, so on a machine whose compilers put the record where
- * they like in the frame (arm64) a chunk may hold the end of one function's frame and the start of the
- * next one's.
+ * arch.h. A frame ends at its canonical address (Dwarf_FrameBase), and the record is somewhere in it:
+ * at its end on x86-64, where the compiler puts it on arm64. Where that address is not known a chunk is
+ * cut after the record, and may have the start of its caller's frame missing, or its own end.
  *
  * A frame is its function's by the address its callee returns to; its variables are said by the
  * program's debug info (Dwarf_FrameFields: those kept in the frame, not in registers), and left where
@@ -90,6 +90,14 @@ internal b32 st_record(Mappings maps, u8 const *b, u64 len, u64 lo, u64 hi, u64 
         return b_false;
     *up = saved;
     return st_code(maps, ret);
+}
+
+/* where the frame with its record at fp ends: at its canonical address, if that can be (past the record, and not
+ * past the caller's, whose record is at `caller`; 0: it has none); else after the record */
+internal u64 st_frame_end(Proc *p, Mappings maps, u64 pc, u64 fp, u64 caller, u64 hi) {
+    u64 end;
+    b32 said = Dwarf_FrameBase(p, maps, pc, fp, &end) && !(end & 7) && end >= fp + ST_RECORD;
+    return said && end <= (caller ? caller : hi) ? end : fp + ST_RECORD;
 }
 
 internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
@@ -159,14 +167,18 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
                 ST_ADD(sp, sp + len, ST_WHOLE, th->pc, 0);
             continue;
         }
-        ST_ADD(sp, sp + first + ST_RECORD, ST_INNERMOST, th->pc, sp + first);
+        st_record(maps, b, len, sp, hi, first, &up);
+        u64 from = st_frame_end(p, maps, th->pc, sp + first, up, sp + len); /* where the next frame begins */
+        ST_ADD(sp, from, ST_INNERMOST, th->pc, sp + first);
         u64 at = first; /* the record under the frame being added */
         for (u32 depth = 0; depth < ST_FRAMES_MAX; depth++) {
             u64 caller = GetLE(b + at, 8), ret = Arch_ReturnAddress(Arch_Here(), GetLE(b + at + 8, 8));
             if (!caller || caller - sp + ST_RECORD > len || !st_record(maps, b, len, sp, hi, caller - sp, &up))
                 break;
-            /* the caller's frame: from past this record to past its own; in it, at the call it is back from */
-            ST_ADD(sp + at + ST_RECORD, caller + ST_RECORD, ST_FRAME, ret - 1, caller);
+            /* the caller's frame, at the call it is back from */
+            u64 end = st_frame_end(p, maps, ret - 1, caller, up, sp + len);
+            ST_ADD(from, end, ST_FRAME, ret - 1, caller);
+            from = end;
             if (roots->count < ArrayCount(roots->pc)) {
                 roots->pc[roots->count] = ret - 1;
                 roots->fp[roots->count++] = caller;
@@ -174,7 +186,7 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
             at = caller - sp;
         }
         if (own)
-            ST_ADD(sp + at + ST_RECORD, sp + len, ST_ABOVE, 0, 0);
+            ST_ADD(from, sp + len, ST_ABOVE, 0, 0);
 #undef ST_ADD
     }
     /* by where each starts, for what is asked of the chunks after */
@@ -258,15 +270,16 @@ internal u32 st_fields(Proc *p, Chunk const *c, PageView const *page, Arena *are
         for (u32 i = 0; i < nv; i++)
             Rt_FieldAdd(&fields, arena, vars[i].off, vars[i].len, vars[i].note, 0);
     }
-    /* its last two words: its caller's frame pointer, saved, and where it returns to */
-    if (c->size >= ST_RECORD) {
-        if (Rt_PageHas(page, c->size - ST_RECORD, 8))
-            Rt_FieldAdd(&fields, arena, c->size - ST_RECORD, 8,
+    /* its record: its caller's frame pointer, saved, and where it returns to */
+    u64 record = f->fp - c->addr;
+    if (f->fp >= c->addr && record + ST_RECORD <= c->size) {
+        if (Rt_PageHas(page, record, 8))
+            Rt_FieldAdd(&fields, arena, record, 8,
                         f->kind == ST_FRAME ? Str8Lit("its caller's frame pointer, saved ->")
                                             : Str8Lit("the frame pointer of the function above, saved ->"),
                         0);
-        if (Rt_PageHas(page, c->size - 8, 8))
-            Rt_FieldAdd(&fields, arena, c->size - 8, 8, Str8Lit("returns to ->"), 0);
+        if (Rt_PageHas(page, record + 8, 8))
+            Rt_FieldAdd(&fields, arena, record + 8, 8, Str8Lit("returns to ->"), 0);
     }
     *out = fields.items;
     return fields.count;

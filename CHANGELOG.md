@@ -25,6 +25,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ### Fixed
 
+- On arm64 the variables in a stack frame of GCC's are read, and what only
+  they point to is typed; a frame on the map is the function's own, where
+  before it could hold a part of its neighbour's.
 - **OCaml's major heap is read whole; 0.4.1 could miss most of it and did
   not say so.** That its notes said "OCaml 5.2 to 5.5 are read whole" was
   wrong: pools whose memory the system had joined with the young heap's

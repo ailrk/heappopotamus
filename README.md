@@ -541,7 +541,8 @@ says what the bytes under it are, field by field:
   name (from the debug info), its caller's frame pointer, where it
   returns to. A thread is read where it waits in a system call; frames
   are followed by their frame pointers (`-fno-omit-frame-pointer`). On
-  arm64 variables are placed in clang's frames only, not in GCC's.
+  arm64 some variables in clang's frames are not placed: those it counts
+  from the stack pointer.
 
 In a lopan with the editor (after 0.9.0) a panel stands beside the bytes.
 It shows, for the byte the cursor is on:
@@ -679,6 +680,7 @@ src/
   arch_*.bpf.h         the same for the probes, one of them in each build
   heap_dwarf.c         debug info (DWARF 4, 5): a chunk's type, its members
   heap_lines.c         debug info's line numbers (DWARF 2 to 5): the file and line of an address
+  heap_unwind.c        unwind tables (.eh_frame): where in its frame a function has saved a register
   heap_helper.c        helpers: programs of yours a spec runs
   heap_serve.c         lopan's remote protocol
   main.c               the `heappopotamus` command

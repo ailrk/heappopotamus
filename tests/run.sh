@@ -413,19 +413,19 @@ if ${CC:-cc} -g -O0 -fno-omit-frame-pointer -pthread -o "$t/toy-stack" toys/stac
          (for f in innermost middle main; do grep -q "^n${tab}0x[0-9a-f]*${tab}alloc-stack-thread[0-9]*/.*${tab}chunk${tab}.*${tab}$f$" "$t/stack" || exit 1; done) &&
          grep -q "${tab}top of the stack: in " "$t/stack" && grep -q "${tab}helper$" "$t/stack"'
     # (which variables are placed from the frame is the compiler's choice for the machine: all of them on
-    # x86-64; on arm64 clang places some from the stack pointer, and GCC all of them from the frame's
-    # "canonical address": neither is read there: arch.h)
+    # x86-64, and by GCC; on arm64 clang places some from the stack pointer: those are not read)
+    placed=all
+    [ "$(uname -m)" != x86_64 ] && ${CC:-cc} --version 2>/dev/null | grep -qi clang && placed=some
     vars="counted = 40"
-    [ "$(uname -m)" != x86_64 ] && ! ${CC:-cc} --version 2>/dev/null | grep -qi clang && vars=""
-    [ "$(uname -m)" = x86_64 ] && vars='name = "frame-local" \(char\[16\]\)|ratio = 7\.0$|total = 12345|answer = 42|counted = 40'
+    [ $placed = all ] && vars='name = "frame-local" \(char\[16\]\)|ratio = 7\.0$|total = 12345|answer = 42|counted = 40'
     out=$(IFS='|'; has_all "$t/stack" $vars 'its caller.s frame pointer, saved -> pointer to 0x[0-9a-f]+ .*Stack: main thread' \
         'returns to -> code: middle \(toy-stack\)')
     check "stack: a frame's page says its variables by name, its caller's frame pointer, where it returns to ($out)" '[ -z "$out" ]'
-    if [ "$(uname -m)" = x86_64 ]; then
+    if [ $placed = all ]; then
         check "stack: the heap typed from a variable in a frame (items: $(grep -c 'Item\.label = "item"' "$t/stack") of 40)" \
             '[ "$(grep -c "Item\.label = \"item\"" "$t/stack")" -eq 40 ] && grep -q "Item\.number = 117$" "$t/stack"'
     else
-        skip "stack: the heap typed from a frame's variable (checked on x86-64 only; this is $(uname -m))"
+        skip "stack: the heap typed from a frame's variable (clang on $(uname -m) places it from the stack pointer)"
     fi
 else
     skip "stack: the toy did not build"
@@ -690,6 +690,29 @@ if command -v addr2line > /dev/null && command -v objcopy > /dev/null && command
     done
 else
     skip "lines: no addr2line, objcopy and objdump, or no compiler with the sanitizers"
+fi
+
+# unwind tables by themselves: where each function has saved its caller's frame pointer, at each address where that
+# may change, as readelf says it (of the toy and of heappopotamus itself); and broken ones, under the sanitizers
+case $(uname -m) in x86_64) fp="6 rbp" ;; aarch64) fp="29 x29" ;; *) fp="" ;; esac
+if [ -n "$fp" ] && command -v readelf > /dev/null && command -v objcopy > /dev/null &&
+    ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc tests/unwind.c src/heap_unwind.c src/base_*.c src/os_posix.c \
+        -lpthread -lm -o "$t/unwind" 2> "$t/unwind.log"; then
+    for program in "$toy" "$hp"; do
+        objcopy --dump-section .eh_frame="$t/eh_frame" "$program" "$t/copied" 2> /dev/null
+        at=$(readelf -SW "$program" | sed 's/\[ */[/' | awk '$2 == ".eh_frame" { print $4 }')
+        readelf --debug-dump=frames-interp -W "$program" 2> /dev/null | awk -v name="${fp#* }" '
+            $1 == "LOC" { col = 0; for (i = 1; i <= NF; i++) if ($i == name) col = i; next }
+            / FDE / { fde = 1 } / CIE / { fde = 0 }
+            fde && NF >= 2 && $1 ~ /^[0-9a-f]+$/ && length($1) == 16 && $2 !~ /^[0-9a-f]+$/ {
+                v = col ? $col : "u"; print $1, (v ~ /^c[-+]/ ? substr(v, 2) : "-") }' > "$t/saved"
+        cut -d' ' -f2 "$t/saved" > "$t/theirs"
+        cut -d' ' -f1 "$t/saved" | "$t/unwind" "$t/eh_frame" "$at" "${fp% *}" 100 > "$t/ours" 2> "$t/unwind.err"
+        check "unwind: where $(basename "$program")'s functions save the frame pointer, as readelf says ($(diff "$t/ours" "$t/theirs" | grep -c '^<') of $(wc -l < "$t/theirs") differ, $(grep -vc '^-$' "$t/theirs") saved; $(head -c 200 "$t/unwind.err"))" \
+            '[ "$(grep -vc "^-$" "$t/theirs")" -gt 5 ] && cmp -s "$t/ours" "$t/theirs"'
+    done
+else
+    skip "unwind: no readelf and objcopy, no compiler with the sanitizers, or another machine"
 fi
 
 # the source describes itself: its grains, switched in place (the same program); news for the log

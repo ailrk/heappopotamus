@@ -19,6 +19,7 @@
 #include "arch.h"
 #include "heap_lines.h"
 #include "heap_rt.h"
+#include "heap_unwind.h"
 
 #include <elf.h>
 #include <string.h>
@@ -106,6 +107,10 @@ typedef struct {
     RtCache typed;  /* a chunk's address -> what it was typed: (file << 48) | (count << 32) | die */
     RtCache inside; /* addresses inside chunks followed from (once each) */
     u64 walked_ms;  /* when the chunks were last typed by pointers (not again for a while) */
+    /* the files' unwind tables, each read when a frame of its code is first asked for (Dwarf_FrameBase) */
+    String8 unwind_path[DW_FILES];
+    UnwindTables unwind[DW_FILES];
+    u32 unwind_count;
 } DwState;
 
 /* ---- reading ---- */
@@ -142,6 +147,19 @@ typedef struct {
 } Sections;
 
 /* a section of a file, by name; one compressed with zlib (Go's, a distribution's) inflated into the arena */
+/* where a section is in the program's memory, as the file has it; 0 if it is in none, or there is none such */
+internal u64 elf_section_address(String8 f, char const *name) {
+    Elf64_Ehdr *eh = (Elf64_Ehdr *)f.str;
+    if (eh->e_shoff + (u64)eh->e_shnum * sizeof(Elf64_Shdr) > f.size || eh->e_shstrndx >= eh->e_shnum)
+        return 0;
+    Elf64_Shdr *sh = (Elf64_Shdr *)(f.str + eh->e_shoff), *names = &sh[eh->e_shstrndx];
+    for (u32 i = 0; i < eh->e_shnum; i++)
+        if (sh[i].sh_name < names->sh_size && names->sh_offset + sh[i].sh_name < f.size &&
+            !strcmp((char const *)f.str + names->sh_offset + sh[i].sh_name, name))
+            return sh[i].sh_addr;
+    return 0;
+}
+
 internal String8 elf_section(Arena *arena, String8 f, char const *name) {
     Elf64_Ehdr *eh = (Elf64_Ehdr *)f.str;
     if (eh->e_shoff + (u64)eh->e_shnum * sizeof(Elf64_Shdr) > f.size || eh->e_shstrndx >= eh->e_shnum)
@@ -897,9 +915,49 @@ internal b32 dw_has_pointers(DwFile *df, i64 t, u32 depth) {
     return b_false;
 }
 
-/* a function's frame base, from its frame pointer: the pointer itself, or the canonical frame address
- * where the machine fixes that from the frame pointer (arch.h); false if not said so */
-internal b32 dw_frame_base(DwFile *df, i64 fn, u64 fp, u64 *base) {
+/* a file's unwind tables, read once (empty: it has none) */
+internal UnwindTables const *dw_unwind(Proc *p, String8 path) {
+    DwState *s = dw_state(p);
+    for (u32 i = 0; i < s->unwind_count; i++)
+        if (Str8Match(s->unwind_path[i], path))
+            return &s->unwind[i];
+    if (s->unwind_count == DW_FILES)
+        return 0;
+    Arena *kept = Rt_KeptArena(p);
+    UnwindTables *t = &s->unwind[s->unwind_count];
+    s->unwind_path[s->unwind_count++] = Str8Copy(kept, path);
+    ArenaTemp temp = ScratchGet(&kept, 1);
+    String8 f = OS_FileRead(temp.arena, path);
+    if (f.size >= sizeof(Elf64_Ehdr) && MemMatch(f.str, ELFMAG, SELFMAG)) {
+        if ((usize)f.str & 15) {
+            u8 *aligned = (u8 *)ArenaPushAligned(temp.arena, f.size, 16);
+            MemCopy(aligned, f.str, f.size);
+            f.str = aligned;
+        }
+        String8 section = Str8Copy(kept, elf_section(temp.arena, f, ".eh_frame"));
+        *t = Unwind_Read(kept, section, elf_section_address(f, ".eh_frame"));
+    }
+    ScratchRelease(temp);
+    return t;
+}
+
+b32 Dwarf_FrameBase(Proc *p, Mappings maps, u64 pc, u64 fp, u64 *base) {
+    if (Arch_FrameBase(Arch_Here(), fp, base))
+        return b_true;
+    /* where the frame pointer points is where the caller's is saved: the unwind tables say how far under the
+     * canonical address that is */
+    String8 path;
+    u64 vaddr;
+    i64 offset;
+    UnwindTables const *t = Proc_FileAddress(p, maps, pc, &path, &vaddr) ? dw_unwind(p, path) : 0;
+    if (!t || !Unwind_Saved(t, vaddr, Arch_Here()->dwarf_fp, &offset) || offset >= 0)
+        return b_false;
+    *base = fp - (u64)offset;
+    return b_true;
+}
+
+/* what the places of a function's variables count from, in the frame with this frame pointer, at pc */
+internal b32 dw_frame_base(Proc *p, Mappings maps, DwFile *df, i64 fn, u64 pc, u64 fp, u64 *base) {
     u8 loc = df->dies[fn].loc;
     if (!loc && df->dies[fn].origin) {
         i64 o = dw_at(df, df->dies[fn].origin);
@@ -909,7 +967,7 @@ internal b32 dw_frame_base(DwFile *df, i64 fn, u64 fp, u64 *base) {
         *base = fp;
         return b_true;
     }
-    return loc == L_cfa && Arch_FrameBase(Arch_Here(), fp, base);
+    return loc == L_cfa && Dwarf_FrameBase(p, maps, pc, fp, base);
 }
 
 /* a variable's type and name: its own, or those of what it is an instance of (inlined) */
@@ -965,7 +1023,7 @@ internal void dw_by_pointers(Proc *p, Mappings maps, DwState *s, u32 fi, DwFile 
                 if (!Proc_FileAddress(p, maps, frames->pc[f], &path, &vaddr) || !Str8Match(path, df->path))
                     continue;
                 i64 fn = dw_function(df, vaddr);
-                if (fn < 0 || !dw_frame_base(df, fn, frames->fp[f], &base))
+                if (fn < 0 || !dw_frame_base(p, maps, df, fn, frames->pc[f], frames->fp[f], &base))
                     continue;
                 for (u32 k = (u32)fn + 1; k < df->count && df->dies[k].depth > df->dies[fn].depth && tail < cap; k++) {
                     Die *v = &df->dies[k];
@@ -1731,7 +1789,7 @@ u32 Dwarf_FrameFields(Proc *p, Mappings maps, u64 pc, u64 fp, u64 frame, PageVie
     u64 vaddr, base;
     DwFile *df = Proc_FileAddress(p, maps, pc, &path, &vaddr) ? dw_file(p, s, path) : 0;
     i64 fn = df ? dw_function(df, vaddr) : -1;
-    if (fn < 0 || !dw_frame_base(df, fn, fp, &base))
+    if (fn < 0 || !dw_frame_base(p, maps, df, fn, pc, fp, &base))
         return 0;
     Emit e = { .p = p, .df = df, .arena = arena, .pg = page };
     for (u32 k = (u32)fn + 1; k < df->count && df->dies[k].depth > df->dies[fn].depth; k++) {
