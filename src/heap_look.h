@@ -121,3 +121,5 @@ b32 Look_HoldsChunk(Chunk const *chunks, u32 n, u64 lo, u64 hi);
 Runtime const *Look_RuntimeOf(Look const *look, u32 allocator);
 /* the runtime that can say its heap by type (Runtime.types), and which allocator it is of; 0: none can */
 Runtime const *Look_TypesOf(Look const *look, u32 *allocator);
+/* has the program one? By its files alone, before any look is taken: no chunk is counted, no helper waited for */
+b32 Watch_SaysTypes(Watch *w);

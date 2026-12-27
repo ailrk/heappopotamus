@@ -18,6 +18,7 @@ struct Watch {
     /* the program's allocators, looked for in each of its files once, and their specs' helper programs, running.
      * A file may come late: a wrapper starts the program after some looks, a program loads a library */
     u64 runtimes;  /* bit i: allocator i */
+    u64 unhelped;  /* those of them whose helpers are still to be started */
     u64 *searched; /* the files looked in (Str8Hash of the path), in `keep` */
     u32 searched_count, searched_cap;
     Helper *helpers[64]; /* by allocator */
@@ -47,9 +48,8 @@ void Watch_Release(Watch *w) {
 
 /* ---- the program's allocators ---- */
 
-/* which of the specs' allocators it has, looked for in the files that were not there before; the helpers of
- * those found are started */
-internal void watch_detect(Watch *w, Arena *arena) {
+/* which of the specs' allocators it has, looked for in the files that were not there before */
+internal void watch_search(Watch *w, Arena *arena) {
     u32 count = 0, fresh = 0;
     String8 *files = Proc_MappedFiles(w->proc, arena, &count);
     for (u32 i = 0; i < count; i++) {
@@ -74,6 +74,14 @@ internal void watch_detect(Watch *w, Arena *arena) {
 
     u64 found = Alloc_Detect(files, fresh) & ~w->runtimes;
     w->runtimes |= found;
+    w->unhelped |= found;
+}
+
+/* the same, and the helpers of those found are started */
+internal void watch_detect(Watch *w, Arena *arena) {
+    watch_search(w, arena);
+    u64 found = w->unhelped;
+    w->unhelped = 0;
     for (u32 id = 1; id < Alloc_Count() && id < ArrayCount(w->helpers); id++)
         if (found >> id & 1)
             w->helpers[id] = Helper_Start(Alloc_Get(id), Proc_Pid(w->proc));
@@ -89,7 +97,7 @@ internal void watch_undetect(Watch *w) {
         Helper_Stop(w->helpers[id]);
         w->helpers[id] = 0;
     }
-    w->runtimes = 0;
+    w->runtimes = w->unhelped = 0;
     w->searched_count = 0;
 }
 
@@ -493,9 +501,9 @@ Runtime const *Look_RuntimeOf(Look const *look, u32 allocator) {
     return 0;
 }
 
-Runtime const *Look_TypesOf(Look const *look, u32 *allocator) {
+internal Runtime const *types_of(u64 runtimes, u32 *allocator) {
     for (u32 id = 1; id < Alloc_Count() && id < 64; id++) {
-        Runtime const *rt = look->runtimes >> id & 1 ? Runtime_Of(id) : 0;
+        Runtime const *rt = runtimes >> id & 1 ? Runtime_Of(id) : 0;
         if (rt && rt->types) {
             if (allocator)
                 *allocator = id;
@@ -503,4 +511,15 @@ Runtime const *Look_TypesOf(Look const *look, u32 *allocator) {
         }
     }
     return 0;
+}
+
+Runtime const *Look_TypesOf(Look const *look, u32 *allocator) {
+    return types_of(look->runtimes, allocator);
+}
+
+b32 Watch_SaysTypes(Watch *w) {
+    ArenaTemp t = ScratchGet(0, 0);
+    watch_search(w, t.arena);
+    ScratchRelease(t);
+    return types_of(w->runtimes, 0) != 0;
 }

@@ -80,6 +80,7 @@ expect("the young ones are not among them, but beside", re.search(r"32 B each\. 
 expect("one that has only young ones", name("type/Shop.Till.Receipt") == "Receipt  just made", name("type/Shop.Till.Receipt"))
 expect("what was put off, by who made it", s.nodes.get("type/thunk/Main/0") == ("thunks", "total, Toy.hs:77  x12,000  281 KB"), name("type/thunk/Main/0"))
 expect("by what a type is the program's own", "package main" in s.labels.get("own/Main", ""), s.labels)
+expect("how the places can be known", s.labels.get("thunks", "").startswith("Built with -places it says where. What was put off"), s.labels.get("thunks"))
 for shut in ["libraries", "runtime", "thunks/libraries"]:
     expect(f"{shut} is there, and closed", shut in s.nodes and not [n for n, (up, _) in s.nodes.items() if up == shut], s.nodes)
 expect("no box for a type of which there never was one", "type/Main.Never" not in s.nodes, list(s.nodes))

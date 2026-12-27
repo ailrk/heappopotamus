@@ -937,10 +937,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         OutField(o, f[0]);
         OutStr(o, Str8Lit("\t"));
         OutField(o, Str8F(arena, "%.*s (pid %d)", Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc)));
-        /* (a first look says which runtimes it has; the next refresh takes another) */
-        if (!s->look)
-            s->look = Look_Take(s->watch);
-        OutF(o, "\tlayout-given boxes-relative in-sight find\t%s", Look_TypesOf(s->look, 0) ? GRAINS_TYPES : GRAINS);
+        OutF(o, "\tlayout-given boxes-relative in-sight find\t%s", Watch_SaysTypes(s->watch) ? GRAINS_TYPES : GRAINS);
         return Str8Lit("ok");
     }
     if (!s->proc) {

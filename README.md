@@ -300,7 +300,8 @@ far), the map opens by type:
 
 The counts are of what outlived a garbage collection. What was made since
 is said apart, as some of it nobody uses any more; the layer `growing`
-leaves it out, and the room the runtime keeps. The lines say which types
+leaves it out, and the room the runtime keeps, and what gained less than
+64 KB in the last minute. The lines say which types
 point to which. `o` on a type lists them, with their numbers.
 
 The first line says how much memory the program has, as `top` does, and

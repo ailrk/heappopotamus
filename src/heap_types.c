@@ -27,8 +27,10 @@
 
 #include "heap_map.h"
 
-#define SHUT_PX  375 /* a closed box is gone into when it is so big on the screen (lopan's OPEN is 150) */
-#define ASK_REST 10  /* the runtime is asked again after so many times what the last answer cost */
+#define SHUT_PX 375 /* a closed box is gone into when it is so big on the screen (lopan's OPEN is 150) */
+#define GREW_LEAST                                                                                                     \
+    KB(64)          /* less gained in a minute is no growth: a program at work has a little more of this and that */
+#define ASK_REST 10 /* the runtime is asked again after so many times what the last answer cost */
 
 /* A type once seen: kept as long as the map is. They stand in the order they came: the biggest first in the first answer,
  * new ones after */
@@ -451,6 +453,9 @@ internal void tree_make(Tree *t, TypesKept *k, String8 language, u32 *item_of_ro
                                  Str8Lit("What was put off until somebody needs it, by the place in the code that "
                                          "made it. Memory that grows here is work that piles up."));
                 t->items[thunks].order = THUNKS;
+                if (k->said.hint.size)
+                    t->items[thunks].label =
+                        Str8F(arena, "%.*s %.*s", Str8Expand(k->said.hint), Str8Expand(t->items[thunks].label));
             }
             if (!own && !thunks_lib)
                 thunks_lib = box_add(t, thunks, Str8Lit("thunks/libraries"), Str8Lit("the libraries'"),
@@ -825,7 +830,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
         /* (a room is no type: that the runtime keeps more for later is no growth of the program's) */
         if (item->row >= 0 || !item->leaf) {
             u64 gained = grow.known ? Grow_Gained(map, nd->key) : 0;
-            if (gained) {
+            if (gained >= GREW_LEAST) {
                 Layer_Value(&o, nd->id, "growing", Map_Rounded(gained, 1));
                 said_growing++;
             }

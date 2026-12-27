@@ -82,8 +82,9 @@ internal b32 fake_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
         all[0].young_count += 1000 * step, all[0].young_bytes += 32000 * step; /* a nursery fills: no news */
     if (step == 2)
         all[1].count += 10000, all[1].bytes += 160000; /* a leak */
-    if (step >= 10)
-        all[1].count += (step - 10) * 20000, all[1].bytes += (step - 10) * 320000;
+    if (step >= 10)                                    /* a leak, and a type of which there are a few more each time */
+        all[2].count += step - 10, all[2].bytes += (step - 10) * 40, all[1].count += (step - 10) * 20000,
+            all[1].bytes += (step - 10) * 320000;
     if (step == 3)
         all[2] = all[1], all[2].key = Str8Lit("Main.Leaf"), all[2].count = 5,
         all[2].bytes = 80; /* a key twice; Item gone */
@@ -106,6 +107,7 @@ internal b32 fake_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
     MemCopy(out->rooms, rooms, sizeof(rooms));
     out->unread = 4096;
     out->told = Str8Lit("The program's own are the modules of the package main.");
+    out->hint = step ? Str8(0, 0) : Str8Lit("Built with -places it says where.");
     return b_true;
 }
 
