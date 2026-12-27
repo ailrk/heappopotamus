@@ -2241,7 +2241,7 @@ internal String8 value_says(JvmTeller const *t, JvmObject const *x) {
         u64 hi = (u64)v[0], lo = (u64)v[1];
         return Str8F(a, "%08llx-%04llx-%04llx-%04llx-%012llx", (unsigned long long)(hi >> 32),
                      (unsigned long long)(hi >> 16 & 0xffff), (unsigned long long)(hi & 0xffff),
-                     (unsigned long long)(lo >> 48), (unsigned long long)(lo & 0xffffffffffffull));
+                     (unsigned long long)(lo >> 48), (unsigned long long)(lo << 16 >> 16));
     }
     b32 truth = is_java(x->k, "java.util.concurrent.atomic.AtomicBoolean");
     if ((truth || is_java(x->k, "java.util.concurrent.atomic.AtomicInteger") ||
