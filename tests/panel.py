@@ -230,7 +230,7 @@ for field, typed, shown, at, now in [
         expect(f"{field}: and put back", t.bytes(pear) == was)
 
 # more pointers at the cursor than are followed: only so many are, and what comes after them is there whole
-text, _, _ = t.panel(t.chunks["many_new"][0], "f0")
+text, _, _ = t.panel(t.chunks["crowd_new"][0], "f0")
 expect("many pointers at one place", re.search(r"^  last +0x188 +8 +long( int)? +4711$", text, re.M), text)
 
 # seldom ones: texts in an array are each their own; what is behind a text's 0 stays; letters that are not ASCII
