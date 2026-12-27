@@ -409,7 +409,8 @@ Bpf *Bpf_Attach(Proc *p, Model *m, String8 const *files, u32 nfiles, Arena *aren
         if (Str8FindSubstr(caps, Str8Lit("no")) != STR8_NOT_FOUND)
             *error = Str8F(arena,
                            "putting probes in a running program needs privileges: run `just caps` (it sets CAP_BPF, "
-                           "CAP_PERFMON and CAP_SYS_PTRACE on heappopotamus) [now: %.*s]",
+                           "CAP_PERFMON and CAP_SYS_PTRACE on heappopotamus) [now: %.*s]. A program that heappopotamus "
+                           "starts itself needs none: open the program, not its number",
                            Str8Expand(caps));
         else
             *error = Str8F(arena,

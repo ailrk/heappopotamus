@@ -1311,7 +1311,8 @@ else
 fi
 if ! getcap "$hp" 2>/dev/null | grep -q cap_bpf; then
     "$hp" index --pid "$running" > /dev/null 2> "$t/atterr"
-    check "attach: without the privileges, it says what to do" 'grep -q "just caps" "$t/atterr"'
+    check "attach: without the privileges, it says what to do, and what needs none" \
+        'grep -q "just caps.*starts itself needs none" "$t/atterr"'
     [ -n "${HEAP_ATTACH:-}" ] || skip "attaching for real: run \`just caps\` first"
 fi
 kill "$running" 2>/dev/null
