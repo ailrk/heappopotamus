@@ -47,8 +47,8 @@ internal b32 told_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
             told_object(f, "V", &objects[i]);
             if (i >= 3)
                 continue; /* (each asks for the whole heap again) */
-            b32 there = py_value_at(p, chunks, n, arena, key, objects[i].addr, objects[i].mark, &again);
-            b32 other = py_value_at(p, chunks, n, arena, Str8Lit("no such type"), objects[i].addr, 0, &again);
+            b32 there = py_value_at(p, chunks, n, arena, key, objects[i].addr, objects[i].mark, 0, &again);
+            b32 other = py_value_at(p, chunks, n, arena, Str8Lit("no such type"), objects[i].addr, 0, 0, &again);
             if (!there || other)
                 fprintf(f, "W\tnot found again where it was: %.*s\n", Str8Expand(key));
             for (u32 k = 0; k < objects[i].field_count; k++) {

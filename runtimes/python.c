@@ -97,6 +97,7 @@ internal void py_describe(Proc *p, Chunk const *chunks, u8 *const *bytes, u32 co
  * _PyRuntime, 3.13 on), found by what its sections must hold; else as 3.12 keeps them */
 typedef struct {
     u64 version; /* PY_VERSION_HEX, 0 if not known */
+    b32 no_gil;  /* built without the global lock: its objects begin otherwise, and it has other pools */
     u32 tp_name;
     u32 tuple_size, tuple_items;
     u32 list_size, list_items;
@@ -110,7 +111,7 @@ typedef struct {
 } PyLayout;
 
 internal PyLayout py_layout_read(Proc *p, Arena *arena) {
-    PyLayout l = { 0, 24, 16, 24, 16, 24, 32, 40, 16, 16, 24, 16, 32, 16, 32, 40, 24, 40, 32, 0, 0 };
+    PyLayout l = { 0, 0, 24, 16, 24, 16, 24, 32, 40, 16, 16, 24, 16, 32, 16, 32, 40, 24, 40, 32, 0, 0 };
     b32 ok;
     u64 v = Rt_ReadWord(p, Proc_SymbolAddress(p, Str8Lit("Py_Version")), &ok);
     if (ok)
@@ -123,6 +124,7 @@ internal PyLayout py_layout_read(Proc *p, Arena *arena) {
     for (u32 i = 0; i < 120; i++)
         a[i] = GetLE(t + i * 8, 8);
     l.version = a[1];
+    l.no_gil = a[2] == 1;
     /* pyobject {16, ob_type 8}, then type_object {size, tp_name 24, ..}, tuple {size, ob_item, ob_size},
      * list {size, ob_item, ob_size} */
     u32 i = 3;
@@ -786,12 +788,16 @@ internal u32 py_kind(PyCensus *c, u64 type, u64 flags, u32 *basic) {
     static struct {
         char const *name;
         u32 kind;
-    } const named[] = {
-        { "float", Py_Number },          { "complex", Py_Number },          { "set", Py_Set },
-        { "frozenset", Py_Set },         { "generator", Py_Frame },         { "coroutine", Py_Frame },
-        { "async_generator", Py_Frame }, { "collections.deque", Py_Deque },
-                        { "numpy.ndarray", Py_Array }, { "weakref.ReferenceType", Py_Weak }
-    };
+    } const named[] = { { "float", Py_Number },
+                        { "complex", Py_Number },
+                        { "set", Py_Set },
+                        { "frozenset", Py_Set },
+                        { "generator", Py_Frame },
+                        { "coroutine", Py_Frame },
+                        { "async_generator", Py_Frame },
+                        { "collections.deque", Py_Deque },
+                        { "numpy.ndarray", Py_Array },
+                        { "weakref.ReferenceType", Py_Weak } };
     u64 flag = 0;
     u32 kind = Py_Plain;
     for (u32 i = 0; i < ArrayCount(flagged); i++)
@@ -1013,6 +1019,17 @@ internal void py_values_mark(PyCensus *c) {
     }
 }
 
+/* Why a Python can't be read by type, ever; empty: it can. 3.12, 3.13 and 3.14 were held against what they say of
+ * themselves (tests/py_truth.py). Before, a str was laid out otherwise, and in 3.15 a list and a tuple are */
+internal String8 py_never(Arena *arena, PyLayout const *l) {
+    if (l->no_gil)
+        return Str8Lit("a Python built without the global lock (free-threaded) is not read by type");
+    if (l->version && (l->version < 0x030c0000 || l->version >= 0x030f0000))
+        return Str8F(arena, "Python %u.%u is not read by type (3.12, 3.13 and 3.14 are)",
+                     (u32)(l->version >> 24) & 0xff, (u32)(l->version >> 16) & 0xff);
+    return Str8(0, 0);
+}
+
 /* everything read, and each block told for what it is; false: this is not a Python whose memory is known */
 internal b32 py_census(PyCensus *c, Proc *p, Arena *arena, Chunk const *chunks, u32 n) {
     enum {
@@ -1022,9 +1039,7 @@ internal b32 py_census(PyCensus *c, Proc *p, Arena *arena, Chunk const *chunks, 
               each = MB(64); /* read of all of malloc's chunks, and of one: past it a chunk counts, but not
                                             * what it points to */
     *c = (PyCensus){ .p = p, .arena = arena, .l = py_layout(p, arena) };
-    /* (3.12, 3.13 and 3.14 were held against what they say themselves: tests/py_truth.py. Before, a str was another; in
-     * 3.15 a list and a tuple are) */
-    if (c->l.version < 0x030c0000 || c->l.version >= 0x030f0000)
+    if (!c->l.version || py_never(arena, &c->l).size)
         return b_false;
     c->type_at = Rt_CacheMake(arena, 1 << 18);
     c->by_key = Rt_CacheMake(arena, 1 << 16);
@@ -1465,6 +1480,7 @@ internal b32 py_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTyp
     PyCensus c;
     MemZero(out, sizeof(*out));
     if (!py_census(&c, p, aside, chunks, n)) {
+        out->never = py_never(arena, &c.l);
         ArenaRelease(aside);
         return b_false;
     }
@@ -1803,8 +1819,10 @@ internal u32 py_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String
     return found;
 }
 
-internal b32 py_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark,
+/* One of them once more. Another object may have come to its place after a free: if it can be told by its mark, false */
+internal b32 py_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark, u64 when,
                          HeapObject *out) {
+    Unused(when); /* nothing moves: always 0 */
     Arena *aside = ArenaAlloc(GB(64));
     PyCensus c;
     b32 there = b_false;
