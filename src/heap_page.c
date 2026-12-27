@@ -267,13 +267,17 @@ internal String8 not_to_change(Build const *b, i64 chunk, u64 addr) {
         Runtime const *rt = allocator ? Look_RuntimeOf(b->look, allocator) : 0;
         return rt && rt->moves ? moves : rt && rt->walk ? again : Str8(0, 0);
     }
-    Mapping *in = Maps_Find(b->look->maps, addr);
+    Mapping *in = Maps_Find(b->look->maps, addr), *before = in ? Maps_Find(b->look->maps, in->lo - 1) : 0;
+    /* (a file's zeroed variables have no name of their own, and lie right behind it) */
+    b32 zeroed = in && !in->path.size && before && before->path.size && before->path.str[0] == '/';
     for (u32 id = 1; id < Alloc_Count() && id < 64 && in; id++) {
         /* (one that gives no chunks has its heap in mappings, and some of it may come from a file: the JVM's archive) */
         Runtime const *rt = b->look->runtimes >> id & 1 ? Runtime_Of(id) : 0;
-        if (rt && rt->moves && (!in->path.size || !rt->walk))
+        if (rt && rt->moves && !zeroed && (!in->path.size || !rt->walk))
             return moves;
-        if (rt && rt->walk && rt->mapping && !in->path.size)
+        /* (memory it maps for itself: a language gives its objects out of that, Go's, Python's where nobody watches it.
+         * A stack's frames are chunks, and say so themselves) */
+        if (rt && !rt->regions_first && !in->path.size && !zeroed)
             return again;
     }
     return Str8(0, 0);
