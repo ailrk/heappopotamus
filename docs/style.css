@@ -147,3 +147,8 @@ footer img { image-rendering: pixelated; }
   .pair, .cards { grid-template-columns: 1fr; }
   th { white-space: normal; }
 }
+
+/* a warning nobody may miss */
+.danger { margin: 32px 0 0; padding: 4px 20px; border: var(--line) solid #b3261e; background: var(--card); }
+.danger strong { color: #b3261e; }
+@media (prefers-color-scheme: dark) { .danger { border-color: #ff8a80; } .danger strong { color: #ff8a80; } }

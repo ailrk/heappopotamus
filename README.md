@@ -10,6 +10,23 @@ changed bytes light up.
 heappopotamus works with [lopan](https://github.com/ailrk/lopan/): lopan
 draws the map, heappopotamus tells it what to draw.
 
+> **Do not attach heappopotamus to a running program on a Linux newer than
+> 6.6. It can crash the whole machine, and what isn't saved is lost.** This
+> is so for 0.4.1, the download, for every older version, and for the newest
+> source. It happens when several threads of the program allocate at once:
+> a fault in the kernel, which our probes set off. Seen on Linux 7.2 and
+> 7.3, x86-64; 6.6 held; the versions between and arm64 are not tried. A mend is
+> being worked on.
+>
+> Starting a program with heappopotamus (`lopan ./program --with
+> heappopotamus`) is safe if you never gave it rights with `just caps` or
+> `setcap`. If you did, take them away first, as some programs, Python among
+> them, are then started with the same probes:
+>
+> ```sh
+> sudo setcap -r path/to/heappopotamus
+> ```
+
 ![the heap of a small bank program: a box for each function that allocated, lines between them; beside the map the bytes of its accounts, coloured by field, and the values of one account](docs/img/editor.png)
 
 The editor beside the map ([below](#the-editor)) needs a lopan newer than
@@ -27,6 +44,9 @@ and unpack it, or build it. The download needs glibc 2.39 or newer
 program is `bin/heappopotamus`, where the commands below say
 `dist/heappopotamus`.
 
+**Start your program with it; don't attach it to a running one on a Linux
+newer than 6.6: that can crash the machine** (the warning at the top).
+
 > **In 0.4.1 and older, change a value only in what `malloc` gave out in a
 > C, C++ or Rust program, or in a global variable.** Anywhere else (the
 > heap of Haskell, Java, Python or another runtime, a variable on a
@@ -37,7 +57,7 @@ program is `bin/heappopotamus`, where the commands below say
 > And open the program itself, not a script that starts it: 0.4.1 can take
 > it for the shell, and what it then says of the memory is wrong.
 >
-> Looking harms nothing.
+> Looking at a program you started changes nothing in it.
 
 This page describes the newest source. Not in the download yet: Haskell's
 map by type, the panel in the editor, and reading bytes as a type you
@@ -54,7 +74,7 @@ Open a program in lopan:
 ```sh
 lopan /path/to/program --with dist/heappopotamus                      # start it and show its heap
 lopan /path/to/program --with dist/heappopotamus -- arg1 "arg two"    # with arguments, after --
-lopan 1234 --with dist/heappopotamus                                  # attach to process 1234 (just caps, below)
+lopan 1234 --with dist/heappopotamus                                  # attach to process 1234: Linux 6.6 only, see the warning at the top
 lopan host:/path/to/program --with heappopotamus                      # a program on another machine (on its PATH there)
 just run                                                              # the toy, in a lopan window
 ```
@@ -82,6 +102,9 @@ are, shows its objects. A page read before the `exec` cannot be written
 from: it is of the program that was.
 
 ### A program already running
+
+**Not on a Linux newer than 6.6: it can crash the machine.** See the
+warning at the top.
 
 ```sh
 just caps                           # once after each build: lets heappopotamus attach (asks for your password)
@@ -121,8 +144,7 @@ Starting the program from lopan costs far less.
 Attaching uses uprobe multi links, which came with Linux 6.6 and need
 `CAP_BPF` and `CAP_PERFMON`. If they can't be used, it falls back to
 perf-event uprobes; from Linux 6.16 those need `CAP_SYS_ADMIN` too.
-Every release attaches on Linux 7.0, x86-64 and arm64, before it goes
-out. On 6.6 it was tried by hand, on x86-64 (December 2026). If a kernel
+On 6.6 it was tried by hand, on x86-64 (December 2026). If a kernel
 refuses the probes though the rights are there, its own words are shown.
 
 `just caps` gives heappopotamus `CAP_BPF` and `CAP_PERFMON` (for the

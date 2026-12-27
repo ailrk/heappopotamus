@@ -29,6 +29,17 @@
 
 <main>
 
+<section class="danger" role="alert">
+  <p><strong>Do not attach heappopotamus to a running program on a Linux newer than 6.6. It can crash the
+    whole machine, and what isn't saved is lost.</strong> This is so for 0.4.1, the download, for every older
+    version, and for the newest source. It happens when several threads of the program allocate at once: a
+    fault in the kernel, which our probes set off. Seen on Linux 7.2 and 7.3; 6.6 held; the versions between and arm64 are
+    not tried. A mend is being worked on.</p>
+  <p>Starting a program with heappopotamus is safe if you never gave it rights with <code>just caps</code> or
+    <code>setcap</code>. If you did, take them away first, as some programs, Python among them, are then
+    started with the same probes: <code>sudo setcap -r path/to/heappopotamus</code></p>
+</section>
+
 <section>
   <h2>What you see</h2>
   <figure class="shot">
@@ -78,17 +89,17 @@
     Rust program, or in a global variable.</strong> Anywhere else (the heap of Haskell, Java, Python or
     another runtime, a variable on a thread's stack) what you see may have moved or gone by the time you
     press Enter, and the value can end up in another object. Open the program itself, too, not a script that starts it: 0.4.1
-    can take it for the shell, and what it then says of the memory is wrong. Looking harms nothing.</p>
+    can take it for the shell, and what it then says of the memory is wrong. Looking at a program you started changes nothing in it.</p>
   <p>Or build it from the newest source:</p>
 <pre><code>git clone https://github.com/ailrk/heappopotamus
 cd heappopotamus
 nix develop          # with flakes turned on; or: direnv allow
-just build           # dist/heappopotamus, its tap, a toy program
-just caps            # optional: to attach to running programs (eBPF)</code></pre>
-  <p>Then open a program, or attach to one by its process number:</p>
+just build           # dist/heappopotamus, its tap, a toy program</code></pre>
+  <p>Then open a program:</p>
 <pre><code>lopan ./dist/toy --with dist/heappopotamus
-lopan ./dist/toy --with dist/heappopotamus -- its arguments
-lopan 1234 --with dist/heappopotamus</code></pre>
+lopan ./dist/toy --with dist/heappopotamus -- its arguments</code></pre>
+  <p>It can also attach to a program that runs already, on Linux 6.6. <strong>On a newer one it can crash the
+    machine</strong>: see the warning at the top.</p>
 </section>
 
 <section>
