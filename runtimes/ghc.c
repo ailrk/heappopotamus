@@ -944,12 +944,33 @@ internal b32 ghc_own(Proc *p, String8 unit) {
            Str8Match(package, program);
 }
 
+/* What the words are that a type's objects keep in themselves (a strict Int, a Double): GHC doesn't say. So of each place
+ * it is kept what was ever seen there, a bit for each of the first 16: a value that can hardly be a Double, one that can
+ * hardly be anything else. One value alone says little: of many random words one looks like the other */
+typedef struct {
+    u16 whole, real;
+} WordsSeen;
+
+internal b32 looks_real(u64 v) {
+    i64 whole = (i64)v;
+    f64 real;
+    MemCopy(&real, &v, 8);
+    f64 much = real < 0 ? -real : real;
+    return (whole > (1ll << 53) || whole < -(1ll << 53)) && much >= 1e-9 && much <= 1e15;
+}
+
+internal void words_see(WordsSeen *seen, u32 place, u64 v) {
+    if (place < 16 && v)
+        *(looks_real(v) ? &seen->real : &seen->whole) |= (u16)(1u << place);
+}
+
 /* The types met so far, kept from look to look: what an info pointer is of does not change while the program runs, and
  * its symbols and places are slow to ask. Their counts are of the last look */
 typedef struct {
     GhcCtx g; /* its arena is the kept one */
     Arena *arena;
     HeapType *types;
+    WordsSeen *words; /* by type */
     u32 count, cap;
     RtCache by_key;  /* a key's hash -> its place in `types` + 1 */
     RtCache by_info; /* an info pointer -> the same */
@@ -965,8 +986,11 @@ internal u32 census_type(GhcCensus *c, HeapType type) {
     if (c->count == c->cap) {
         u32 cap = c->cap * 2;
         HeapType *more = PushArrayNoZero(c->arena, HeapType, cap);
+        WordsSeen *words = PushArray(c->arena, WordsSeen, cap);
         MemCopy(more, c->types, c->count * sizeof(HeapType));
+        MemCopy(words, c->words, c->count * sizeof(WordsSeen));
         c->types = more;
+        c->words = words;
         c->cap = cap;
     }
     c->types[c->count++] = type;
@@ -1117,6 +1141,7 @@ internal GhcCensus *ghc_census(Proc *p, Arena *arena) {
         c->by_info = Rt_CacheMake(c->arena, INFOS);
         c->by_key = Rt_CacheMake(c->arena, TYPES);
         c->types = PushArrayNoZero(c->arena, HeapType, c->cap);
+        c->words = PushArray(c->arena, WordsSeen, c->cap);
         census_type(c, ghc_plain("other", Whose_Runtime, Type_Other));
     }
     return c;
@@ -1334,6 +1359,8 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
                 counted += w.words * 8;
                 u32 of = census_of(c, w.info, w.gi); /* (before c->types is looked at: it may move them) */
                 HeapType *type = &c->types[of];
+                for (u32 k = 0; w.gi->name.size && k < w.gi->nptrs && k < 16; k++)
+                    words_see(&c->words[of], k, Rt_WordAt(w.bytes, (u32)w.got, (u32)w.at + (1 + w.gi->ptrs + k) * 8));
                 *(young[i] ? &type->young_count : &type->count) += 1;
                 *(young[i] ? &type->young_bytes : &type->bytes) += w.words * 8;
             }
@@ -1568,17 +1595,16 @@ internal u32 letter(u8 *out, u32 c) {
 
 internal void say(GhcMoment *m, Out *o, u64 pointer, u32 deep);
 
-/* a word kept in an object itself (a strict Int, a Double). Which, GHC doesn't keep: taken for a Double where it is hardly
- * a whole number, and as a Double one that somebody would write */
-internal void say_word(GhcMoment *m, Out *o, u64 v) {
-    i64 whole = (i64)v;
-    f64 real;
-    MemCopy(&real, &v, 8);
-    f64 much = real < 0 ? -real : real;
-    if ((whole > (1ll << 53) || whole < -(1ll << 53)) && much >= 1e-9 && much <= 1e15)
+/* a word an object keeps in itself, the `place`th of those, by what was seen there in all objects of its type */
+internal void say_word(GhcMoment *m, Out *o, u32 type, u32 place, u64 v) {
+    WordsSeen seen = m->c->words[type];
+    if (place < 16 && (seen.real >> place & 1) && !(seen.whole >> place & 1)) {
+        f64 real;
+        MemCopy(&real, &v, 8);
         OutStr(o, Rt_Real(m->arena, real, 8));
-    else
-        OutF(o, "%lld", (long long)whole);
+    } else {
+        OutF(o, "%lld", (long long)(i64)v);
+    }
 }
 
 /* a list: a String its text, another its first ones and how many there are */
@@ -1710,9 +1736,9 @@ internal void say(GhcMoment *m, Out *o, u64 pointer, u32 deep) {
     b32 tuple = name.size >= 3 && name.str[0] == '(' && name.str[1] == ',';
     u32 fields = at.gi->ptrs + at.gi->nptrs;
     /* (one without fields, as `Nothing`, is a constant of the program, with a word that GHC needs for itself and that its
-     * table counts: an address in the program) */
-    Mapping const *own = one ? Maps_Find(m->c->g.maps, at.addr) : 0;
-    if (own && own->path.size && v >= own->lo && v < own->hi)
+     * table counts: an address in the program's file, not always in the part the constant is in) */
+    Mapping const *own = one ? Maps_Find(m->c->g.maps, at.addr) : 0, *there = own ? Maps_Find(m->c->g.maps, v) : 0;
+    if (there && own->path.size && Str8Match(there->path, own->path))
         fields = 0;
     if (!tuple)
         OutStr(o, name);
@@ -1729,7 +1755,7 @@ internal void say(GhcMoment *m, Out *o, u64 pointer, u32 deep) {
         if (i < at.gi->ptrs)
             say(m, o, word_of(&at, 1 + i), deep - 1);
         else
-            say_word(m, o, word_of(&at, 1 + i));
+            say_word(m, o, census_of(m->c, at.info, at.gi), i - at.gi->ptrs, word_of(&at, 1 + i));
     }
     if (tuple)
         OutStr(o, Str8Lit(")"));
@@ -1821,14 +1847,18 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
     u64 first, pointers, all;
     field_places(&at, &first, &pointers, &all);
     all = Min(all, (u64)FIELDS);
-    out->fields = PushArray(m->arena, ObjectField, all + 1);
+    out->fields = PushArray(m->arena, ObjectField, all + 2);
+    if (first == 2 && at.gi->type >= 15 && at.gi->type <= 22)
+        out->fields[out->field_count++] = (ObjectField){
+            .name = Str8Lit("(free)"), .off = 8, .len = 8, .says = Str8Lit("kept for its value"), .kind = Type_Other
+        };
     for (u64 i = 0; i < all; i++) {
         ObjectField *f = &out->fields[out->field_count++];
         u64 v = word_of(&at, (u32)(first + i));
         *f = (ObjectField){ .off = (u32)(first + i) * 8, .len = 8, .kind = Type_Value };
         if (i >= pointers) {
             Out o = OutMake();
-            say_word(m, &o, v);
+            say_word(m, &o, type, (u32)(i - pointers), v);
             f->says = Str8Copy(m->arena, OutString(&o));
             OutRelease(&o);
             continue;
