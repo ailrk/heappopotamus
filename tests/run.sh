@@ -239,6 +239,11 @@ if [ -x dist/toy-hs ]; then
         out=$(python3 tests/fields.py "$hp" "$t/toy-hs-ipe" 'info: Main.Node, 2 pointers 1 word, type Tree, made in insert at [a-z/]*Toy.hs:[0-9]+' 2>&1)
         check "ghc: with the info table map, each closure's type, the binding that made it, where ($out)" '[ -z "$out" ]'
     fi
+    # its heap by type: so many of each, as many as there are known to be
+    if [ -x dist/toy-hs-types-map ] && command -v python3 > /dev/null; then
+        out=$(python3 tests/types.py "$hp" dist/toy-hs-types dist/toy-hs-types-map 2>&1)
+        check "ghc: by type: each constructor's number, what was put off and where, what holds what ($out)" '[ -z "$out" ]'
+    fi
 else
     skip "ghc: build dist/toy-hs first (just toy-hs)"
 fi

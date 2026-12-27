@@ -71,6 +71,8 @@ toy:
 toy-hs ghc="ghc":
     mkdir -p dist/hs
     {{ghc}} -O -threaded -rtsopts -outputdir dist/hs -o dist/toy-hs toys/hs/Toy.hs
+    {{ghc}} -O -threaded -rtsopts -outputdir dist/hs/types -o dist/toy-hs-types toys/hs/Types.hs
+    {{ghc}} -O -threaded -rtsopts -finfo-table-map -fdistinct-constructor-tables -outputdir dist/hs/map -o dist/toy-hs-types-map toys/hs/Types.hs
 
 # an OCaml 5 program to look at, if OCaml is there (the tests use it when it is built) -> dist/toy-ml
 toy-ml ocamlopt="ocamlopt":
