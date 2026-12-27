@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """types.py HEAPPOPOTAMUS TOY [MAPPED]: a Haskell heap by type, where the numbers are known (toys/hs/Types.hs; MAPPED: the
 same built with -finfo-table-map, which says where a thunk is made). Prints what is wrong; exits 1 if anything is."""
-import subprocess, sys
+import os, subprocess, sys
 
 hp = sys.argv[1]
 wrong = []
 
 
-def heap(program):
-    out = subprocess.run([hp, "index", "--after", "1500", "--types", program], capture_output=True, text=True, errors="replace").stdout
+def heap(program, *options):
+    rts = ["+RTS", *options, "-RTS"] if options else []
+    out = subprocess.run([hp, "index", "--after", "1500", "--types", program, *rts], capture_output=True, text=True, errors="replace").stdout
     types, holds, rooms = {}, {}, {}
     for f in (line.split("\t") for line in out.split("\n")):
         if f[0] == "type" and len(f) == 11:
@@ -25,9 +26,12 @@ def expect(what, true, shown=""):
         wrong.append(f"{what}: {shown!r}")
 
 
-for program in sys.argv[2:]:
-    mapped = program == sys.argv[-1] and len(sys.argv) > 3
-    types, holds, rooms = heap(program)
+# with each of GHC's collectors: many threads, one that doesn't move, one generation
+ways = [(program, ()) for program in sys.argv[2:]] + [(sys.argv[-1], o) for o in (("-N4",), ("--nonmoving-gc",), ("--nonmoving-gc", "-N4"), ("-G1",), ("-c",))]
+for toy, options in ways:
+    mapped = toy == sys.argv[-1] and len(sys.argv) > 3
+    types, holds, rooms = heap(toy, *options)
+    program = " ".join([os.path.basename(toy), *options])
     # words of each: its header and its fields. (40,000 nodes, each a left, a right and a number)
     for name, count, words in [("Main.Node", 40000, 4), ("Main.Account", 3000, 4), ("Main.Lazy", 5000, 2), ("Data.Map.Internal.Bin", 3000, 6)]:
         t = types.get(name, {})
