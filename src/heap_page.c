@@ -1256,7 +1256,8 @@ internal void panel_fields(Pen *pen, Map *map, Proc *p, Paged const *of, TypedOb
         TypedField const *f = &object->fields[i];
         rows[count++] = (FieldRow){ f, *of, f->level, writable, pen->key_tail, whose };
         b32 here = at >= f->off && at < f->off + f->len;
-        if (f->kind != Value_Pointer || !f->bytes || (followed >= FOLLOWED && !here) || count + OF_EACH > cap)
+        /* (a union may have many at the cursor's bytes: one more than the first few is all there is room for) */
+        if (f->kind != Value_Pointer || !f->bytes || followed >= FOLLOWED + (here ? 1u : 0u))
             continue;
         u64 to = GetLE(f->bytes, 8);
         i64 chunk = to ? Look_ChunkAt(look->chunks, look->count, to) : -1;

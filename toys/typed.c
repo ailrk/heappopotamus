@@ -80,6 +80,16 @@ Fruit *first; /* a global holds them */
 Row *rows;
 Odd *odd;
 Big *big;
+
+/* many pointers at one place, each to something, and fields after them */
+#define EIGHT(x) x##0, x##1, x##2, x##3, x##4, x##5, x##6, x##7
+typedef struct Many {
+    union {
+        Row *EIGHT(a), *EIGHT(b), *EIGHT(c), *EIGHT(d);
+    } any;
+    long EIGHT(e), EIGHT(f), EIGHT(g), EIGHT(h), EIGHT(i), EIGHT(j), last;
+} Many;
+Many *many;
 short *small[250];
 
 NOINLINE static Fruit *fruit_new(char const *name, Fruit *next) {
@@ -125,6 +135,13 @@ NOINLINE static Odd *odd_new(void) {
     return o;
 }
 
+NOINLINE static Many *many_new(Row *to) {
+    Many *m = calloc(1, sizeof *m);
+    m->any.a0 = to;
+    m->last = 4711;
+    return m;
+}
+
 NOINLINE static Big *big_new(Row *all, int n) {
     Big *b = calloc(1, sizeof *b);
     strcpy(b->title, "big");
@@ -148,6 +165,7 @@ int main(int argc, char **argv) {
     rows = rows_new(10);
     odd = odd_new();
     big = big_new(rows, 10);
+    many = many_new(rows);
     for (int i = 0; i < 250 && argc > 1; i++) /* asked for by any argument */
         small[i] = small_new(i);
     for (;;)

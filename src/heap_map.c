@@ -439,12 +439,16 @@ internal b32 held_range(Build *was, String8 id, String8 key, Range *range) {
 
 /* a group's chunks, cut into buckets */
 internal void split_group(Arena *arena, Chunk const *chunks, Group *g, String8 key, Build *was, Visible const *vis,
-                          Split *out) {
+                          u32 *cut_next, Split *out) {
     Cut cut = { .arena = arena, .chunks = chunks, .group = g, .key = key, .out = out };
-    for (u32 k = 0; k < was->cut_count; k++) {
+    /* (looked for from where the last one was found: there are thousands of call sites, and they come in the same
+     * order as before, but for a new one) */
+    for (u32 i = 0; i < was->cut_count; i++) {
+        u32 k = (*cut_next + i) % was->cut_count;
         if (Str8Match(was->cuts[k].key, key)) {
             cut.was = was->cuts[k].ranges;
             cut.was_count = was->cuts[k].count;
+            *cut_next = k + 1;
             break;
         }
     }
@@ -1984,7 +1988,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     /* buckets in each group */
     Split *splits = PushArray(arena, Split, group_count + 1);
     b->cuts = PushArray(arena, BuiltCut, group_count + 1);
-    u32 bucket_total = 0;
+    u32 bucket_total = 0, cut_next = 0;
     for (u32 g = 0; g < group_count; g++) {
         Group *gr = &groups[g];
         Split *s = &splits[g];
@@ -1996,7 +2000,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
             continue;
         }
         String8 key = view == View_Site ? Str8F(arena, "site-%.*s", Str8Expand(gr->key)) : gr->key;
-        split_group(arena, chunks, gr, key, prev, vis, s);
+        split_group(arena, chunks, gr, key, prev, vis, &cut_next, s);
         b->cuts[b->cut_count++] = (BuiltCut){ key, s->ranges, s->count };
         bucket_total += s->count;
     }
