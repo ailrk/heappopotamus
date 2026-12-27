@@ -15,6 +15,6 @@ found=$(for f in src/*.c src/*.h; do
               b = index(line, "/*"); if (!b) { out = out line; break }
               out = out substr(line, 1, b - 1); line = substr(line, b + 2); inside = 1 }
           print f ":" NR ": " out }' "$f"
-done | grep -vE 'Str8Lit\("c h cc cpp |emit_go\(|\<go_type\>|let_go|you go on' | sed 's/^\(src[^ ]*\) /\1\t/' |
+done | grep -vE 'Str8Lit\("c h cc cpp |"f f90 f95 |emit_go\(|\<go_type\>|let_go|you go on' | sed 's/^\(src[^ ]*\) /\1\t/' |
     grep -iE '	.*(^|[^a-z])(go|golang|python|cpython|pymalloc|haskell|ghc|jvm|java|hotspot|dotnet|coreclr|ocaml|erlang|php|zend|v8|nodejs)([^a-z]|$)')
 [ -z "$found" ] || { echo "$found"; exit 1; }
