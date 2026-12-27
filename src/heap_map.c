@@ -737,7 +737,7 @@ void Flow_Size(TNode *nodes, u32 i, Build *prev, u32 const *lines, Order const *
          * biggest of them: a box is as big as its chunks are many, so a site of one chunk of 2 MB was a sliver with
          * no room for its name or a layer's colour, though it holds the most. Its chunks stay where they
          * are, in its corner; the rest of it is empty */
-        if (p->kind == N_Root) {
+        if (p->kind == N_Root && !p->by_content) {
             f64 most_w = 0, most_h = 0;
             for (u32 c = 0; c < count; c++)
                 if (kids[c].kind == N_Group) {
@@ -759,6 +759,20 @@ void Flow_Size(TNode *nodes, u32 i, Build *prev, u32 const *lines, Order const *
                     kids[c].slot_w = Max(kids[c].slot_w, kids[c].w);
                     kids[c].slot_h = Max(kids[c].slot_h, kids[c].h);
                 }
+        }
+        if (p->by_content) {
+            /* (none so small beside the biggest that its name can't be read) */
+            f64 most_w = 0, most_h = 0;
+            for (u32 c = 0; c < count; c++) {
+                most_w = Max(most_w, kids[c].w);
+                most_h = Max(most_h, kids[c].h);
+            }
+            for (u32 c = 0; c < count; c++) {
+                kids[c].w = Max(kids[c].w, ceil(most_w / 5));
+                kids[c].h = Max(kids[c].h, ceil(most_h / 10));
+                kids[c].slot_w = Max(kids[c].slot_w, kids[c].w);
+                kids[c].slot_h = Max(kids[c].slot_h, kids[c].h);
+            }
         }
         f64 area = 0, tallest = 0, lowest = 1e30;
         for (u32 c = 0; c < count; c++) {
@@ -873,14 +887,23 @@ void Flow_Size(TNode *nodes, u32 i, Build *prev, u32 const *lines, Order const *
                     col = Max(col, kw->col);
                 kids[c].col = col;
             }
-            f64 y = top, tallest_col = 0;
+            f64 y = top, tallest_col = 0, widest = 0, across = 0;
             for (u32 c = 0; c < count; c++) {
-                if (c > 0 && kids[c].col != kids[c - 1].col)
+                if (c > 0 && kids[c].col != kids[c - 1].col) {
                     y = top;
+                    across += widest + gap;
+                    widest = 0;
+                }
                 y += kids[c].slot_h + gap;
                 tallest_col = Max(tallest_col, y - top);
+                widest = Max(widest, kids[c].slot_w);
             }
+            across += widest;
             keep = tallest_col <= column * 1.5 + tallest;
+            /* (by type a box may come to be a hundred times what it was: kept in their columns then, the others stand
+             * in a strip beside it) */
+            if (p->by_content)
+                keep = keep && tallest_col < across && across < tallest_col * 4;
         }
         /* laid out afresh with a place kept (a bucket opening, its chunks taller than guessed): in
          * the room it had, the columns made taller before another is added. Wider, it would move all

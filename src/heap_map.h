@@ -146,7 +146,7 @@ typedef struct {
     u32 tree_count;
     MapRegion *parts; /* what its memory is made of: name, bytes, and the box it is in, if one */
     u32 part_count;
-    u64 resident, untouched; /* what the kernel says it has; and what is in parts, but in no memory yet */
+    u64 resident; /* what the kernel says it has: they add up to it */
 } Build;
 
 /* a site's (or a region's) bytes over the last GROW_TICKS steps of GROW_STEP ms, the least and the most of each:
@@ -215,6 +215,7 @@ typedef struct TNode {
     b32 across;           /* a bucket: a piece of a tree, each chunk where the look says (its slot, its row) */
     f64 at;               /* a bucket so: its leftmost chunk's slot */
     f64 pitch;            /* a tree's group and its buckets: from a level to the next */
+    b32 by_content;       /* the program's, by type: each box in it is as big as what is in it asks for */
     b32 shut;             /* by type: closed until the reader goes into it */
     i32 type;             /* by type: which (-1: none) */
     b32 grows_first;      /* a chain's group: its first chunk is younger than its last (it is pushed at its head) */
@@ -274,6 +275,7 @@ typedef struct {
 } TypeEnd;
 typedef struct {
     HeapType type;
+    u64 holds;          /* bytes of the libraries' types that are held through it, about */
     TypeEnd *from, *to; /* what points to it, and what it points to: the most first */
     u32 from_count, to_count;
 } TypeAbout;
