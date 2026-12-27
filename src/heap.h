@@ -782,6 +782,19 @@ b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
 #define TAB_TYPE  "type"  /* the tab of a type's box: how many there are, what points to them, and what they point to */
 b32 Map_TypePage(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
 #define TAB_OBJECT "value" /* the tab of a single object that the reader follows */
+/* All texts in the program's memory, those first whose copies take the most: a tab of the program's own box. What was found
+ * so far, and read by whoever steps the search. One of them (key) stands beside: itself whole, and its places, by a search for
+ * them of its own (places; 0: not begun). *of: the one the key means, for that */
+#define TAB_TEXTS  "texts"
+#define TEXTS_ROWS 100
+struct HeapSearch;
+struct SearchText;
+u32 Map_TextsPages(Map const *map); /* the tab has so many pages; 0: there is no such tab, as at first */
+void Map_SetTextsPages(Map *map, u32 pages);
+b32 Map_Texts(Map *map, struct HeapSearch *texts, Arena *arena, u64 k, String8 *text, String8 *spans);
+b32 Map_TextOf(struct HeapSearch *texts, Arena *arena, u64 k, String8 key, struct SearchText *of);
+b32 Map_TextPanel(Map *map, Proc *p, struct SearchText const *of, struct HeapSearch *places, Arena *arena,
+                  String8 *text, String8 *spans);
 /* A type's objects as a table, a page of it; the bytes of the same ones; one of them, whole; and what stands beside a cell of the table. Read as the
  * program runs, and only read: its collector may move them (Runtime.values) */
 #define OBJECTS_ROWS 100

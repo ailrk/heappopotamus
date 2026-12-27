@@ -31,6 +31,7 @@
 #define _GNU_SOURCE
 #include "heap_look.h"
 #include "heap_memory.h"
+#include "heap_search.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -226,6 +227,13 @@ typedef struct {
     Look *shaped_of;
     Map *map;
     ViewKind view;
+    /* all texts of the program's memory (TAB_TEXTS), read a little at a time while somebody looks: the last that was read to
+     * its end, the one that is being read, and the places of the text one stands on */
+    struct {
+        HeapSearch *done, *at_work, *places;
+        u64 ended_ms, asked_ms;
+        u64 places_of; /* its hash; 0: none */
+    } texts;
     b32 types_chosen; /* by type because its runtime can say it, not because somebody asked for it */
     b32 types_wanted; /* asked for by type, and nothing in the program can say it: by call site until something can */
     b32 unchosen;     /* nobody asked for a grain since it was opened: another program in its place is looked at anew */
@@ -473,6 +481,82 @@ internal void say(Session *s, String8 place, String8 text) {
     OutStr(&s->news, Str8Lit("\n"));
 }
 
+/* ---- all texts of its memory ---- */
+
+#define TEXTS_STEP    200   /* ms at one asking: the window waits for it */
+#define TEXTS_FRESH   60000 /* what was read stands for so long, then it is read anew, if somebody looks */
+#define TEXTS_WATCHED 5000  /* nobody asked for so long: nobody looks */
+
+internal void texts_drop(Session *s) {
+    if (s->texts.done)
+        Search_Release(s->texts.done);
+    if (s->texts.at_work)
+        Search_Release(s->texts.at_work);
+    if (s->texts.places)
+        Search_Release(s->texts.places);
+    MemZero(&s->texts, sizeof(s->texts));
+}
+
+/* reads on, if there is something to read. True: there is more to say than before */
+internal b32 texts_step(Session *s) {
+    if (s->texts.places && !Search_Now(s->texts.places).ended) {
+        Search_Step(s->texts.places, TEXTS_STEP);
+        return b_true;
+    }
+    if (!s->texts.at_work)
+        return b_false;
+    if (Search_Step(s->texts.at_work, TEXTS_STEP)) {
+        if (s->texts.done)
+            Search_Release(s->texts.done);
+        s->texts.done = s->texts.at_work;
+        s->texts.at_work = 0;
+        s->texts.ended_ms = OS_NowMs();
+        u32 pages =
+            (u32)Min((Search_Now(s->texts.done).texts + TEXTS_ROWS - 1) / TEXTS_ROWS, (u64)SEARCH_LISTED / TEXTS_ROWS);
+        if (pages != Map_TextsPages(s->map)) {
+            Map_SetTextsPages(s->map, Max(pages, 1u));
+            s->version = 0; /* (the tab says how many pages it has) */
+        }
+    }
+    return b_true;
+}
+
+/* the search to show; 0: none can be begun, and *wrong says why */
+internal HeapSearch *texts_shown(Session *s, String8 *wrong) {
+    u64 now = OS_NowMs();
+    if (!s->texts.at_work && (!s->texts.done || now - s->texts.ended_ms > TEXTS_FRESH))
+        s->texts.at_work = Search_Begin(s->live, s->look->maps, (SearchAsk){ .kind = Search_AllTexts }, wrong);
+    s->texts.asked_ms = now;
+    if (!s->texts.done)
+        texts_step(s);
+    return s->texts.done ? s->texts.done : s->texts.at_work;
+}
+
+internal b32 texts_page(Session *s, Arena *arena, u64 k, b32 panel, String8 key, String8 *text, String8 *spans) {
+    String8 wrong = Str8(0, 0);
+    HeapSearch *shown = Map_TextsPages(s->map) && s->look ? texts_shown(s, &wrong) : 0;
+    if (!shown) {
+        *text = wrong;
+        *spans = Str8(0, 0);
+        return wrong.size != 0;
+    }
+    if (!panel)
+        return Map_Texts(s->map, shown, arena, k, text, spans);
+    SearchText of;
+    if (!Map_TextOf(shown, arena, k, key, &of))
+        return b_false;
+    if (s->texts.places_of != of.hash || !s->texts.places) {
+        if (s->texts.places)
+            Search_Release(s->texts.places);
+        s->texts.places =
+            Search_Begin(s->live, s->look->maps, (SearchAsk){ .kind = Search_SameText, .same = of }, &wrong);
+        s->texts.places_of = of.hash;
+        if (s->texts.places)
+            texts_step(s);
+    }
+    return Map_TextPanel(s->map, s->proc, &of, s->texts.places, arena, text, spans);
+}
+
 internal void session_close(Session *s) {
     Bpf_Detach(s->bpf); /* first: its thread feeds the model */
     s->bpf = 0;
@@ -491,6 +575,7 @@ internal void session_close(Session *s) {
     s->unheld_bytes = 0;
     s->unheld_at = s->unheld_cost = 0;
     s->execs = 0;
+    texts_drop(s);
     free(s->shape_addrs); /* the chunks a shape was chosen of: the last choice's, kept until the next */
     s->shape_addrs = 0;
     s->shape_addr_count = 0;
@@ -642,6 +727,7 @@ internal b32 session_refresh(Session *s) {
         u32 execs = Proc_Execs(s->proc);
         if (execs != s->execs) {
             s->execs = execs;
+            texts_drop(s);     /* they were the other's */
             if (s->unchosen) { /* what was chosen for the first one: a wrapper has no runtime, what it starts may */
                 s->view_unsaid = b_true;
                 s->types_chosen = b_false;
@@ -696,6 +782,8 @@ internal b32 session_refresh(Session *s) {
         s->view = View_Type;
         s->version = 0;
     }
+    if (!Map_TextsPages(s->map) && !Proc_Attached(s->proc))
+        Map_SetTextsPages(s->map, 1);
     Memory *memory = s->paused ? s->kept : s->live;
     Look *look = s->look;
     if (s->shape) {
@@ -1055,7 +1143,13 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         b32 changed = resumed;
         if (resumed || session_changed(s))
             changed = session_refresh(s) || resumed;
-        OutF(o, "%u\t%llu\t%u", changed ? 1 : 0, (unsigned long long)Map_LastMs(s->map), Map_Promoted(s->map));
+        /* (2: the map is as it was, and what is being read has more to say) */
+        b32 more = s->texts.asked_ms && OS_NowMs() - s->texts.asked_ms < TEXTS_WATCHED && texts_step(s);
+        OutF(o, "%u\t%llu\t%u",
+             changed ? 1
+             : more  ? 2
+                     : 0,
+             (unsigned long long)Map_LastMs(s->map), Map_Promoted(s->map));
         String8 news = OutString(&s->news);
         if (news.size || s->built)
             OutStr(o, Str8Lit("\n"));
@@ -1116,7 +1210,9 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
                                      : Str8Lit("The program started another in its place (exec) since the map was "
                                                "made. It is read again at the next refresh.\n");
                     spans = Str8(0, 0);
-                } else if (!tab.size)
+                } else if (Str8Match(tab, Str8Lit(TAB_TEXTS)))
+                    known = Str8Match(id, Str8Lit(".")) && texts_page(s, arena, k, panel.size != 0, key, &text, &spans);
+                else if (!tab.size)
                     known = Map_Page(s->map, s->proc, s->paused, arena, id, k, b_false, &text, &spans);
                 else if (Str8HasPrefix(id, Str8Lit("type/")) && (values || Str8Match(tab, Str8Lit(TAB_BYTES))))
                     known = panel.size ? Map_Object(s->map, s->proc, s->paused, arena, id, k, key, &text, &spans)

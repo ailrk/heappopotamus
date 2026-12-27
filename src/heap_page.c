@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#include "heap_search.h"
 
 /* what a word that may be a pointer points to, said short: a chunk on the map, code (its function), or
  * a mapping; empty if none of these */
@@ -1124,6 +1125,18 @@ internal void pen_columns(Pen *pen, String8 names) {
     pen_newline(pen);
 }
 
+/* a text of the program's, with its own lines */
+internal void pen_lines(Pen *pen, String8 text) {
+    while (text.size) {
+        usize end = Str8FindByte(text, '\n');
+        String8 line = end == STR8_NOT_FOUND ? text : Str8Prefix(text, end);
+        text = end == STR8_NOT_FOUND ? Str8(0, 0) : Str8Skip(text, end + 1);
+        if (line.size)
+            pen_put(pen, line, 0);
+        pen_newline(pen);
+    }
+}
+
 /* something in a part, and what is said of it on its line */
 internal void pen_topic(Pen *pen, String8 topic, String8 says) {
     pen_put(pen, topic, Paint_Type);
@@ -1251,7 +1264,7 @@ internal Span *panel_pointer(Pen *pen, Map *map, Proc *p, u64 to, String8 edit) 
     span->edit = edit;
     if (to)
         span->note = word_says(map, p, pen->arena, to);
-    if (chunk >= 0)
+    if (chunk >= 0 && b->bucket_of) /* (by type there are no boxes of chunks) */
         span_link(b, pen->arena, span, chunk, to);
     return span;
 }
@@ -3005,14 +3018,7 @@ internal void panel_whole(Pen *pen, Proc *p, Runtime const *rt, Chunk const *chu
     object_part(pen, panel, "value");
     for (usize i = 0; i < whole.size; i++)
         letters += (whole.str[i] & 0xc0) != 0x80;
-    while (whole.size) {
-        usize end = Str8FindByte(whole, '\n');
-        String8 line = end == STR8_NOT_FOUND ? whole : Str8Prefix(whole, end);
-        whole = end == STR8_NOT_FOUND ? Str8(0, 0) : Str8Skip(whole, end + 1);
-        if (line.size)
-            pen_put(pen, line, 0);
-        pen_newline(pen);
-    }
+    pen_lines(pen, whole);
     if (all > letters)
         pen_line(pen, Str8F(arena, "and %.*s more", Str8Expand(Types_Number(arena, all - letters))), Paint_Comment);
 }
@@ -3255,6 +3261,191 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
         }
     }
 done:
+    *text = Str8Copy(arena, OutString(&pen.out));
+    *spans = spans_text(arena, &pen.spans);
+    OutRelease(&pen.out);
+    return b_true;
+}
+
+/* ---- all texts of the program ---- */
+
+/* how far a search is, in a few words; empty: at its end */
+internal String8 search_far(Arena *arena, SearchState const *is) {
+    if (is->ended)
+        return Str8(0, 0);
+    return Str8F(arena, "still reading, %llu %% so far", (unsigned long long)(is->all ? is->done * 100 / is->all : 0));
+}
+
+b32 Map_Texts(Map *map, HeapSearch *texts, Arena *arena, u64 k, String8 *text, String8 *spans) {
+    enum {
+        WIDEST = 100
+    };
+    if (!k || k > Max(map->texts_pages, 1u))
+        return b_false;
+    SearchState is = Search_Now(texts);
+    SearchText *rows = PushArray(arena, SearchText, TEXTS_ROWS);
+    u64 first = (k - 1) * TEXTS_ROWS;
+    u32 count = Search_Texts(texts, arena, first, TEXTS_ROWS, rows);
+    Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
+    String8 far = search_far(arena, &is);
+    if (is.ended && !is.read && is.failed) {
+        pen_put(&pen, Str8Lit("its memory can't be read"), Paint_Comment);
+        pen_newline(&pen);
+        goto done;
+    }
+    pen_put(&pen,
+            Str8F(arena,
+                  "the texts of 8 letters or more in %.*s of its memory%s%.*s, those first whose copies take the most",
+                  Str8Expand(Types_Size(arena, is.read)), far.size ? ", " : "", Str8Expand(far)),
+            Paint_Comment);
+    pen_newline(&pen);
+    pen_put(&pen,
+            is.cut ? Str8Lit("there are more than could be counted: the counts may be too low")
+                   : Str8Lit("also of what nobody uses any more, as long as nothing is written over it"),
+            Paint_Comment);
+    pen_newline(&pen);
+    pen_newline(&pen);
+    pen_put(&pen, Str8Lit("times  copies take  each      text"), Paint_Heading);
+    pen_newline(&pen);
+    for (u32 i = 0; i < count; i++) {
+        SearchText const *t = &rows[i];
+        String8 key = Str8F(arena, "t%llx.%u", (unsigned long long)t->hash, (u32)t->as);
+        pen_put(&pen, Types_Number(arena, t->count), Paint_Number)->key = key;
+        pen_to(&pen, 8);
+        pen_put(&pen, t->cost ? Types_Size(arena, t->cost) : Str8Lit("-"), t->cost ? 0 : Paint_Comment)->key = key;
+        pen_to(&pen, 21);
+        pen_put(&pen, Types_Size(arena, t->bytes), Paint_Comment)->key = key;
+        pen_to(&pen, 31);
+        String8 says = Str8F(arena, "\"%.*s\"", Str8Expand(ends_shown(arena, t->says)));
+        pen_put(&pen, value_short(arena, says, t->whole ? 0 : t->letters, WIDEST), Paint_String)->key = key;
+        pen_newline(&pen);
+    }
+    if (!count) {
+        pen_put(&pen, is.ended ? Str8Lit("none") : Str8Lit("none yet"), Paint_Comment);
+        pen_newline(&pen);
+    }
+done:
+    *text = Str8Copy(arena, OutString(&pen.out));
+    *spans = spans_text(arena, &pen.spans);
+    OutRelease(&pen.out);
+    return b_true;
+}
+
+b32 Map_TextOf(HeapSearch *texts, Arena *arena, u64 k, String8 key, SearchText *of) {
+    enum {
+        AT_ONCE = 1024
+    };
+    SearchText *rows = PushArray(arena, SearchText, AT_ONCE);
+    if (!key.size) /* the page's first */
+        return k && Search_Texts(texts, arena, (k - 1) * TEXTS_ROWS, 1, of) == 1;
+    usize dot = Str8FindByte(key, '.');
+    if (key.str[0] != 't' || dot == STR8_NOT_FOUND)
+        return b_false;
+    u64 hash = Str8ToU64(Str8Skip(Str8Prefix(key, dot), 1), 16);
+    u32 as = (u32)Str8ToU64(Str8Skip(key, dot + 1), 10);
+    /* on its page mostly; elsewhere if the search has gone on since */
+    u64 near = k ? (k - 1) * TEXTS_ROWS : 0;
+    for (u32 way = 0; way < 2; way++)
+        for (u64 at = way ? 0 : near; at < SEARCH_LISTED; at += AT_ONCE) {
+            u32 n = Search_Texts(texts, arena, at, way ? AT_ONCE : TEXTS_ROWS, rows);
+            for (u32 i = 0; i < n; i++)
+                if (rows[i].hash == hash && (u32)rows[i].as == as) {
+                    *of = rows[i];
+                    return b_true;
+                }
+            if (!way || n < AT_ONCE)
+                break;
+        }
+    return b_false;
+}
+
+/* UTF-16 as UTF-8; what is no letter: a dot */
+internal String8 from_utf16(Arena *arena, u8 const *bytes, u64 size) {
+    u8 *out = PushArrayNoZero(arena, u8, size * 2 + 4);
+    usize at = 0;
+    for (u64 i = 0; i + 2 <= size; i += 2) {
+        u32 c = (u32)GetLE(bytes + i, 2);
+        if (c >= 0xd800 && c < 0xdc00 && i + 4 <= size && (GetLE(bytes + i + 2, 2) & 0xfc00) == 0xdc00) {
+            c = 0x10000 + ((c - 0xd800) << 10) + ((u32)GetLE(bytes + i + 2, 2) - 0xdc00);
+            i += 2;
+        } else if (c >= 0xd800 && c < 0xe000) {
+            c = '.';
+        }
+        if (c < 0x80) {
+            out[at++] = (u8)c;
+        } else if (c < 0x800) {
+            out[at++] = (u8)(0xc0 | c >> 6);
+            out[at++] = (u8)(0x80 | (c & 63));
+        } else if (c < 0x10000) {
+            out[at++] = (u8)(0xe0 | c >> 12);
+            out[at++] = (u8)(0x80 | (c >> 6 & 63));
+            out[at++] = (u8)(0x80 | (c & 63));
+        } else {
+            out[at++] = (u8)(0xf0 | c >> 18);
+            out[at++] = (u8)(0x80 | (c >> 12 & 63));
+            out[at++] = (u8)(0x80 | (c >> 6 & 63));
+            out[at++] = (u8)(0x80 | (c & 63));
+        }
+    }
+    return Str8(out, at);
+}
+
+b32 Map_TextPanel(Map *map, Proc *p, SearchText const *of, HeapSearch *places, Arena *arena, String8 *text,
+                  String8 *spans) {
+    enum {
+        BYTES = 60000,
+        PLACES = 60
+    };
+    Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
+    pen_topic(&pen, Str8F(arena, "%.*s time%s", Str8Expand(Types_Number(arena, of->count)), of->count == 1 ? "" : "s"),
+              Str8F(arena, "%.*s letters in %.*s%s", Str8Expand(Types_Number(arena, of->letters)),
+                    Str8Expand(Types_Size(arena, of->bytes)),
+                    of->as == As_Utf16 ? ", two bytes a letter (UTF-16)" : ""));
+    pen_part(&pen, Str8Lit("value"));
+    u32 size = (u32)Min(of->bytes, (u64)BYTES);
+    u8 const *bytes = Rt_ReadBytes(p, arena, of->addr, size);
+    String8 whole = !bytes ? Str8(0, 0) : of->as == As_Utf16 ? from_utf16(arena, bytes, size) : Str8((u8 *)bytes, size);
+    /* (the program ran on: another thing may be there now) */
+    if (!whole.size || !Str8HasPrefix(whole, of->whole ? of->says : Str8Prefix(of->says, Min(of->says.size, 8ull)))) {
+        pen_put(&pen, of->says, 0);
+        pen_newline(&pen);
+        pen_line(&pen, Str8Lit("(as it was found: it isn't there any more)"), Paint_Comment);
+    } else {
+        while (whole.size && of->bytes > size && (whole.str[whole.size - 1] & 0xc0) == 0x80)
+            whole.size--; /* (cut in the middle of a letter) */
+        pen_lines(&pen, whole);
+        if (of->bytes > size)
+            pen_line(&pen, Str8F(arena, "and %.*s more", Str8Expand(Types_Size(arena, of->bytes - size))),
+                     Paint_Comment);
+    }
+    pen_part(&pen, Str8Lit("places"));
+    if (places) {
+        SearchState is = Search_Now(places);
+        SearchHit *hits = PushArray(arena, SearchHit, PLACES);
+        u32 n = Search_Hits(places, 0, PLACES, hits);
+        for (u32 i = 0; i < n; i++) {
+            pen_to(&pen, 0);
+            String8 in = word_says(map, p, arena, hits[i].addr);
+            panel_pointer(&pen, map, p, hits[i].addr, Str8(0, 0));
+            for (String8 const *lead =
+                     (String8 const[]){ Str8Lit("pointer to "), Str8Lit("pointer into "), Str8(0, 0) };
+                 lead->size; lead++)
+                if (Str8HasPrefix(in, *lead))
+                    in = Str8Skip(in, lead->size);
+            pen_to(&pen, 0);
+            pen_put(&pen, in.size ? in : Str8Lit("in memory that isn't on the map"), Paint_Comment);
+            pen_newline(&pen);
+        }
+        String8 far = search_far(arena, &is);
+        if (is.hits > n)
+            pen_line(&pen, Str8F(arena, "and %.*s more", Str8Expand(Types_Number(arena, is.hits - n))), Paint_Comment);
+        if (far.size)
+            pen_line(&pen, far, Paint_Comment);
+        else if (!n)
+            pen_line(&pen, Str8Lit("none any more: it was written over since"), Paint_Comment);
+    } else {
+        pen_line(&pen, Str8Lit("they can't be looked for"), Paint_Comment);
+    }
     *text = Str8Copy(arena, OutString(&pen.out));
     *spans = spans_text(arena, &pen.spans);
     OutRelease(&pen.out);

@@ -1312,6 +1312,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
     else
         OutStr(&o, Str8Lit("a\t.\tlayer-about:growing\tWhat gained bytes and kept them. Not known yet: watched "
                            "for under five seconds.\n"));
+    Map_RootTabs(map, &o);
     OutF(&o, "a\t.\tlayer-ran:memory\t%u\na\t.\tlayer-ran:growing\t%u\n", said_memory, said_growing);
     /* the links, between the nodes that stand for their types now; those between the same two are one */
     u32 links = 0, link_room = k->answered ? k->said.link_count : 0;

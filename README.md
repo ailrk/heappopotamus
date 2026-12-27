@@ -334,6 +334,17 @@ walks its heap, and compares. On the toy, every one of the tap's 11,477
 chunks is found, and the walk finds 7 more: what was allocated before
 the tap was loaded.
 
+### All texts
+
+`o` on the program's own box shows every text of 8 letters or more in its
+memory: how often it stands there, and what the copies take, the most first.
+Beside one are its places, each with the chunk it is in, and all of the text.
+That is what is in memory, so also what was let go and not written over yet,
+and passwords and keys if the program has some: mind who sees your window.
+Nothing of it is kept or written anywhere. It is read when you open the tab
+(a gigabyte takes some seconds, the map goes on meanwhile) and again after a
+minute. Not for a program you attached to.
+
 ### By type
 
 In a language with a runtime, who allocated says little: it is always the

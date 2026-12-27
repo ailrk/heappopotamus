@@ -930,6 +930,14 @@ else
     skip "types: the map by type (no python3, or no compiler: $(head -1 "$t/fake-types.err" 2>/dev/null))"
 fi
 
+# all texts in a program's memory, which are known: how often each, what its copies take, where they are
+if command -v python3 > /dev/null && ${CC:-cc} -g -O1 -fno-omit-frame-pointer tests/texts.c -o "$t/texts" 2> "$t/texts.err"; then
+    out=$(python3 tests/texts.py "$hp" "$t/texts" 2>&1)
+    check "texts: every text in the memory, its copies, its places, and one whole ($out)" '[ -z "$out" ]'
+else
+    skip "texts: (no python3, or no compiler: $(head -1 "$t/texts.err" 2> /dev/null))"
+fi
+
 # which lines made a Haskell program's values, by GHC's table of places if it has one (`just toy-hs`)
 if [ -x "$dist/toy-hs-types-map" ] && command -v python3 > /dev/null &&
     ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc tests/ghc_rt.c -o "$t/ghc-told.so" 2> "$t/ghc-told.err"; then

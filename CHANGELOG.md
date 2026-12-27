@@ -20,6 +20,10 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   into it (`from.px`), with numbers shown as what they are declared: an Int8,
   a Word, a Char. Read from the program's own code, without special flags; it
   needs GHC 9.8 or newer, or `DuplicateRecordFields`, and symbols.
+- **All texts in the program's memory**, on a tab of its own box: how often
+  each stands there, those first whose copies take the most; beside one, all
+  of it and its places. Read when you open the tab, in UTF-8 and UTF-16. For a
+  program you started, not one attached to.
 - **Which line made it**: beside an object, and on its type's tab, the places in
   the source where such are made, how many each made, and the line itself. A
   Haskell program says it if built with `-finfo-table-map

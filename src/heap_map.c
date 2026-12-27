@@ -1457,6 +1457,19 @@ internal String8 what_it_is(TNode const *nd) {
     }
 }
 
+u32 Map_TextsPages(Map const *map) {
+    return map->texts_pages;
+}
+
+void Map_SetTextsPages(Map *map, u32 pages) {
+    map->texts_pages = pages;
+}
+
+void Map_RootTabs(Map const *map, Out *o) {
+    if (map->texts_pages)
+        OutF(o, "a\t.\ttabs\t" TAB_TEXTS "\\t%u\\t\\tpanel parts\n", map->texts_pages);
+}
+
 /* a node's bytes can be read a page at a time: in a tab of the editor's, with a panel beside it; and as
  * `pages`, for a lopan from before there were tabs. A box of chunks has their values, too */
 internal void pages_say(Out *o, String8 id, u64 bytes, u32 chunks) {
@@ -1608,6 +1621,7 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
             }
         }
     }
+    Map_RootTabs(map, o);
     OutF(o, "a\t.\tlayer-ran:memory\t%u\na\t.\tlayer-ran:age\t%u\na\t.\tlayer-ran:growing\t%u\n", said_memory, said_age,
          said_growing);
     ScratchRelease(t);

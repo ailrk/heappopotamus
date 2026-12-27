@@ -47,7 +47,7 @@ typedef struct {
     SearchAs as;
 } SearchHit;
 
-typedef struct {
+typedef struct SearchText {
     String8 says; /* its beginning, as UTF-8 */
     b32 whole;    /* `says` is all of it */
     u64 letters, bytes;
