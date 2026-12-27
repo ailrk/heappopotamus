@@ -677,12 +677,17 @@ internal u32 proc_execs(Proc *p) {
         p->modules = 0; /* (its files and their symbols are the other program's) */
     }
     if (!p->mem_fd) {
+        /* (A script may have started its program before its own memory was first noted here. The tap says who
+         * it is in once its ring is mapped there: said, and no ring in this memory, it is another's) */
+        b32 tapped = !p->execs && p->ring && __atomic_load_n(&p->ring->pid, __ATOMIC_ACQUIRE);
         ArenaTemp t = ScratchGet(0, 0);
         String8 maps = proc_file(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid));
         char path[64];
         snprintf(path, sizeof path, "/proc/%d/mem", p->pid);
         p->mem_probe = Str8ToU64(Str8Prefix(maps, Min(maps.size, Str8FindByte(maps, '-'))), 16);
         p->mem_fd = maps.size ? open(path, O_RDONLY | O_CLOEXEC) : -1;
+        if (tapped && maps.size && Str8FindSubstr(maps, Str8Lit("memfd:heappopotamus")) == STR8_NOT_FOUND)
+            p->execs++;
         ScratchRelease(t);
     }
     return p->execs;
