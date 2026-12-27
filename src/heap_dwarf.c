@@ -21,8 +21,6 @@
 #include "heap_dwarf.h"
 #include "arch.h"
 
-#include <elf.h>
-
 i64 Dw_Function(DwFile *df, u64 vaddr) {
     u32 lo = 0, hi = df->fn_count;
     while (lo < hi) {
@@ -52,6 +50,19 @@ DwState *Dw_State(Proc *p) {
     return s;
 }
 
+ElfFile Dw_Open(Arena *arena, Proc *p, String8 path) {
+    ArenaTemp t = ScratchGet(&arena, 1);
+    Mappings maps = Proc_Maps(p, t.arena);
+    Mapping const *its = 0;
+    for (u32 i = 0; i < maps.count && !its; i++)
+        if (maps.maps[i].inode && Str8Match(maps.maps[i].path, path))
+            its = &maps.maps[i];
+    /* (none of its mappings are left once it has ended: then by its path, which is all there is) */
+    ElfFile file = its ? Elf_ReadAndClose(arena, Proc_OpenFile(p, its)) : Elf_ReadPath(arena, path);
+    ScratchRelease(t);
+    return file;
+}
+
 DwFile *Dw_File(Proc *p, DwState *s, String8 path) {
     for (u32 i = 0; i < s->file_count; i++)
         if (Str8Match(s->files[i].path, path))
@@ -60,7 +71,7 @@ DwFile *Dw_File(Proc *p, DwState *s, String8 path) {
         if (Str8Match(s->none[i], path))
             return 0;
     Arena *a = Rt_KeptArena(p);
-    if (s->file_count < DW_FILES && Dw_Read(a, Str8Copy(a, path), &s->files[s->file_count]))
+    if (s->file_count < DW_FILES && Dw_Read(p, a, Str8Copy(a, path), &s->files[s->file_count]))
         return &s->files[s->file_count++];
     if (s->none_count < DW_FILES)
         s->none[s->none_count++] = Str8Copy(a, path);
@@ -81,15 +92,10 @@ internal LineSections const *dw_lines(Proc *p, DwFile *df) {
         df->lines_read = b_true;
         Arena *kept = Rt_KeptArena(p);
         ArenaTemp t = ScratchGet(&kept, 1);
-        String8 f = OS_FileRead(t.arena, df->path);
-        if (f.size >= sizeof(Elf64_Ehdr) && MemMatch(f.str, ELFMAG, SELFMAG)) {
-            if ((usize)f.str & 15) {
-                u8 *aligned = (u8 *)ArenaPushAligned(t.arena, f.size, 16);
-                MemCopy(aligned, f.str, f.size);
-                f.str = aligned;
-            }
-            df->lines.line = Str8Copy(kept, Elf_Section(t.arena, f, ".debug_line"));
-            df->lines.line_str = Str8Copy(kept, Elf_Section(t.arena, f, ".debug_line_str"));
+        ElfFile f = Dw_Open(t.arena, p, df->path);
+        if (f.bytes.size) {
+            df->lines.line = Str8Copy(kept, Elf_Section(t.arena, &f, ".debug_line"));
+            df->lines.line_str = Str8Copy(kept, Elf_Section(t.arena, &f, ".debug_line_str"));
         }
         ScratchRelease(t);
     }
@@ -245,15 +251,10 @@ internal UnwindTables const *dw_unwind(Proc *p, String8 path) {
     UnwindTables *t = &s->unwind[s->unwind_count];
     s->unwind_path[s->unwind_count++] = Str8Copy(kept, path);
     ArenaTemp temp = ScratchGet(&kept, 1);
-    String8 f = OS_FileRead(temp.arena, path);
-    if (f.size >= sizeof(Elf64_Ehdr) && MemMatch(f.str, ELFMAG, SELFMAG)) {
-        if ((usize)f.str & 15) {
-            u8 *aligned = (u8 *)ArenaPushAligned(temp.arena, f.size, 16);
-            MemCopy(aligned, f.str, f.size);
-            f.str = aligned;
-        }
-        String8 section = Str8Copy(kept, Elf_Section(temp.arena, f, ".eh_frame"));
-        *t = Unwind_Read(kept, section, Elf_SectionAddress(f, ".eh_frame"));
+    ElfFile f = Dw_Open(temp.arena, p, path);
+    if (f.bytes.size) {
+        String8 section = Str8Copy(kept, Elf_Section(temp.arena, &f, ".eh_frame"));
+        *t = Unwind_Read(kept, section, Elf_SectionAddress(&f, ".eh_frame"));
     }
     ScratchRelease(temp);
     return t;

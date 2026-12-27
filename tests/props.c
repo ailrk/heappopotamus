@@ -10,15 +10,19 @@
  */
 #define _GNU_SOURCE
 #include "arch.h"
+#include "heap_elf.h"
 #include "heap_look.h"
 #include "heap_memory.h"
 
+#include <elf.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <zlib.h>
 
 #include "prop.h"
 
@@ -106,8 +110,8 @@ internal Look *world_look(World const *w) {
     u64 end = w->count ? w->chunks[w->count - 1].addr + w->chunks[w->count - 1].size : HEAP_LO + 4096;
     look->maps.count = 2;
     look->maps.maps = PushArray(arena, Mapping, 3);
-    look->maps.maps[0] = (Mapping){ HEAP_LO, AlignUpPow2(end, 4096), 0, Str8Lit("[heap]"), 1, 1, 0, 0 };
-    look->maps.maps[1] = (Mapping){ 0x7ffff7000000ull, 0x7ffff7100000ull, 0, Str8Lit("/lib/libc.so.6"), 1, 0, 1, 0 };
+    look->maps.maps[0] = (Mapping){ HEAP_LO, AlignUpPow2(end, 4096), 0, Str8Lit("[heap]"), 1, 1, 0, 0, 0 };
+    look->maps.maps[1] = (Mapping){ 0x7ffff7000000ull, 0x7ffff7100000ull, 0, Str8Lit("/lib/libc.so.6"), 1, 0, 1, 0, 0 };
     look->seen = PushArray(arena, MappingSeen, 3);
     return look;
 }
@@ -858,8 +862,9 @@ internal b32 prop_names(Rng *r, u32 size, Why *why) {
     look->sites[1].name = Str8Lit("node_new");
     look->maps.count = 1;
     look->maps.maps = PushArray(arena, Mapping, 2);
-    look->maps.maps[0] =
-        (Mapping){ HEAP_LO, HEAP_LO + AlignUpPow2((u64)n * NODE_STEP + 4096, 4096), 0, Str8Lit("[heap]"), 1, 1, 0, 0 };
+    look->maps.maps[0] = (Mapping){
+        HEAP_LO, HEAP_LO + AlignUpPow2((u64)n * NODE_STEP + 4096, 4096), 0, Str8Lit("[heap]"), 1, 1, 0, 0, 0
+    };
     look->seen = PushArray(arena, MappingSeen, 2);
 
     Look *shape = Shape_Look(look, &nd.memory, (ShapeFrom){ .chunk = node_addr(&nd, rng_below(r, n)) });
@@ -891,6 +896,89 @@ internal b32 prop_names(Rng *r, u32 size, Why *why) {
     Look_Release(shape);
     Look_Release(look);
     free(nd.words);
+    return ok;
+}
+
+/* ---- a file of a program's (heap_elf.c) ---- */
+
+/* a small ELF file: a section `.plain`, one `.packed` with zlib, one of no bytes in it, and their names */
+internal String8 elf_make(Arena *arena, String8 plain, u64 plain_at) {
+    static char const names[] = "\0.plain\0.packed\0.nobits\0.names";
+    uLongf packed = compressBound(plain.size);
+    u8 *z = PushArrayNoZero(arena, u8, sizeof(Elf64_Chdr) + packed);
+    compress(z + sizeof(Elf64_Chdr), &packed, plain.str, plain.size);
+    Elf64_Chdr ch = { .ch_type = ELFCOMPRESS_ZLIB, .ch_size = plain.size, .ch_addralign = 1 };
+    MemCopy(z, &ch, sizeof(ch));
+    u64 zsize = sizeof(ch) + packed, at = sizeof(Elf64_Ehdr);
+    Elf64_Shdr sh[5] = {
+        { 0 },
+        { .sh_name = 1, .sh_type = SHT_PROGBITS, .sh_addr = plain_at, .sh_offset = at, .sh_size = plain.size },
+        { .sh_name = 8,
+          .sh_type = SHT_PROGBITS,
+          .sh_flags = SHF_COMPRESSED,
+          .sh_offset = at + plain.size,
+          .sh_size = zsize },
+        { .sh_name = 16, .sh_type = SHT_NOBITS, .sh_offset = at, .sh_size = 1000 },
+        { .sh_name = 24, .sh_type = SHT_STRTAB, .sh_offset = at + plain.size + zsize, .sh_size = sizeof(names) },
+    };
+    u64 table = (at + plain.size + zsize + sizeof(names) + 7) & ~7ull;
+    Elf64_Ehdr eh = { .e_shoff = table, .e_shnum = 5, .e_shstrndx = 4, .e_shentsize = sizeof(Elf64_Shdr) };
+    MemCopy(eh.e_ident, ELFMAG, SELFMAG);
+    eh.e_ident[EI_CLASS] = ELFCLASS64;
+    u8 *file = PushArray(arena, u8, table + sizeof(sh));
+    MemCopy(file, &eh, sizeof(eh));
+    if (plain.size)
+        MemCopy(file + sh[1].sh_offset, plain.str, plain.size);
+    MemCopy(file + sh[2].sh_offset, z, zsize);
+    MemCopy(file + sh[4].sh_offset, names, sizeof(names));
+    MemCopy(file + table, sh, sizeof(sh));
+    return Str8(file, table + sizeof(sh));
+}
+
+/* A sound file's sections are found whole. One cut short or with wild numbers in it says nothing, or what is in it: it is
+ * read out of a program that may be anything */
+internal b32 prop_elf(Rng *r, u32 size, Why *why) {
+    ArenaTemp t = ScratchGet(0, 0);
+    String8 plain = Str8(PushArray(t.arena, u8, size * 50 + 1), rng_below(r, size * 50 + 1));
+    for (usize i = 0; i < plain.size; i++)
+        plain.str[i] = (u8)rng_below(r, 9);
+    String8 bytes = elf_make(t.arena, plain, 0x4000);
+    b32 sound = rng_chance(r, 20);
+    if (!sound) {
+        for (u32 hurts = rng_between(r, 1, 3); hurts-- && bytes.size > sizeof(Elf64_Ehdr);) {
+            u64 wild[] = {
+                0, ~0ull, ~0ull - rng_below(r, 100), bytes.size, bytes.size - rng_below(r, 70), rng_next(r)
+            };
+            u64 v = wild[rng_below(r, ArrayCount(wild))];
+            /* the header, or the table at the end */
+            u64 from = rng_chance(r, 40) ? 0 : bytes.size - Min(bytes.size, 5 * sizeof(Elf64_Shdr));
+            u64 at = from + 8 + rng_below(r, 40) * 4;
+            if (rng_chance(r, 30))
+                bytes.size -= rng_below(r, (u32)bytes.size);
+            else if (at + 8 <= bytes.size)
+                MemCopy(bytes.str + at, &v, rng_chance(r, 50) ? 8 : 4);
+        }
+    }
+    int fd = memfd_create("elf", MFD_CLOEXEC);
+    b32 ok = fd >= 0 && write(fd, bytes.str, bytes.size) == (isize)bytes.size && !lseek(fd, 0, SEEK_SET);
+    if (!ok)
+        WHY(why, "no file to read");
+    ElfFile file = Elf_ReadAndClose(t.arena, fd);
+    char const *names[] = { ".plain", ".packed", ".nobits", ".names", ".plai", "", ".none" };
+    for (u32 i = 0; i < ArrayCount(names) && ok; i++) {
+        String8 got = Elf_Section(t.arena, &file, names[i]);
+        u64 at = Elf_SectionAddress(&file, names[i]);
+        u32 sum = 0; /* (each byte of it can be read: the sanitizers, or a fault, say it if not) */
+        for (usize k = 0; k < got.size; k++)
+            sum += got.str[k];
+        b32 right = i < 2 ? Str8Match(got, plain) && at == (i ? 0 : 0x4000) : i == 3 ? got.size == 31 : !got.size;
+        if (sound && !right) {
+            WHY(why, "a sound file: %s has %llu bytes (sum %u) at 0x%llx, of %llu", names[i],
+                (unsigned long long)got.size, sum, (unsigned long long)at, (unsigned long long)plain.size);
+            ok = b_false;
+        }
+    }
+    ScratchRelease(t);
     return ok;
 }
 
@@ -1148,6 +1236,7 @@ int main(int argc, char **argv) {
     prop_run("pause: the map as it was, its bytes as they were, and the change told after", 200, 10, prop_pause);
     prop_run("shape: what a chunk reaches, those chunks and no other, and their map holds", 300, 12, prop_shape);
     prop_run("names: a structure of a known shape, from any chunk of it, is named for what it is", 400, 12, prop_names);
+    prop_run("elf: a file's sections as they are, and of a broken one nothing that is not in it", 2000, 12, prop_elf);
     if ((!getenv("PROP_ONLY") || strstr("linear", getenv("PROP_ONLY"))) && !shape_is_linear())
         g_props_failed = 1;
     if ((!getenv("PROP_ONLY") || strstr("machines", getenv("PROP_ONLY"))) && !machines_answer())

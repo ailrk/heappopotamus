@@ -96,6 +96,10 @@ cp "$toy" "$t/gone"
 (sleep 0.4; rm -f "$t/gone") &
 "$hp" index --after 1500 "$t/gone" > "$t/goneix" 2> /dev/null
 check "a program deleted while it runs keeps its functions' names" '[ ! -e "$t/gone" ] && grep -q table_put "$t/goneix"'
+cp "$(dirname "$toy")/toy-typed" "$t/gone"
+(sleep 0.4; rm -f "$t/gone") &
+"$hp" index --after 1500 --fields fruit_new "$t/gone" > "$t/goneix" 2> /dev/null
+check "... and its types" '[ ! -e "$t/gone" ] && grep -aq "Fruit.weight = 0.1" "$t/goneix"'
 
 # ---- the source ----
 out=$(sh tests/agnostic.sh 2>&1)

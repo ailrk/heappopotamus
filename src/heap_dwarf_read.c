@@ -1,5 +1,5 @@
 /*
- * A file's debug info read, once: its sections (an ELF file's, inflated if they are compressed), and of .debug_info the
+ * A file's debug info read, once: of .debug_info the
  * entries that are kept, with what is kept of each: functions with their ranges, variables, types and their members.
  */
 
@@ -7,9 +7,7 @@
 #include "heap_dwarf.h"
 #include "arch.h"
 
-#include <elf.h>
 #include <string.h>
-#include <zlib.h>
 
 internal u64 uleb(u8 const *b, u64 n, u64 *at) {
     u64 v = 0;
@@ -41,49 +39,6 @@ internal i64 sleb(u8 const *b, u64 n, u64 *at) {
 typedef struct {
     String8 info, abbrev, str, line_str, str_offsets, addr;
 } Sections;
-
-u64 Elf_SectionAddress(String8 f, char const *name) {
-    Elf64_Ehdr *eh = (Elf64_Ehdr *)f.str;
-    if (eh->e_shoff + (u64)eh->e_shnum * sizeof(Elf64_Shdr) > f.size || eh->e_shstrndx >= eh->e_shnum)
-        return 0;
-    Elf64_Shdr *sh = (Elf64_Shdr *)(f.str + eh->e_shoff), *names = &sh[eh->e_shstrndx];
-    for (u32 i = 0; i < eh->e_shnum; i++)
-        if (sh[i].sh_name < names->sh_size && names->sh_offset + sh[i].sh_name < f.size &&
-            !strcmp((char const *)f.str + names->sh_offset + sh[i].sh_name, name))
-            return sh[i].sh_addr;
-    return 0;
-}
-
-String8 Elf_Section(Arena *arena, String8 f, char const *name) {
-    Elf64_Ehdr *eh = (Elf64_Ehdr *)f.str;
-    if (eh->e_shoff + (u64)eh->e_shnum * sizeof(Elf64_Shdr) > f.size || eh->e_shstrndx >= eh->e_shnum)
-        return Str8(0, 0);
-    Elf64_Shdr *sh = (Elf64_Shdr *)(f.str + eh->e_shoff);
-    Elf64_Shdr *names = &sh[eh->e_shstrndx];
-    for (u32 i = 0; i < eh->e_shnum; i++) {
-        if (sh[i].sh_name >= names->sh_size || names->sh_offset + sh[i].sh_name >= f.size)
-            continue;
-        if (strcmp((char const *)f.str + names->sh_offset + sh[i].sh_name, name))
-            continue;
-        if (sh[i].sh_type == SHT_NOBITS || sh[i].sh_offset + sh[i].sh_size > f.size)
-            return Str8(0, 0);
-        String8 raw = Str8(f.str + sh[i].sh_offset, sh[i].sh_size);
-        if (!(sh[i].sh_flags & SHF_COMPRESSED))
-            return raw;
-        Elf64_Chdr ch;
-        if (raw.size < sizeof(ch))
-            return Str8(0, 0);
-        MemCopy(&ch, raw.str, sizeof(ch));
-        if (ch.ch_type != ELFCOMPRESS_ZLIB || ch.ch_size > (1ull << 31))
-            return Str8(0, 0); /* zstd: not read */
-        u8 *out = PushArrayNoZero(arena, u8, ch.ch_size);
-        uLongf len = (uLongf)ch.ch_size;
-        if (uncompress(out, &len, raw.str + sizeof(ch), (uLong)(raw.size - sizeof(ch))) != Z_OK || len != ch.ch_size)
-            return Str8(0, 0);
-        return Str8(out, len);
-    }
-    return Str8(0, 0);
-}
 
 typedef struct {
     u32 code, tag;
@@ -305,21 +260,16 @@ internal int fn_cmp(void const *a, void const *b, void *ctx) {
     return x < y ? -1 : x > y;
 }
 
-b32 Dw_Read(Arena *a, String8 path, DwFile *df) {
+b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
     MemZero(df, sizeof(*df));
     df->path = path;
     ArenaTemp t = ScratchGet(&a, 1);
-    String8 f = OS_FileRead(t.arena, path);
+    ElfFile f = Dw_Open(t.arena, p, path);
     b32 ok = b_false;
-    if (f.size >= sizeof(Elf64_Ehdr) && MemMatch(f.str, ELFMAG, SELFMAG) && f.str[EI_CLASS] == ELFCLASS64) {
-        if ((usize)f.str & 15) {
-            u8 *aligned = (u8 *)ArenaPushAligned(t.arena, f.size, 16);
-            MemCopy(aligned, f.str, f.size);
-            f.str = aligned;
-        }
-        Sections sec = { Elf_Section(t.arena, f, ".debug_info"),        Elf_Section(t.arena, f, ".debug_abbrev"),
-                         Elf_Section(t.arena, f, ".debug_str"),         Elf_Section(t.arena, f, ".debug_line_str"),
-                         Elf_Section(t.arena, f, ".debug_str_offsets"), Elf_Section(t.arena, f, ".debug_addr") };
+    if (f.bytes.size) {
+        Sections sec = { Elf_Section(t.arena, &f, ".debug_info"),        Elf_Section(t.arena, &f, ".debug_abbrev"),
+                         Elf_Section(t.arena, &f, ".debug_str"),         Elf_Section(t.arena, &f, ".debug_line_str"),
+                         Elf_Section(t.arena, &f, ".debug_str_offsets"), Elf_Section(t.arena, &f, ".debug_addr") };
         ok = sec.info.size && sec.abbrev.size;
         u32 cap = 1 << 14, n = 0;
         Die *dies = ok ? PushArrayNoZero(a, Die, cap) : 0;

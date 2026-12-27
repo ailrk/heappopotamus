@@ -6,6 +6,7 @@
  * answer to others.
  */
 
+#include "heap_elf.h"
 #include "heap_lines.h"
 #include "heap_rt.h"
 #include "heap_unwind.h"
@@ -121,12 +122,8 @@ typedef struct {
 
 /* ---- a file, read (heap_dwarf_read.c) ---- */
 
-/* where a section is in the program's memory, as the file has it; 0 if it is in none, or there is none such */
-u64 Elf_SectionAddress(String8 f, char const *name);
-/* a section of a file, by name; one compressed with zlib (a distribution's) inflated into the arena */
-String8 Elf_Section(Arena *arena, String8 f, char const *name);
 /* a file's .debug_info, what is kept of it; false if it has none (or not readable) */
-b32 Dw_Read(Arena *a, String8 path, DwFile *df);
+b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df);
 
 /* ---- its types (heap_dwarf_types.c) ---- */
 
@@ -147,6 +144,9 @@ String8 Dw_Name(Arena *arena, DwFile *df, i64 i);
 i64 Dw_Function(DwFile *df, u64 vaddr);
 /* what is kept of a program, as long as it is read */
 DwState *Dw_State(Proc *p);
+/* A file of the program's, by the path its mappings have (Mapping.path), read as the program sees it: in a container that
+ * path may be another file for us, or none. Empty: it can't be had, or is no ELF file */
+ElfFile Dw_Open(Arena *arena, Proc *p, String8 path);
 /* a file's debug info, read the first time it is asked for; 0: it has none */
 DwFile *Dw_File(Proc *p, DwState *s, String8 path);
 /* what the places of a function's variables count from, in the frame with this frame pointer, at pc */
