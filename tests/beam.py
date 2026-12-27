@@ -13,7 +13,7 @@ def expect(what, ok, got=""):
         wrong.append(f"{what}: {str(got)[:500]}")
 
 
-def ask(*asks, mode="none", ms=2500):
+def ask(*asks, mode="none", ms=5000):
     if os.path.exists(says):
         os.remove(says)
     r = subprocess.run([objects, "beam", str(ms), *asks, "--", erl, "-noshell", "-pa", where, "-s", "shop", "main", mode],
@@ -51,7 +51,7 @@ many = lambda key: types.get(key, (0, 0, 0))[0]
 size = lambda key: types.get(key, (0, 0, 0))[1]
 for key, n in (("stock|{item,_,_,_}", 500), ("till|messages waiting", 300), ("till|{sale,_,_}", 300), ("shop:clerk/1|processes", 40),
                ("shop:clerk/1|#{id, name}", 1000), ("cutter|large binaries, a small part of them used", 100), ("cutter|binaries", 100),
-               ("archive|large binaries", 10), ("table orders|{order,_,_,_}", 2000), ("table orders|floats", 2000), ("stock|lists", 1)):
+               ("archive|large binaries", 10), ("table orders|{order,_,_,_}", 2000), ("table orders|floats", 2000), ("stock|lists", 1), ("archive|{twin,_,_}", 2)):
     expect(f"{n} of {key}", many(key) == n, types.get(key))
 expect("a binary is as large as it is", size("cutter|large binaries, a small part of them used") == 100 * (65536 + 32) and
        size("archive|large binaries") == 10 * (100000 + 32), size("archive|large binaries"))
@@ -65,6 +65,15 @@ for name in ("stock", "cutter", "archive"):
 expect("the messages waiting are as many as Erlang says", many("till|messages waiting") == own["till"]["messages"], own["till"])
 table = sum(b for k, (n, b, w) in types.items() if k.startswith("table orders|"))
 expect("the table is as large as Erlang says", own["orders"] == (2000, table), (own["orders"], table))
+# each kind of table, larger than what it begins with: all of its rows, and none of what it says is missing
+kinds = [k for k in own if k.startswith("t_")]
+expect("there are tables of each kind", len(kinds) == 11, kinds)
+for name in kinds:
+    rows, bytes_ = own[name]
+    found = many(f"table {name}|{{row,_,_}}") + many(f"table {name}|rows, compressed")
+    expect(f"all {rows} rows of {name}", found == rows and not many(f"table {name}|rows not looked at"), {k: v for k, v in types.items() if k.startswith(f"table {name}|")})
+    here = sum(b for k, (n, b, w) in types.items() if k.startswith(f"table {name}|"))
+    expect(f"{name} is about as large as Erlang says", here <= bytes_ and here > 0.6 * bytes_, (here, bytes_))
 # ---- what leads to what ----
 for pair, n in ((("stock|lists", "stock|{item,_,_,_}"), 500), (("stock|{item,_,_,_}", "stock|binaries"), 500), (("till|messages waiting", "till|{sale,_,_}"), 300),
                 (("cutter|binaries", "cutter|large binaries, a small part of them used"), 100),
@@ -72,7 +81,7 @@ for pair, n in ((("stock|lists", "stock|{item,_,_,_}"), 500), (("stock|{item,_,_
     expect(f"{pair[0]} leads to {pair[1]} {n} times", links.get(pair) == n, links.get(pair))
 # ---- whose ----
 theirs = {k.split("|")[0] for k, (n, b, w) in types.items() if w == 0}
-expect("the program's own are the shop's, and no other", theirs == {"stock", "till", "shop:clerk/1", "cutter", "archive", "desk", "shop, started with a fun", "table orders"}, theirs)
+expect("the program's own are the shop's, and no other", theirs == {"stock", "till", "shop:clerk/1", "cutter", "archive", "desk", "shop, started with a fun", "table orders"} | {f"table {k}" for k in own if k.startswith("t_")}, theirs)
 expect("OTP's are a library's", types.get("kernel_sup|processes", (0, 0, 9))[2] == 1 and types.get("init|processes", (0, 0, 9))[2] == 1)
 near = lambda a, b, part: abs(a - b) <= part * b
 expect("code is about as much as Erlang says", near(rooms.get("code", 0), own["memory code"], 0.3), (rooms.get("code"), own["memory code"]))
@@ -87,7 +96,7 @@ expect("next to nothing is left unread", unread < 100000, unread)
 
 # ---- one that keeps more and more, and one that doesn't: at work, looked at again and again ----
 for mode in ("none", "leak"):
-    out, _ = ask(*["types", "wait", "50"] * 60, mode=mode, ms=1500)
+    out, _ = ask(*["types", "wait", "50"] * 60, mode=mode, ms=4000)
     looks = [t for t, l, r, u in counted(out)]
     visits = [t.get("desk|{visit,_,_,_}", (0, 0, 0))[0] for t in looks]
     expect(f"{mode}: sixty answers", len(looks) == 60, len(looks))
@@ -100,7 +109,7 @@ for mode in ("none", "leak"):
         expect(f"{mode}: {key} is there, and as many, in every one of them", len(ns) == 1 and 0 not in ns, ns)
 
 # a big one that never rests, and one that takes its messages at once
-out, _ = ask(*["types", "wait", "100"] * 8, mode="heavy", ms=2500)
+out, _ = ask(*["types", "wait", "100"] * 8, mode="heavy", ms=6000)
 looks = [t for t, l, r, u in counted(out)]
 visits = [t.get("desk|{visit,_,_,_}", (0, 0, 0))[0] for t in looks]
 expect("a large process that is always at work is seen as it is, not as it was", len(visits) == 8 and visits[0] > 100000 and
@@ -108,13 +117,15 @@ expect("a large process that is always at work is seen as it is, not as it was",
 expect("one that takes messages all the time is there", all(t.get("bell|processes", (0, 0, 0))[0] == 1 for t in looks), [t.get("bell|processes") for t in looks])
 
 # ---- single ones ----
-out, _ = ask("values", "stock|{item,_,_,_}", "499", "5", "values", "shop:clerk/1|#{id, name}", "0", "1", "again", "stock|{item,_,_,_}", "held",
+out, _ = ask("values", "stock|{item,_,_,_}", "499", "5", "values", "shop:clerk/1|#{id, name}", "0", "1", "again", "stock|{item,_,_,_}", "again", "archive|{twin,_,_}", "again", "cutter|binaries", "held",
              "stock|{item,_,_,_}", "480", "held", "till|{sale,_,_}", "0", "values", "cutter|large binaries, a small part of them used", "99", "5",
              "values", "table orders|{order,_,_,_}", "1999", "5", "held", "table orders|floats", "0", "held", "stock|lists", "0", "values", "no|such", "0", "5",
              "values", "shop:clerk/1|processes", "39", "5")
 for what, pattern in (("the last of 500 items, and no more after it", r"^1 of them\nstock\|\{item,_,_,_\}  40 B  \{item,500,<<\"item-500\">>,50000\}\n  1 = item\n  2 = 500\n  3 = <<\"item-500\">>  -> stock\|binaries\n  4 = 50000\n"),
                       ("a map's fields by their keys", r"\n  id = \d+\n  name = <<\"customer\">>"),
                       ("one is found again, where it is and moved, and no other is given for it", r"\nagain\tsame\tfound elsewhere\tno other given for it\n"),
+                      ("of two alike none is given for the other, though where it was it is found", r"\nagain\tsame\tnot found elsewhere\tno other given for it\n"),
+                      ("binaries of one length are told apart by their bytes", r"no other given for it\nagain\tsame\tfound elsewhere\tno other given for it\n(?!again)"),
                       ("a list holds its 481st, and says that it is that one", r"\nheld by 1\n  stock\|lists  8000 B  .*\n    by its 481\n"),
                       ("a message is held by the queue it waits in", r"till\|\{sale,_,_\}  32 B .*\n(  .*\n)*held by 1\n    0 B  a message waiting for <0\.\d+\.0>"),
                       ("how much of a large binary is used", r"\n  bytes = 64 KB\n  of them used here = 100 B\n  held by = <0\.\d+\.0>\n"),

@@ -6,8 +6,9 @@
 %%   till            has 300 messages waiting ({sale, Id, Amount}) that it never reads
 %%   clerk x 40      each holds 25 customers (#{id, name}), all started alike
 %%   cutter          holds 100 bytes each of 100 binaries of 64 KB: 6.4 MB kept for 10 KB (up to 64 bytes are copied)
-%%   archive         holds 10 binaries of 100 KB whole
+%%   archive         holds 10 binaries of 100 KB whole, and two {twin, 0, 0} that nothing tells from each other
 %%   table orders    2000 rows {Id, {order, Id, Total, new}}
+%%   tables          one of each kind (tables/0), with rows {Id, {row, Id}}: more than fit in what a table begins with
 -module(shop).
 -export([main/0, main/1, stock/0, till/0, clerk/1, cutter/0, archive/0, desk/1, bell/1, tell/0]).
 
@@ -15,6 +16,7 @@ main() -> main([none]).
 main([Mode]) ->
     ets:new(orders, [named_table, public]),
     [ets:insert(orders, {I, {order, I, I * 1.5, new}}) || I <- lists:seq(1, 2000)],
+    [begin ets:new(T, [named_table, public | How]), [ets:insert(T, {I, {row, I, 0}}) || I <- lists:seq(1, N)] end || {T, How, N} <- tables()],
     register(stock, spawn(?MODULE, stock, [])),
     register(till, spawn(?MODULE, till, [])),
     [spawn(?MODULE, clerk, [N]) || N <- lists:seq(1, 40)],
@@ -22,9 +24,22 @@ main([Mode]) ->
     register(archive, spawn(?MODULE, archive, [])),
     register(desk, spawn(?MODULE, desk, [Mode])),
     [till ! {sale, I, I * 10} || I <- lists:seq(1, 300)],
+    contend(),
     timer:sleep(300),
     tell(),
     keeper(ok).
+
+%% `forest` is made by many writers at once, so that it splits into many trees
+tables() ->
+    [{t_few, [], 200}, {t_some, [], 2200}, {t_many, [], 12000}, {t_bag, [bag], 6000}, {t_wide, [{write_concurrency, true}], 9000},
+     {t_auto, [{write_concurrency, auto}], 9000}, {t_ordered, [ordered_set], 7000}, {t_one, [ordered_set, {write_concurrency, true}], 1},
+     {t_none, [ordered_set, {write_concurrency, true}], 0}, {t_forest, [ordered_set, {write_concurrency, true}], 4000},
+     {t_squeezed, [compressed], 3000}].
+
+contend() ->
+    Me = self(),
+    Ws = [spawn(fun() -> [ets:insert(t_forest, {W * 100000 + I, {row, I, 0}}) || I <- lists:seq(1, 4000)], Me ! done end) || W <- lists:seq(1, 8)],
+    [receive done -> ok end || _ <- Ws].
 
 %% what the runtime says itself, a line each, to the file $SHOP_SAYS or its output: a process's name, its messages, its
 %% memory, its heaps' room, its heap; a table's rows and bytes; bytes by what they are for; how many atoms
@@ -39,6 +54,7 @@ tell() ->
          io:format(Out, "process ~s ~p ~p ~p ~p~n", [N, Q, M, H * 8, proplists:get_value(heap_size, G)])
      end || N <- [stock, till, cutter, archive]],
     io:format(Out, "table orders ~p ~p~n", [ets:info(orders, size), ets:info(orders, memory) * 8]),
+    [io:format(Out, "table ~s ~p ~p~n", [T, ets:info(T, size), ets:info(T, memory) * 8]) || {T, _, _} <- tables()],
     [io:format(Out, "memory ~s ~p~n", [K, erlang:memory(K)]) || K <- [atom, code, ets, binary]],
     io:format(Out, "atoms ~p~nready~n", [erlang:system_info(atom_count)]).
 
@@ -54,7 +70,7 @@ cutter() ->
     keeper([binary:part(binary:copy(<<I>>, 65536), 0, 100) || I <- lists:seq(1, 100)]).
 
 archive() ->
-    keeper([binary:copy(<<I>>, 100000) || I <- lists:seq(1, 10)]).
+    keeper({[binary:copy(<<I>>, 100000) || I <- lists:seq(1, 10)], [{twin, I div 10, 0} || I <- lists:seq(1, 2)]}).
 
 %% one that is at work: it makes a visit a millisecond, and keeps them only if it is to leak
 desk(heavy) ->

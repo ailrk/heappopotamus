@@ -49,6 +49,8 @@ int main(int argc, char **argv) {
             rt = Runtime_Of(id), allocator = id;
     if (!rt || !rt->types)
         return printf("asked: no runtime %s that answers by type\n", argv[1]), 1;
+    arena = ScratchGet(0, 0)
+                .arena; /* as the map asks: an answer must stand though the runtime borrows such arenas itself */
     for (int a = 3; a < end; a++) {
         if (!strcmp(argv[a], "wait") && a + 1 < end) {
             usleep((useconds_t)atoi(argv[++a]) * 1000);
@@ -86,11 +88,11 @@ int main(int argc, char **argv) {
         } else if (!strcmp(argv[a], "again") && a + 1 < end) {
             HeapObject one, two;
             b32 had = rt->values(p, chunks, n, arena, key, 0, 1, &one) == 1;
-            b32 same = had && rt->value_at(p, chunks, n, arena, key, one.addr, one.mark, &two) &&
+            b32 same = had && rt->value_at(p, chunks, n, arena, key, one.addr, one.mark, one.when, &two) &&
                        two.addr == one.addr && Str8Match(one.says, two.says);
-            b32 moved =
-                had && rt->value_at(p, chunks, n, arena, key, one.addr + 8, one.mark, &two) && two.mark == one.mark;
-            b32 other = had && rt->value_at(p, chunks, n, arena, key, one.addr, one.mark ^ 0x10, &two);
+            b32 moved = had && rt->value_at(p, chunks, n, arena, key, one.addr + 8, one.mark, one.when + 2, &two) &&
+                        two.mark == one.mark;
+            b32 other = had && rt->value_at(p, chunks, n, arena, key, one.addr, one.mark ^ 0x10, one.when + 2, &two);
             printf("again\t%s\t%s\t%s\n", same ? "same" : "not the same",
                    moved ? "found elsewhere" : "not found elsewhere",
                    other ? "another given for it" : "no other given for it");

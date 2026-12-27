@@ -72,7 +72,8 @@ typedef struct {
     RtCache atom_at;
     String8 *names;
     u32 name_count, name_cap;
-    b32 typed; /* its processes are laid out as those of the versions that are read by type */
+    u32 strange; /* so many looks at which they weren't */
+    b32 typed;   /* its processes are laid out as those of the versions that are read by type */
     /* the heaps of the last walk, by where each starts */
     Arena *walk_arena;
     BeamHeap *heaps;
@@ -1025,6 +1026,8 @@ typedef struct BeamWalk {
     u32 nobjs, objs_cap;
     u64 *msgs; /* the messages waiting */
     u32 nmsgs;
+    u64 when;     /* which collection of this process it was read after; of a table's row, which doesn't move: 0 */
+    u32 rows;     /* of a table: so many were found */
     u64 row_term; /* of a table's row: where it is */
     b32 (*see)(void *ctx, struct BeamWalk *w, u64 proc, u8 const *ps);
     void *see_ctx;
@@ -1470,6 +1473,16 @@ internal b32 beam_uncollected(Beam *b, u8 const *was, u8 const *now) {
            !((u32)GetLE(now + h + P_STATE, 4) & (STATE_GC | STATE_FREE | STATE_EXITING));
 }
 
+/* A process collects by itself: the number of its collection is made of what each of them changes. (It counts the small ones
+ * since the last full one, so the count alone would come again) */
+internal u64 beam_when(Beam *b, u8 const *ps) {
+    i32 const at[] = { 0, P_OLD, P_OLD_TOP };
+    u64 hash = Hash64(GetLE(ps, 8) ^ GetLE(ps + b->heap + P_GCS, 2) << 48);
+    for (u32 i = 0; i < ArrayCount(at); i++)
+        hash = Hash64(hash ^ GetLE(ps + b->heap + at[i], 8));
+    return hash | 1;
+}
+
 /* The terms of one process, from its roots. What it stands on (its stack, its registers, its dictionary) is little, and is
  * read in a moment in which it does nothing; its heaps, up to where they went then, may be read while it goes on, if it
  * doesn't collect. false: it did. messages: those waiting are looked into; else only counted, as it takes them too fast */
@@ -1500,6 +1513,7 @@ internal b32 beam_one(BeamWalk *w, u64 proc, u8 const *ps, b32 messages, BeamOne
             return b_false;
         frags += used * 8;
     }
+    w->when = beam_when(b, ps);
     BeamModule *m = &w->c->modules[w->module];
     if (m->process == NONE_)
         m->process = beam_type(w->c, w->module, Str8Lit("processes"), Type_Other);
@@ -1835,6 +1849,7 @@ internal u32 beam_name(Proc *p, Beam *b, BeamCensus *c, Arena *arena, u8 const *
 
 /* from a table's owner (its pid) in a table, erl_db_util.h: of 27 and 28 */
 enum {
+    T_TYPE = -4, /* a set, a bag, a tree... */
     T_NAME = 32,
     T_COUNT = 64,
     T_BYTES = 72,
@@ -1844,7 +1859,9 @@ enum {
     T_SEGMENTS = 160,
     T_ROOT = 128, /* a tree's */
     T_READ = 512,
-    ROWS_MOST = 200000 /* of one table looked at */
+    TABLE_ORDERED = 1 << 7,
+    TABLE_FOREST = 1 << 8, /* and many may write to it at once */
+    ROWS_MOST = 200000     /* of one table looked at */
 };
 
 typedef struct {
@@ -1852,51 +1869,132 @@ typedef struct {
     u32 count, cap;
 } BeamRows;
 
-/* where the rows of a table are */
-internal BeamRows beam_rows(Proc *p, Arena *arena, u8 const *t, b32 *tree, u64 count) {
-    BeamRows rows = { .cap = (u32)Min(count + 1024, (u64)ROWS_MOST) };
-    rows.items = PushArrayNoZero(arena, u64, rows.cap + 1);
-    u64 slots = GetLE(t + T_SLOTS, 8), segs = GetLE(t + T_SEGMENTS, 8);
-    *tree = !(slots >= 256 && slots <= (1ull << 32) && segs && !(segs & 7));
-    if (*tree) {
-        /* level by level: a row has its left and its right before it */
-        u64 root = GetLE(t + T_ROOT, 8);
-        if (root && !(root & 7))
-            rows.items[rows.count++] = root;
-        for (u32 i = 0; i < rows.count; i++) {
-            u8 *two = Rt_ReadBytes(p, arena, rows.items[i], 16);
-            for (u32 k = 0; two && k < 2 && rows.count < rows.cap; k++)
-                if (GetLE(two + k * 8, 8))
-                    rows.items[rows.count++] = GetLE(two + k * 8, 8);
-        }
-        return rows;
-    }
-    for (u64 from = 0; from < slots && rows.count < rows.cap;) {
-        u64 seg = (from + 2048 - 256) >> 11, first = from & 2047, n = from ? 2048 : 256;
-        b32 ok;
-        u64 at = Rt_ReadWord(p, segs + seg * 8, &ok);
-        n = Min(n, slots - from);
-        u8 *heads = ok && at ? Rt_ReadBytes(p, arena, at + first * 8, (u32)n * 8) : 0;
-        for (u64 i = 0; heads && i < n && rows.count < rows.cap; i++)
-            if (GetLE(heads + i * 8, 8))
-                rows.items[rows.count++] = GetLE(heads + i * 8, 8);
-        from += n;
-    }
-    /* and what stands behind each in its slot, a step for all at once */
-    for (u32 from = 0; from < rows.count && rows.count < rows.cap;) {
-        u32 to = rows.count, n = to - from;
-        u64 *next = PushArray(arena, u64, n);
+internal void beam_row_add(BeamRows *rows, u64 at) {
+    if (at && !(at & 7) && rows->count < rows->cap)
+        rows->items[rows->count++] = at;
+}
+
+/* what the rows from `from` on lead to by the first `words` words of each (the next in a slot; a tree's left and right), and
+ * those again: a step for all of them at once */
+internal void beam_rows_follow(Proc *p, Arena *arena, BeamRows *rows, u32 from, u32 words) {
+    while (from < rows->count && rows->count < rows->cap) {
+        u32 to = rows->count, n = to - from;
+        u64 *lead = PushArray(arena, u64, (usize)n * words);
         u8 **dst = PushArrayNoZero(arena, u8 *, n);
         u32 *want = PushArrayNoZero(arena, u32, n), *got = PushArray(arena, u32, n);
         for (u32 i = 0; i < n; i++)
-            dst[i] = (u8 *)&next[i], want[i] = 8;
-        Proc_ReadMany(p, rows.items + from, dst, want, got, n);
-        for (u32 i = 0; i < n && rows.count < rows.cap; i++)
-            if (got[i] == 8 && next[i] && !(next[i] & 7))
-                rows.items[rows.count++] = next[i];
+            dst[i] = (u8 *)&lead[(usize)i * words], want[i] = words * 8;
+        Proc_ReadMany(p, rows->items + from, dst, want, got, n);
+        for (u32 i = 0; i < n; i++)
+            for (u32 k = 0; k < words && got[i] == words * 8; k++)
+                beam_row_add(rows, lead[(usize)i * words + k]);
         from = to;
     }
+}
+
+/* is there a row of a tree at `at`: a left and a right, a balance of -1 to 1, then its terms, a tuple first? */
+internal b32 beam_is_tree_row(Proc *p, Arena *arena, u64 at) {
+    u8 *row = at && !(at & 7) ? Rt_ReadBytes(p, arena, at, 48) : 0;
+    i32 balance = row ? (i32)GetLE(row + 16, 4) : 9;
+    return row && balance >= -1 && balance <= 1 && !(GetLE(row, 8) & 7) && !(GetLE(row + 8, 8) & 7) &&
+           (GetLE(row + 40, 8) & 0x3f) == 0 && GetLE(row + 40, 8) >> 6 &&
+           GetLE(row + 32, 8) > GetLE(row + 40, 8) >> 6 && GetLE(row + 32, 8) < (1u << 28);
+}
+
+/* An ordered table many may write to at once (erl_db_catree.h) is a tree of trees: a node of it says whether it is one of
+ * the trees, with its root, or leads to two more nodes. Before these there are locks, whose size depends on how the
+ * emulator was built: so they are found behind the word that says that the node is valid */
+internal void beam_rows_forest(Proc *p, Arena *arena, u64 root, BeamRows *rows) {
+    enum {
+        NODE = 512,
+        NODES = 1 << 16
+    };
+    u64 *nodes = PushArrayNoZero(arena, u64, NODES);
+    u32 n = 0;
+    if (root && !(root & 7))
+        nodes[n++] = root;
+    for (u32 i = 0; i < n; i++) {
+        u8 *node = Rt_ReadBytes(p, arena, nodes[i], NODE);
+        if (!node)
+            node = Rt_ReadBytes(p, arena, nodes[i], NODE / 2); /* (the last one before memory that isn't there) */
+        u32 end = node ? NODE / 2 : 0;
+        b32 tree = node && node[0], found = b_false;
+        for (u32 off = 24; off + 16 <= end && !found; off += 8) {
+            if ((GetLE(node + off - 8, 4) & 0xff) != 1)
+                continue;
+            u64 a = GetLE(node + off, 8), b = GetLE(node + off + 8, 8);
+            if (tree && beam_is_tree_row(p, arena, a)) {
+                beam_row_add(rows, a);
+                found = b_true;
+            } else if (!tree && a && b && !((a | b) & 7) && a != b && n + 2 <= NODES) {
+                u8 *one = Rt_ReadBytes(p, arena, a, 8), *two = Rt_ReadBytes(p, arena, b, 8);
+                found = one && two && one[0] <= 1 && two[0] <= 1;
+                if (found)
+                    nodes[n++] = a, nodes[n++] = b;
+            }
+        }
+    }
+}
+
+/* where the rows of a table are, and how many bytes of its own stand before the terms of each */
+internal BeamRows beam_rows(Proc *p, Arena *arena, u8 const *t, u32 *head) {
+    BeamRows rows = { .cap = ROWS_MOST };
+    rows.items = PushArrayNoZero(arena, u64, rows.cap);
+    u32 type = (u32)GetLE(t + T_TYPE, 4);
+    *head = type & (TABLE_ORDERED | TABLE_FOREST) ? 40 : 32;
+    if (type & TABLE_FOREST) {
+        beam_rows_forest(p, arena, GetLE(t + T_ROOT, 8), &rows);
+        beam_rows_follow(p, arena, &rows, 0, 2);
+        return rows;
+    }
+    if (type & TABLE_ORDERED) {
+        beam_row_add(&rows, GetLE(t + T_ROOT, 8));
+        beam_rows_follow(p, arena, &rows, 0, 2);
+        return rows;
+    }
+    /* A hash table: its first segment has 256 slots, each other one 2048. They are counted on through all of them, and a slot's
+     * place in its segment is its number's rest by 2048: the second segment begins at its 256th and goes round */
+    u64 slots = GetLE(t + T_SLOTS, 8), segs = GetLE(t + T_SEGMENTS, 8);
+    if (slots > (1ull << 32) || !segs || (segs & 7))
+        return rows;
+    for (u64 from = 0; from < slots && rows.count < rows.cap;) {
+        u32 n = from ? 2048 : 256;
+        b32 ok;
+        u64 at = Rt_ReadWord(p, segs + ((from + 2048 - 256) >> 11) * 8, &ok);
+        u8 *heads = ok && at ? Rt_ReadBytes(p, arena, at, n * 8) : 0;
+        for (u64 slot = from; heads && slot < from + n && slot < slots; slot++)
+            beam_row_add(&rows, GetLE(heads + (slot & 2047) * 8, 8));
+        from += n;
+    }
+    beam_rows_follow(p, arena, &rows, 0, 1);
     return rows;
+}
+
+/* How many rows a table says it has, and how many bytes; ~0: not known. The counters of one that many may write to at once are
+ * spread: a pair for some of the processors each, a cache line apart. How many pairs a variable of the emulator's says, of
+ * whose name there are two; where they begin depends on how it was built: right is what adds up to the rows that were found */
+internal void beam_table_count(Proc *p, Arena *arena, u8 const *t, u64 found, u64 *rows, u64 *bytes) {
+    *rows = GetLE(t + T_COUNT, 8);
+    *bytes = GetLE(t + T_BYTES, 8);
+    if (!t[T_SPREAD])
+        return;
+    u64 at = *rows, places[4];
+    *rows = *bytes = ~0ull;
+    u32 n =
+        at && !(at & 7) ? Proc_SymbolsEnding(p, Str8Lit("reader_groups_array_size"), places, ArrayCount(places)) : 0;
+    for (u32 k = 0; k < n * 2; k++) {
+        b32 ok;
+        u64 many = Rt_ReadWord(p, places[k / 2], &ok) & 0xffffffff, from = k & 1 ? 64 : 16;
+        u8 *all = ok && many && many <= 4096 ? Rt_ReadBytes(p, arena, at + from, (u32)many * 64) : 0;
+        i64 sum = 0, size = 0;
+        for (u64 i = 0; all && i < many; i++)
+            sum += (i64)GetLE(all + i * 64, 8), size += (i64)GetLE(all + i * 64 + 8, 8);
+        if (all && (u64)sum == found && size > 0 && size < (1ll << 40)) {
+            *rows = (u64)sum;
+            *bytes = (u64)size;
+            return;
+        }
+    }
 }
 
 /* each row by itself: its terms lie one after another behind its head. `see` 0: they are given to `row` */
@@ -1906,9 +2004,10 @@ internal void beam_each_row(BeamWalk *w, u8 const *t, BeamRowFn *fn, void *ctx) 
         BATCH = 512,
         GUESS = 512
     };
-    b32 tree, own = !fn;
-    BeamRows rows = beam_rows(w->p, w->arena, t, &tree, t[T_SPREAD] ? ROWS_MOST : GetLE(t + T_COUNT, 8));
-    u32 head = tree ? 40 : 32;
+    b32 own = !fn;
+    u32 head;
+    BeamRows rows = beam_rows(w->p, w->arena, t, &head);
+    w->rows = rows.count;
     Arena *data = ArenaAlloc(GB(1));
     for (u32 from = 0; from < rows.count && !w->enough; from += BATCH) {
         u32 n = Min(rows.count - from, (u32)BATCH);
@@ -2236,6 +2335,10 @@ internal b32 beam_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
     }
     if (!live || right < live - live / 8 || (b->old >= 0 && b->old != b->heap + P_OLD_END) ||
         b->heap + P_READ > B_PROC_READ) {
+        /* (a few looks long: when it begins, there may be hardly a process yet) */
+        if (live > 8 && ++b->strange > 3)
+            out->never =
+                Str8Lit("of the BEAM, OTP 27 and 28 are read by type, and this one's processes are laid out otherwise");
         ScratchRelease(t);
         return b_false;
     }
@@ -2356,25 +2459,30 @@ internal b32 beam_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
         ArenaClear(work);
         u8 const *tb = tables[i].t;
         u32 m = beam_table_module(p, b, c, work, &tables[i]);
-        u64 rows = tb[T_SPREAD] ? 0 : GetLE(tb + T_COUNT, 8), bytes = tb[T_SPREAD] ? 0 : GetLE(tb + T_BYTES, 8);
+        u64 rows, bytes;
+        beam_table_count(p, work, tb, 0, &rows, &bytes);
         if (tb[T_COMPRESSED]) {
             HeapType *type = &c->types[beam_type(c, m, Str8Lit("rows, compressed"), Type_Other)];
-            type->count += rows, type->bytes += bytes;
+            type->count += rows != ~0ull ? rows : 0, type->bytes += bytes != ~0ull ? bytes : 0;
             continue;
         }
         BeamWalk w = beam_walker(p, b, c, work, m, 1 << 16);
         beam_each_row(&w, tb, 0, 0);
+        if (tb[T_SPREAD])
+            beam_table_count(p, work, tb, w.rows, &rows, &bytes);
         ADD(w.seen, w.nseen, w.links, w.nlinks);
         beam_binaries_add(&binaries, w.holds, w.nholds, m);
         u64 told = 0;
         for (u32 k = 0; k < w.nseen; k++)
             told += w.seen[k].bytes;
-        if (rows > ROWS_MOST) {
+        if (w.rows < ROWS_MOST ? rows != ~0ull && rows > w.rows + w.rows / 50 + 16 : b_true) {
+            /* more than are looked at, or some that weren't found: it is said, and not left out */
             HeapType *type = &c->types[beam_type(c, m, Str8Lit("rows not looked at"), Type_Other)];
-            type->count += rows - ROWS_MOST, type->bytes += bytes > told ? bytes - told : 0;
-        } else if (bytes > told) {
+            type->count += rows != ~0ull && rows > w.rows ? rows - w.rows : 1;
+            type->bytes += bytes != ~0ull && bytes > told ? bytes - told : 0;
+        } else {
             HeapType *type = &c->types[beam_type(c, m, Str8Lit("the table itself"), Type_Other)];
-            type->count++, type->bytes += bytes - told;
+            type->count++, type->bytes += bytes != ~0ull && bytes > told ? bytes - told : 0;
         }
     }
 #undef ADD
@@ -2407,6 +2515,9 @@ internal b32 beam_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
     out->links = links;
     out->link_count = nlinks;
     out->told = Str8Lit(BEAM_TOLD);
+    out->values_told =
+        Str8Lit("A tuple's elements go by their number. A list of numbers that are letters, too, is shown as text, as "
+                "Erlang's shell does");
     out->counted = b_true; /* what nothing leads to is not among them: it is the garbage told apart */
     ArenaRelease(work);
     ScratchRelease(t);
@@ -2451,9 +2562,19 @@ internal u32 beam_type_of(BeamWalk *w, u64 t) {
     return B_PRIMARY(h) == B_HEADER ? beam_boxed_type(w, at, h, (h >> 2) & 15, arity) : NONE_;
 }
 
-/* two that say the same have the same: by all that is said of it, at length */
+/* two that say the same have the same: by all that is said of it, at length, and of a binary by its bytes */
 internal u64 beam_mark_of(BeamWalk *w, u64 term) {
-    return Str8Hash(beam_says(w, term, 600)) | 1;
+    u64 hash = Str8Hash(beam_says(w, term, 600)), at = B_PTR(term), h, from = 0, to = 0, data = 0;
+    if (B_PRIMARY(term) == B_BOXED && beam_get(w, at, &h)) {
+        if (((h >> 2) & 15) == H_HEAP_BITS && beam_get(w, at + 8, &to))
+            data = at + 16;
+        else if (((h >> 2) & 15) == H_SUB_BITS && beam_get(w, at + 8, &data) && beam_get(w, at + 16, &from) &&
+                 beam_get(w, at + 24, &to))
+            data = B_PTR(data);
+    }
+    u64 n = to > from ? Min((to - from) / 8, (u64)KB(4)) : 0;
+    u8 *bytes = data && n ? Rt_ReadBytes(w->p, w->arena, data + from / 8, (u32)n) : 0;
+    return (bytes ? Hash64(hash ^ Str8Hash(Str8(bytes, n))) : hash) | 1;
 }
 
 internal void beam_field(BeamWalk *w, Arena *arena, HeapObject *o, u32 cap, String8 name, u64 at, u64 term) {
@@ -2478,7 +2599,7 @@ internal HeapObject beam_object(BeamWalk *w, Arena *arena, u64 term, u32 type, b
     };
     u64 at = B_PTR(term), h = 0;
     BeamArea *a = beam_area(w, at, 8);
-    HeapObject o = { .addr = at, .key = w->c->types[type].key };
+    HeapObject o = { .addr = at, .key = w->c->types[type].key, .when = w->when };
     o.says = Str8Copy(arena, beam_short(w->arena, beam_says(w, term, 80), 80));
     o.mark = beam_mark_of(w, term);
     o.fields = PushArray(arena, ObjectField, fields ? FIELDS : 1);
@@ -2501,7 +2622,15 @@ internal HeapObject beam_object(BeamWalk *w, Arena *arena, u64 term, u32 type, b
     BeamRead r = { w->p, w->b, w->arena, a->lo, a->buf, a->n };
     u64 words = beam_size(&r, at, h), kind = (h >> 2) & 15, arity = h >> 6;
     o.size = (u32)Min(words * 8, 1ull << 31);
-    if (!fields || at + words * 8 > a->lo + a->n)
+    if (at + words * 8 > a->lo + a->n)
+        return o;
+    if (kind == H_HEAP_BITS) {
+        o.data = at + 16, o.data_len = beam_in(a, at + 8) / 8;
+    } else if (kind == H_SUB_BITS && !(beam_in(a, at + 16) & 7)) {
+        u64 from = beam_in(a, at + 16), to = beam_in(a, at + 24);
+        o.data = B_PTR(beam_in(a, at + 8)) + from / 8, o.data_len = to > from ? (to - from) / 8 : 0;
+    }
+    if (!fields)
         return o;
     if (kind == H_TUPLE) {
         for (u64 i = 0; i < arity; i++)
@@ -2547,10 +2676,12 @@ internal HeapObject beam_process_object(BeamWalk *w, Arena *arena, u32 type, u64
     return o;
 }
 
-/* goes through the processes and the tables of a box, or of all (module NONE_) */
-internal void beam_through(Proc *p, Beam *b, BeamCensus *c, Arena *work, u32 module, u32 want, BeamSee *see,
-                           void *ctx) {
-    ArenaTemp t = ScratchGet(&work, 1);
+/* goes through the processes and the tables of a box, or of all (module NONE_). answer: where `see` puts what it finds, which
+ * may be a scratch arena of who asks */
+internal void beam_through(Proc *p, Beam *b, BeamCensus *c, Arena *work, Arena *answer, u32 module, u32 want,
+                           BeamSee *see, void *ctx) {
+    Arena *taken[] = { work, answer };
+    ArenaTemp t = ScratchGet(taken, 2);
     u64 *procs;
     u8 **ps;
     u32 live = beam_processes(p, b, t.arena, &procs, &ps);
@@ -2589,6 +2720,7 @@ internal void beam_through(Proc *p, Beam *b, BeamCensus *c, Arena *work, u32 mod
         w.looks = b_true;
         w.see = see;
         w.see_ctx = ctx;
+        w.when = 0;
         beam_each_row(&w, tables[i].t, 0, 0);
         enough = w.enough;
     }
@@ -2611,8 +2743,10 @@ typedef struct {
     u64 skip;
     u32 most, count;
     HeapObject *out;
-    u64 addr, mark; /* the one that is looked for; both 0: any */
-    b32 exact;      /* it is where it was */
+    b32 one;              /* a single one is looked for: */
+    u64 addr, mark, when; /* where it was, what it says, and after which collection */
+    u32 alike;            /* so many say the same */
+    b32 exact;            /* it is where it was */
 } BeamPick;
 
 internal int beam_place_cmp(void const *a, void const *b, void *ctx) {
@@ -2636,7 +2770,7 @@ internal b32 beam_pick_binaries(BeamPick *x, BeamWalk *w, u64 id) {
         u64 size = h ? GetLE(h + 24, 8) : 0, refs = h ? GetLE(h + 16, 8) : 0;
         if (!refs || size > (1ull << 36) ||
             Str8FindSubstr(x->key, Str8C(beam_binary_kind(it->used, it->reach, size))) == STR8_NOT_FOUND ||
-            (x->addr && x->addr != it->addr))
+            (x->one && x->addr != it->addr))
             continue;
         if (x->skip) {
             x->skip--;
@@ -2647,6 +2781,7 @@ internal b32 beam_pick_binaries(BeamPick *x, BeamWalk *w, u64 id) {
                          .size = (u32)Min(size + 32, 1ull << 31),
                          .key = w->c->types[x->type].key,
                          .mark = Hash64(it->addr) | 1 };
+        o.data = it->addr + 32, o.data_len = size;
         o.says = head ? Str8F(x->arena, "\"%.*s\"", Str8Expand(Rt_Text(w->arena, head, size, 40))) : Str8(0, 0);
         o.fields = PushArray(x->arena, ObjectField, 4);
         String8 const names[] = { Str8Lit("bytes"), Str8Lit("of them used here"), Str8Lit("held by"),
@@ -2670,7 +2805,7 @@ internal b32 beam_pick(void *ctx, BeamWalk *w, u64 proc, u8 const *ps) {
             return b_false;
         }
         HeapObject o = beam_process_object(w, x->arena, x->type, proc, ps);
-        if (!x->mark || o.mark == x->mark)
+        if (!x->one || (proc == x->addr && o.mark == x->mark))
             x->out[x->count++] = o;
         return x->count == x->most;
     }
@@ -2681,12 +2816,13 @@ internal b32 beam_pick(void *ctx, BeamWalk *w, u64 proc, u8 const *ps) {
     Sort(w->objs, w->nobjs, sizeof(u64), beam_place_cmp, 0);
     for (u32 i = (u32)x->skip; i < w->nobjs && !x->exact; i++) {
         u64 term = w->objs[i];
-        if (x->addr || x->mark) {
-            b32 here = B_PTR(term) == x->addr;
-            if (x->mark ? beam_mark_of(w, term) != x->mark : !here)
+        if (x->one) {
+            /* where it was, if nothing has moved since; else the one that says the same, if there is but one */
+            b32 here = B_PTR(term) == x->addr && w->when == x->when;
+            if (!(here && !x->mark) && beam_mark_of(w, term) != x->mark)
                 continue;
-            if (x->count && !here)
-                continue; /* another that says the same: the first is kept, unless it is there still */
+            if (!here && x->alike++)
+                continue;
             x->out[0] = beam_object(w, x->arena, term, x->type, b_true);
             x->count = 1;
             x->exact = here;
@@ -2697,7 +2833,7 @@ internal b32 beam_pick(void *ctx, BeamWalk *w, u64 proc, u8 const *ps) {
         }
     }
     x->skip = 0;
-    return x->exact || (x->count == x->most && !x->addr && !x->mark);
+    return x->exact || (x->count == x->most && !x->one);
 }
 
 internal u32 beam_picked(Proc *p, BeamPick *x, String8 key) {
@@ -2713,7 +2849,7 @@ internal u32 beam_picked(Proc *p, BeamPick *x, String8 key) {
     x->key = key;
     x->binaries = Str8HasPrefix(c->types[x->type].name, Str8Lit("large binaries"));
     Arena *work = ArenaAlloc(GB(8));
-    beam_through(p, b, c, work, module, x->type, beam_pick, x);
+    beam_through(p, b, c, work, x->arena, module, x->type, beam_pick, x);
     ArenaRelease(work);
     return x->count;
 }
@@ -2725,11 +2861,11 @@ internal u32 beam_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, Stri
     return beam_picked(p, &x, key);
 }
 
-internal b32 beam_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark,
+internal b32 beam_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark, u64 when,
                            HeapObject *out) {
     Unused(chunks), Unused(n);
-    BeamPick x = { .arena = arena, .most = 1, .out = out, .addr = addr, .mark = mark };
-    return beam_picked(p, &x, key) != 0;
+    BeamPick x = { .arena = arena, .most = 1, .out = out, .one = b_true, .addr = addr, .mark = mark, .when = when };
+    return beam_picked(p, &x, key) && (x.exact || x.alike <= 1);
 }
 
 typedef struct {
@@ -2873,7 +3009,7 @@ internal u32 beam_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64
         return 0;
     BeamHolders x = { arena, addr, max, 0, out, field_of };
     Arena *work = ArenaAlloc(GB(8));
-    beam_through(p, b, beam_census(p), work, NONE_, NONE_, beam_holders_see, &x);
+    beam_through(p, b, beam_census(p), work, arena, NONE_, NONE_, beam_holders_see, &x);
     ArenaRelease(work);
     return x.count;
 }
