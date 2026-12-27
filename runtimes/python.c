@@ -627,18 +627,38 @@ typedef struct {
 
 typedef struct {
     u32 type; /* PY_NONE: no object; else its place in the types */
+    u32 form; /* and in the forms */
     u8 off;   /* where in the block the object begins; of no object: where what is in it does */
     u8 used, claimed;
 } PyBlock;
 
 typedef struct {
     HeapType is;
-    u32 basic, item;   /* an object's bytes, and those of each of its items (tp_basicsize, tp_itemsize) */
-    b32 inline_values; /* its attributes are behind that, in the same block (3.13 on) */
-    b32 list;
     b32 leaf; /* it refers to nothing: a number, letters */
     b32 shut; /* what it refers to is the program's as a whole, and not held by who has it: a module, a class, a function */
 } PyType;
+
+/* what an object is in memory: by the built-in type its class comes from, whatever that is called */
+typedef enum {
+    Py_Plain,  /* its members only */
+    Py_Number, /* nothing in it but a number, or bytes */
+    Py_Str,
+    Py_List,
+    Py_Tuple,
+    Py_Dict,
+    Py_Set,
+    Py_Deque,
+    Py_Weak,  /* a weak reference: it doesn't hold what it leads to */
+    Py_Frame, /* a generator, a coroutine: the variables of its function are behind its members */
+} PyKind;
+
+/* of each class object (two classes of one name are one type to the reader, but may be two forms) */
+typedef struct {
+    u32 type, kind;
+    u32 members, basic; /* an object's own members, from here to there: what its built-in type doesn't have */
+    u32 watchers;       /* of its own members, the one with its weak references; 0: none */
+    b32 inline_values;  /* its attributes are behind that, in the same block (3.13 on) */
+} PyForm;
 
 typedef struct {
     Proc *p;
@@ -656,7 +676,11 @@ typedef struct {
     u32 block_count;
     PyType *types;
     u32 type_count, type_cap;
-    RtCache type_at; /* a type object's address -> its place + 1; 0: it is none */
+    PyForm *forms;
+    u32 form_count, form_cap;
+    u32 *refs, *parts; /* what an object refers to, and the blocks that belong to it (py_refs) */
+    u32 ref_count, ref_cap, part_count, part_cap;
+    RtCache type_at; /* a type object's address -> its form's place + 1; 0: it is none */
     RtCache by_key;
     PyCtx names;
 } PyCensus;
@@ -748,8 +772,54 @@ internal u64 py_dict_get(PyCensus *c, u64 dict, String8 key) {
 #define PY_HEAP_TYPE (1ull << 9)
 #define PY_COLLECTED (1ull << 14)
 
-/* the type whose object is at `addr`: its place in the types, PY_NONE if no type is there */
-internal u32 py_type_at(PyCensus *c, u64 addr) {
+#define PY_TYPE_BASE 256 /* tp_base */
+#define PY_TYPE_WEAK 208 /* tp_weaklistoffset */
+
+/* what an object of a type is in memory, and how many bytes of it are its built-in type's */
+internal u32 py_kind(PyCensus *c, u64 type, u64 flags, u32 *basic) {
+    static struct {
+        u64 flag;
+        u32 kind;
+    } const flagged[] = { { 1ull << 24, Py_Number }, { 1ull << 25, Py_List }, { 1ull << 26, Py_Tuple },
+                          { 1ull << 27, Py_Number }, { 1ull << 28, Py_Str },  { 1ull << 29, Py_Dict } };
+    static struct {
+        char const *name;
+        u32 kind;
+    } const named[] = {
+        { "float", Py_Number },          { "complex", Py_Number },          { "set", Py_Set },
+        { "frozenset", Py_Set },         { "generator", Py_Frame },         { "coroutine", Py_Frame },
+        { "async_generator", Py_Frame }, { "collections.deque", Py_Deque }, { "weakref.ReferenceType", Py_Weak }
+    };
+    u64 flag = 0;
+    u32 kind = Py_Plain;
+    for (u32 i = 0; i < ArrayCount(flagged); i++)
+        if (flags & flagged[i].flag)
+            flag = flagged[i].flag, kind = flagged[i].kind;
+    u64 at = type;
+    for (u32 steps = 0; steps < 64 && at; steps++) {
+        u8 const *t = py_bytes(c, at, PY_TYPE_DICT + 8);
+        if (!t)
+            break;
+        u64 up = GetLE(t + PY_TYPE_BASE, 8);
+        *basic = (u32)Min(GetLE(t + 32, 8), (u64)MB(1));
+        if (flag) {
+            u8 const *above = up ? py_bytes(c, up, PY_TYPE_DICT + 8) : 0;
+            if (!above || !(GetLE(above + 168, 8) & flag))
+                return kind;
+        } else {
+            String8 name = py_type_name(&c->names, at);
+            for (u32 i = 0; i < ArrayCount(named); i++)
+                if (!(GetLE(t + 168, 8) & PY_HEAP_TYPE) && Str8Match(name, Str8C(named[i].name)))
+                    return named[i].kind;
+        }
+        at = up;
+    }
+    *basic = 16; /* (object's: its count and its type) */
+    return Py_Plain;
+}
+
+/* the type whose object is at `addr`: its place in the forms, PY_NONE if no type is there */
+internal u32 py_form_at(PyCensus *c, u64 addr) {
     if (addr < 0x10000 || (addr & 7) || addr >> 47)
         return PY_NONE;
     b32 found;
@@ -803,12 +873,22 @@ internal u32 py_type_at(PyCensus *c, u64 addr) {
             c->types[at] = (PyType){ .is = is, .leaf = leaf, .shut = shut };
             if (key)
                 *key = at + 1;
-            c->types[at].list = Str8Match(is.key, Str8Lit("builtins.list"));
         }
-        PyType *type = &c->types[at];
-        type->basic = Max(type->basic, (u32)Min(GetLE(t + 32, 8), (u64)MB(1)));
-        type->item = Max(type->item, (u32)Min(GetLE(t + 40, 8), (u64)MB(1)));
-        type->inline_values = type->inline_values || (c->l.tp_flags && flags & PY_INLINE_VALUES);
+        if (c->form_count == c->form_cap) {
+            u32 cap = Max(c->form_cap * 2, 256u);
+            PyForm *more = PushArray(c->arena, PyForm, cap);
+            if (c->form_count)
+                MemCopy(more, c->forms, c->form_count * sizeof(PyForm));
+            c->forms = more;
+            c->form_cap = cap;
+        }
+        PyForm form = { .type = at,
+                        .basic = (u32)Min(GetLE(t + 32, 8), (u64)MB(1)),
+                        .watchers = (u32)GetLE(t + PY_TYPE_WEAK, 8),
+                        .inline_values = c->l.tp_flags && flags & PY_INLINE_VALUES };
+        form.kind = py_kind(c, addr, flags, &form.members);
+        c->forms[c->form_count] = form;
+        at = c->form_count++;
     }
     if (slot)
         *slot = at == PY_NONE ? 0 : at + 1;
@@ -822,11 +902,11 @@ internal PyBlock py_block_read(PyCensus *c, u8 const *b, u64 size) {
         /* (the count is in the lower half; an address in its place is not one) */
         if (!refs || (refs >> 32 & 0xffff))
             continue;
-        u32 type = py_type_at(c, GetLE(b + off + 8, 8));
-        if (type != PY_NONE)
-            return (PyBlock){ type, (u8)off, 1, 0 };
+        u32 form = py_form_at(c, GetLE(b + off + 8, 8));
+        if (form != PY_NONE)
+            return (PyBlock){ c->forms[form].type, form, (u8)off, 1, 0 };
     }
-    return (PyBlock){ PY_NONE, 0, 1, 0 };
+    return (PyBlock){ .type = PY_NONE, .used = 1 };
 }
 
 /* the pools there are, and what is in them */
@@ -927,7 +1007,7 @@ internal void py_values_mark(PyCensus *c) {
         word += tagged;
         u32 at = py_block_at(c, word, &start);
         if (at != PY_NONE && at != i && c->blocks[at].used && word - start < 256)
-            c->blocks[at] = (PyBlock){ PY_NONE, (u8)(word - start), 1, 0 };
+            c->blocks[at] = (PyBlock){ .type = PY_NONE, .off = (u8)(word - start), .used = 1 };
     }
 }
 
@@ -991,7 +1071,7 @@ internal b32 py_census(PyCensus *c, Proc *p, Arena *arena, Chunk const *chunks, 
         for (u32 k = 0; k < pool->count; k++) {
             PyBlock *b = &c->blocks[pool->first + k];
             if (b->claimed)
-                *b = (PyBlock){ PY_NONE, 0, 0, 0 };
+                *b = (PyBlock){ .type = PY_NONE };
             else
                 *b = py_block_read(c, pool->bytes + PY_POOL_HEAD + (usize)k * pool->size, pool->size);
         }
@@ -1032,8 +1112,8 @@ internal String8 py_installed(PyCensus *c, u64 dict) {
     for (u64 i = 0; e && i < used; i++) {
         u64 value = GetLE(e + i * entry + entry - 8, 8);
         u8 const *o = value && !(value & 7) ? py_bytes(c, value, 24) : 0;
-        u32 type = o ? py_type_at(c, GetLE(o + 8, 8)) : PY_NONE;
-        if (type == PY_NONE || !Str8Match(c->types[type].is.key, Str8Lit("builtins.function")))
+        u32 form = o ? py_form_at(c, GetLE(o + 8, 8)) : PY_NONE;
+        if (form == PY_NONE || !Str8Match(c->types[c->forms[form].type].is.key, Str8Lit("builtins.function")))
             continue;
         String8 module = py_str_at(c, py_dict_get(c, GetLE(o + 16, 8), Str8Lit("__name__"))); /* func_globals */
         if (module.size && !Str8Match(module, Str8Lit("__main__")))
@@ -1072,28 +1152,184 @@ internal void py_whose(PyCensus *c) {
     }
 }
 
-/* How far a block is to be looked at for pointers: to the end of the object (or of what belongs to it). Behind it are
- * leftovers of what was in the block before, and an old pointer there would claim what is another's */
-internal u32 py_extent(PyCensus *c, u32 object, u32 block, u8 const *b, u32 got) {
-    PyType const *type = &c->types[c->blocks[object].type];
-    u32 off = c->blocks[object].off;
-    if (block == object) {
-        if (type->inline_values || off + 24 > got)
-            return got;
-        u64 items = type->item ? GetLE(b + off + 16, 8) : 0;
-        if (items >> 63)
-            items = 0 - items;
-        return (u32)Min((u64)got, off + type->basic + Min(items, (u64)got) * type->item);
+/* a word that is a reference: noted, if what is there is an object that was read (None and what else is in the
+ * interpreter's file is not) */
+internal void py_ref(PyCensus *c, u64 word) {
+    u64 start = 0;
+    u32 to = word < 0x10000 || word >> 47 || word & 7 ? PY_NONE : py_block_at(c, word, &start);
+    if (to == PY_NONE || !c->blocks[to].used || c->blocks[to].type == PY_NONE || word != start + c->blocks[to].off)
+        return;
+    if (c->ref_count == c->ref_cap) {
+        u32 cap = Max(c->ref_cap * 2, 4096u), *more = PushArrayNoZero(c->arena, u32, cap);
+        if (c->ref_count)
+            MemCopy(more, c->refs, c->ref_count * sizeof(u32));
+        c->refs = more;
+        c->ref_cap = cap;
     }
-    /* a list's items: it has room for more than there are */
-    if (type->list) {
-        u64 size;
-        u32 its;
-        u8 const *list = py_block_bytes(c, object, &size, &its);
-        if (off + c->l.list_size + 8 <= its)
-            return (u32)Min((u64)got, GetLE(list + off + c->l.list_size, 8) * 8);
+    c->refs[c->ref_count++] = to;
+}
+
+/* a block that is no object and belongs to the one that points to it: a list's items, a dict's table */
+internal void py_part(PyCensus *c, u64 word) {
+    u64 start = 0;
+    u32 to = word < 0x10000 || word >> 47 ? PY_NONE : py_block_at(c, word, &start);
+    if (to == PY_NONE || !c->blocks[to].used || c->blocks[to].type != PY_NONE ||
+        word - start > Max((u32)c->blocks[to].off, 64u))
+        return;
+    /* (one is pointed to twice at most, and soon after: a deque's first block, which is its last) */
+    for (u32 i = c->part_count; i > 0 && i + 4 > c->part_count; i--)
+        if (c->parts[i - 1] == to)
+            return;
+    if (c->part_count == c->part_cap) {
+        u32 cap = Max(c->part_cap * 2, 1024u), *more = PushArrayNoZero(c->arena, u32, cap);
+        if (c->part_count)
+            MemCopy(more, c->parts, c->part_count * sizeof(u32));
+        c->parts = more;
+        c->part_cap = cap;
     }
-    return got;
+    c->parts[c->part_count++] = to;
+}
+
+/* n references one after another at an address, `step` bytes from one to the next */
+internal void py_ref_array(PyCensus *c, u64 addr, u64 n, u32 step) {
+    if (addr & 7 || n > MB(256) / step)
+        return;
+    u8 const *b = n ? py_bytes(c, addr, (u32)((n - 1) * step + 8)) : 0;
+    for (u64 i = 0; b && i < n; i++)
+        py_ref(c, GetLE(b + i * step, 8));
+}
+
+/* a dict's: its keys and values, in one table, or its values apart from keys that all of a class have together */
+internal void py_dict_refs(PyCensus *c, u64 keys, u64 values) {
+    u8 const *k = keys && !(keys & 7) ? py_bytes(c, keys, 32) : 0;
+    if (!k || k[8] < 3 || k[8] > 40 || k[9] > 44 || k[10] > 2)
+        return;
+    u64 used = GetLE(k + 24, 8), entries = keys + 32 + (1ull << k[9]);
+    if (used > (1ull << k[8]))
+        return;
+    if (values || k[10] == 2) {
+        /* (behind a word of their own from 3.13 on; the keys are the class's) */
+        py_part(c, values);
+        /* (its third byte: they are in the instance itself, which has said them) */
+        u8 const *v = values ? py_bytes(c, values, 8) : 0;
+        if (v && !(c->l.version >= 0x030d0000 && v[2]))
+            py_ref_array(c, values + (c->l.version >= 0x030d0000 ? 8 : 0), used, 8);
+        return;
+    }
+    py_part(c, keys);
+    if (k[10] == 1) {
+        py_ref_array(c, entries, used * 2, 8);
+    } else {
+        py_ref_array(c, entries + 8, used, 24);
+        py_ref_array(c, entries + 16, used, 24);
+    }
+}
+
+/* What an object refers to (c->refs) and what belongs to it (c->parts), by what its class says it is. A word is never
+ * taken for a reference because it looks like one: the letters of a str may, and what is left in a block from before.
+ * Of a C module's type it isn't known which members are references. There each that leads to where an object begins is
+ * taken for one, and a block it leads to is its own, but not looked into */
+internal void py_refs(PyCensus *c, u32 object) {
+    c->ref_count = c->part_count = 0;
+    PyBlock const *self = &c->blocks[object];
+    PyForm const *form = &c->forms[self->form];
+    PyLayout const *l = &c->l;
+    u64 size;
+    u32 got, off = self->off;
+    u8 const *b = py_block_bytes(c, object, &size, &got), *o = b + off;
+    u32 have = got > off ? got - off : 0;
+#define WORD(at) ((at) + 8u <= have ? GetLE(o + (at), 8) : 0)
+    /* before the collector's header: its dict (or, before 3.13, its values: py_values_mark). 3.11 has them the other way
+     * round; since then the first word is who watches it, and a weak reference holds nothing */
+    for (u32 at = l->version >= 0x030c0000 ? 8 : 0; at + 16 < off; at += 8) {
+        u64 word = GetLE(b + at, 8);
+        b32 values = l->version >= 0x030c0000 ? word & 1 : at == 0;
+        if (l->version >= 0x030d0000 || !values) {
+            py_ref(c, word);
+            continue;
+        }
+        word = l->version >= 0x030c0000 ? word + 1 : word;
+        u64 start = 0;
+        u32 to = word ? py_block_at(c, word, &start) : PY_NONE;
+        if (to == PY_NONE || !c->blocks[to].used || c->blocks[to].type != PY_NONE)
+            continue;
+        /* (how many are set is two bytes before them, and before that which, from the last to the first) */
+        u64 room = Min(word - start, 256ull);
+        u8 const *before = room >= 2 ? py_bytes(c, word - room, (u32)room) : 0;
+        py_part(c, word);
+        for (u32 k = 0; before && k < before[room - 2] && k + 3 <= room; k++)
+            py_ref_array(c, word + before[room - 3 - k] * 8, 1, 8);
+    }
+    switch (form->kind) {
+    case Py_Number:
+        break;
+    case Py_Str: {
+        u32 kind = 0;
+        if (have >= l->str_ascii_size + 24u && !py_str_data((PyLayout *)l, o, have, &kind))
+            py_part(c, WORD(l->str_ascii_size + 16u)); /* its letters, elsewhere */
+    } break;
+    case Py_List:
+        py_part(c, WORD(l->list_items));
+        py_ref_array(c, WORD(l->list_items), WORD(l->list_size), 8);
+        break;
+    case Py_Tuple:
+        for (u64 i = 0, n = WORD(l->tuple_size); i < n && l->tuple_items + i * 8 + 8 <= have; i++)
+            py_ref(c, GetLE(o + l->tuple_items + i * 8, 8));
+        break;
+    case Py_Dict:
+        py_dict_refs(c, WORD(l->dict_keys), WORD(l->dict_values));
+        break;
+    case Py_Set: {
+        u64 table = WORD(l->set_table), mask = WORD(l->set_mask);
+        py_part(c, table);
+        if (table && mask < (1ull << 32))
+            py_ref_array(c, table, mask + 1, 16);
+    } break;
+    case Py_Deque: {
+        /* blocks of 64, each with the one before it first and the one after it last */
+        u64 at = WORD(24), last = WORD(32), first = WORD(40), n = WORD(16);
+        for (u64 left = n; at && left;) {
+            u64 in = Min(left, 64 - Min(first, 64ull));
+            u8 const *block = py_bytes(c, at, 66 * 8);
+            if (!block || !in)
+                break;
+            py_part(c, at);
+            py_ref_array(c, at + 8 + first * 8, in, 8);
+            left -= in;
+            first = 0;
+            if (at == last)
+                break;
+            at = GetLE(block + 65 * 8, 8);
+        }
+    } break;
+    case Py_Weak:
+        py_ref(c, WORD(24));
+        break; /* (what is called when it is gone) */
+    case Py_Plain:
+    case Py_Frame:
+        break;
+    }
+    u32 from = Max(form->members, 16u);
+    if (form->kind == Py_Frame)
+        from = 16;
+    /* (its members alone, then: a tuple's or a number's are of any length, and what comes behind them is none) */
+    if (form->kind != Py_Tuple && form->kind != Py_Number) {
+        for (u32 at = from; at + 8 <= form->basic; at += 8) {
+            if (at == form->watchers)
+                continue;
+            py_ref(c, WORD(at));
+            if (form->kind != Py_Deque)
+                py_part(c, WORD(at));
+        }
+    }
+    if (form->kind == Py_Frame)
+        for (u64 at = form->basic, n = WORD(16); at + 8 <= have && n < 65536 && at < form->basic + n * 8; at += 8)
+            py_ref(c, WORD((u32)at) & ~3ull); /* (3.14 marks in the lowest bits whether it counts) */
+    if (form->inline_values && form->basic + 8 <= have)
+        for (u32 i = 0; i < o[form->basic]; i++) /* their room, how many, whether they are here, whether still valid */
+            if (o[form->basic + 3])
+                py_ref(c, WORD(form->basic + 8 + i * 8));
+#undef WORD
 }
 
 typedef struct {
@@ -1102,47 +1338,34 @@ typedef struct {
     u32 count, cap;
 } PyLinks;
 
-/* what the words of a block point to: other objects (a link from type to type), and blocks that are no objects, which
- * are its object's: counted with it, and looked through for it. depth: how far from the object itself */
-internal void py_block_links(PyCensus *c, PyLinks *links, u32 block, u32 object, u32 depth) {
+/* what an object refers to, as links from type to type, and what belongs to it counted with it */
+internal void py_object_links(PyCensus *c, PyLinks *links, u32 object) {
     u32 owner = c->blocks[object].type;
-    u64 size;
-    u32 got;
-    u8 const *b = py_block_bytes(c, block, &size, &got);
-    PyBlock const *self = &c->blocks[block];
-    u32 end = py_extent(c, object, block, b, got);
-    for (u32 at = self->type == PY_NONE ? self->off : 0; at + 8 <= end; at += 8) {
-        if (self->type != PY_NONE && (at == self->off || at == self->off + 8u))
-            continue;                                   /* its count, its type */
-        u64 word = GetLE(b + at, 8) & ~1ull, start = 0; /* (a mark in the lowest bit: 3.12's values of an instance) */
-        if (word < 0x10000 || word >> 47)
+    py_refs(c, object);
+    for (u32 i = 0; i < c->part_count; i++) {
+        PyBlock *part = &c->blocks[c->parts[i]];
+        if (part->claimed)
             continue;
-        u32 to = py_block_at(c, word, &start);
-        if (to == PY_NONE || to == block || !c->blocks[to].used)
+        u64 size;
+        u32 got;
+        part->claimed = 1;
+        c->of[c->parts[i]] = object + 1;
+        (void)py_block_bytes(c, c->parts[i], &size, &got);
+        c->types[owner].is.bytes += size;
+    }
+    for (u32 i = 0; i < c->ref_count; i++) {
+        u32 to = c->blocks[c->refs[i]].type;
+        b32 found;
+        if (links->count == links->cap)
+            break;
+        u64 *slot = Rt_CacheSlot(&links->by_pair, ((u64)owner << 32 | to) + 1, &found);
+        if (!slot)
             continue;
-        PyBlock *target = &c->blocks[to];
-        if (target->type == PY_NONE) {
-            /* (values begin a little after their block does) */
-            if (target->claimed || word - start > Max(target->off, 64u) || depth >= 3)
-                continue;
-            target->claimed = 1;
-            c->of[to] = object + 1;
-            u64 its;
-            u32 its_got;
-            (void)py_block_bytes(c, to, &its, &its_got);
-            c->types[owner].is.bytes += its;
-            py_block_links(c, links, to, object, depth + 1);
-        } else if (word == start + target->off) {
-            b32 found;
-            u64 *slot = Rt_CacheSlot(&links->by_pair, ((u64)owner << 32 | target->type) + 1, &found);
-            if (!slot || (!found && links->count == links->cap))
-                continue;
-            if (!found) {
-                links->items[links->count++] = (HeapTypeLink){ owner, target->type, 0 };
-                *slot = links->count;
-            }
-            links->items[*slot - 1].count++;
+        if (!found) {
+            links->items[links->count++] = (HeapTypeLink){ owner, to, 0 };
+            *slot = links->count;
         }
+        links->items[*slot - 1].count++;
     }
 }
 
@@ -1158,38 +1381,15 @@ internal void py_holds(PyCensus *c) {
         }
     while (head < tail) {
         u32 object = queue[head++], holder = c->of[object] - 1;
-        u32 parts[64], part_count = 1; /* it, and the blocks that belong to it */
-        parts[0] = object;
-        for (u32 k = 0; k < part_count; k++) {
-            u64 size;
-            u32 got;
-            u8 const *b = py_block_bytes(c, parts[k], &size, &got);
-            u32 end = py_extent(c, object, parts[k], b, got);
-            for (u32 at = k ? c->blocks[parts[k]].off : 0; at + 8 <= end; at += 8) {
-                if (!k && (at == c->blocks[object].off || at == c->blocks[object].off + 8u))
-                    continue;
-                u64 word = GetLE(b + at, 8) & ~1ull, start = 0;
-                if (word < 0x10000 || word >> 47)
-                    continue;
-                u32 to = py_block_at(c, word, &start);
-                if (to == PY_NONE || !c->blocks[to].used)
-                    continue;
-                PyBlock const *target = &c->blocks[to];
-                if (target->type == PY_NONE) {
-                    b32 there = c->of[to] != object + 1;
-                    for (u32 q = 0; q < part_count && !there; q++)
-                        there = parts[q] == to;
-                    if (!there && part_count < ArrayCount(parts))
-                        parts[part_count++] = to;
-                    continue;
-                }
-                PyType *type = &c->types[target->type];
-                if (word != start + target->off || c->of[to] || type->shut)
-                    continue;
-                c->of[to] = holder + 1;
-                if (!type->leaf)
-                    queue[tail++] = to;
-            }
+        py_refs(c, object);
+        for (u32 i = 0; i < c->ref_count; i++) {
+            u32 to = c->refs[i];
+            PyType const *type = &c->types[c->blocks[to].type];
+            if (c->of[to] || type->shut)
+                continue;
+            c->of[to] = holder + 1;
+            if (!type->leaf)
+                queue[tail++] = to;
         }
     }
     for (u32 i = 0; i < c->block_count; i++) {
@@ -1231,8 +1431,7 @@ internal b32 py_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTyp
         (void)py_block_bytes(&c, i, &size, &got);
         c.types[b->type].is.count++;
         c.types[b->type].is.bytes += size;
-        if (!c.types[b->type].leaf)
-            py_block_links(&c, &links, i, i, 0);
+        py_object_links(&c, &links, i);
     }
     py_holds(&c);
     /* what no object was found to point to: the interpreter's own, or a C module's */
