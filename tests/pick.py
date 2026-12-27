@@ -85,11 +85,17 @@ if len(t.chunks) == 4:
 
     done, _, message = t.write(t.edit_on(one, THIS), "acc")
     expect("a beginning two have", not done and "Account" in message and "Access" in message, message)
+    done, _, message = t.write(t.edit_on(one, THIS), "Twin")
+    expect("a name two have: their numbers are said", not done and re.search(r"2 types are called so: .* [0-9]+, [0-9]+$", message), message)
     for typed in ["Nothing", "999", "0"]:
         done, _, message = t.write(t.edit_on(one, THIS), typed)
         expect(f"{typed!r} is refused, and why", not done and message, message)
     done, _, message = t.write(t.edit_on(small, THIS), "Account")
     expect("one that is too big", not done and "8 bytes" in message, message)
+
+    gone = re.sub(r"^(as:c:)[0-9a-f]+", r"\g<1>10", t.edit_on(one, THIS))
+    done, _, message = t.write(gone, "Account")
+    expect("a chunk that is not there", not done and "not there" in message, message)
 
     done, _, message = t.write(t.edit_on(one, ALL), "Account")
     texts = [t.panel(c)[0] for c in t.chunks]

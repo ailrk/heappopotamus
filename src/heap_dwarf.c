@@ -83,6 +83,12 @@ enum {
     L_frame, /* a variable at the frame base and an offset (DW_OP_fbreg), the offset in value */
 };
 
+/* a type a reader can pick, and its size, worked out once */
+typedef struct {
+    u32 die;
+    u64 size;
+} PickType;
+
 typedef struct {
     String8 path;
     Die *dies;
@@ -95,7 +101,7 @@ typedef struct {
     u32 unit_count;
     LineSections lines; /* read when a line is first asked for (lines_read) */
     b32 lines_read;
-    u32 *types; /* those a reader can pick from, by name, each once (dw_types); 0: not looked for yet */
+    PickType *types; /* those a reader can pick from, by name, each once (dw_types); 0: not looked for yet */
     u32 type_count;
 } DwFile;
 
@@ -1569,46 +1575,51 @@ typedef struct {
 } Pick;
 
 internal int type_cmp(void const *a, void const *b, void *ctx) {
-    DwFile *df = ctx;
-    Die *x = &df->dies[*(u32 const *)a], *y = &df->dies[*(u32 const *)b];
-    int by_name = MemCmp(x->name.str, y->name.str, Min(x->name.size, y->name.size));
+    Die const *dies = ctx;
+    PickType const *x = a, *y = b;
+    String8 nx = dies[x->die].name, ny = dies[y->die].name;
+    int by_name = MemCmp(nx.str, ny.str, Min(nx.size, ny.size));
     if (by_name)
         return by_name;
-    if (x->name.size != y->name.size)
-        return x->name.size < y->name.size ? -1 : 1;
-    u64 sx = dw_size(df, (i64)(x - df->dies)), sy = dw_size(df, (i64)(y - df->dies));
-    return sx < sy ? -1 : sx > sy ? 1 : x < y ? -1 : x > y;
+    if (nx.size != ny.size)
+        return nx.size < ny.size ? -1 : 1;
+    if (x->size != y->size)
+        return x->size < y->size ? -1 : 1;
+    return x->die < y->die ? -1 : x->die > y->die;
+}
+
+internal b32 is_record(u16 tag) {
+    return tag == T_struct || tag == T_class || tag == T_union;
 }
 
 /* a file's types that can be picked: its structs, classes and unions with a name of their own or a typedef's,
- * and its numbers */
+ * and its numbers. (A big C++ program has some hundred thousand: nothing here looks through all of them for one, as
+ * dw_strip does for a struct that is only declared) */
 internal void dw_types(Proc *p, DwFile *df) {
     if (df->types)
         return;
     Arena *kept = Rt_KeptArena(p);
     ArenaTemp t = ScratchGet(&kept, 1);
-    u32 *all = PushArrayNoZero(t.arena, u32, df->count + 1), n = 0;
+    PickType *all = PushArrayNoZero(t.arena, PickType, df->count + 1);
+    u32 n = 0;
     for (u32 i = 0; i < df->count; i++) {
         Die *d = &df->dies[i];
         if (!d->name.size || d->decl || Str8Match(d->name, Str8Lit("__ARRAY_SIZE_TYPE__")))
             continue; /* (clang's, for how an array is counted) */
-        b32 whole = d->tag == T_struct || d->tag == T_class || d->tag == T_union || d->tag == T_base;
+        Die *of = is_record(d->tag) || d->tag == T_base ? d : 0;
         if (d->tag == T_typedef) {
-            i64 core = dw_strip(df, i);
-            u16 tag = core >= 0 ? df->dies[core].tag : 0;
-            whole = (tag == T_struct || tag == T_class || tag == T_union) && !df->dies[core].name.size;
+            i64 core = d->type ? dw_at(df, d->type) : -1;
+            of = core >= 0 && is_record(df->dies[core].tag) && !df->dies[core].name.size ? &df->dies[core] : 0;
         }
-        if (whole && dw_size(df, i))
-            all[n++] = i;
+        if (of && of->size && of->size != ~0ull)
+            all[n++] = (PickType){ i, of->size };
     }
-    Sort(all, n, sizeof(u32), type_cmp, df);
-    df->types = PushArrayNoZero(kept, u32, n + 1);
+    Sort(all, n, sizeof(PickType), type_cmp, df->dies);
+    df->types = PushArrayNoZero(kept, PickType, n + 1);
     for (u32 i = 0; i < n; i++) {
         /* (each unit that includes a header has its types once more) */
-        Die *last = df->type_count ? &df->dies[df->types[df->type_count - 1]] : 0;
-        b32 again = last && Str8Match(last->name, df->dies[all[i]].name) &&
-                    dw_size(df, df->types[df->type_count - 1]) == dw_size(df, all[i]);
-        if (!again)
+        PickType *last = df->type_count ? &df->types[df->type_count - 1] : 0;
+        if (!last || last->size != all[i].size || !Str8Match(df->dies[last->die].name, df->dies[all[i].die].name))
             df->types[df->type_count++] = all[i];
     }
     ScratchRelease(t);
@@ -1655,9 +1666,9 @@ internal u32 dw_picks(Proc *p, Mappings maps, u64 site_pc, u64 size, Arena *aren
     Pick *picks = PushArrayNoZero(arena, Pick, most + 1);
     for (u32 f = 0; f < 2; f++)
         for (u32 i = 0; files[f] && i < files[f]->type_count; i++) {
-            u64 bytes = dw_size(files[f], files[f]->types[i]);
-            if (bytes <= size)
-                picks[n++] = (Pick){ files[f], files[f]->types[i], bytes };
+            PickType *x = &files[f]->types[i];
+            if (x->size <= size)
+                picks[n++] = (Pick){ files[f], x->die, x->size };
         }
     Sort(picks, n, sizeof(Pick), pick_cmp, &size);
     *out = picks;
@@ -1729,18 +1740,28 @@ b32 Dwarf_Choose(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, b32 site, 
         u64 which = number ? Str8ToU64(typed, 10) : 0;
         if (which && which <= n)
             chosen = &picks[which - 1];
-        String8 several = Str8(0, 0);
+        String8 several = Str8(0, 0), numbers = Str8(0, 0);
         Pick const *only = 0;
-        for (u32 i = 0; i < n && typed.size && !number && !chosen; i++) {
+        u32 whole = 0; /* of this very name: there may be two, of two namespaces */
+        for (u32 i = 0; i < n && typed.size && !number; i++) {
             u32 named = type_named(arena, &picks[i], typed);
-            if (named == 2)
+            /* (the same one may be in both files' debug info) */
+            b32 again = chosen && chosen->df != picks[i].df && chosen->size == picks[i].size;
+            if (named == 2 && !again) {
                 chosen = &picks[i];
+                numbers = Str8F(arena, "%.*s%s%u", Str8Expand(numbers), whole++ ? ", " : "", i + 1);
+            }
             if (named != 1)
                 continue;
             only = &picks[i];
             if (begin++ < SAID)
                 several = Str8F(arena, "%.*s%s%.*s", Str8Expand(several), several.size ? ", " : "",
                                 Str8Expand(dw_name(arena, picks[i].df, picks[i].type)));
+        }
+        if (whole > 1) {
+            *message = Str8F(arena, "%u types are called so: type the number of one in the list, %.*s", whole,
+                             Str8Expand(numbers));
+            return b_false;
         }
         if (!chosen && begin == 1)
             chosen = only;

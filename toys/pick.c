@@ -17,6 +17,13 @@ struct Access {
 struct Tiny {
     short x, y;
 };
+/* two types of one name */
+struct Twin {
+    char a[16];
+};
+typedef struct {
+    char b[24];
+} Twin;
 void *kept[4];
 
 __attribute__((noinline)) static void *take(size_t size) {
@@ -26,6 +33,8 @@ __attribute__((noinline)) static void *take(size_t size) {
 int main(int argc, char **argv) {
     struct Access access = { "nobody" };
     struct Tiny tiny = { 1, 2 };
+    struct Twin one = { "a" };
+    Twin other = { "b" };
     size_t sizes[4] = { sizeof(Account), 3 * sizeof(Account), sizeof(Account) + 8, 8 };
     for (int i = 0; i < 4; i++)
         kept[i] = take(sizes[i]);
@@ -38,7 +47,8 @@ int main(int argc, char **argv) {
     FILE *f = argc > 1 ? fopen(argv[1], "w") : 0;
     for (int i = 0; f && i < 1200; i++) {
         rewind(f);
-        fprintf(f, "%.17g %d          \n", ((Account *)kept[0])->balance, tiny.x + access.who[0]);
+        fprintf(f, "%.17g %d          \n", ((Account *)kept[0])->balance,
+                tiny.x + access.who[0] + one.a[0] + other.b[0]);
         fflush(f);
         usleep(50000);
     }

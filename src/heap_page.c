@@ -1429,7 +1429,12 @@ b32 Map_Choose(Map *map, Proc *p, Arena *arena, String8 edit, String8 text, Stri
             Str8Lit("the program has started another in its place since the page was read (exec). Read it again");
         return b_false;
     }
-    Chunk const c = { .addr = of[0], .size = of[2], .born_ns = of[1] };
+    i64 at = Look_ChunkAt(look->chunks, look->count, of[0]);
+    Chunk const c = at >= 0 ? look->chunks[at] : (Chunk){ 0 };
+    if (at < 0 || c.addr != of[0] || c.born_ns != of[1] || c.size != of[2]) {
+        *message = Str8Lit("that chunk is not there any more");
+        return b_false;
+    }
     String8 before;
     if (!Dwarf_Choose(p, look->maps, &c, of[3], Str8Match(scope, Str8Lit("s")), text, arena, &before, message))
         return b_false;
