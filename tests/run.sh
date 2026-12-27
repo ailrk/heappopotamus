@@ -449,13 +449,13 @@ if command -v "$erl" > /dev/null && reads erlang "$("$erl" -noshell -eval 'io:fo
     check "erlang: a page says what each term is: tuples, lists, strings, binaries, maps, by atom ($out)" '[ -z "$out" ]'
     out=$(python3 tests/moves.py "$hp" "^Erlang processes" "$(command -v "$erl")" -noshell -pa "$t" -s toy main 2>&1)
     check "erlang: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
-    # by type: processes, their terms, tables, large binaries, against what Erlang says of itself (just objects)
-    objects=$(dirname "$hp")/objects
-    if [ -x "$objects" ] && "$(dirname "$(command -v "$erl")")/erlc" -o "$t" toys/erlang/shop.erl 2> "$t/erl.log"; then
-        out=$(HEAPPOPOTAMUS_RUNTIMES="$(dirname "$hp")/runtimes" python3 tests/beam.py "$objects" "$(command -v "$erl")" "$t" 2>&1)
+    # by type: processes, their terms, tables, large binaries, against what Erlang says of itself (just asked)
+    asked=$(dirname "$hp")/asked
+    if [ -x "$asked" ] && "$(dirname "$(command -v "$erl")")/erlc" -o "$t" toys/erlang/shop.erl 2> "$t/erl.log"; then
+        out=$(HEAPPOPOTAMUS_RUNTIMES="$(dirname "$hp")/runtimes" python3 tests/beam.py "$asked" "$(command -v "$erl")" "$t" 2>&1)
         check "erlang: by type, as many and as large as Erlang itself says, in every look ($out)" '[ -z "$out" ]'
     else
-        skip "erlang by type: no $objects (just objects)"
+        skip "erlang by type: no $asked (just asked)"
     fi
 else
     skip "erlang: no erl (ERL=path/to/erl)"
