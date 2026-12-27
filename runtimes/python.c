@@ -807,9 +807,11 @@ internal u32 py_kind(PyCensus *c, u64 type, u64 flags, u32 *basic) {
             if (!above || !(GetLE(above + 168, 8) & flag))
                 return kind;
         } else {
+            /* (a class of the program's may be called so, too: its name has no module in it, a C module's has) */
             String8 name = py_type_name(&c->names, at);
+            b32 theirs = GetLE(t + 168, 8) & PY_HEAP_TYPE && Str8FindByte(name, '.') == STR8_NOT_FOUND;
             for (u32 i = 0; i < ArrayCount(named); i++)
-                if (!(GetLE(t + 168, 8) & PY_HEAP_TYPE) && Str8Match(name, Str8C(named[i].name)))
+                if (!theirs && Str8Match(name, Str8C(named[i].name)))
                     return named[i].kind;
         }
         at = up;
@@ -991,8 +993,6 @@ internal void py_pools_read(PyCensus *c, Chunk const *chunks, u32 n) {
  * place that has its dict, once it has one). They begin a little into that block, and what is before them is never written:
  * there is what was there before, and it may look like an object. So these blocks are known by their instances alone */
 internal void py_values_mark(PyCensus *c) {
-    b32 tagged =
-        c->l.version >= 0x030c0000; /* 3.12: one word for either, the values' address less 1; 3.11: two words */
     if (c->l.version >= 0x030d0000)
         return;
     for (u32 i = 0; i < c->block_count; i++) {
@@ -1001,10 +1001,10 @@ internal void py_values_mark(PyCensus *c) {
         u64 size, start = 0;
         u32 got;
         u8 const *b = py_block_bytes(c, i, &size, &got);
-        u64 word = GetLE(b + (tagged ? 8 : 0), 8);
-        if (!word || (tagged && !(word & 1)))
+        u64 word = GetLE(b + 8, 8);
+        if (!(word & 1)) /* (a dict's address, or none; the values' has 1 taken off) */
             continue;
-        word += tagged;
+        word++;
         u32 at = py_block_at(c, word, &start);
         if (at != PY_NONE && at != i && c->blocks[at].used && word - start < 256)
             c->blocks[at] = (PyBlock){ .type = PY_NONE, .off = (u8)(word - start), .used = 1 };
@@ -1020,8 +1020,10 @@ internal b32 py_census(PyCensus *c, Proc *p, Arena *arena, Chunk const *chunks, 
               each = MB(64); /* read of all of malloc's chunks, and of one: past it a chunk counts, but not
                                             * what it points to */
     *c = (PyCensus){ .p = p, .arena = arena, .l = py_layout(p, arena) };
-    if (c->l.version < 0x030b0000)
-        return b_false; /* (dicts were otherwise before 3.11, and with them the way to a class's module) */
+    /* (3.12, 3.13 and 3.14 were held against what they say themselves: tests/py_truth.py. Before, a str was another; in
+     * 3.15 a list and a tuple are) */
+    if (c->l.version < 0x030c0000 || c->l.version >= 0x030f0000)
+        return b_false;
     c->type_at = Rt_CacheMake(arena, 1 << 18);
     c->by_key = Rt_CacheMake(arena, 1 << 16);
     c->names = (PyCtx){ p, arena, Rt_CacheMake(arena, 1 << 18) };
@@ -1225,6 +1227,38 @@ internal void py_dict_refs(PyCensus *c, u64 keys, u64 values) {
     }
 }
 
+/* A generator's: its names and what it was at when it was left, then its frame, behind which are its variables and
+ * what it was in the midst of (the iterator of a `for`). Not the module's names, which are in the frame as well: it
+ * doesn't hold them. How far they are filled is said by its code and its frame; if these don't agree, none is taken */
+internal void py_frame_refs(PyCensus *c, PyForm const *form, u8 const *o, u32 have) {
+    if (form->basic > have || form->basic < 72 + 8)
+        return;
+    for (u32 at = 24; at <= 40; at += 8)
+        py_ref(c, GetLE(o + at, 8));
+    u64 code = 0;
+    for (u32 at = 72; at + 8 <= form->basic; at += 8) {
+        u64 start = 0, word = GetLE(o + at, 8) & ~3ull; /* (3.14 marks in the lowest bits what isn't counted) */
+        u32 to = word < 0x10000 || word >> 47 ? PY_NONE : py_block_at(c, word, &start);
+        if (to == PY_NONE || !c->blocks[to].used || c->blocks[to].type == PY_NONE ||
+            c->forms[c->blocks[to].form].kind == Py_Dict)
+            continue;
+        py_ref(c, word);
+        if (!code && Str8Match(c->types[c->blocks[to].type].is.key, Str8Lit("builtins.code")))
+            code = word;
+    }
+    u8 const *about = code ? py_bytes(c, code, 80) : 0;
+    if (!about)
+        return;
+    u32 stack = (u32)GetLE(about + 64, 4), locals = (u32)GetLE(about + 72, 4), frame = (u32)GetLE(about + 76, 4);
+    u32 room = (have - form->basic) / 8, filled = (u32)GetLE(o + form->basic - 8, 4);
+    if (locals > 4096 || stack > 4096 || frame < locals + stack || frame > locals + stack + 24 || locals > room)
+        return;
+    if (filled < locals || filled > locals + stack || filled > room || c->l.version >= 0x030e0000)
+        filled = locals; /* (3.14 has an address for it; what is behind the variables is left out) */
+    for (u32 i = 0; i < filled; i++)
+        py_ref(c, GetLE(o + form->basic + i * 8, 8) & ~3ull);
+}
+
 /* What an object refers to (c->refs) and what belongs to it (c->parts), by what its class says it is. A word is never
  * taken for a reference because it looks like one: the letters of a str may, and what is left in a block from before.
  * Of a C module's type it isn't known which members are references. There each that leads to where an object begins is
@@ -1239,16 +1273,15 @@ internal void py_refs(PyCensus *c, u32 object) {
     u8 const *b = py_block_bytes(c, object, &size, &got), *o = b + off;
     u32 have = got > off ? got - off : 0;
 #define WORD(at) ((at) + 8u <= have ? GetLE(o + (at), 8) : 0)
-    /* before the collector's header: its dict (or, before 3.13, its values: py_values_mark). 3.11 has them the other way
-     * round; since then the first word is who watches it, and a weak reference holds nothing */
-    for (u32 at = l->version >= 0x030c0000 ? 8 : 0; at + 16 < off; at += 8) {
+    /* before the collector's header: its dict or, before 3.13, its values (py_values_mark). The word before that is who
+     * watches it, and a weak reference holds nothing */
+    for (u32 at = 8; at + 16 < off; at += 8) {
         u64 word = GetLE(b + at, 8);
-        b32 values = l->version >= 0x030c0000 ? word & 1 : at == 0;
-        if (l->version >= 0x030d0000 || !values) {
+        if (l->version >= 0x030d0000 || !(word & 1)) {
             py_ref(c, word);
             continue;
         }
-        word = l->version >= 0x030c0000 ? word + 1 : word;
+        word++;
         u64 start = 0;
         u32 to = word ? py_block_at(c, word, &start) : PY_NONE;
         if (to == PY_NONE || !c->blocks[to].used || c->blocks[to].type != PY_NONE)
@@ -1305,15 +1338,15 @@ internal void py_refs(PyCensus *c, u32 object) {
     case Py_Weak:
         py_ref(c, WORD(24));
         break; /* (what is called when it is gone) */
-    case Py_Plain:
     case Py_Frame:
+        py_frame_refs(c, form, o, have);
+        break;
+    case Py_Plain:
         break;
     }
     u32 from = Max(form->members, 16u);
-    if (form->kind == Py_Frame)
-        from = 16;
     /* (its members alone, then: a tuple's or a number's are of any length, and what comes behind them is none) */
-    if (form->kind != Py_Tuple && form->kind != Py_Number) {
+    if (form->kind != Py_Tuple && form->kind != Py_Number && form->kind != Py_Frame) {
         for (u32 at = from; at + 8 <= form->basic; at += 8) {
             if (at == form->watchers)
                 continue;
@@ -1322,9 +1355,6 @@ internal void py_refs(PyCensus *c, u32 object) {
                 py_part(c, WORD(at));
         }
     }
-    if (form->kind == Py_Frame)
-        for (u64 at = form->basic, n = WORD(16); at + 8 <= have && n < 65536 && at < form->basic + n * 8; at += 8)
-            py_ref(c, WORD((u32)at) & ~3ull); /* (3.14 marks in the lowest bits whether it counts) */
     if (form->inline_values && form->basic + 8 <= have)
         for (u32 i = 0; i < o[form->basic]; i++) /* their room, how many, whether they are here, whether still valid */
             if (o[form->basic + 3])
@@ -1479,6 +1509,412 @@ internal b32 py_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTyp
     return b_true;
 }
 
+/* ---- single objects ---- */
+
+enum {
+    PY_ROW = 48,   /* fields said of one object at most: a long list's first ones */
+    PY_SAYS = 60,  /* letters of a str */
+    PY_BASES = 16, /* classes above a class that are asked for its members */
+};
+
+/* where an object is */
+internal u64 py_addr(PyCensus *c, u32 block) {
+    u32 off = c->blocks[block].off;
+    if (block >= c->big_first)
+        return c->big[block - c->big_first].addr + off;
+    PyPool *pool = &c->pools[SortedAfter(c->pools, c->pool_count, first, block) - 1];
+    return pool->addr + PY_POOL_HEAD + (u64)(block - pool->first) * pool->size + off;
+}
+
+/* the object at an address: its block, PY_NONE if none that was read begins there */
+internal u32 py_object_at(PyCensus *c, u64 addr) {
+    u64 start = 0;
+    u32 at = addr < 0x10000 || addr >> 47 || addr & 7 ? PY_NONE : py_block_at(c, addr, &start);
+    return at != PY_NONE && c->blocks[at].used && c->blocks[at].type != PY_NONE && addr == start + c->blocks[at].off
+               ? at
+               : PY_NONE;
+}
+
+/* an object in a few words: `42`, `"rent"`, `list, 3 items`; of an instance its class */
+internal String8 py_says(PyCensus *c, Arena *arena, u64 addr) {
+    u32 at = py_object_at(c, addr);
+    u64 size;
+    u32 got = 0, have;
+    u8 const *o;
+    if (at != PY_NONE) {
+        o = py_block_bytes(c, at, &size, &got) + c->blocks[at].off;
+        have = got - Min(got, (u32)c->blocks[at].off);
+    } else {
+        /* (None, True, the small numbers: in the interpreter's file) */
+        have = 64;
+        o = addr & 7 || addr < 0x10000 || addr >> 47 ? 0 : Rt_ReadBytes(c->p, c->arena, addr, have);
+    }
+    if (!o)
+        return Str8(0, 0);
+    u32 kind = 0, data = 0;
+    if (have >= c->l.str_length + 8u && Str8Match(py_type_name(&c->names, GetLE(o + 8, 8)), Str8Lit("str")) &&
+        (data = py_str_data(&c->l, o, have, &kind)) && data < have) {
+        u64 n = Min(GetLE(o + c->l.str_length, 8), (u64)(have - data) / kind);
+        return Str8Copy(arena, py_text(c->arena, o + data, n, kind, PY_SAYS));
+    }
+    String8 said = py_short(&c->names, &c->l, o, have);
+    static char const *const plain[] = { "int ", "float ", "type " };
+    for (u32 i = 0; i < ArrayCount(plain); i++)
+        if (Str8HasPrefix(said, Str8C(plain[i])))
+            said = Str8Skip(said, 4 + (i > 0) + (i > 0 && plain[i][0] == 'f'));
+    usize dot = Str8FindByteRev(said, '.');
+    if (at != PY_NONE && c->types[c->blocks[at].type].is.whose == Whose_Own && dot != STR8_NOT_FOUND)
+        said = Str8Skip(said, dot + 1);
+    /* (of what says no more than its class there is nothing to say) */
+    if (at != PY_NONE && Str8Match(said, c->types[c->blocks[at].type].is.name))
+        return Str8(0, 0);
+    return Str8Copy(arena, said);
+}
+
+/* What an object is known again by. Nothing moves in Python, so its place says which it is; this tells whether another
+ * is there now: of what can't change its value, of all else only its class, as a field may well have changed */
+internal u64 py_mark(PyCensus *c, u64 addr) {
+    u32 at = py_object_at(c, addr);
+    if (at == PY_NONE)
+        return 0;
+    PyBlock const *self = &c->blocks[at];
+    u64 hash = Str8Hash(c->types[self->type].is.key), size;
+    u32 got, kind = c->forms[self->form].kind;
+    u8 const *b = py_block_bytes(c, at, &size, &got);
+    if (c->types[self->type].leaf && (kind == Py_Number || kind == Py_Str))
+        hash ^= Str8Hash(py_says(c, c->arena, addr)) * 0x9e3779b97f4a7c15ull;
+    if (kind == Py_Tuple && self->off + c->l.tuple_items <= got) {
+        u64 items = Min(GetLE(b + self->off + c->l.tuple_size, 8), (u64)(got - self->off - c->l.tuple_items) / 8);
+        hash ^= Str8Hash(Str8((u8 *)b + self->off + c->l.tuple_items, items * 8)) * 0x9e3779b97f4a7c15ull;
+    }
+    return hash ? hash : 1;
+}
+
+/* an object's fields, as they are found */
+typedef struct {
+    PyCensus *c;
+    Arena *arena;
+    ObjectField *items;
+    u32 count, max;
+    u64 only; /* only those that lead there; 0: all, and what is said of them */
+} PyRow;
+
+internal void py_row_add(PyRow *r, String8 name, u32 off, u64 to) {
+    if (r->count == r->max || !to || (r->only && to != r->only))
+        return;
+    ObjectField f = { .name = Str8Copy(r->arena, name), .off = off, .len = off ? 8 : 0 };
+    u32 at = py_object_at(r->c, to);
+    if (at != PY_NONE) {
+        PyType const *type = &r->c->types[r->c->blocks[at].type];
+        f.to = to;
+        f.to_key = Str8Copy(r->arena, type->is.key);
+        f.kind = type->is.kind;
+    }
+    if (!r->only) {
+        f.says = py_says(r->c, r->arena, to);
+        f.to_mark = py_mark(r->c, to);
+    }
+    r->items[r->count++] = f;
+}
+
+/* what a dict has, by its keys: a str as it is (a name: an attribute's), anything else as it says itself.
+ * values: apart from the keys, 0: with them */
+internal void py_row_dict(PyRow *r, u64 keys, u64 values, b32 quoted) {
+    PyCensus *c = r->c;
+    u8 const *k = keys && !(keys & 7) ? py_bytes(c, keys, 32) : 0;
+    if (!k || k[8] < 3 || k[8] > 40 || k[9] > 44 || k[10] > 2)
+        return;
+    u64 used = GetLE(k + 24, 8), entries = keys + 32 + (1ull << k[9]), step = k[10] ? 16 : 24;
+    if (used > (1ull << k[8]) || used > MB(8))
+        return;
+    u8 const *e = used ? py_bytes(c, entries, (u32)(used * step)) : 0;
+    u8 const *v = values && e ? py_bytes(c, values, (u32)(used * 8)) : 0;
+    for (u64 i = 0; e && i < used && r->count < r->max; i++) {
+        u64 key = GetLE(e + i * step + step - 16, 8),
+            value = values ? (v ? GetLE(v + i * 8, 8) : 0) : GetLE(e + i * step + step - 8, 8);
+        if (!key || !value || (r->only && value != r->only))
+            continue;
+        String8 name = quoted ? Str8(0, 0) : py_str_at(c, key);
+        py_row_add(r, name.size ? name : py_says(c, c->arena, key), 0, value);
+    }
+}
+
+internal void py_row_dict_at(PyRow *r, u64 dict, b32 quoted) {
+    u8 const *d = dict && !(dict & 7) ? py_bytes(r->c, dict, r->c->l.dict_values + 8) : 0;
+    if (!d)
+        return;
+    u64 values = GetLE(d + r->c->l.dict_values, 8);
+    py_row_dict(r, GetLE(d + r->c->l.dict_keys, 8), values ? values + (r->c->l.version >= 0x030d0000 ? 8 : 0) : 0,
+                quoted);
+}
+
+/* the keys that all instances of a class have together, where their values are apart (ht_cached_keys; the size of the
+ * type object before it: 3.13 says it, before that it is known). 0: none, or this isn't where they are */
+internal u64 py_shared_keys(PyCensus *c, u64 type) {
+    u32 size = c->l.type_size ? c->l.type_size : 416;
+    u8 const *t = py_bytes(c, type, size + 55 * 8 + 32);
+    if (!t || !(GetLE(t + 168, 8) & PY_HEAP_TYPE) || !py_str_at(c, GetLE(t + size + 55 * 8, 8)).size)
+        return 0;
+    u64 keys = GetLE(t + size + 55 * 8 + 24, 8);
+    u8 const *k = keys && !(keys & 7) ? py_bytes(c, keys, 32) : 0;
+    return k && k[10] == 2 ? keys : 0;
+}
+
+/* the members a class (or one above it) says its objects have: a class's __slots__, and what C types name */
+internal void py_row_members(PyRow *r, u64 type, u8 const *o, u32 have) {
+    PyCensus *c = r->c;
+    u64 chain[PY_BASES];
+    u32 depth = 0;
+    for (u64 at = type; at && depth < PY_BASES; depth++) {
+        u8 const *t = py_bytes(c, at, PY_TYPE_DICT + 8);
+        if (!t)
+            break;
+        chain[depth] = at;
+        at = GetLE(t + PY_TYPE_BASE, 8);
+    }
+    /* (the one furthest up first, as its members are) */
+    while (depth-- > 0) {
+        u8 const *t = py_bytes(c, chain[depth], PY_TYPE_DICT + 8);
+        u64 members = t ? GetLE(t + 240, 8) : 0;
+        for (u32 i = 0; members && i < 64; i++) {
+            u8 const *m = py_bytes(c, members + i * 40, 40);
+            u64 name = m ? GetLE(m, 8) : 0, off = m ? GetLE(m + 16, 8) : 0;
+            u32 kind = m ? (u32)GetLE(m + 8, 4) : 0;
+            if (!name)
+                break;
+            if ((kind != 6 && kind != 16) || off < 16 || off & 7 || off + 8 > have || GetLE(m + 24, 4) & 8)
+                continue; /* (no object: a number; or an offset that isn't one from the object) */
+            py_row_add(r, Rt_ReadCStr(c->p, c->arena, name, 96), (u32)off, GetLE(o + off, 8));
+        }
+    }
+}
+
+/* an object with its fields. only: only those that lead to that address */
+internal HeapObject py_object(PyCensus *c, Arena *arena, u32 block, u64 only, u32 max) {
+    PyBlock const *self = &c->blocks[block];
+    PyForm const *form = &c->forms[self->form];
+    PyLayout const *l = &c->l;
+    u64 size;
+    u32 got;
+    u8 const *b = py_block_bytes(c, block, &size, &got), *o = b + self->off;
+    u32 have = got > self->off ? got - self->off : 0;
+    u64 addr = py_addr(c, block), type = have >= 16 ? GetLE(o + 8, 8) : 0;
+    HeapObject out = { .addr = addr,
+                       .size = (u32)Min(size - self->off, 0xffffffffull),
+                       .key = Str8Copy(arena, c->types[self->type].is.key) };
+    PyRow r = { c, arena, PushArray(arena, ObjectField, max), 0, max, only };
+#define WORD(at) ((at) + 8u <= have ? GetLE(o + (at), 8) : 0)
+    switch (form->kind) {
+    case Py_List: {
+        u64 n = Min(WORD(l->list_size), MB(8)), items = WORD(l->list_items);
+        n = only ? n : Min(n, (u64)max);
+        u8 const *v = n && items && !(items & 7) ? py_bytes(c, items, (u32)(n * 8)) : 0;
+        for (u64 i = 0; v && i < n && r.count < max; i++)
+            if (!only || GetLE(v + i * 8, 8) == only)
+                py_row_add(&r, Str8F(c->arena, "[%llu]", (unsigned long long)i), 0, GetLE(v + i * 8, 8));
+    } break;
+    case Py_Tuple:
+        for (u64 i = 0, n = WORD(l->tuple_size); i < n && l->tuple_items + i * 8 + 8 <= have && r.count < max; i++)
+            if (!only || GetLE(o + l->tuple_items + i * 8, 8) == only)
+                py_row_add(&r, Str8F(c->arena, "[%llu]", (unsigned long long)i), (u32)(l->tuple_items + i * 8),
+                           GetLE(o + l->tuple_items + i * 8, 8));
+        break;
+    case Py_Dict:
+        py_row_dict_at(&r, addr, b_true);
+        break;
+    case Py_Set: {
+        u64 table = WORD(l->set_table), mask = WORD(l->set_mask);
+        for (u64 i = 0; table && mask < (1u << 24) && i <= mask && r.count < max; i++) {
+            u8 const *e = py_bytes(c, table + i * 16, 8);
+            u64 to = e ? GetLE(e, 8) : 0;
+            if (py_object_at(c, to) != PY_NONE) /* (else empty, or the mark of one taken out) */
+                py_row_add(&r, Str8(0, 0), 0, to);
+        }
+    } break;
+    default:
+        break;
+    }
+    py_row_members(&r, type, o, have);
+    /* its attributes: in the instance itself (3.13), in a block of their own (before), or in a dict, once it has one */
+    b32 inlined = form->inline_values && form->basic + 8 <= have && o[form->basic + 3];
+    if (inlined) {
+        u64 keys = py_shared_keys(c, type), used = keys ? GetLE(py_bytes(c, keys, 32) + 24, 8) : 0;
+        u8 const *k = keys ? py_bytes(c, keys, 32) : 0, *e = 0;
+        used = Min(used, (u64)o[form->basic]);
+        if (used)
+            e = py_bytes(c, keys + 32 + (1ull << k[9]), (u32)(used * 16));
+        for (u64 i = 0; e && i < used; i++)
+            py_row_add(&r, py_str_at(c, GetLE(e + i * 16, 8)), (u32)(form->basic + 8 + i * 8),
+                       WORD(form->basic + 8 + i * 8));
+    }
+    if (!inlined && self->off == 32) {
+        u64 word = GetLE(b + 8, 8);
+        if (l->version >= 0x030d0000 || !(word & 1))
+            py_row_dict_at(&r, word, b_false);
+        else
+            py_row_dict(&r, py_shared_keys(c, type), word + 1, b_false);
+    }
+#undef WORD
+    out.fields = r.items;
+    out.field_count = r.count;
+    if (!only) {
+        out.says = py_says(c, arena, addr);
+        out.mark = py_mark(c, addr);
+    }
+    return out;
+}
+
+internal u32 py_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 skip, u32 max,
+                       HeapObject *out) {
+    Arena *aside = ArenaAlloc(GB(64));
+    PyCensus c;
+    u32 found = 0;
+    if (py_census(&c, p, aside, chunks, n)) {
+        py_whose(&c);
+        for (u32 i = 0; i < c.block_count && found < max; i++) {
+            if (!c.blocks[i].used || c.blocks[i].type == PY_NONE || !Str8Match(c.types[c.blocks[i].type].is.key, key))
+                continue;
+            if (skip)
+                skip--;
+            else
+                out[found++] = py_object(&c, arena, i, 0, PY_ROW);
+        }
+    }
+    ArenaRelease(aside);
+    return found;
+}
+
+internal b32 py_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark,
+                         HeapObject *out) {
+    Arena *aside = ArenaAlloc(GB(64));
+    PyCensus c;
+    b32 there = b_false;
+    if (py_census(&c, p, aside, chunks, n)) {
+        py_whose(&c);
+        u32 at = py_object_at(&c, addr);
+        there =
+            at != PY_NONE && Str8Match(c.types[c.blocks[at].type].is.key, key) && (!mark || py_mark(&c, addr) == mark);
+        if (there)
+            *out = py_object(&c, arena, at, 0, PY_ROW);
+    }
+    ArenaRelease(aside);
+    return there;
+}
+
+/* is a dict the one an object keeps its attributes in, or a module or a class its names? */
+internal b32 py_dict_of(PyCensus *c, u32 object, u64 dict) {
+    PyBlock const *self = &c->blocks[object];
+    u64 size;
+    u32 got;
+    u8 const *b = py_block_bytes(c, object, &size, &got);
+    if (self->off == 32 && GetLE(b + 8, 8) == dict)
+        return b_true;
+    String8 name = c->types[self->type].is.name;
+    u32 at = Str8Match(name, Str8Lit("module")) ? 16 : 0;
+    if (!at && c->forms[self->form].kind == Py_Plain &&
+        c->forms[self->form].basic >= 800) /* (a class: nothing else is) */
+        at = PY_TYPE_DICT;
+    return at && self->off + at + 8u <= got && GetLE(b + self->off + at, 8) == dict;
+}
+
+/* where in the program's memory a word is, but for the blocks: 0 if nowhere */
+internal u64 py_stands(PyCensus *c, u64 word) {
+    enum {
+        STEP = MB(1)
+    };
+    Mappings maps = Proc_Maps(c->p, c->arena);
+    u8 *b = PushArrayNoZero(c->arena, u8, STEP);
+    u64 read = 0;
+    for (u32 m = 0; m < maps.count; m++) {
+        Mapping const *map = &maps.maps[m];
+        for (u64 at = map->lo; map->readable && map->writable && at < map->hi && read < GB(1); at += STEP) {
+            u32 want = (u32)Min((u64)STEP, map->hi - at), got = 0;
+            Proc_ReadMany(c->p, &at, &b, &want, &got, 1);
+            read += want;
+            for (u32 k = 0; k + 8 <= got; k += 8) {
+                u64 start;
+                if ((GetLE(b + k, 8) & ~3ull) == word && py_block_at(c, at + k, &start) == PY_NONE)
+                    return at + k;
+            }
+        }
+    }
+    return 0;
+}
+
+/* What refers to an object. One that has it in the dict of its attributes is said itself, and not that dict */
+internal u32 py_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 addr, u32 max, HeapObject *out,
+                        ObjectField *field_of) {
+    Arena *aside = ArenaAlloc(GB(64));
+    PyCensus c;
+    u32 count = 0, kept = 0;
+    u32 target = PY_NONE;
+    if (py_census(&c, p, aside, chunks, n)) {
+        py_whose(&c);
+        target = py_object_at(&c, addr);
+    }
+    u32 *holder = PushArrayNoZero(aside, u32, max + 1);
+    for (u32 i = 0; target != PY_NONE && i < c.block_count; i++) {
+        if (!c.blocks[i].used || c.blocks[i].type == PY_NONE || c.types[c.blocks[i].type].leaf)
+            continue;
+        py_refs(&c, i);
+        b32 holds = b_false;
+        for (u32 k = 0; k < c.ref_count && !holds; k++)
+            holds = c.refs[k] == target;
+        if (!holds)
+            continue;
+        count++;
+        if (kept == max)
+            continue;
+        out[kept] = py_object(&c, arena, i, addr, 1);
+        field_of[kept] = out[kept].field_count ? out[kept].fields[0] : (ObjectField){ .to = addr };
+        holder[kept++] = i;
+    }
+    /* By no object: a function that runs may have it in its variables, or C code. Those aren't read as what they are, so
+     * no more is said than that its address stands somewhere outside of all objects */
+    if (target != PY_NONE && !count && max) {
+        u64 at = py_stands(&c, addr);
+        if (at) {
+            out[0] =
+                (HeapObject){ .addr = at,
+                              .says = Str8F(arena,
+                                            "no object: its address stands at 0x%llx (a function that runs, or C code)",
+                                            (unsigned long long)at) };
+            field_of[0] = (ObjectField){ .to = addr,
+                                         .to_mark = py_mark(&c, addr),
+                                         .to_key = Str8Copy(arena, c.types[c.blocks[target].type].is.key) };
+            count = 1;
+        }
+    }
+    /* whose dicts they are */
+    b32 dicts = b_false;
+    for (u32 k = 0; k < kept; k++)
+        dicts = dicts || c.forms[c.blocks[holder[k]].form].kind == Py_Dict;
+    for (u32 i = 0; dicts && i < c.block_count; i++) {
+        if (!c.blocks[i].used || c.blocks[i].type == PY_NONE || c.types[c.blocks[i].type].leaf)
+            continue;
+        for (u32 k = 0; k < kept; k++) {
+            if (c.forms[c.blocks[holder[k]].form].kind != Py_Dict || !py_dict_of(&c, i, out[k].addr))
+                continue;
+            /* (its key is a name now, and no str) */
+            String8 name = field_of[k].name;
+            if (name.size > 1 && name.str[0] == '"' && name.str[name.size - 1] == '"')
+                field_of[k].name = Str8(name.str + 1, name.size - 2);
+            out[k] = py_object(&c, arena, i, addr, 1);
+            holder[k] = i;
+        }
+    }
+    for (u32 k = 0; k < kept; k++) {
+        out[k].fields = 0;
+        out[k].field_count = 0;
+        out[k].says = py_says(&c, arena, out[k].addr);
+        out[k].mark = py_mark(&c, out[k].addr);
+        field_of[k].to_mark = py_mark(&c, addr);
+        field_of[k].to_key = Str8Copy(arena, c.types[c.blocks[target].type].is.key);
+    }
+    ArenaRelease(aside);
+    return count;
+}
+
 internal Runtime const Runtime_Python = {
     .name = "python",
     .language = "Python",
@@ -1487,6 +1923,9 @@ internal Runtime const Runtime_Python = {
     .also_malloc = b_true,
     .fields = py_fields,
     .types = py_types,
+    .values = py_values,
+    .value_at = py_value_at,
+    .held_by = py_held_by,
 };
 
 HEAP_RUNTIME_EXPORT(Runtime_Python);

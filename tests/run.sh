@@ -837,12 +837,19 @@ else
     skip "types: the map by type (no python3, or no compiler: $(head -1 "$t/fake-types.err" 2>/dev/null))"
 fi
 
-# a Python heap by type (3.11 on), against a program whose numbers are known
-if command -v python3 > /dev/null && python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+# a Python heap by type (3.12 to 3.14), against a program whose numbers are known
+if command -v python3 > /dev/null && python3 -c 'import sys; sys.exit(not (3, 12) <= sys.version_info < (3, 15))'; then
     out=$(python3 tests/py_types.py "$hp" "$(command -v python3)" 2>&1)
     check "python by type: each class, how many, and what they hold ($out)" '[ -z "$out" ]'
+    # and against Python's own word on what is there and what refers to what (tests/python_rt.c writes ours down)
+    if ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc tests/python_rt.c -o "$t/python-told.so" 2> "$t/python-told.err"; then
+        out=$(python3 tests/py_truth.py "$hp" "$(command -v python3)" "$t/python-told.so" 2>&1)
+        check "python by type: no reference that isn't one, and each object's fields and holders ($out)" '[ -z "$out" ]'
+    else
+        skip "python by type: against its own word (no compiler: $(head -1 "$t/python-told.err"))"
+    fi
 else
-    skip "python by type (no python3 of 3.11 or later)"
+    skip "python by type (no python3 of 3.12 to 3.14)"
 fi
 
 # refresh brings the view and answers with the news after its first line

@@ -15,6 +15,7 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
 - Types of which nothing is left leave the map: for two minutes they stand in
   one small box, `nothing now`.
 - **A Python program's map opens by type** (3.11 on): your classes, how many
+- **A Python program's map opens by type** (3.12 to 3.14): your classes, how many
   there are of each, and what they hold: `Report  x20  4.8 KB, holds 130 MB`
   in a script with pandas. It needs no privileges and no PYTHONMALLOC: the
   objects are read where Python keeps them.

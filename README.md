@@ -308,7 +308,7 @@ the tap was loaded.
 
 In a language with a runtime, who allocated says little: it is always the
 runtime. Where the runtime can say what its heap is made of (Haskell, and
-Python from 3.11 on), the map opens by type:
+Python 3.12 to 3.14), the map opens by type:
 
 ![a Haskell program by type: its module Main with Node, Account and Lazy, how many of each and how big; beside it what is not computed yet, the libraries' own, Haskell's own](docs/img/hs-types.png)
 
