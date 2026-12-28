@@ -1090,6 +1090,14 @@ END
         'echo "$out" | grep -qx "site-(found): not seen, not seen being allocated" &&
          echo "$out" | grep -qx "site-(stacks): stacks, the threads. stacks" && ! echo "$out" | grep -q "but its box"'
 fi
+# code in a file that is no ELF file, as .NET's .dll are: the call site is where in the file, at every start the same
+if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -fno-omit-frame-pointer -o "$t/nofile" toys/nofile.c 2> /dev/null; then
+    page=$(getconf PAGESIZE)
+    [ "$(uname -m)" = aarch64 ] && behind=12 || behind=6
+    "$hp" index --site --after 500 "$t/nofile" "$t/nofile.dll" 2> /dev/null > "$t/nofile.index"
+    check "by call site: a call from a file that is no ELF file is named by where it is in it ($(grep -o 'site-nofile.dll[^/]*  [^/]*' "$t/nofile.index" | head -1))" \
+        'grep -q "^n${tab}site-nofile[.]dll+$(printf %x $((page + behind)))${tab}[.]${tab}.*  500 B, 5 chunks" "$t/nofile.index"'
+fi
 
 # (its objects' shares are of what is on the map: malloc's live bytes are less than them, and every bar was full)
 {
