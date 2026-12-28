@@ -1504,29 +1504,48 @@ void Layer_Value(Out *o, String8 id, char const *layer, u64 value) {
     OutF(o, "\t%s\t%llu\n", layer, (unsigned long long)value);
 }
 
-/* how loose chunks lie, given by address: Spread_Loose, rounded so that one more of them is no other value */
-internal u64 chunks_loose(SpreadUnits units, Chunk const *chunks, u32 const *of, u32 count) {
+/* how tight these chunks lie, given by address; *moves: a collector moves some of them */
+internal Spread chunks_tight(SpreadUnits units, Look const *look, u32 const *of, u32 count, b32 *moves) {
     SpreadCount c = { 0 };
-    for (u32 k = 0; k < count; k++)
-        Spread_Add(&c, units, chunks[of[k]].addr, chunks[of[k]].size);
-    Spread s = Spread_Told(&c, units);
-    return (Spread_Loose(&s) + 5) / 10 * 10;
+    u32 asked = 0;
+    *moves = b_false;
+    for (u32 k = 0; k < count; k++) {
+        Chunk const *chunk = &look->chunks[of[k]];
+        Spread_Add(&c, units, chunk->addr, chunk->size);
+        if (chunk->allocator && chunk->allocator != asked) {
+            asked = chunk->allocator;
+            Runtime const *rt = Look_RuntimeOf(look, asked);
+            *moves = *moves || (rt && rt->moves);
+        }
+    }
+    return Spread_Told(&c, units);
 }
 
-/* of a hundred steps along a structure that lead to one of these chunks, how many come from another page; 0: no step leads to
- * any, or all come from near (a layer's value is never 0) */
-internal u64 steps_far(SpreadUnits units, Look const *look, u32 const *of, u32 count) {
-    u32 steps = 0, far = 0;
+/* the steps along a structure that lead to one of these chunks, and how many of them come from another page */
+typedef struct {
+    u32 all, far;
+} Steps;
+internal Steps steps_to(SpreadUnits units, Look const *look, u32 const *of, u32 count) {
+    Steps s = { 0 };
     for (u32 k = 0; k < count; k++) {
         u32 i = of[k], from = look->from ? look->from[i] : ~0u;
         if (from >= look->count)
             continue;
-        steps++;
-        far += Spread_StepOf(units, look->chunks[from].addr + (look->via ? look->via[i] : 0), look->chunks[i].addr) ==
-               Step_Far;
+        s.all++;
+        s.far += Spread_Far(units, look->chunks[from].addr + (look->via ? look->via[i] : 0), look->chunks[i].addr);
     }
-    return steps ? Max((u64)far * 100 / steps, 1ull) : 0;
+    return s;
 }
+
+internal String8 steps_say(Arena *arena, Steps s) {
+    if (s.far)
+        return Str8F(arena, "%.*s step%s, %.*s of them to another page.", Str8Expand(Types_Number(arena, s.all)),
+                     s.all == 1 ? "" : "s", Str8Expand(Types_Number(arena, s.far)));
+    return s.all > 1 ? Str8F(arena, "%.*s steps, none to another page.", Str8Expand(Types_Number(arena, s.all)))
+                     : Str8(0, 0);
+}
+
+#define SPREAD_BLOCKS 1000 /* a site of more: its blocks say how tight they are only from near */
 
 /* The layers of its own the map has (lopan's docs/layers.md: attributes of the root say what there is,
  * each node's its value). A box's value is its own, not the strongest of what is in it.
@@ -1587,19 +1606,13 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
                       "a\t.\tlayer-high:age\tjust allocated\n"
                       "a\t.\tlayer:growing\ttint\n"
                       "a\t.\tlayer-low:growing\tgrew a little\n"
-                      "a\t.\tlayer-high:growing\tgrew the most\n"
-                      "a\t.\tlayer:spread\ttint\n"));
-    OutStr(o, look->reach
-                  ? Str8Lit("a\t.\tlayer-about:spread\tOf a hundred steps along a structure, how many lead to "
-                            "another page of memory. Whether that costs time depends on how often it is gone "
-                            "along.\n"
-                            "a\t.\tlayer-low:spread\tsteps stay near\n"
-                            "a\t.\tlayer-high:spread\teach leads far\n")
-                  : Str8Lit("a\t.\tlayer-about:spread\tHow loose a box's chunks lie: the cache lines they are on, "
-                            "for a hundred that would do side by side. Whether that costs time depends on what "
-                            "the program reads one after another.\n"
-                            "a\t.\tlayer-low:spread\tside by side\n"
-                            "a\t.\tlayer-high:spread\tfar apart\n"));
+                      "a\t.\tlayer-high:growing\tgrew the most\n"));
+    OutStr(o, look->reach ? Str8Lit("a\t.\tlayer:spread\ttint\n"
+                                    "a\t.\tlayer-about:spread\tOf a hundred steps along a structure, how many lead to "
+                                    "another page of memory.\n"
+                                    "a\t.\tlayer-low:spread\tfewer lead far\n"
+                                    "a\t.\tlayer-high:spread\tmore lead far\n")
+                          : Str8Lit(LAYER_SPREAD));
     if (known)
         OutF(o,
              "a\t.\tlayer-about:growing\tWhat gained bytes over the last %llu s and kept them. Inside it, where "
@@ -1650,8 +1663,32 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
         }
         Layer_Value(o, nd->id, "age", middle_of(births, count));
         said_age += nd->kind == N_Group;
-        if (count > 1) {
-            u64 value = look->reach ? steps_far(units, look, of, count) : chunks_loose(units, chunks, of, count);
+        /* (a site of thousands of blocks: from afar each is a dot, and so many values cost a tenth of a look; there a
+         * block has its value once it is gone into) */
+        b32 dot = nd->kind == N_Bucket && !nd->promoted && nodes[nd->parent].count > SPREAD_BLOCKS;
+        if (count > 1 && !dot) {
+            u64 value;
+            String8 says = Str8(0, 0); /* on its card; of a block its page says it (there are thousands) */
+            b32 card = nd->kind == N_Group;
+            if (look->reach) {
+                Steps s = steps_to(units, look, of, count);
+                value = s.all ? Max((u64)s.far * 100 / s.all, 1ull) : 0; /* (a layer's value is never 0) */
+                if (card)
+                    says = steps_say(t.arena, s);
+            } else {
+                b32 moves;
+                Spread s = chunks_tight(units, look, of, count, &moves);
+                value = Spread_Layer(&s);
+                if (card)
+                    says = Types_Tight(t.arena, &s, moves);
+            }
+            if (says.size) {
+                OutStr(o, Str8Lit("l\t"));
+                OutField(o, nd->id);
+                OutF(o, "\t%.*s\t", Str8Expand(nd->hash));
+                OutField(o, says);
+                OutStr(o, Str8Lit("\n"));
+            }
             if (value) {
                 Layer_Value(o, nd->id, "spread", value);
                 said_spread += nd->kind == N_Group;
@@ -2669,24 +2706,33 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     if (look->link_count) {
         u64 *pair = PushArrayNoZero(arena, u64, look->link_count + 1);
         u32 pairs = 0;
+        /* (two kinds, by how far the pointer leads: a reader can turn one off, and each says how many it is. The kind is the
+         * lowest bit) */
+        static char const *const kind[2] = { "to the same page", "to another page" };
+        b32 any[2] = { 0 };
+        SpreadUnits units = Spread_Units();
         for (u32 i = 0; i < look->link_count; i++) {
-            u32 from = info[look->link_from[i]].node, to = info[look->link_to[i]].node;
-            if (from != to)
-                pair[pairs++] = (u64)from << 32 | to;
+            u32 a = look->link_from[i], z = look->link_to[i], from = info[a].node, to = info[z].node;
+            if (from == to)
+                continue;
+            b32 far = Spread_Far(units, chunks[a].addr + look->link_off[i], chunks[z].addr);
+            any[far] = b_true;
+            pair[pairs++] = (u64)from << 33 | (u64)to << 1 | far;
         }
         Sort(pair, pairs, sizeof(u64), key_cmp, 0);
         /* and all of them are to be drawn, not the selection's alone (lopan's all-links: an attribute of
          * the root, so it comes and goes with the grain; not said when there is no such link to draw) */
-        if (pairs)
-            OutStr(&o, Str8Lit("a\t.\tall-links:shape\t1\n"));
+        for (u32 k = 0; k < 2; k++)
+            if (any[k])
+                OutF(&o, "a\t.\tall-links:%s\t1\n", kind[k]);
         for (u32 i = 0; i < pairs;) {
             u32 same = i;
             while (same < pairs && pair[same] == pair[i])
                 same++;
-            OutStr(&o, Str8Lit("e\tshape\t"));
-            OutField(&o, nodes[pair[i] >> 32].id);
+            OutF(&o, "e\t%s\t", kind[pair[i] & 1]);
+            OutField(&o, nodes[pair[i] >> 33].id);
             OutStr(&o, Str8Lit("\t"));
-            OutField(&o, nodes[(u32)pair[i]].id);
+            OutField(&o, nodes[(u32)(pair[i] >> 1)].id);
             OutF(&o, "\t%u\tscan\n", same - i);
             i = same;
             index_flush(map, &o, b_false);

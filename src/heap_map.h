@@ -326,6 +326,16 @@ typedef struct {
 b32 Types_PageOf(Map *map, Arena *arena, String8 id, u64 k, TypePage *out); /* false: it has no such page */
 String8 Types_Size(Arena *arena, u64 bytes);                                /* `1.2 MB` */
 String8 Types_Number(Arena *arena, u64 n);                                  /* `40,000` */
+/* `On 38 cache lines, 16 would do side by side: 2.4 times as many.` Empty where it says nothing: of one alone, or of those that
+ * lie as tight as can be. Until the next collection, if a collector moves them */
+String8 Types_Tight(Arena *arena, struct Spread const *s, b32 moves);
+/* the layer of how loose a box's chunks lie (heap_spread.h), as every grain but a shape says it */
+#define LAYER_SPREAD                                                                                                   \
+    "a\t.\tlayer:spread\ttint\n"                                                                                       \
+    "a\t.\tlayer-about:spread\tHow loose a box's chunks lie: 100 is side by side, 200 on twice the cache lines they "  \
+    "need.\n"                                                                                                          \
+    "a\t.\tlayer-low:spread\ttighter\n"                                                                                \
+    "a\t.\tlayer-high:spread\tlooser\n"
 void Types_Release(Map *map);
 /* an object as a node, `object/ADDR.MARK.WHEN/KEY` (hex), `object/ADDR.MARK.WHEN.PLACE/KEY` where it is known what made it:
  * there while the reader is with it, in its type's box, by call site in that of its line */

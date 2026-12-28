@@ -607,7 +607,9 @@ typedef struct {
 } DwHeap;
 /* has the program's own file debug info? Looked at once */
 b32 Dwarf_Has(Proc *p, Mappings maps);
-b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out);
+/* tight, if not 0: how tight the chunks of each of out->types lie (heap_spread.h), counted from the chunks themselves */
+struct Spread;
+b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out, struct Spread **tight);
 /* these go by the last whole answer of Dwarf_HeapTypes */
 /* is the object there in a block of malloc's that is known? before: made before anybody looked, its birth isn't known */
 b32 Dwarf_HeapBlock(DwHeap const *heap, u64 addr, b32 *before);

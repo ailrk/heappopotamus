@@ -816,8 +816,8 @@ internal void page_rows(Pen *pen, Map *map, Proc *p, PageRows const *rows) {
         }
         u32 n = asc0 + row;
         u32 line_no = pen->line;
-        /* (the row's sign stands out where the processor's next cache line begins, by the address and not by the offset) */
-        b32 begins = !((addr + off0 + off) % cache_line);
+        /* (the row's sign stands out where in the row a cache line of the processor begins, by the address and not by the offset) */
+        b32 begins = (0 - (addr + off0 + off)) % cache_line < 16;
         span_add(&pen->spans, arena, line_no, 1, 1, begins ? Paint_Keyword : Paint_Comment);
         span_add(&pen->spans, arena, line_no, 2, (u32)w0 - 1, Paint_Comment);
         String8 tail = Str8(0, 0);

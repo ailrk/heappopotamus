@@ -106,8 +106,10 @@ b32 Source_Debug(Proc *p, Mappings maps) {
     return Dwarf_Has(p, maps);
 }
 
-b32 Source_Types(TypeSource const *s, Arena *arena, HeapTypes *out) {
-    return s->rt ? s->rt->types(s->p, s->chunks, s->count, arena, out) : Dwarf_HeapTypes(&s->debug, arena, out);
+b32 Source_Types(TypeSource const *s, Arena *arena, HeapTypes *out, struct Spread **tight) {
+    if (tight)
+        *tight = 0;
+    return s->rt ? s->rt->types(s->p, s->chunks, s->count, arena, out) : Dwarf_HeapTypes(&s->debug, arena, out, tight);
 }
 
 u32 Source_Values(TypeSource const *s, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out) {

@@ -30,13 +30,15 @@ class Session:
 
     def look(self):
         self.told = self.ask("refresh", NL + T.join(["0", "0", "30000", "30000", "2", "", "150"]))
-        self.names, self.growing = {}, set()
+        self.names, self.growing, self.layers = {}, set(), set()
         for line in self.ask("index-delta", "0").split(NL):
             f = line.split(T)
             if f[0] == "n":
                 self.names[f[1]] = f[7]
             elif f[0] == "a" and f[2] == "growing":
                 self.growing.add(f[1])
+            if f[0] == "a" and (f[2].startswith("layer:") or f[2] == "spread"):
+                self.layers.add(f[2])
 
     def ready(self, key):
         """until all that the toy makes was counted. Its last object is there before what it holds is, and the types are asked for
@@ -72,6 +74,7 @@ for how in [{}, {"PYTHONMALLOC": "malloc"}]:
     expect(f"{how}: what a class of its own holds", held and 5.7 <= float(held[1]) <= 7.2, says("heap_shop.Wide"))
     held = re.search(r"holds ([0-9]+) KB$", says("__main__.Box"))
     expect(f"{how}: of a list the strings in it, too", held and 230 <= int(held[1]) <= 320, says("__main__.Box"))
+    expect(f"{how}: how tight things lie isn't counted for Python, so the layer isn't offered", s.layers == {"layer:memory", "layer:growing"}, s.layers)
     text = s.ask("files", "type/__main__.Address" + T + "1" + T + "type").split(T)[2].replace("\\n", NL)
     expect(f"{how}: who points to it", re.search(r"pointed to by\ntype .*\n__main__\.Person +3,000 +3,000 .*\n\n", text) and "collection" not in text, text)
     parts = {l.split(T)[2]: int(re.search(r"(\d+) bytes:", l)[1]) for l in s.told.split(NL) if l.startswith("stat" + T + "memory")}

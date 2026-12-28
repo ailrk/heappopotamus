@@ -37,6 +37,7 @@
 
 #include "heap_map.h"
 #include "heap_objects.h"
+#include "heap_spread.h"
 
 #define SHUT_PX 375 /* a closed box is gone into when it is so big on the screen (lopan's OPEN is 150) */
 /* less gained in a minute is no growth: a program at work has a little more of this and that */
@@ -63,6 +64,7 @@ typedef struct {
     /* Of the program's own: the bytes of others that are held through it. Of the others: those of its bytes that nothing
      * of the program's holds. (hold_share) */
     u64 holds, loose;
+    Spread tight; /* how its chunks lie; count 0: not counted (a runtime's) */
 } TypeRow;
 
 /* what the program has in memory, as the kernel counts it (what `top` calls RES) */
@@ -88,6 +90,7 @@ typedef struct TypesKept {
     Arena *said_in[2]; /* the last answer, and the one before */
     u32 cur;
     HeapTypes said;
+    Spread *tight;    /* of each of said.types; 0: not counted */
     u32 *row_of;      /* each of said.types: its row */
     b32 answered;     /* there was an answer */
     u32 working;      /* so many of a hundred parts of the next one are done; 0: none is being made */
@@ -261,6 +264,7 @@ internal void rows_take(Map *map, TypesKept *k, Arena *arena) {
         HeapType *t = &k->rows[i].is;
         t->count = t->bytes = t->young_count = t->young_bytes = t->holds = t->held = t->chunks = 0;
         k->rows[i].answered = b_false;
+        k->rows[i].tight = (Spread){ 0 };
     }
     u32 *by_size = PushArrayNoZero(arena, u32, said->count + 1);
     for (u32 i = 0; i < said->count; i++)
@@ -292,6 +296,12 @@ internal void rows_take(Map *map, TypesKept *k, Arena *arena) {
         row->is.holds += t->holds;
         row->is.held += t->held;
         row->is.chunks += t->chunks;
+        if (k->tight) { /* (of two that are one type, a line both are on counts twice) */
+            Spread const *s = &k->tight[by_size[i]];
+            row->tight.count += s->count;
+            row->tight.lines += s->lines;
+            row->tight.lines_least += s->lines_least;
+        }
         row->answered = row->answered || !none;
     }
     /* What was just made is another crowd at each look, and is told in one box. But a program that hasn't collected yet has
@@ -490,7 +500,8 @@ internal void types_ask(Map *map, TypesKept *k, Look const *look, Memory *memory
             c_chunks++, c_bytes += look->chunks[i].size;
     HeapTypes said = { 0 };
     u64 t0 = Map_Clock();
-    b32 answered = Source_Types(&from, arena, &said);
+    Spread *tight;
+    b32 answered = Source_Types(&from, arena, &said, &tight);
     k->serial = look->serial + 1;
     k->asked_ms = Map_Clock();
     k->cost_ms = k->asked_ms - t0 + (k->working ? k->cost_ms : 0);
@@ -505,6 +516,7 @@ internal void types_ask(Map *map, TypesKept *k, Look const *look, Memory *memory
         k->answered = b_true;
         k->cur ^= 1;
         k->said = said;
+        k->tight = tight;
         k->c_bytes = c_bytes - Min(c_bytes, said.malloc_bytes); /* (those that are objects are in their types' boxes) */
         k->c_chunks = c_chunks - (u32)Min((u64)c_chunks, said.malloc_count);
         /* (one whose big objects are malloc's has no stretch of memory of its own to be known by) */
@@ -673,6 +685,9 @@ internal String8 type_label(Arena *arena, TypeRow const *row, HeapTypes const *s
                      Str8Expand(says), t->count ? "And " : "",
                      Str8Expand(number_text(arena, Map_Rounded(t->young_count, 1))),
                      Str8Expand(size_text(arena, Map_Rounded(t->young_bytes, 1))));
+    String8 lies = Types_Tight(arena, &row->tight, b_false);
+    if (lies.size)
+        says = Str8F(arena, "%.*s%.*s ", Str8Expand(says), Str8Expand(lies));
     if (t->made.size)
         says = Str8F(arena, "%.*sMade by %.*s.", Str8Expand(says), Str8Expand(t->made));
     return Str8Trim(says);
@@ -1943,7 +1958,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
     Out o = OutMake();
     OutStr(&o, Str8Lit("lopan\t1\n"));
     GrowNow grow = Grow_Begin(map, look->serial);
-    u32 said_memory = 0, said_growing = 0;
+    u32 said_memory = 0, said_growing = 0, said_spread = 0;
     /* (a type's own bytes are watched by themselves, too: what it holds is an estimate, and goes up and down) */
     u64 const alone = 0x9e3779b97f4a7c15ull;
     b->regions = PushArray(arena, MapRegion, count + 1);
@@ -2000,6 +2015,10 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
         if (bytes[i] + holds[i]) {
             Layer_Value(&o, nd->id, "memory", kilobytes(bytes[i] + holds[i]));
             said_memory++;
+        }
+        if (item->row >= 0 && k->rows[item->row].tight.count > 1) {
+            Layer_Value(&o, nd->id, "spread", Spread_Layer(&k->rows[item->row].tight));
+            said_spread++;
         }
         /* (a room is no type: that the runtime keeps more for later is no growth of the program's) */
         if (item->row >= 0 || item->line || !item->leaf) {
@@ -2093,6 +2112,10 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
                            "for under five seconds.\n"));
     Map_RootTabs(map, &o);
     OutF(&o, "a\t.\tlayer-ran:memory\t%u\na\t.\tlayer-ran:growing\t%u\n", said_memory, said_growing);
+    if (said_spread) {
+        OutStr(&o, Str8Lit(LAYER_SPREAD));
+        OutF(&o, "a\t.\tlayer-ran:spread\t%u\n", said_spread);
+    }
     /* the links, between the nodes that stand for their types now; those between the same two are one */
     u32 links = 0, link_room = k->answered ? k->said.link_count : 0;
     struct {
@@ -2256,6 +2279,15 @@ String8 Types_Size(Arena *arena, u64 bytes) {
 }
 String8 Types_Number(Arena *arena, u64 n) {
     return number_text(arena, n);
+}
+
+String8 Types_Tight(Arena *arena, Spread const *s, b32 moves) {
+    u32 loose = Spread_Layer(s);
+    if (s->count < 2 || loose <= 100)
+        return Str8(0, 0);
+    return Str8F(arena, "On %.*s cache lines, %.*s would do side by side: %u.%u times as many%s.",
+                 Str8Expand(Types_Number(arena, s->lines)), Str8Expand(Types_Number(arena, s->lines_least)),
+                 loose / 100, loose / 10 % 10, moves ? ", until the next collection" : "");
 }
 
 String8 Map_TypesNever(Map *map) {

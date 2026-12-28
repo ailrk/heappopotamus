@@ -1,6 +1,5 @@
-/* spread: lists of 2,000 nodes each, laid out on purpose, and what it says of them itself: on how many cache lines and pages
- * they lie, how many of them are on more lines than they need, how many of the steps from one to the next leave the line and
- * the page. (It looks at each address by itself and sorts; heap_spread.c goes through once.) tests/spread.c looks at it and
+/* spread: lists of 2,000 nodes each, laid out on purpose, and what it says of them itself: on how many cache lines
+ * they lie, and how many of the steps from one to the next lead to another page. (It looks at each address by itself and sorts; heap_spread.c goes through once.) tests/spread.c looks at it and
  * has to find the same.
  *
  *   packed    one after another, each led to by the one before
@@ -98,25 +97,16 @@ int main(void) {
         heads[k] = all[k][0];
     }
     for (int k = 0; k < 5; k++) {
-        static uint64_t lines[N * 64], pages[N * 64];
-        size_t n = 0, split = 0, same_line = 0, same_page = 0;
+        static uint64_t lines[N * 64];
+        size_t n = 0, far = 0;
         for (int i = 0; i < N; i++) {
             uint64_t at = (uint64_t)all[k][i];
-            size_t on = 0;
-            for (size_t b = 0; b < sizes[k]; b++, n++) {
+            for (size_t b = 0; b < sizes[k]; b++, n++)
                 lines[n] = (at + b) / (uint64_t)line;
-                pages[n] = (at + b) / (uint64_t)page;
-                on += !b || lines[n] != lines[n - 1];
-            }
-            split += on > (sizes[k] + (size_t)line - 1) / (size_t)line;
-            if (i + 1 < N) {
-                uint64_t to = (uint64_t)all[k][i + 1];
-                same_line += at / (uint64_t)line == to / (uint64_t)line;
-                same_page += at / (uint64_t)page == to / (uint64_t)page && at / (uint64_t)line != to / (uint64_t)line;
-            }
+            if (i + 1 < N)
+                far += at / (uint64_t)page != (uint64_t)all[k][i + 1] / (uint64_t)page;
         }
-        printf("%s %zu %zu %zu %zu %zu %zu\n", names[k], different(lines, n), different(pages, n), split, same_line,
-               same_page, (size_t)N - 1 - same_line - same_page);
+        printf("%s %zu %zu\n", names[k], different(lines, n), far);
     }
     printf("ready\n");
     fflush(stdout);

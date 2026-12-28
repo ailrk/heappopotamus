@@ -84,6 +84,7 @@ struct Look {
     /* the links that make its structures (a chain's to the next, a tree's to its children), chunk to chunk:
      * the map says them all, for a window that draws all of a map's links */
     u32 *link_from, *link_to;
+    u32 *link_off; /* where in the first the pointer is */
     u32 link_count;
 };
 
@@ -180,7 +181,8 @@ Runtime const *Source_Untyped(Look const *look);
 /* has the program debug info that could say it? Before there is a look */
 b32 Source_Debug(Proc *p, Mappings maps);
 /* as Runtime.types and what stands under it (heap.h) */
-b32 Source_Types(TypeSource const *s, Arena *arena, HeapTypes *out);
+/* (tight: how its chunks lie, for each type; 0 where that isn't counted, as in a runtime's) */
+b32 Source_Types(TypeSource const *s, Arena *arena, HeapTypes *out, struct Spread **tight);
 /* the block an object lies in, as SameLook.block has it (heap_same.h) */
 u64 Source_Block(TypeSource const *s, HeapObject const *of);
 u32 Source_Values(TypeSource const *s, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out);

@@ -49,7 +49,7 @@ internal void usage(void) {
 internal b32 types_whole(TypeSource const *source, Arena *arena, HeapTypes *heap) {
     for (u32 part = 0; part < 10000; part++) {
         MemZero(heap, sizeof(*heap));
-        if (Source_Types(source, arena, heap))
+        if (Source_Types(source, arena, heap, 0))
             return b_true;
         if (!heap->working)
             break;

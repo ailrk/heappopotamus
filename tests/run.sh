@@ -473,6 +473,10 @@ if [ -x "$t/toy-cpp" ] && command -v python3 > /dev/null; then
     c++ -g -O0 -std=c++17 -w -o "$t/objects-cpp" toys/objects.cpp 2>> "$t/cpp.log"
     out=$(python3 tests/objects.py "$hp" "$t/objects-cpp" "$t/objects.truth" 2>&1)
     check "c++: a type's box opens on its objects, as the program itself says them, and nothing is to be changed there ($out)" '[ -z "$out" ]'
+    out=$(for o in 0 2; do
+        c++ -g -O$o -std=c++17 -w -o "$t/tight-cpp" toys/tight.cpp 2>&1 && python3 tests/tight_told.py "$hp" "$t/tight-cpp" 2>&1 || echo "(-O$o)"
+    done)
+    check "c++: how tight each type's objects lie, as the program itself says where they are ($out)" '[ -z "$(echo $out)" ]'
     out="it does not build"
     c++ -g -O0 -std=c++17 -o "$t/spaces-cpp" toys/spaces.cpp 2>> "$t/cpp.log" && c++ -g -O2 -std=c++17 -o "$t/spaces-cpp-O" toys/spaces.cpp 2>> "$t/cpp.log" &&
         out=$(python3 tests/spaces.py "$hp" "$t/spaces-cpp" "$t/spaces-cpp-O" 2>&1)
@@ -735,6 +739,9 @@ EOF
         rustc -g --edition 2021 -C opt-level=$o -o "$t/places-rs" toys/places.rs 2>/dev/null
         out=$(python3 tests/places.py "$hp" "$t/places-rs" 2>&1)
         check "rust: a Vec's elements keep their boxes while its block is there, and only then (-O$o: $out)" '[ -z "$out" ]'
+        out="it does not build"
+        rustc -g --edition 2021 -C opt-level=$o -o "$t/tight-rs" toys/tight.rs 2>/dev/null && out=$(python3 tests/tight_told.py "$hp" "$t/tight-rs" 2>&1)
+        check "rust: how tight each type's objects lie, as the program itself says where they are (-O$o: $out)" '[ -z "$out" ]'
         # each kind of value in one line, as Rust writes it: the variant an enum is (its number may be below 0, or lie in the
         # field itself), texts, lists (a queue round its end), maps, what is only wrapped
         rustc -g --edition 2021 -C opt-level=$o -o "$t/values-rs" toys/values.rs 2>/dev/null
@@ -1305,7 +1312,7 @@ if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP
     -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/spread" 2> "$t/spread.log" &&
     ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer toys/spread.c -o "$t/toy-spread"; then
     out=$(HEAPPOPOTAMUS_TAP="$(cd "$dist" && pwd)/libheappopotamus.so" ASAN_OPTIONS=detect_leaks=0 "$t/spread" "$t/toy-spread" 2>&1)
-    check "spread: lines, pages and steps are what a slow count and the program itself say ($(echo "$out" | grep ', not \|WRONG\|ERROR' | head -3))" \
+    check "spread: lines and steps are what a slow count and the program itself say ($(echo "$out" | grep ', not \|WRONG\|ERROR' | head -3))" \
         'echo "$out" | grep -q "^all right$"'
 else
     skip "spread: it could not be built ($(grep -m1 error "$t/spread.log"))"
@@ -1471,6 +1478,13 @@ fi
     $1 == "stat" && $2 == "by type" { print $5; n++; sum += $5; if ($5 > most) most = $5 }
     END { print (n > 1 && most > 0 && sum <= 1.01 ? "fine" : "not") }' > "$t/shares"
 check "by type: the stats panel's shares are parts of one whole ($(tr '\n' ' ' < "$t/shares"))" 'grep -qx fine "$t/shares"'
+
+# how tight things lie: the map's numbers and words against the addresses
+if command -v python3 > /dev/null && ${CC:-cc} -O1 -g -fno-omit-frame-pointer toys/bank.c -o "$t/bank" 2> "$t/bank.err" &&
+    ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer toys/shape.c -o "$t/tight-shape"; then
+    out=$(python3 tests/tight.py "$hp" "$t/bank" "$t/tight-shape" 2>&1)
+    check "tight: by type as by call site and as the addresses say, and how far a shape's links lead ($out)" '[ -z "$out" ]'
+fi
 
 # which lines made a Haskell program's values, by GHC's table of places if it has one (`just toy-hs`)
 if [ -x "$dist/toy-hs-types-map" ] && command -v python3 > /dev/null &&

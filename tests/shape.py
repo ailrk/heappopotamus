@@ -26,6 +26,9 @@ def view(sel):
 last_index = []
 links = []  # the shape's links in the index names() read last: (from, to, both nodes of it)
 
+KINDS = ("to the same page", "to another page")  # a link, by how far its pointer leads
+
+
 def names():
     """the root's name, and each site's by its function"""
     ask("refresh", NL + view(""))
@@ -33,7 +36,7 @@ def names():
     index = ask("index-delta", "0").split(NL)
     last_index[:] = index
     ids = {line.split(T)[1] for line in index if line.startswith("n" + T)}
-    links[:] = [(f[2], f[3], f[2] in ids and f[3] in ids) for f in (line.split(T) for line in index) if f[:2] == ["e", "shape"]]
+    links[:] = [(f[2], f[3], f[2] in ids and f[3] in ids) for f in (line.split(T) for line in index) if f[0] == "e" and f[1] in KINDS]
     for line in index:
         f = line.split(T)
         if len(f) > 3 and f[0] == "n" and f[1] == ".":
@@ -108,7 +111,7 @@ if not any(f[0] == "n" and "(root)" in line for line in last_index for f in [lin
     wrong.append("the tree: no node is said to be its root")
 
 # its links are said for a window that draws them all: between nodes of the map, none to itself
-if ("a" + T + "." + T + "all-links:shape" + T + "1") not in last_index:
+if not any(("a" + T + "." + T + "all-links:" + kind + T + "1") in last_index for kind in KINDS):
     wrong.append("the tree: the window is not asked to draw all its links")
 if not links or any(a == b or not known for a, b, known in links):
     wrong.append(f"the tree: its links as said are {links[:3]} ({len(links)})")

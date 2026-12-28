@@ -743,10 +743,12 @@ walk:
         sub[i] = place[i] ? subs++ : ~0u;
     look->link_from = PushArrayNoZero(arena, u32, made_count + 1);
     look->link_to = PushArrayNoZero(arena, u32, made_count + 1);
+    look->link_off = PushArrayNoZero(arena, u32, made_count + 1);
     look->link_count = made_count;
     for (u32 i = 0; i < made_count; i++) {
         look->link_from[i] = sub[order[made[i].from]];
         look->link_to[i] = sub[order[made[i].to]];
+        look->link_off[i] = made[i].off;
     }
     if (start >= 0)
         look->note = Str8F(arena, "reached from 0x%llx", (unsigned long long)chunks[start].addr);

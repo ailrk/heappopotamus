@@ -30,9 +30,9 @@ a	.	layer:growing	tint
 a	.	layer-low:growing	grew a little
 a	.	layer-high:growing	grew the most
 a	.	layer:spread	tint
-a	.	layer-about:spread	How loose a box's chunks lie: the cache lines they are on, for a hundred that would do side by side. Whether that costs time depends on what the program reads one after another.
-a	.	layer-low:spread	side by side
-a	.	layer-high:spread	far apart
+a	.	layer-about:spread	How loose a box's chunks lie: 100 is side by side, 200 on twice the cache lines they need.
+a	.	layer-low:spread	tighter
+a	.	layer-high:spread	looser
 a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
 a	heap	memory	9000
 a	heap	age	1
@@ -142,9 +142,9 @@ a	.	layer:growing	tint
 a	.	layer-low:growing	grew a little
 a	.	layer-high:growing	grew the most
 a	.	layer:spread	tint
-a	.	layer-about:spread	How loose a box's chunks lie: the cache lines they are on, for a hundred that would do side by side. Whether that costs time depends on what the program reads one after another.
-a	.	layer-low:spread	side by side
-a	.	layer-high:spread	far apart
+a	.	layer-about:spread	How loose a box's chunks lie: 100 is side by side, 200 on twice the cache lines they need.
+a	.	layer-low:spread	tighter
+a	.	layer-high:spread	looser
 a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
 a	heap	memory	9000
 a	heap	age	1
@@ -296,15 +296,17 @@ a	.	layer:growing	tint
 a	.	layer-low:growing	grew a little
 a	.	layer-high:growing	grew the most
 a	.	layer:spread	tint
-a	.	layer-about:spread	How loose a box's chunks lie: the cache lines they are on, for a hundred that would do side by side. Whether that costs time depends on what the program reads one after another.
-a	.	layer-low:spread	side by side
-a	.	layer-high:spread	far apart
+a	.	layer-about:spread	How loose a box's chunks lie: 100 is side by side, 200 on twice the cache lines they need.
+a	.	layer-low:spread	tighter
+a	.	layer-high:spread	looser
 a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
 a	site-list_push	memory	300
 a	site-list_push	age	1
+l	site-list_push	33cfe08ecf778a044b8f24aeb63bdad1	On 6 cache lines, 5 would do side by side: 1.2 times as many.
 a	site-list_push	spread	120
 a	site-main	memory	100
 a	site-main	age	1
+l	site-main	74da3874512bae13f706a82abdcfa8f9	On 4 cache lines, 3 would do side by side: 1.3 times as many.
 a	site-main	spread	130
 a	site-naïve	memory	100
 a	site-naïve	age	1
@@ -312,6 +314,7 @@ a	site-new\nline	memory	8000
 a	site-new\nline	age	1
 a	site-read_file	memory	300
 a	site-read_file	age	1
+l	site-read_file	c7dc9911d0f4a9d1f9163cce4b7dd750	On 9 cache lines, 5 would do side by side: 1.8 times as many.
 a	site-read_file	spread	180
 a	site-sl/ash#one	memory	30
 a	site-sl/ash#one	age	1
@@ -477,15 +480,17 @@ a	.	layer:growing	tint
 a	.	layer-low:growing	grew a little
 a	.	layer-high:growing	grew the most
 a	.	layer:spread	tint
-a	.	layer-about:spread	How loose a box's chunks lie: the cache lines they are on, for a hundred that would do side by side. Whether that costs time depends on what the program reads one after another.
-a	.	layer-low:spread	side by side
-a	.	layer-high:spread	far apart
+a	.	layer-about:spread	How loose a box's chunks lie: 100 is side by side, 200 on twice the cache lines they need.
+a	.	layer-low:spread	tighter
+a	.	layer-high:spread	looser
 a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
 a	site-list_push	memory	300
 a	site-list_push	age	1
+l	site-list_push	33cfe08ecf778a044b8f24aeb63bdad1	On 6 cache lines, 5 would do side by side: 1.2 times as many.
 a	site-list_push	spread	120
 a	site-main	memory	100
 a	site-main	age	1
+l	site-main	74da3874512bae13f706a82abdcfa8f9	On 4 cache lines, 3 would do side by side: 1.3 times as many.
 a	site-main	spread	130
 a	site-naïve	memory	100
 a	site-naïve	age	1
@@ -493,6 +498,7 @@ a	site-new\nline	memory	8000
 a	site-new\nline	age	1
 a	site-read_file	memory	300
 a	site-read_file	age	1
+l	site-read_file	c7dc9911d0f4a9d1f9163cce4b7dd750	On 9 cache lines, 5 would do side by side: 1.8 times as many.
 a	site-read_file	spread	180
 a	site-sl/ash#one	memory	30
 a	site-sl/ash#one	age	1

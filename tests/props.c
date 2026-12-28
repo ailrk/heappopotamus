@@ -590,6 +590,13 @@ internal void sparse_read(Memory *mem, u64 const *addr, u8 *const *dst, u32 cons
     }
 }
 
+/* leads the shape's link to another page than its pointer is on? */
+internal b32 link_far(Look const *shape, u32 i) {
+    u64 page = (u64)sysconf(_SC_PAGESIZE);
+    u64 at = shape->chunks[shape->link_from[i]].addr + shape->link_off[i], to = shape->chunks[shape->link_to[i]].addr;
+    return at / page != to / page;
+}
+
 /* what a chunk reaches is the chunks to be had by following its links and theirs, those and no other,
  * by address, each with its own site; and the map of them holds as any map does */
 internal b32 prop_shape(Rng *r, u32 size, Why *why) {
@@ -663,27 +670,32 @@ internal b32 prop_shape(Rng *r, u32 size, Why *why) {
         Index ix;
         ok = index_read(t.arena, Map_Index(map), &ix, why) && boxes_hold(&ix, why);
         /* its links are said between nodes of the map, never from one to itself; with every chunk shown,
-         * chunk to chunk, as many as the shape has (those between the same two counted once) */
-        u32 said = 0, has = 0;
+         * chunk to chunk, as many of each kind as the shape has (those of a kind between the same two counted once) */
+        static char const *const kind[2] = { "e\tto the same page\t", "e\tto another page\t" };
+        u32 said[2] = { 0 }, has[2] = { 0 };
         for (String8 rest = Map_Index(map); rest.size && ok;) {
             String8 line = Str8Eat(&rest, '\n');
-            if (!Str8HasPrefix(line, Str8Lit("e\tshape\t")))
+            b32 far = Str8HasPrefix(line, Str8C(kind[1]));
+            if (!far && !Str8HasPrefix(line, Str8C(kind[0])))
                 continue;
-            String8 f = Str8Skip(line, 8), from = Str8Eat(&f, '\t'), to = Str8Eat(&f, '\t');
-            said++;
+            String8 f = Str8Skip(line, Str8C(kind[far]).size), from = Str8Eat(&f, '\t'), to = Str8Eat(&f, '\t');
+            said[far]++;
             if (Str8Match(from, to) || index_find(&ix, from) < 0 || index_find(&ix, to) < 0) {
                 WHY(why, "a link of the shape is said from %.*s to %.*s", Str8Expand(from), Str8Expand(to));
                 ok = b_false;
             }
         }
         for (u32 i = 0; i < shape->link_count; i++) {
-            b32 again = shape->link_from[i] == shape->link_to[i];
+            b32 again = shape->link_from[i] == shape->link_to[i], far = link_far(shape, i);
             for (u32 j = 0; j < i && !again; j++)
-                again = shape->link_from[j] == shape->link_from[i] && shape->link_to[j] == shape->link_to[i];
-            has += !again;
+                again = shape->link_from[j] == shape->link_from[i] && shape->link_to[j] == shape->link_to[i] &&
+                        link_far(shape, j) == far;
+            has[far] += !again;
         }
-        if (ok && whole && said != has) {
-            WHY(why, "the shape has %u links, the map of all its chunks says %u", has, said);
+        if (ok && whole && (said[0] != has[0] || said[1] != has[1])) {
+            WHY(why,
+                "the shape has %u links to the same page and %u to another, the map of all its chunks says %u and %u",
+                has[0], has[1], said[0], said[1]);
             ok = b_false;
         }
         if (ok && Map_Chunks(map) != shape->count) {

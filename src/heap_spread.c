@@ -2,7 +2,7 @@
 
 #include <unistd.h>
 
-SpreadUnits Spread_Units(void) {
+internal SpreadUnits units_ask(void) {
     SpreadUnits u = { 64, 4096 };
     long page = sysconf(_SC_PAGESIZE), line = 0;
 #ifdef _SC_LEVEL1_DCACHE_LINESIZE
@@ -21,65 +21,44 @@ SpreadUnits Spread_Units(void) {
     return u;
 }
 
-/* of the units from `first` to before `end`, how many aren't counted yet */
-internal u64 units_new(u64 *next, u64 first, u64 end) {
-    first = Max(first, *next);
-    if (end <= first)
-        return 0;
-    *next = end;
-    return end - first;
+SpreadUnits Spread_Units(void) {
+    static SpreadUnits kept;
+    if (!kept.line)
+        kept = units_ask();
+    return kept;
 }
 
+/* Going up, a chunk begins at the earliest on the last line counted; before that, the walk went back, and begins anew there */
 void Spread_Add(SpreadCount *c, SpreadUnits units, u64 addr, u64 size) {
-    u32 line = (u32)__builtin_ctz(units.line), page = (u32)__builtin_ctz(units.page);
+    u32 line = (u32)__builtin_ctz(units.line);
     c->is.count++;
     if (!size)
         return;
-    u64 last = addr + size - 1, first_line = addr >> line, end_line = (last >> line) + 1;
+    u64 first = addr >> line, end = ((addr + size - 1) >> line) + 1;
     c->is.bytes += size;
-    c->is.lines += units_new(&c->next_line, first_line, end_line);
-    c->is.pages += units_new(&c->next_page, addr >> page, (last >> page) + 1);
-    c->is.split += end_line - first_line > ((size - 1) >> line) + 1;
+    if (first + 1 < c->next_line)
+        c->next_line = first;
+    first = Max(first, c->next_line);
+    if (end > first) {
+        c->is.lines += end - first;
+        c->next_line = end;
+    }
 }
 
 Spread Spread_Told(SpreadCount const *c, SpreadUnits units) {
     Spread s = c->is;
     s.lines_least = (s.bytes + units.line - 1) / units.line;
-    s.pages_least = (s.bytes + units.page - 1) / units.page;
     return s;
 }
 
-void Spread_Groups(SpreadUnits units, Chunk const *chunks, u32 count, u32 const *group, u32 groups, Spread *out) {
-    ArenaTemp t = ScratchGet(0, 0);
-    SpreadCount *c = PushArray(t.arena, SpreadCount, groups + 1);
-    for (u32 i = 0; i < count; i++)
-        if (group[i] < groups)
-            Spread_Add(&c[group[i]], units, chunks[i].addr, chunks[i].size);
-    for (u32 g = 0; g < groups; g++)
-        out[g] = Spread_Told(&c[g], units);
-    ScratchRelease(t);
-}
-
-SpreadStep Spread_StepOf(SpreadUnits units, u64 from, u64 to) {
-    u64 differ = from ^ to;
-    return differ < units.line ? Step_Line : differ < units.page ? Step_Page : Step_Far;
-}
-
-SpreadWalk Spread_WalkOf(SpreadUnits units, Chunk const *chunks, u32 count, u32 const *from, u32 const *via, u8 *step) {
-    SpreadWalk w = { 0 };
-    for (u32 i = 0; i < count; i++) {
-        SpreadStep s = Step_COUNT;
-        if (from[i] < count) {
-            s = Spread_StepOf(units, chunks[from[i]].addr + (via ? via[i] : 0), chunks[i].addr);
-            w.steps++;
-            w.by[s]++;
-        }
-        if (step)
-            step[i] = (u8)s;
-    }
-    return w;
+b32 Spread_Far(SpreadUnits units, u64 from, u64 to) {
+    return (from ^ to) >= units.page;
 }
 
 u32 Spread_Loose(Spread const *s) {
     return s->lines_least ? (u32)Min(s->lines * 100 / s->lines_least, 0xffffffffull) : 0;
+}
+
+u32 Spread_Layer(Spread const *s) {
+    return (u32)Min(((u64)Spread_Loose(s) + 5) / 10 * 10, 0xffffffffull);
 }

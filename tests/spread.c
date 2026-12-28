@@ -30,6 +30,31 @@ internal u64 marked(u8 *marks, u64 n, Chunk const *c, u32 count, u32 const *grou
     return found;
 }
 
+/* of each group (group[i]: which chunk i is in; NONE: in none) */
+#define NONE 0xffffffffu
+internal void count_all(Arena *arena, SpreadUnits units, Chunk const *c, u32 n, u32 const *group, u32 groups,
+                        Spread *out) {
+    SpreadCount *all = PushArray(arena, SpreadCount, groups + 1);
+    for (u32 i = 0; i < n; i++)
+        if (group[i] < groups)
+            Spread_Add(&all[group[i]], units, c[i].addr, c[i].size);
+    for (u32 g = 0; g < groups; g++)
+        out[g] = Spread_Told(&all[g], units);
+}
+
+/* the steps of a walk, as a shape has it (Look.from, Look.via), and how many lead to another page */
+internal u64 walk(SpreadUnits units, Chunk const *c, u32 n, u32 const *from, u32 const *via, u64 *far) {
+    u64 steps = 0;
+    *far = 0;
+    for (u32 i = 0; i < n; i++) {
+        if (from[i] >= n)
+            continue;
+        steps++;
+        *far += Spread_Far(units, c[from[i]].addr + (via ? via[i] : 0), c[i].addr);
+    }
+    return steps;
+}
+
 internal void made_up(Arena *arena) {
     for (u32 seed = 1; seed <= 400; seed++) {
         ArenaTemp t = ArenaTempBegin(arena);
@@ -44,34 +69,38 @@ internal void made_up(Arena *arena) {
             c[i].size = rand() % 9 ? (u64)rand() % 200 : (u64)rand() % 20000;
             /* one after another, with room between, now and then none; and a run of size 0 */
             at += c[i].size + (rand() % 3 ? (u64)rand() % 100 : rand() % 5 ? 0 : (u64)rand() % 30000);
-            group[i] = rand() % 6 ? (u32)rand() % groups : SPREAD_NONE;
+            group[i] = rand() % 6 ? (u32)rand() % groups : NONE;
         }
         Spread out[4];
-        Spread_Groups(units, c, n, group, groups, out);
+        count_all(arena, units, c, n, group, groups, out);
         u64 room = at / 16 + 8;
         u8 *marks = PushArray(arena, u8, room);
         for (u32 g = 0; g < groups; g++) {
-            u64 bytes = 0, count = 0, split = 0;
+            u64 bytes = 0, count = 0;
             for (u32 i = 0; i < n; i++) {
                 if (group[i] != g)
                     continue;
                 bytes += c[i].size, count++;
-                u32 one = i;
-                split += marked(marks, room, &c[one], 1, &group[one], g, units.line) >
-                         (c[i].size + units.line - 1) / units.line;
             }
             EXPECT("made up: count", out[g].count, count);
             EXPECT("made up: bytes", out[g].bytes, bytes);
             EXPECT("made up: lines", out[g].lines, marked(marks, room, c, n, group, g, units.line));
-            EXPECT("made up: pages", out[g].pages, marked(marks, room, c, n, group, g, units.page));
-            EXPECT("made up: on more lines than needed", out[g].split, split);
             EXPECT("made up: no more would do than there are", out[g].lines_least <= out[g].lines, 1);
         }
+        /* two stretches, the higher one first: as many as the lower first, but for the line both may be on */
+        SpreadCount back = { 0 };
+        u32 cut = n / 2;
+        for (u32 i = 0; i < n; i++) {
+            Chunk const *x = &c[(i + cut) % Max(n, 1u)];
+            Spread_Add(&back, units, x->addr, x->size);
+        }
+        u32 *one = PushArray(arena, u32, n + 1);
+        Spread up;
+        count_all(arena, units, c, n, one, 1, &up);
+        EXPECT("back: lines", back.is.lines - up.lines <= 1, 1);
+        EXPECT("back: bytes", back.is.bytes, up.bytes);
         u64 a = (u64)rand(), b = a + (u64)(rand() % 20000) - 10000;
-        SpreadStep s = a / units.line == b / units.line   ? Step_Line
-                       : a / units.page == b / units.page ? Step_Page
-                                                          : Step_Far;
-        EXPECT("made up: a step", Spread_StepOf(units, a, b), s);
+        EXPECT("made up: a step", Spread_Far(units, a, b), a / units.page != b / units.page);
         ArenaTempEnd(t);
     }
 }
@@ -92,12 +121,13 @@ internal void cost(Arena *arena) {
     SpreadUnits units = Spread_Units();
     struct timespec a, b;
     clock_gettime(CLOCK_MONOTONIC, &a);
-    Spread_Groups(units, c, MANY, group, 5000, out);
-    SpreadWalk w = Spread_WalkOf(units, c, MANY, from, 0, 0);
+    count_all(arena, units, c, MANY, group, 5000, out);
+    u64 far, steps = walk(units, c, MANY, from, 0, &far);
     clock_gettime(CLOCK_MONOTONIC, &b);
     printf("a million chunks in 5,000 groups, and as many steps: %.1f ms (lines of %u, pages of %u)\n",
            (f64)(b.tv_sec - a.tv_sec) * 1e3 + (f64)(b.tv_nsec - a.tv_nsec) / 1e6, units.line, units.page);
-    EXPECT("cost: steps", w.steps, MANY - 1);
+    EXPECT("cost: steps", steps, MANY - 1);
+    EXPECT("cost: far ones", far > MANY / 2, 1);
 }
 
 internal void toy(Arena *arena, char const *program) {
@@ -115,42 +145,32 @@ internal void toy(Arena *arena, char const *program) {
     Memory *memory = Memory_Live(p);
     SpreadUnits units = Spread_Units();
     Spread *out = PushArray(arena, Spread, look->site_count + 1);
-    Spread_Groups(units, look->chunks, look->count, look->site, look->site_count, out);
+    count_all(arena, units, look->chunks, look->count, look->site, look->site_count, out);
     String8 said = OS_FileRead(arena, log);
     u32 lists = 0;
     while (said.size) {
         String8 line = Str8Eat(&said, '\n'), name = Str8Eat(&line, ' ');
         if (Str8Match(name, Str8Lit("ready")))
             break;
-        u64 is[6];
-        for (u32 i = 0; i < 6; i++)
+        u64 is[2]; /* lines, steps to another page */
+        for (u32 i = 0; i < 2; i++)
             is[i] = Str8ToU64(Str8Eat(&line, ' '), 10);
         String8 site = Str8Cat2(arena, name, Str8Lit("_new"));
         for (u32 s = 0; s < look->site_count; s++) {
             if (!Str8Match(look->sites[s].name, site))
                 continue;
             lists++;
-            printf("%-9.*s %llu chunks on %llu lines, %llu would do; %llu pages, %llu; %llu split; %u.%02u times\n",
-                   Str8Expand(name), (unsigned long long)out[s].count, (unsigned long long)out[s].lines,
-                   (unsigned long long)out[s].lines_least, (unsigned long long)out[s].pages,
-                   (unsigned long long)out[s].pages_least, (unsigned long long)out[s].split,
-                   Spread_Loose(&out[s]) / 100, Spread_Loose(&out[s]) % 100);
+            printf("%-9.*s %llu chunks on %llu lines, %llu would do; %u.%02u times\n", Str8Expand(name),
+                   (unsigned long long)out[s].count, (unsigned long long)out[s].lines,
+                   (unsigned long long)out[s].lines_least, Spread_Loose(&out[s]) / 100, Spread_Loose(&out[s]) % 100);
             EXPECT("toy: chunks", out[s].count, 2000);
             EXPECT("toy: lines", out[s].lines, is[0]);
-            EXPECT("toy: pages", out[s].pages, is[1]);
-            EXPECT("toy: split", out[s].split, is[2]);
             /* the list as a shape: the steps from each to the next */
             Look *shape = Shape_Look(look, memory, (ShapeFrom){ .site = site });
-            SpreadWalk w = Spread_WalkOf(units, shape->chunks, shape->count, shape->from, shape->via, 0);
-            printf("          %llu steps: %llu in the line, %llu in the page, %llu to another\n",
-                   (unsigned long long)w.steps, (unsigned long long)w.by[0], (unsigned long long)w.by[1],
-                   (unsigned long long)w.by[2]);
-            EXPECT("toy: steps", w.steps, 1999);
-            for (u32 i = 0; i < Step_COUNT; i++)
-                EXPECT(i == 0   ? "toy: steps in the line"
-                       : i == 1 ? "toy: steps in the page"
-                                : "toy: steps to another page",
-                       w.by[i], is[3 + i]);
+            u64 far, steps = walk(units, shape->chunks, shape->count, shape->from, shape->via, &far);
+            printf("          %llu steps, %llu to another page\n", (unsigned long long)steps, (unsigned long long)far);
+            EXPECT("toy: steps", steps, 1999);
+            EXPECT("toy: steps to another page", far, is[1]);
             Look_Release(shape);
         }
     }

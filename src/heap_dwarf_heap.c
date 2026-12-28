@@ -11,6 +11,7 @@
  */
 
 #include "heap_dwarf_heap.h"
+#include "heap_spread.h"
 
 #define PIECE_MS 250 /* of the work, at one asking */
 
@@ -67,10 +68,30 @@ internal b32 is_c(Census const *c, DwState const *s, Kind const *kind) {
     return s->files[kind->file].dies[c->trees[kind->file].die_of[kind->type]].c;
 }
 
-internal void census_told(Census *c, DwState *s, Proc *p, Arena *arena, HeapTypes *out) {
+/* how tight the chunks of each type lie: they are by address. of_kind, of_name: the type each kind became, and each function of
+ * those not known */
+internal Spread *census_tight(Census const *c, Arena *arena, u32 const *of_kind, u32 const *of_name, u32 types) {
+    ArenaTemp t = ScratchGet(&arena, 1);
+    SpreadUnits units = Spread_Units();
+    SpreadCount *all = PushArray(t.arena, SpreadCount, types + 1);
+    for (u32 i = 0; i < c->count; i++) {
+        Known const *x = &c->all[i];
+        u32 of = x->kind == NO_KIND ? of_name[x->name] : of_kind[x->kind];
+        if (of < types)
+            Spread_Add(&all[of], units, x->addr, x->size);
+    }
+    Spread *out = PushArray(arena, Spread, types + 1);
+    for (u32 i = 0; i < types; i++)
+        out[i] = Spread_Told(&all[i], units);
+    ScratchRelease(t);
+    return out;
+}
+
+internal void census_told(Census *c, DwState *s, Proc *p, Arena *arena, HeapTypes *out, Spread **tight) {
     HeapType *types = PushArray(arena, HeapType, c->kind_count + c->name_count + 1);
     u32 *of_kind = PushArrayNoZero(arena, u32, c->kind_count + 1), count = 0;
     HeapType *unknown = PushArray(arena, HeapType, c->name_count + 1);
+    u32 *of_name = PushArrayNoZero(arena, u32, c->name_count + 1);
     for (u32 k = 0; k < c->kind_count; k++)
         c->kinds[k].count = c->kinds[k].bytes = c->kinds[k].chunks = 0;
     for (u32 i = 0; i < c->count; i++) {
@@ -107,8 +128,10 @@ internal void census_told(Census *c, DwState *s, Proc *p, Arena *arena, HeapType
                                      .chunks = is_c(c, s, is) ? is->chunks : 0 };
     }
     for (u32 i = 0; i < c->name_count; i++) {
+        of_name[i] = NO_KIND;
         if (!unknown[i].count)
             continue;
+        of_name[i] = count;
         HeapType *u = &types[count++];
         *u = unknown[i];
         u->kind = Type_Unknown;
@@ -118,6 +141,8 @@ internal void census_told(Census *c, DwState *s, Proc *p, Arena *arena, HeapType
     }
     out->types = types;
     out->count = count;
+    if (tight)
+        *tight = census_tight(c, arena, of_kind, of_name, count);
 
     /* which points to which: by pairs */
     ArenaTemp t = ScratchGet(&arena, 1);
@@ -205,7 +230,7 @@ internal b32 knows_a_struct(Census const *c) {
     return b_false;
 }
 
-b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out) {
+b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out, Spread **tight) {
     Proc *p = heap->p;
     HeapKept *kept = heap_kept(p);
     DwState *s = Dw_State(p);
@@ -233,7 +258,7 @@ b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out) {
         Census_Free(kept->done);
     kept->done = c;
     kept->going = 0;
-    census_told(c, s, p, arena, out);
+    census_told(c, s, p, arena, out, tight);
     return b_true;
 }
 
