@@ -5,7 +5,7 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
-Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
+Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
 
 ### New
 
@@ -92,7 +92,7 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   of its struct in a table, with the structs in it and what its pointers
   lead to; what the bytes may be read as, the likeliest first; the source,
   from your files: where the struct is declared and which line allocated the
-  chunk; and the pointers to it and from it. Needs a lopan newer than 0.9.0;
+  chunk; and the pointers to it and from it. Needs lopan 0.10.0 or newer;
   an older one shows the pages as before.
 - **Which line made it**: beside an object, and on its type's tab, the places in
   the source where such are made, how many each made, and the line itself. A
@@ -153,8 +153,8 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   their own; the panel is where it leads from. With a lopan that draws
   tones, each field's bytes stand on one. In a block or a region each
   chunk's type and address stand beside its first row, where the window has
-  room, else above it. Needs a lopan newer than 0.9.0.
-- In a lopan newer than 0.9.0 a box says what it is: a program, a region, a
+  room, else above it. Needs lopan 0.10.0 or newer.
+- In lopan 0.10.0 or newer a box says what it is: a program, a region, a
   call site, a block, a mapping. It was called a file or a dir.
 - Between releases `heappopotamus version` says the commit, too:
   `0.4.1+a1b2c3d`.
