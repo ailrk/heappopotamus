@@ -209,6 +209,14 @@ internal u32 site_of(Watch *map, Mappings maps, u32 stack) {
 /* ---- chunks ---- */
 
 /* the chunk holding addr (an interior pointer too); -1 if none */
+b32 Look_Lives(Look const *look, u32 chunk) {
+    Chunk const *c = &look->chunks[chunk];
+    if (!look->model || c->allocator)
+        return b_true;
+    Model_CatchUp(look->model);
+    return Model_Lives(look->model, c);
+}
+
 i64 Look_ChunkAt(Chunk const *chunks, u32 n, u64 addr) {
     u32 lo = SortedAfter(chunks, n, addr, addr);
     if (lo == 0)

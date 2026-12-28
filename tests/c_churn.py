@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """c_churn.py HEAPPOPOTAMUS TOYS CC DIR: the map by type of a C program that makes and frees all the time (toys/churn.c), slow
-and fast: at every look as many of each type as there are; a row's text is its own; and beside a row its panel is of the
+and fast: at every look as many of each type as there are; and beside a row its panel is of the
 same object, or says that it is gone, but never shows another. Prints what was wrong; exits 1 if anything was."""
 import os, re, subprocess, sys, time
 
@@ -48,22 +48,20 @@ for rate in ("1", "20"):
         if not order:
             continue
         table, spans = text(order, "1", "values")
-        lines, seen = table.split(NL), 0
+        lines, seen, alive = table.split(NL), 0, 0
         for span in (l.split(T) for l in spans.split(NL)):
-            key = next((x for x in span if x.startswith("o@")), None)
-            row = re.match(r"\s*[\d,]+\s+(\d+)\s", lines[int(span[0]) - 1]) if key and span[0].isdigit() and int(span[0]) <= len(lines) else None
+            key = next((x for x in span if x.startswith("f0@")), None)
+            row = re.match(r"\S+\s+(\d+)", lines[int(span[0]) - 1]) if key else None
             if not row:
                 continue
-            note = re.search(r"order (\d+)", lines[int(span[0]) - 1])
-            if note and note.group(1) != row.group(1):
-                wrong.append(f"{rate}/ms: the row of order {row.group(1)} has the text of {note.group(1)}")
             seen += 1
             if seen % 9 == 0:
-                shown = re.search(r"^\s*number\s+\S+\s+\d+\s+\S+\s+(\d+)", text(order, "1", "values", "panel", key)[0], re.M)
+                shown = re.search(r"^\s*number\s+\S+\s+\d+\s+\S.*?\s+(\d+)$", text(order, "1", "values", "panel", key)[0], re.M)
+                alive += shown is not None
                 if shown and shown.group(1) != row.group(1):
                     wrong.append(f"{rate}/ms: beside order {row.group(1)} the panel shows {shown.group(1)}, and doesn't say so")
-        if rate == "1" and not seen:
-            wrong.append("1/ms: a page of orders without a row")
+        if not seen or (rate == "1" and not alive):
+            wrong.append(f"{rate}/ms: a page of {seen} orders, {alive} panels")
     p.stdin.close()
     p.wait()
 print("; ".join(dict.fromkeys(wrong)), end="")

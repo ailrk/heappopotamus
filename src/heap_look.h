@@ -121,6 +121,9 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, Sit
 u32 Look_MappingRun(Mappings maps, u32 i, u64 *hi);
 /* the chunk holding addr (an interior pointer too; chunks by address): its index, -1 if none */
 i64 Look_ChunkAt(Chunk const *chunks, u32 n, u64 addr);
+/* is a chunk of a look still the one it was? The program runs on: asked after something of it was read, as another may be
+ * in its place by now. (Of malloc's; of a runtime's its collector knows, HeapObject.when) */
+b32 Look_Lives(Look const *look, u32 chunk);
 /* a chunk in [lo, hi)? (chunks by address) */
 b32 Look_HoldsChunk(Chunk const *chunks, u32 n, u64 lo, u64 hi);
 /* the runtime that describes a chunk: its allocator's, or for one of malloc's, a runtime of the
@@ -160,7 +163,7 @@ typedef struct {
 } TypeSource;
 /* false: nobody says it, of this program. It is good for as long as the arena and the look are */
 b32 Source_Of(Look const *look, Proc *p, Arena *arena, TypeSource *out);
-/* is there anybody? Without a list of the chunks: asked at each look, and before the first (look 0) */
+/* is there anybody? Without a list of the chunks: asked at each look */
 b32 Source_Has(Look const *look, Proc *p);
 /* has the program debug info that could say it? Before there is a look */
 b32 Source_Debug(Proc *p, Mappings maps);

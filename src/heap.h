@@ -252,6 +252,8 @@ void Model_Settle(Model *m);
 /* What the program had done when this was called is taken: it isn't waited for what it does since, nor longer than some
  * milliseconds. After something of a running program's memory was read, Model_At then says whose it was */
 void Model_CatchUp(Model *m);
+/* is a chunk of a look still the one it was, and not freed, or another in its place? */
+b32 Model_Lives(Model *m, Chunk const *c);
 /* every chunk known dropped: the program became another (exec), and they were the first one's */
 void Model_Forget(Model *m);
 /* the live chunk that begins at addr, as the events have it; its size 0 if there is none */
@@ -555,7 +557,6 @@ typedef struct {
 } DwHeap;
 /* has the program's own file debug info? Looked at once */
 b32 Dwarf_Has(Proc *p, Mappings maps);
-b32 Dwarf_HasAtStart(Proc *p); /* the same before any look is taken: by the file that is started */
 b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out);
 /* these go by the last whole answer of Dwarf_HeapTypes */
 u32 Dwarf_HeapValues(DwHeap const *heap, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out);

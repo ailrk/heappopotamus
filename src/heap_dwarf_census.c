@@ -276,11 +276,8 @@ internal u64 believed(Census const *c, KindPtr const *ptrs, u32 count, u32 at, u
 }
 
 b32 Known_Lives(Model *model, Known const *k) {
-    if (!model)
-        return b_true;
-    Chunk now = Model_At(model, k->addr);
-    /* (one that was there before may be known by walking the heap alone) */
-    return now.size ? now.born_ns == k->born && now.size == k->size : k->born == BORN_BEFORE;
+    Chunk of = { .addr = k->addr, .size = k->size, .born_ns = k->born };
+    return !model || Model_Lives(model, &of);
 }
 
 /* Does a chunk begin there that was made after the list? It isn't counted, but what is behind it may be of the list, and

@@ -2249,6 +2249,11 @@ internal b32 panel_of(Map *map, Proc *p, Model *model, Arena *arena, String8 id,
     u8 *bytes = PushArray(arena, u8, page_len + 8);
     u64 from = of.addr + page_at;
     Proc_ReadMany(p, &from, &bytes, &page_len, &got, 1);
+    /* (the program runs on: what was read may be another's by now, at the same address) */
+    if (c && !Look_Lives(look, (u32)of.chunk)) {
+        pen_line(&pen, Str8Lit("this one is gone: the program freed it since the last look"), Paint_Comment);
+        goto done;
+    }
     PageFields said = page_fields(map, p, arena, c, site_pc, of.addr, of.addr + of.size, page_at, bytes, got);
     TypedObject object = { 0 };
     b32 typed =

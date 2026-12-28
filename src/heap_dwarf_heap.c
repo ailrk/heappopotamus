@@ -182,16 +182,6 @@ b32 Dwarf_Has(Proc *p, Mappings maps) {
     return file_has(p, Census_Program(maps));
 }
 
-b32 Dwarf_HasAtStart(Proc *p) {
-    String8 path = Proc_Program(p);
-    if (path.size)
-        return file_has(p, path);
-    ArenaTemp t = ScratchGet(0, 0); /* (one that runs already) */
-    b32 has = Dwarf_Has(p, Proc_Maps(p, t.arena));
-    ScratchRelease(t);
-    return has;
-}
-
 internal b32 knows_a_struct(Census const *c) {
     for (u32 i = 0; i < c->count; i++)
         if (c->all[i].kind != NO_KIND && !c->kinds[c->all[i].kind].row)

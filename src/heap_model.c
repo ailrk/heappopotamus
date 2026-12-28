@@ -454,6 +454,12 @@ Chunk Model_At(Model *m, u64 addr) {
     return c;
 }
 
+b32 Model_Lives(Model *m, Chunk const *c) {
+    Chunk now = Model_At(m, c->addr);
+    /* (one that was there before the events is known by walking the heap, and maybe not to them) */
+    return now.size ? now.born_ns == c->born_ns && now.size == c->size : c->born_ns == BORN_BEFORE;
+}
+
 Chunk *Model_Snapshot(Model *m, Arena *arena, u32 *count, ModelStats *stats) {
     pthread_mutex_lock(&m->lock);
     Chunk *out = PushArrayNoZero(arena, Chunk, m->chunks.count + 1);
