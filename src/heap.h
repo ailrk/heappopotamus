@@ -926,7 +926,22 @@ b32 Map_OfObjects(Map *map); /* are its boxes of objects, and not of chunks? */
 /* All texts in the program's memory, those first whose copies take the most: a tab of the program's own box. What was found
  * so far, and read by whoever steps the search. One of them (key) stands beside: itself whole, and its places, by a search for
  * them of its own (places; 0: not begun). *of: the one the key means, for that */
-#define TAB_TEXTS  "texts"
+#define TAB_TEXTS "texts"
+/* What was looked for in the program's memory, and where it stands: a tab beside that, once something was. As a text and, if it
+ * is one, as a number (0: it is none). A key (`h` and the address) says which place stands beside */
+#define TAB_FOUND  "found"
+#define FOUND_ROWS 100
+typedef struct {
+    struct HeapSearch *text, *number;
+    String8 word;
+    b32 any_case; /* it was looked for as if A were a */
+} FoundWord;
+void Map_SetFoundPages(Map *map, u32 pages); /* 0: there is no such tab */
+u32 Map_FoundPages(Map const *map);
+u32 Map_FoundCount(FoundWord const *of); /* so many pages it takes now */
+b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, String8 *text, String8 *spans);
+b32 Map_FoundPanel(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, String8 key, String8 *text,
+                   String8 *spans);
 #define TEXTS_ROWS 100
 struct HeapSearch;
 struct SearchText;

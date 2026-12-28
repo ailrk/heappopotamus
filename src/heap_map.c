@@ -1472,13 +1472,25 @@ u32 Map_TextsPages(Map const *map) {
     return map->texts_pages;
 }
 
+u32 Map_FoundPages(Map const *map) {
+    return map->found_pages;
+}
+
+void Map_SetFoundPages(Map *map, u32 pages) {
+    map->found_pages = pages;
+}
+
 void Map_SetTextsPages(Map *map, u32 pages) {
     map->texts_pages = pages;
 }
 
 void Map_RootTabs(Map const *map, Out *o) {
-    if (map->texts_pages)
-        OutF(o, "a\t.\ttabs\t" TAB_TEXTS "\\t%u\\t\\tpanel parts\n", map->texts_pages);
+    if (!map->texts_pages)
+        return;
+    OutStr(o, Str8Lit("a\t.\ttabs\t"));
+    if (map->found_pages) /* (first: who has just looked for something opens on it) */
+        OutF(o, TAB_FOUND "\\t%u\\t\\tpanel parts\\n", map->found_pages);
+    OutF(o, TAB_TEXTS "\\t%u\\t\\tpanel parts\n", map->texts_pages);
 }
 
 /* a node's bytes can be read a page at a time: in a tab of the editor's, with a panel beside it; and as
