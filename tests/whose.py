@@ -107,6 +107,7 @@ for _ in range(3):
 told = looked_for("whoever-")
 expect("by type a place is told by the thing and its field", len(re.findall(r"^0x\S+  whoever-\d+ .* Order\.who, 48 B, \+8$", told, re.M)) == 30, told[:900])
 noted = looked_for("noted-down")
+expect("one in a row of letters is told by the row", len(re.findall(r" u?char\[\], 40 B, \+0$", noted, re.M)) == 30, noted[:600])
 _, spans = page("1", "found")
 key = next((x[4] for x in spans if len(x) > 4 and x[4] and noted.split(NL)[int(x[0]) - 1].endswith("40 B, +0")), "")
 side = page("1", "found", "panel", key)[0]
