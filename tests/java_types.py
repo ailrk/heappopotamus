@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """java_types.py HEAPPOPOTAMUS JAVA CLASSES JAR [FLAG...]: a Java heap by type, where the numbers are known (toys/java/shop, its
 classes in CLASSES, its library in JAR), started with these flags. Prints what is wrong; exits 1 if anything is."""
-import os, re, shutil, subprocess, sys, tempfile, time
+import os, re, shutil, signal, subprocess, sys, tempfile, time
 
 hp, java, classes, jar, *flags = sys.argv[1:]
 T, NL = "\t", "\n"
@@ -179,6 +179,43 @@ def without_helper():
     expect("without a helper", got == dict(Customer=300, Order=1200, Item=3600, Level=3), got)
 
 
+def in_the_middle():
+    """stopped in the collection that moves all its objects to the old space: they stand there twice, and are counted once"""
+    MANY, serial = 600000, any("Serial" in f for f in flags)
+    if not serial and not any("Parallel" in f for f in flags):
+        return
+    young = ["-Xms600m", "-Xmx600m", "-Xmn360m", "-XX:SurvivorRatio=1", "-XX:MaxTenuringThreshold=1", "-XX:InitialTenuringThreshold=1", "-XX:TargetSurvivorRatio=100"]
+    young += [] if serial else ["-XX:-UseAdaptiveSizePolicy", "-XX:ParallelGCThreads=1"]
+    met = 0
+    for turn in range(8):  # (it lasts some milliseconds: not each time it is met)
+        log, go = os.path.join(state, f"gc{turn}"), os.path.join(state, f"go{turn}")
+        s = Session("com.example.shop.Move", str(MANY), go, more=[*young, f"-Xlog:gc*:file={log}"])
+        s.until(SHOP + "Move$Product")
+        pid = s.java_pid()
+        begun = lambda: open(log).read().count("gc,start")
+        ended = lambda: len(re.findall(r"\[gc +\] GC\(\d+\) Pause", open(log).read()))
+        first, end = begun(), time.time() + 20
+        open(go, "w").close()
+        while begun() < first + 2 and time.time() < end:
+            pass
+        time.sleep(0.003 + 0.002 * (turn % 3))
+        os.kill(pid, signal.SIGSTOP)
+        time.sleep(0.05)
+        inside, numbers = begun() > ended(), set()
+        for _ in range(25 if inside else 0):  # (the map rests ten times as long as it read)
+            time.sleep(0.2)
+            s.look()
+            numbers.add((re.search(r"x([\d,]+)", s.nodes.get(SHOP + "Move$Product", "")) or [0, "none"])[1])
+        os.kill(pid, signal.SIGCONT)
+        s.end()
+        if inside:
+            met += 1
+            expect("in the middle of a collection each object is counted once", numbers == {f"{MANY:,}"}, numbers)
+        if met == 2:
+            return
+    expect("a collection was met in its middle", met, "not in 8 tries")
+
+
 def at_work():
     """a program that throws away and collects all the time: each type is there in each look, only the leak is growing"""
     s = Session("com.example.shop.Busy", "10")
@@ -265,6 +302,7 @@ of_known_numbers(False)
 of_known_numbers(True)
 all_classes()
 without_helper()
+in_the_middle()
 at_work()
 odd()
 if os.path.exists(os.path.join(classes, "com/example/shop/Waiting.class")):  # (JDK 21 on has them)
