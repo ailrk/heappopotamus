@@ -29,7 +29,7 @@ __attribute__((noinline)) static char *long_new(void) {
 }
 
 int main(void) {
-    static void *volatile kept[9];
+    static void *volatile kept[10];
     for (int i = 0; i < 40; i++)
         copy_new(i);
     for (int i = 0; i < 7; i++)
@@ -41,6 +41,9 @@ int main(void) {
     for (int k = 0; k < 223; k++)
         strcat(narrow, k < 23 ? "\u00e9" : "\u1e01");
     kept[8] = narrow;
+    int *number = malloc(sizeof(int)); /* (tests/found.py) */
+    *number = 424242424;
+    kept[9] = number;
     for (int i = 40;; i = 50) {
         sleep(3);
         while (i < 50)

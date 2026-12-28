@@ -373,6 +373,16 @@ and anew from time to time while you look: a gigabyte takes some seconds, or
 three quarters of a minute if nearly all of it is different texts. The map goes
 on meanwhile. Not for a program you attached to.
 
+### A word in its memory
+
+Type a word or a number in the search (`/`): the last row, `"word" in all of its
+memory`, leads to the program's own box, and `o` there opens the tab `found`: a row
+for each place, with what stands around it and the chunk it is in; beside it the
+whole text and the way to the chunk. `Order` finds just that, `order` also
+`ORDER`. A whole number is looked for as an integer and as a float, in 4 and in 8
+bytes. It is read as the texts above are, and what you typed is in no file and in
+no box's id.
+
 ### By type
 
 A **C program built with debug info** (`cc -g`) opens by type: its structs, in
