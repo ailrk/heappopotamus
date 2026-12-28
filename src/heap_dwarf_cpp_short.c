@@ -59,6 +59,16 @@ b32 Dw_OneOf(DwFile *df, i64 i, OneOf *out) {
         return b_false;
     b32 maybe = Str8HasPrefix(d->name, Str8Lit("_Optional_payload_base<"));
     b32 gcc = Str8HasPrefix(d->name, Str8Lit("_Variant_storage<")), clang = Str8HasPrefix(d->name, Str8Lit("__base<"));
+    if (Str8HasPrefix(d->name, Str8Lit("__optional_destruct_base<"))) {
+        /* (clang's optional: a union without a name, of what is in it and a letter for none) */
+        u64 off = 0;
+        i64 flag = Dw_Member(df, i, "__engaged_"), its = Libcxx_OptionalOf(df, i, &off);
+        if (flag < 0 || its < 0 || df->dies[flag].value < 0)
+            return b_false;
+        *out = (OneOf){ .off = off, .at = (u64)df->dies[flag].value, .first = 1, .count = 1, .at_size = 1 };
+        out->type[0] = its;
+        return b_true;
+    }
     if (!maybe && !gcc && !clang)
         return b_false;
     i64 them = Dw_Member(df, i, maybe ? "_M_payload" : gcc ? "_M_u" : "__data");
@@ -105,10 +115,24 @@ internal b32 has_at(String8 s, usize at, String8 what) {
 String8 Cpp_ShortName(Arena *arena, String8 name) {
     static char const *const unsaid[] = { ", std::allocator<", ", std::default_delete<", ", std::char_traits<",
                                           ", std::less<",      ", std::hash<",           ", std::equal_to<" };
-    static char const *const abi[] = { "std::__cxx11::", "std::__1::" };
+    static char const *const abi[] = { "std::__cxx11::" };
     static char const *const texts[] = { "std::basic_string<char>", "basic_string<char>" };
     u8 *out = PushArrayNoZero(arena, u8, name.size + 1);
     usize n = 0;
+    /* (clang's library is in a namespace of its own in std) */
+    String8 const own = Str8Lit("std::__1::");
+    if (Str8FindSubstr(name, own) != STR8_NOT_FOUND) {
+        u8 *bare = PushArrayNoZero(arena, u8, name.size + 1);
+        for (usize at = 0; at < name.size;) {
+            b32 here = has_at(name, at, own);
+            usize len = here ? 5 : 1;
+            MemCopy(bare + n, name.str + at, len);
+            n += len;
+            at += here ? own.size : 1;
+        }
+        name = Str8(bare, n);
+        n = 0;
+    }
     for (usize at = 0; at < name.size;) {
         b32 left = b_false;
         for (u32 k = 0; k < ArrayCount(unsaid) && !left; k++)
@@ -125,6 +149,16 @@ String8 Cpp_ShortName(Arena *arena, String8 name) {
             }
         if (left)
             continue;
+        String8 const places = Str8Lit("__hash_node_base<");
+        if (has_at(name, at, places)) { /* (clang's: where a hash table's places lead; of what, its nodes say) */
+            MemCopy(out + n, places.str, places.size - 1);
+            n += places.size - 1;
+            at = argument_end(name, at + places.size);
+            while (at < name.size && name.str[at] == ',')
+                at = argument_end(name, at + 1);
+            at++;
+            continue;
+        }
         if (name.str[at] == ' ' && at + 1 < name.size && name.str[at + 1] == '>') {
             at++; /* (`<long, std::allocator<long> >` is `<long>`) */
             continue;
@@ -192,24 +226,6 @@ internal i64 found_in(DwFile *df, i64 t, char const *name, b32 word, u32 depth, 
     return -1;
 }
 
-/* how a struct of the library's reads: where in it are the pointer to what it has, and how many that is */
-typedef enum {
-    Line_Text,
-    Line_Row, /* one behind the other */
-    Line_Queue,
-    Line_List,
-    Line_Tree,
-    Line_Hash,
-    Line_Pointer, /* one that owns what it leads to */
-} LineKind;
-typedef struct {
-    LineKind kind;
-    b32 keys;         /* a set or a map: in braces */
-    u64 at, count_at; /* of a row: where the pointer behind its last is */
-    i64 of;           /* of what (a map: of pairs); a pointer's: to what, -1 if that isn't said */
-    u64 each;
-} Line;
-
 internal b32 line_of(DwFile *df, i64 i, Line *out) {
     static struct {
         char const *name;
@@ -236,6 +252,8 @@ internal b32 line_of(DwFile *df, i64 i, Line *out) {
     Die const *d = &df->dies[i];
     if (d->c || d->rust || (d->tag != T_struct && d->tag != T_class))
         return b_false;
+    if (Libcxx_Line(df, i, out))
+        return b_true;
     for (u32 k = 0; k < ArrayCount(known); k++) {
         if (!Str8HasPrefix(d->name, Str8C(known[k].name)))
             continue;
@@ -284,27 +302,29 @@ internal b32 is_wide(DwFile *df, i64 t, u32 depth) {
 typedef struct {
     u64 above, left, right;
 } TreeNode;
-internal b32 tree_node(ShortIn const *in, u64 at, TreeNode *out) {
+internal b32 tree_node(ShortIn const *in, b32 clang, u64 at, TreeNode *out) {
     enum {
         BEGIN = 32 /* its colour, and those three */
     };
     u8 const *b = Short_Read(in, at, BEGIN, BEGIN);
-    if (b)
+    if (b && clang) /* (those three, and its colour) */
+        *out = (TreeNode){ .left = GetLE(b, 8), .right = GetLE(b + 8, 8), .above = GetLE(b + 16, 8) };
+    else if (b)
         *out = (TreeNode){ GetLE(b + 8, 8), GetLE(b + 16, 8), GetLE(b + 24, 8) };
     return b != 0;
 }
 
 /* the node behind one, in their order; 0: it can't be had */
-internal u64 tree_next(ShortIn const *in, u64 at) {
+internal u64 tree_next(ShortIn const *in, b32 clang, u64 at) {
     enum {
         LEVELS = 64
     };
     TreeNode n;
-    if (!tree_node(in, at, &n))
+    if (!tree_node(in, clang, at, &n))
         return 0;
     if (n.right) {
         at = n.right;
-        for (u32 i = 0; i < LEVELS && tree_node(in, at, &n); i++) {
+        for (u32 i = 0; i < LEVELS && tree_node(in, clang, at, &n); i++) {
             if (!n.left)
                 return at;
             at = n.left;
@@ -313,7 +333,7 @@ internal u64 tree_next(ShortIn const *in, u64 at) {
     }
     for (u32 i = 0; i < LEVELS; i++) {
         u64 above = n.above;
-        if (!tree_node(in, above, &n))
+        if (!tree_node(in, clang, above, &n))
             return 0;
         if (n.right != at)
             return above;
@@ -342,11 +362,19 @@ internal String8 item_said(ShortIn const *in, Line const *line, u8 const *b, u32
 internal b32 many_said(ShortIn const *in, Line const *line, u8 const *b, u32 deep, Short *out) {
     u64 first = GetLE(b + line->at, 8), count = GetLE(b + line->count_at, 8), each = line->each;
     out->ptr = first ? (i64)line->at : -1;
+    if (!each && count)
+        return b_false;
     if (line->kind == Line_Row) {
         if (count < first || (count - first) % each)
             return b_false;
         count = (count - first) / each;
         out->says = Short_List(in, line->of, first, count, deep);
+        out->full = count > SHORT_ITEMS ? count : 0;
+        return out->says.size > 0;
+    }
+    if (line->kind == Line_Queue && line->clang) {
+        out->ptr = first ? 0 : -1;
+        out->says = Libcxx_QueueSaid(in, line, b, deep);
         out->full = count > SHORT_ITEMS ? count : 0;
         return out->says.size > 0;
     }
@@ -365,6 +393,7 @@ internal b32 many_said(ShortIn const *in, Line const *line, u8 const *b, u32 dee
     String8 says = line->keys ? Str8Lit("{") : Str8Lit("[");
     b32 wide = is_wide(in->df, line->of, 0);
     u64 before = line->kind == Line_Tree ? 32 : line->kind == Line_List || wide ? 16 : line->kind == Line_Hash ? 8 : 0;
+    before = line->clang ? line->before : before;
     u64 at = line->kind == Line_Queue ? w[0] : first, block = w[3], end = w[2];
     u32 said = 0;
     for (; said < Min(count, (u64)SHORT_ITEMS) && each <= SHORT_READ - 32; said++) {
@@ -374,9 +403,9 @@ internal b32 many_said(ShortIn const *in, Line const *line, u8 const *b, u32 dee
         says = Str8F(in->arena, "%.*s%s%.*s", Str8Expand(says), said ? ", " : "",
                      Str8Expand(item_said(in, line, node + before, deep)));
         if (line->kind == Line_Tree) {
-            at = said + 1 < Min(count, (u64)SHORT_ITEMS) ? tree_next(in, at) : 0;
+            at = said + 1 < Min(count, (u64)SHORT_ITEMS) ? tree_next(in, line->clang, at) : 0;
         } else if (line->kind != Line_Queue) {
-            at = GetLE(node, 8);
+            at = GetLE(node + line->next, 8);
         } else if ((at += each) >= end) {
             u8 const *next = Short_Read(in, block += 8, 8, 8);
             at = next ? GetLE(next, 8) : 0;
@@ -394,14 +423,15 @@ internal b32 text_said(ShortIn const *in, Line const *line, u8 const *b, u64 siz
         ITSELF = 15 /* so many letters have room in the struct, behind their number */
     };
     u64 at = GetLE(b + line->at, 8), count = GetLE(b + line->count_at, 8), own = line->count_at + 8;
+    b32 far = !line->clang || Libcxx_Text(line, b, &at, &count);
     u64 want = Min(count, (u64)(deep ? SHORT_TEXT_IN : SHORT_TEXT));
-    u8 const *text = count ? Short_Read(in, at, count, want) : b;
-    if (!text && count <= ITSELF && own + ITSELF < size && !b[own + count])
+    u8 const *text = !far ? b + at : count ? Short_Read(in, at, count, want) : b;
+    if (!text && !line->clang && count <= ITSELF && own + ITSELF < size && !b[own + count])
         text = b + own; /* (one in a variable) */
     if (!text)
         return b_false;
-    b32 itself = count <= ITSELF && own + ITSELF < size && !b[own + count] &&
-                 Str8Match(Str8((u8 *)text, count), Str8((u8 *)b + own, count));
+    b32 itself = !far || (!line->clang && count <= ITSELF && own + ITSELF < size && !b[own + count] &&
+                          Str8Match(Str8((u8 *)text, count), Str8((u8 *)b + own, count)));
     while (want < count && want && (text[want - 1] & 0xc0) == 0x80)
         want--;
     if (want < count && want && text[want - 1] >= 0xc0)
@@ -466,6 +496,7 @@ b32 Cpp_Short(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, Shor
         at = of.off;
     } else if (its < 0 && Str8HasPrefix(d->name, Str8Lit("_")) && Cpp_IsNode(d->name)) {
         its = found_in(df, core, "_M_storage", b_false, 0, &at);
+        its = its >= 0 ? its : Libcxx_InNode(df, core, &at);
     } else if (its < 0 &&
                (Str8HasPrefix(d->name, Str8Lit("optional<")) || Str8HasPrefix(d->name, Str8Lit("variant<")))) {
         its = one_of_in(df, core, &at);
@@ -480,7 +511,7 @@ b32 Cpp_Short(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, Shor
     }
     Line line;
     if (!line_of(df, core, &line) || line.at + 8 > size || line.count_at + 8 > size ||
-        (line.kind == Line_Queue && line.at + 80 > size))
+        (line.kind == Line_Queue && line.at + (line.clang ? LIBCXX_QUEUE_BYTES : QUEUE_BYTES) > size))
         return b_false;
     if (line.kind == Line_Text)
         return text_said(in, &line, b, size, deep, out);

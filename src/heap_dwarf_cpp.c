@@ -20,7 +20,8 @@ typedef struct {
     u32 file;      /* where its types are looked for: in DwState.files */
     u32 kinds[16]; /* those called so: a template made for several, or classes of different units that share a name */
     u32 kind_count;
-    u32 kind; /* the one it is; NO_KIND: nobody can say */
+    b32 unsure; /* its path is only the beginning (class_before): its functions have to bear it out */
+    u32 kind;   /* the one it is; NO_KIND: nobody can say */
 } Table;
 
 typedef struct {
@@ -36,6 +37,31 @@ typedef struct {
 internal String8 without_args(String8 name) {
     usize at = Str8FindByte(name, '<');
     return at == STR8_NOT_FOUND ? name : Str8Prefix(name, at);
+}
+
+/* The same from a symbol whose template is made for something that has no name, as a lambda: only what stands before that,
+ * `std::__1::__function::__func`. It may go on behind it, so this alone says nothing for certain */
+internal String8 class_before(Arena *arena, String8 symbol) {
+    String8 const mark = Str8Lit("_ZTVN"), in_std = Str8Lit("St");
+    if (!Str8HasPrefix(symbol, mark))
+        return Str8(0, 0);
+    String8 rest = Str8Skip(symbol, mark.size), path = Str8(0, 0);
+    if (Str8HasPrefix(rest, in_std)) {
+        rest = Str8Skip(rest, in_std.size);
+        path = Str8Lit("std");
+    }
+    while (rest.size && rest.str[0] >= '1' && rest.str[0] <= '9') {
+        u64 len = 0;
+        while (rest.size && rest.str[0] >= '0' && rest.str[0] <= '9' && len < rest.size) {
+            len = len * 10 + (u64)(rest.str[0] - '0');
+            rest = Str8Skip(rest, 1);
+        }
+        if (len > rest.size)
+            return Str8(0, 0);
+        path = Str8F(arena, "%.*s%s%.*s", Str8Expand(path), path.size ? "::" : "", Str8Expand(Str8Prefix(rest, len)));
+        rest = Str8Skip(rest, len);
+    }
+    return rest.size && rest.str[0] == 'I' ? path : Str8(0, 0);
 }
 
 /* the class a table is of, by the table's symbol: `_ZTVN3zoo3DogE`, `_ZTVSt9exception`; empty if it is none */
@@ -84,7 +110,10 @@ internal Table *table_of(Tables *all, DwState *s, DwHeap const *heap, Arena *are
     if (found || !slot)
         return slot && *slot ? &all->items[*slot - 1] : 0;
     *slot = 0;
-    String8 path = class_of(arena, Proc_DataSymbol(heap->p, heap->maps, word, arena).name);
+    String8 symbol = Proc_DataSymbol(heap->p, heap->maps, word, arena).name, path = class_of(arena, symbol);
+    /* (a class in a function, a lambda: what is read of such a name isn't the class) */
+    b32 unsure = !path.size || Str8FindByte(path, '$') != STR8_NOT_FOUND || Str8FindByte(path, '{') != STR8_NOT_FOUND;
+    path = unsure ? class_before(arena, symbol) : path;
     if (!path.size || all->count == TABLES)
         return 0;
     /* (a library without debug info may have the table of a class that the program was told of) */
@@ -99,6 +128,7 @@ internal Table *table_of(Tables *all, DwState *s, DwHeap const *heap, Arena *are
                   .path = path,
                   .last = colon == STR8_NOT_FOUND ? path : Str8Skip(path, colon + 1),
                   .file = (u32)(df - s->files),
+                  .unsure = unsure,
                   .kind = NO_KIND };
     (void)Rt_CacheSlot(&all->by_last, Str8Hash(t->last) | 1, &found);
     return t;
@@ -179,7 +209,9 @@ internal void tables_find(Tables *all, Census *c, DwState *s, DwHeap const *heap
     }
     for (u32 i = 0; i < all->count; i++) {
         Table *t = &all->items[i];
-        t->kind = t->kind_count == 1 ? t->kinds[0] : t->kind_count ? told_by_functions(c, s, heap, t) : NO_KIND;
+        t->kind = t->kind_count == 1 && !t->unsure ? t->kinds[0]
+                  : t->kind_count                  ? told_by_functions(c, s, heap, t)
+                                                   : NO_KIND;
     }
 }
 
@@ -256,8 +288,10 @@ void Cpp_SayThemselves(Census *c, DwState *s, DwHeap const *heap) {
 
 i64 Dw_RoomFor(DwFile *df, i64 i) {
     String8 name = df->dies[i].name;
-    if (!Str8HasPrefix(name, Str8Lit("__aligned_membuf<")) && !Str8HasPrefix(name, Str8Lit("__aligned_buffer<")))
+    if (df->dies[i].c || df->dies[i].rust)
         return -1;
+    if (!Str8HasPrefix(name, Str8Lit("__aligned_membuf<")) && !Str8HasPrefix(name, Str8Lit("__aligned_buffer<")))
+        return Libcxx_RoomFor(df, i);
     return Dw_TypeFor(df, i, Str8Lit("_Tp"));
 }
 
@@ -279,8 +313,12 @@ enum {
 String8 Cpp_NodeName(Arena *arena, DwFile *df, i64 i) {
     String8 name = df->dies[i].name;
     static char const *const in[] = { "a set", "a list", "a hash set", "a shared_ptr" };
+    static char const *const clang[] = { "__tree_node<", "__list_node<", "__hash_node<", "__shared_ptr_emplace<" };
+    u64 off;
     for (u32 k = 0; k < ArrayCount(node_types); k++) {
-        i64 of = Str8HasPrefix(name, Str8C(node_types[k].name)) ? Dw_TypeFor(df, i, Str8C(node_types[k].param)) : -1;
+        i64 of = Str8HasPrefix(name, Str8C(node_types[k].name)) ? Dw_TypeFor(df, i, Str8C(node_types[k].param))
+                 : Str8HasPrefix(name, Str8C(clang[k]))         ? Libcxx_InNode(df, i, &off)
+                                                                : -1;
         if (of < 0)
             continue;
         String8 entry = k == Node_Tree || k == Node_Hash ? Cpp_Entry(arena, df, of) : Str8(0, 0);
@@ -295,7 +333,7 @@ b32 Cpp_IsNode(String8 name) {
     for (u32 i = 0; i < ArrayCount(node_types); i++)
         if (Str8HasPrefix(name, Str8C(node_types[i].name)))
             return b_true;
-    return b_false;
+    return Libcxx_IsNode(name);
 }
 
 /* the entries of a file's nodes, looked for once */
@@ -356,10 +394,12 @@ internal u32 node_of(Census *c, DwState *s, u32 file, i64 container, String8 par
 }
 
 b32 Cpp_IsNodeBase(Kind const *is) {
-    return !is->row && Str8HasPrefix(is->name, Str8Lit("_")) && ends_with(is->name, Str8Lit("_node_base"));
+    return !is->row && Str8HasPrefix(is->name, Str8Lit("_")) &&
+           (ends_with(is->name, Str8Lit("_node_base")) || Libcxx_IsNodeBase(is->name));
 }
 
-u32 Cpp_Pointers(Census *c, DwState *s, u32 file, i64 die, KindPtr *out, u32 before, u32 count) {
+u32 Cpp_Pointers(Census *c, DwState *s, u32 file, i64 die, u64 off, KindPtr *out, u32 before, u32 count) {
+    count = Libcxx_Pointers(c, s, file, die, off, out, before, count);
     String8 const name = s->files[file].dies[die].name;
     u32 its = count - before;
     KindPtr *own = &out[before];
@@ -485,8 +525,9 @@ u32 Cpp_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, b32 *list) 
         if (!deep) {
             /* (the library itself comes without debug info: a text's functions are told by their names) */
             ArenaTemp t = ScratchGet(&c->data, 1);
-            b32 text = Str8HasPrefix(Proc_Symbol(heap->p, heap->maps, pc, t.arena).written,
-                                     Str8Lit("_ZNSt7__cxx1112basic_stringIc"));
+            String8 written = Proc_Symbol(heap->p, heap->maps, pc, t.arena).written;
+            b32 text = Str8HasPrefix(written, Str8Lit("_ZNSt7__cxx1112basic_stringIc")) ||
+                       Str8HasPrefix(written, Str8Lit("_ZNSt3__112basic_stringIc"));
             ScratchRelease(t);
             if (text)
                 return chars(c, s);
@@ -497,10 +538,14 @@ u32 Cpp_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, b32 *list) 
                 return NO_KIND;
             i64 in = Str8Match(df->dies[scopes[i]].name, Str8Lit("allocate")) ? Dw_Parent(df, scopes[i]) : -1;
             if (in >= 0 && (Str8HasPrefix(df->dies[in].name, Str8Lit("__new_allocator<")) ||
-                            Str8HasPrefix(df->dies[in].name, Str8Lit("new_allocator<")))) {
+                            Str8HasPrefix(df->dies[in].name, Str8Lit("new_allocator<")) ||
+                            (Str8HasPrefix(df->dies[in].name, Str8Lit("allocator<")) && of_library(df, scopes[i])))) {
                 i64 is = Dw_TypeFor(df, in, Str8Lit("_Tp"));
                 u32 kind = Kind_OfDie(c, s, (u32)(df - s->files), is);
-                *list = kind != NO_KIND && !c->kinds[kind].node && c->kinds[kind].kind != Type_Bytes;
+                is = is >= 0 ? Dw_Strip(df, is) : -1;
+                /* (clang's std::function has what it calls apart, one of it) */
+                b32 one = is >= 0 && Str8HasPrefix(df->dies[is].name, Str8Lit("__func<"));
+                *list = kind != NO_KIND && !one && !c->kinds[kind].node && c->kinds[kind].kind != Type_Bytes;
                 return kind;
             }
             /* (a text's own functions ask for nothing else, though the one that does may be the library's, not to be seen here) */

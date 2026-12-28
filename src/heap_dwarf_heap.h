@@ -24,6 +24,7 @@ typedef struct {
         head_at; /* to a list: where, in the same object, is how many are in it, and which is the first; + 1, 0: not said */
     u32 cap_at; /* and for how many it has room, + 1: a queue may go round its end; 0: not said */
     b32 by_end; /* and it isn't how many that is said at len_at, but where the last one ends */
+    b32 split; /* clang's library: its queue has the blocks' beginning, and which is the first, elsewhere (Libcxx_QueueMet) */
     u32 blocks; /* a queue's: it leads to a list of blocks, each with some of that kind, + 1; 0: it is none */
     b32 ring;   /* it stands where a list's last node leads back to, and that is no node */
     b32 table;  /* that list is a hash table, the pointer to its middle; head_at: its places less one */
@@ -35,6 +36,7 @@ typedef struct PtrIf {
     u32 off, size;
     DwWhen is; /* a variant: the number there says it is that one (its `off` is of the struct alone) */
     u32 below; /* or it is one of a row, the number there says how many are filled, and this has to be less: + 1; 0: a variant */
+    u32 bits; /* or one of these bits has to be set there; 0: it is one of the others */
 } PtrIf;
 
 /* A type as people know it: the same struct in each unit that declares it is one; two that share only their name are two */
@@ -230,6 +232,48 @@ b32 Cpp_IsNode(String8 name);
 b32 Cpp_IsNodeBase(Kind const *is);
 /* The pointers out[before..count) are those of a struct (an entry of a file's): what they lead to if it is one of the library's
  * containers, whose own types say less. How many there are then */
-u32 Cpp_Pointers(Census *c, DwState *s, u32 file, i64 die, KindPtr *out, u32 before, u32 count);
+u32 Cpp_Pointers(Census *c, DwState *s, u32 file, i64 die, u64 off, KindPtr *out, u32 before, u32 count);
+
+/* how a struct of the library's reads: where in it are the pointer to what it has, and how many that is */
+typedef enum {
+    Line_Text,
+    Line_Row, /* one behind the other */
+    Line_Queue,
+    Line_List,
+    Line_Tree,
+    Line_Hash,
+    Line_Pointer, /* one that owns what it leads to */
+} LineKind;
+typedef struct {
+    LineKind kind;
+    b32 keys;         /* a set or a map: in braces */
+    u64 at, count_at; /* of a row: where the pointer behind its last is */
+    i64 of;           /* of what (a map: of pairs); a pointer's: to what, -1 if that isn't said */
+    u64 each;
+    /* clang's library: a node of it, -1 if it has none; what that has before the thing in it, and where the next one is */
+    b32 clang;
+    i64 node;
+    u64 before, next;
+} Line;
+
+/* ---- clang's library of C++ (heap_dwarf_libcxx.c) ---- */
+
+/* the same questions as above, for the types of this library */
+b32 Libcxx_IsNode(String8 name);
+b32 Libcxx_IsNodeBase(String8 name);
+u32 Libcxx_Pointers(Census *c, DwState *s, u32 file, i64 die, u64 off, KindPtr *out, u32 before, u32 count);
+/* a queue's owner, LIBCXX_QUEUE_BYTES from its beginning */
+#define LIBCXX_QUEUE_BYTES 48
+void Libcxx_QueueMet(Census *c, Proc *p, u8 const *queue, u32 list, u32 kind, b32 maybe);
+/* what is in a node, and where; -1: it is none */
+i64 Libcxx_InNode(DwFile *df, i64 node, u64 *off);
+/* what is in an optional (its struct with the flag), and where; -1: it is none */
+i64 Libcxx_OptionalOf(DwFile *df, i64 i, u64 *off);
+/* one of its containers, texts and pointers; false: it is none */
+b32 Libcxx_Line(DwFile *df, i64 i, Line *out);
+/* a text's letters: where, and how many. True: *at is an address; false: they are in the text itself, from there on */
+b32 Libcxx_Text(Line const *line, u8 const *b, u64 *at, u64 *count);
+/* a queue's first ones; empty: they can't be had */
+String8 Libcxx_QueueSaid(ShortIn const *in, Line const *line, u8 const *b, u32 deep);
 
 #endif

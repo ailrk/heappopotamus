@@ -481,12 +481,14 @@ internal void tree_grow(DwTree *t, u32 from) {
                     Die *m = &df->dies[k];
                     if (m->depth != d->depth + 1 || (m->tag != T_member && m->tag != T_inheritance))
                         continue;
+                    i64 of_member = Libcxx_MemberType(df, core, m);
                     /* (a union's members may have no place said: they begin where it does) */
-                    is.fields[is.field_count++] = (DwField){ .name = m->name,
-                                                             .off = m->value >= 0 ? (u64)m->value : 0,
-                                                             .type = tree_type(t, die_type(df, m)),
-                                                             .bits = m->value < 0 && d->tag != T_union,
-                                                             .base = m->tag == T_inheritance };
+                    is.fields[is.field_count++] =
+                        (DwField){ .name = m->name,
+                                   .off = m->value >= 0 ? (u64)m->value : 0,
+                                   .type = tree_type(t, of_member >= 0 ? of_member : die_type(df, m)),
+                                   .bits = m->value < 0 && d->tag != T_union,
+                                   .base = m->tag == T_inheritance };
                 }
                 for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth; k++)
                     if (df->dies[k].tag == T_variant_part && df->dies[k].depth == d->depth + 1)

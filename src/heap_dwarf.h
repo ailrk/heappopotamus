@@ -182,6 +182,10 @@ i64 Dw_TypeFor(DwFile *df, i64 i, String8 param);
 /* what lies in a struct that is only room for it, as C++'s library declares one: letters, as many as a T is big; -1: it is
  * another struct */
 i64 Dw_RoomFor(DwFile *df, i64 i);
+/* the same for what is only a part of a struct: clang's library has it so (heap_dwarf_libcxx.c) */
+i64 Libcxx_RoomFor(DwFile *df, i64 i);
+/* a member's type that is declared as letters, and room for something; -1: it is as it is declared */
+i64 Libcxx_MemberType(DwFile *df, i64 of, Die const *m);
 /* a type's size in bytes; 0 if not known */
 u64 Dw_Size(DwFile *df, i64 i);
 /* as the source calls it: `struct node`, `char *`, `int[2][3]` */

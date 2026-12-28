@@ -548,7 +548,8 @@ internal String8 without_own(String8 path) {
         String8 last = dot == STR8_NOT_FOUND ? path : Str8Skip(path, dot + 1);
         if (!path.size)
             return Str8Lit("value");
-        if (!Str8HasPrefix(last, Str8Lit("_M_")))
+        if (!Str8HasPrefix(last, Str8Lit("_M_")) && !Str8HasPrefix(last, Str8Lit("__")) &&
+            !Str8Match(last, Str8Lit("(anonymous)")))
             return path;
         path = dot == STR8_NOT_FOUND ? Str8(0, 0) : Str8Prefix(path, dot);
     }
@@ -600,6 +601,18 @@ internal String8 library_said(Emit *e, i64 core, u64 off, u64 size) {
     return Cpp_Short(&in, core, Rt_PageAt(e->pg, off), size, 0, &s) ? s.says : Str8(0, 0);
 }
 
+/* what lies in room that has no name of its own: `_M_storage.first` is `first`. False: its type isn't known */
+internal b32 emit_room(Emit *e, i64 type, u64 off, String8 path, u32 depth) {
+    DwFile *df = e->df;
+    i64 is = Dw_Strip(df, type);
+    if (is < 0)
+        return b_false;
+    b32 members = (df->dies[is].tag == T_struct || df->dies[is].tag == T_class) && !Cpp_IsWhole(df, is);
+    path = without_own(path);
+    Dw_EmitType(e, type, off, members && Str8Match(path, Str8Lit("value")) ? Str8(0, 0) : path, depth + 1);
+    return b_true;
+}
+
 /* one of several, and which is there a number beside it says: that one, under the name of the whole; false: it is no such struct */
 internal b32 emit_one_of(Emit *e, i64 core, u64 off, String8 path, u32 depth) {
     OneOf of;
@@ -639,15 +652,9 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
             (d->rust ? emit_variant(e, t, core, off, path, depth) || emit_whole(e, t, core, off, path, depth)
                      : emit_go(e, core, off, path)))
             break;
-        i64 room_for = Dw_RoomFor(df, core), in_room = room_for >= 0 ? Dw_Strip(df, room_for) : -1;
-        if (in_room >= 0) {
-            /* (`_M_storage.first` is `first`: the room has no name of its own) */
-            b32 members =
-                (df->dies[in_room].tag == T_struct || df->dies[in_room].tag == T_class) && !Cpp_IsWhole(df, in_room);
-            path = without_own(path);
-            Dw_EmitType(e, room_for, off, members && Str8Match(path, Str8Lit("value")) ? Str8(0, 0) : path, depth + 1);
+        i64 room_for = Dw_RoomFor(df, core);
+        if (room_for >= 0 && emit_room(e, room_for, off, path, depth))
             break;
-        }
         if (emit_one_of(e, core, off, path, depth))
             break;
         u32 variants = d->tag == T_union && (!e->typed || e->alone) ? Dw_VariantsOf(df, core, 0, 0) : 0;
@@ -688,8 +695,13 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
                 name.str[2] <= '9')
                 name = Str8Skip(name, 2); /* (a tuple's: `x.0` in Rust) */
             e->other = other || (d->tag == T_union && union_members++ > 0);
-            Dw_EmitType(e, Dw_At(df, m->type), off + (u64)place,
-                        Str8F(e->arena, "%.*s.%.*s", Str8Expand(path), Str8Expand(name)), depth + 1);
+            i64 of_member = Libcxx_MemberType(df, core, m);
+            String8 its_path = Str8F(e->arena, "%.*s.%.*s", Str8Expand(path), Str8Expand(name));
+            if (of_member >= 0) {
+                emit_room(e, of_member, off + (u64)place, its_path, depth);
+                continue;
+            }
+            Dw_EmitType(e, Dw_At(df, m->type), off + (u64)place, its_path, depth + 1);
             if (d->tag == T_union && !e->typed)
                 break; /* its first member only: which one it holds is not known */
         }

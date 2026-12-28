@@ -231,7 +231,7 @@ internal void ptrs_add(PtrsOf *o, u32 type, u64 off, u32 depth, b32 maybe, PtrIf
     Die const *die = &o->s->files[o->file].dies[c->trees[o->file].die_of[bare]];
     if (!die->rust) {
         if (!die->c)
-            o->count = Cpp_Pointers(c, o->s, o->file, c->trees[o->file].die_of[bare], o->out, before, o->count);
+            o->count = Cpp_Pointers(c, o->s, o->file, c->trees[o->file].die_of[bare], off, o->out, before, o->count);
         return;
     }
     /* Rust's own: a list has its items as a pointer to letters, whatever they are, and its owner says how many */
@@ -297,6 +297,11 @@ b32 Ptr_Holds(KindPtr const *ptr, u8 const *bytes, u64 at, u64 len) {
         if (at + w->off + w->size > len || w->size > 8)
             return b_false;
         u64 v = GetLE(bytes + at + w->off, w->size), mask = w->size == 8 ? ~0ull : (1ull << w->size * 8) - 1;
+        if (w->bits) {
+            if (!(v & w->bits))
+                return b_false;
+            continue;
+        }
         if (w->below) {
             if (w->below > v)
                 return b_false;
@@ -1168,7 +1173,9 @@ internal void read_all(Census *c, DwState *s, Proc *p, Follow const *items, u32 
                 if (v && c->kinds[items[i].kind].size > v - items[i].addr - e * size)
                     continue; /* (into the object itself: it says nothing new) */
                 if (v && ptrs[q].blocks && meet == meet_said) {
-                    if (!gone && at + QUEUE_BYTES <= got[i])
+                    if (ptrs[q].split && !gone && at + LIBCXX_QUEUE_BYTES <= got[i])
+                        Libcxx_QueueMet(c, p, dst[i] + at, ptrs[q].to, ptrs[q].blocks - 1, ptrs[q].maybe);
+                    else if (!ptrs[q].split && !gone && at + QUEUE_BYTES <= got[i])
                         Cpp_QueueMet(c, p, dst[i] + at, ptrs[q].to, ptrs[q].blocks - 1, ptrs[q].maybe);
                     continue;
                 }

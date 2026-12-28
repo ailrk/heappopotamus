@@ -413,6 +413,17 @@ if command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-c
     c++ -g -O2 -std=c++17 -w -fno-omit-frame-pointer -o "$t/shop-cpp-O" toys/shop.cpp 2>> "$t/cpp.log"
     out=$(python3 tests/cpp_types.py "$hp" "$t/shop-cpp" "$t/shop-cpp-O" 2>&1)
     check "c++: by type: a class by its own word, a container's nodes by what is in them, how many are in a list, what a variant and an optional have ($out)" '[ -z "$out" ]'
+    c++ -g -O0 -std=c++17 -w -o "$t/values-cpp" toys/values.cpp 2>> "$t/cpp.log"
+    out=$(python3 tests/cpp_values.py "$hp" "$t/values-cpp" 2>&1)
+    check "c++: each kind of value of its library in one line ($out)" '[ -z "$out" ]'
+    # the same with clang's own library, if it is here (LIBCXX: what the compiler wants to find it)
+    if clang++ -g -O0 -std=c++17 -w -stdlib=libc++ ${LIBCXX:-} -o "$t/values-clang" toys/values.cpp 2>> "$t/cpp.log"; then
+        clang++ -g -O0 -std=c++17 -w -stdlib=libc++ ${LIBCXX:-} -o "$t/shop-clang" toys/shop.cpp 2>> "$t/cpp.log"
+        out=$(python3 tests/cpp_types.py "$hp" "$t/shop-clang" 2>&1; python3 tests/cpp_values.py "$hp" "$t/values-clang" 2>&1)
+        check "c++: clang's library: the same types, numbers and values ($out)" '[ -z "$(echo $out)" ]'
+    else
+        skip "c++: no clang++ with its own library"
+    fi
 else
     skip "c++: no C++ compiler"
 fi
