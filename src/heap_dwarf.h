@@ -221,6 +221,7 @@ typedef struct {
     RtFields f;
     /* the same fields in parts, if asked for (typed): for the editor's panel */
     b32 typed;
+    b32 alone; /* with `typed`: of a union only the first will be shown, and nothing that says so */
     TypedField *parts;
     u32 part_count, part_cap;
     u32 decl_line;       /* of the struct's own member the field is in */

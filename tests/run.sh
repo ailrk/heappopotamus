@@ -394,6 +394,8 @@ if command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-c
     check "c++: by its debug info, an object's class, its members, its bases' members ($out)" '[ -z "$out" ]'
     out=$("$hp" index --after 1000 --types "$t/toy-cpp" 2>/dev/null | awk -F"$tab" '$1 == "type" && $9 ~ /Runner|Relay/ { print $4, $5, $9 }')
     check "c++: a pointer to a base class leads to one object, not to so many of the base ($out)" '[ "$out" = "1 320 begins with Runner" ]'
+    out=$("$hp" index --after 1000 --values Ticket "$t/toy-cpp" 2>/dev/null | awk -F"$tab" '$1 == "value" || $1 == "field" { printf "%s=%s ", $2, $3 }')
+    check "c++: a std::variant isn't said to hold the first of what it may ($out)" 'case $out in "{77, one of 3, not read"*"number=77 what._M_u=one of 3, not read what._M_index=1 "*) ;; *) false ;; esac'
 else
     skip "c++: no C++ compiler"
 fi

@@ -295,7 +295,9 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
     DwFile *df = &s->files[kind->file];
     u32 die = c->trees[kind->file].die_of[kind->type];
     PageView view = { bytes, len, 0, 0, len };
-    Emit e = { .p = heap->p, .df = df, .arena = arena, .pg = &view, .typed = b_true, .keep_to = FIELDS };
+    Emit e = {
+        .p = heap->p, .df = df, .arena = arena, .pg = &view, .typed = b_true, .alone = b_true, .keep_to = FIELDS
+    };
     e.chunks = heap->chunks;
     e.chunk_count = heap->count;
     for (u32 i = 0; i < (kind->row ? k->many : 1u) && e.part_count < FIELDS && i * kind->size < len; i++)

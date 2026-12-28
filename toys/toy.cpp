@@ -2,6 +2,7 @@
 // with new, linked and in a std::vector, a global that leads to them.
 #include <cstdio>
 #include <string>
+#include <variant>
 #include <vector>
 #include <unistd.h>
 struct Account {
@@ -25,10 +26,17 @@ struct Relay : Runner {
     long laps[38] = {};
 };
 Runner *runner;
+// a number, a text or a pair: the first is not what is in it
+struct Ticket {
+    long number;
+    std::variant<double, std::string, std::pair<int, int>> what;
+};
+Ticket *ticket;
 Bank *bank;
 __attribute__((noinline)) Runner *make_runner() { return new Relay(); }
 int main() {
     runner = make_runner();
+    ticket = new Ticket{77, std::string("a seat")};
     bank = new Bank();
     for (long i = 0; i < 500; i++) {
         Account *a = new Account();

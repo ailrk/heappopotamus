@@ -338,7 +338,9 @@ internal String8 pointer_leads(Emit *e, i64 pointee, u64 to) {
         return Str8F(e->arena, "\"%.*s\"%s", Str8Expand(text_shown(e->arena, bytes, len)), cut ? "..." : "");
     }
     PageView view = { bytes, want, 0, 0, want };
-    Emit there = { .p = e->p, .df = e->df, .arena = e->arena, .pg = &view, .typed = b_true, .keep_to = LOOKED_AT };
+    Emit there = {
+        .p = e->p, .df = e->df, .arena = e->arena, .pg = &view, .typed = b_true, .alone = b_true, .keep_to = LOOKED_AT
+    };
     Dw_EmitType(&there, pointee, 0, Str8(0, 0), 0);
     String8 says = Str8(0, 0);
     u32 said = 0, left = 0;
@@ -456,6 +458,29 @@ internal void emit_ranges(Emit *e, LongArray const *a, u64 lo, u64 hi, b32 all, 
     }
 }
 
+/* What a std::variant may hold, one in another: the first, and a union of the rest (libstdc++'s names, and libc++'s). How many
+ * they are; 0: it is another union. Which one is there, a number beside it says, and that isn't read */
+internal u32 variant_of(DwFile *df, i64 core) {
+    enum {
+        MOST = 256
+    };
+    static struct {
+        char const *name, *first, *rest;
+    } const known[] = { { "_Variadic_union<", "_M_first", "_M_rest" }, { "__union<", "__head", "__tail" } };
+    for (u32 i = 0; i < ArrayCount(known); i++) {
+        u32 count = 0;
+        for (i64 in = core; in >= 0 && df->dies[in].tag == T_union && count < MOST; count++) {
+            if (!Str8HasPrefix(df->dies[in].name, Str8C(known[i].name)) || dw_member(df, in, known[i].first) < 0)
+                break;
+            i64 rest = dw_member(df, in, known[i].rest);
+            in = rest >= 0 && df->dies[rest].type ? Dw_Strip(df, Dw_At(df, df->dies[rest].type)) : -1;
+        }
+        if (count)
+            return count;
+    }
+    return 0;
+}
+
 void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
     DwFile *df = e->df;
     i64 core = Dw_Strip(df, t);
@@ -469,6 +494,16 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
     case T_union:
         if (d->tag == T_struct && emit_go(e, core, off, path))
             break;
+        u32 variants = d->tag == T_union && (!e->typed || e->alone) ? variant_of(df, core) : 0;
+        if (variants) { /* (its first is all that would be shown, whatever is there) */
+            if (emit_skips(e, off, size))
+                break;
+            String8 said = Str8F(e->arena, "one of %u, not read", variants);
+            if (e->typed)
+                emit_part(e, Value_Other, off, (u32)size, path, said, Str8Lit("std::variant"));
+            Dw_EmitAdd(e, off, (u32)size, Str8F(e->arena, "%.*s: %.*s", Str8Expand(path), Str8Expand(said)));
+            break;
+        }
         b32 opened = emit_open(e, path, Dw_Name(e->arena, df, t), off, size), other = e->other;
         u32 union_members = 0;
         for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth; k++) {
