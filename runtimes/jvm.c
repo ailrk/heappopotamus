@@ -520,6 +520,8 @@ internal void field_add(Proc *p, Jvm *j, u64 cp, u32 name, u32 sig, u32 offset, 
                         u32 *count) {
     u64 entries = cp + j->cp_size;
     u32 from = Min(name, sig);
+    if (Max(name, sig) > 0xffff)
+        return; /* (no class has that many constants: the list was written over as it was read) */
     u8 *syms = Rt_ReadBytes(p, arena, entries + (u64)from * 8, (Max(name, sig) - from + 1) * 8);
     if (syms)
         out[(*count)++] = (JvmField){ jvm_symbol(p, j, GetLE(syms + (name - from) * 8, 8), arena),

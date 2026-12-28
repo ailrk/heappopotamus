@@ -257,7 +257,9 @@ internal u64 v8_map(Proc *p, V8 *v, u64 word) {
         Proc_ReadMany(p, &m, &dst, &len, &got, 1);
         mb = got == 24 ? local : 0;
     }
-    u64 info = mb ? ((GetLE(mb + v->m_type, 2) & 0xffff) << 16) | ((u64)mb[v->m_words] << 8) | 1 : 0;
+    u64 type =
+        mb ? GetLE(mb + v->m_type, 2) & 0xffff : V8_TYPES; /* (V8 has none beyond: written over as it was read) */
+    u64 info = type < V8_TYPES ? type << 16 | (u64)mb[v->m_words] << 8 | 1 : 0;
     if (slot)
         *slot = info;
     return info;
