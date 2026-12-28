@@ -161,7 +161,7 @@ expect("cells known by the mark, wherever the object is", "f1@5001.0" in cells a
 expect("a click on a cell chooses it: none is a link", not [x for x in spans if len(x) > 6 and x[6]], spans[:9])
 expect("all of a row is a cell: its number and its size are the object's", len([x for x in spans if len(x) > 4 and x[4] == "o@5001.0"]) == 2, spans[:20])
 expect("and each column's name", [x[4] for x in spans if x[3] == "6"] == ["c#", "c0", "c1", "c2", "c3", "cbytes"], [x for x in spans if x[3] == "6"])
-for head, says in [("c#", r"^#  which one of them"), ("c1", r"^number  a field; on this page 100 of them, 100 different$"), ("c0", r"^left  a field.*\n(.*\n)*  Node +\d+$"), ("cbytes", r"^bytes  what each takes by itself.* On this page 3\.\d KB$"), ("c9", "none could be read")]:
+for head, says in [("c#", r"^#  which one of them"), ("c1", r"^number  a field; on this page 100 of them, 100 different$"), ("c0", r"^left  a field.*\n(.*\n)*  Node +\d+$"), ("cbytes", r"^bytes  what each takes, with what belongs to it alone.* On this page 3\.\d KB$"), ("c9", "none could be read")]:
     text, _ = files("type/Main.Node", "1", "values", "panel", head)
     expect(f"beside the column's head {head}", re.search(says, text, re.M), text)
 expect("beside no cell: the page's first", files("type/Main.Node", "1", "values", "panel", "")[0].startswith("Node 0  32 bytes"), files("type/Main.Node", "1", "values", "panel", "")[0])
@@ -224,8 +224,12 @@ text, spans = files(odd, "1", "bytes")
 expect("what is nothing but its bytes: the content alone, wherever it is, and how much more there is", len(re.findall(r"^\+0000  ", text, re.M)) == 3 and len(re.findall(r"^\+0000  7f 45", text, re.M)) == 3 and re.search(r'  48 B  "a text"$', text, re.M) and "and 88 B more" in text and re.search(r"  1\.2 KB$", text, re.M), text)
 text, _ = files(odd, "1", "values")
 rows = text.split(NL)[3:7]
-expect("objects of one class with different fields: under each name what has it", [re.split(" +", l) for l in rows] == [["#", "all", "only0", "only1", "only2", "bytes"], ["1", "0", "100", "64"], ["2", "1", "101", "64"], ["3", "2", "102", "64"]]
+expect("objects of one class with different fields: under each name what has it", [re.split(" +", l) for l in rows] == [["#", "all", "only0", "only1", "only2", "bytes"], ["1", "0", "100", "64"], ["2", "1", "101", "64"], ["3", "2", "102", "200"]]
        and [rows[1].index("100"), rows[2].index("101"), rows[3].index("102")] == [rows[0].index(f"only{i}") for i in range(3)], rows)
+text, _ = files(odd, "1", "values", "panel", "cbytes")
+expect("the column of bytes: all that is counted for each", "On this page 328 B" in text, text)
+text, _ = files(odd, "1", "values", "panel", "o@8a.0")
+expect("and beside such a one both", re.search(r"  64 bytes, 200 with what belongs to it alone", text), text)
 text, _ = files(odd, "1", "values", "panel", "c2")
 expect("beside such a heading: only one has it", text.startswith("only1  a field; on this page 1 of them, 1 different"), text)
 text, _ = files("type/Main.Leaf", "1", "bytes")

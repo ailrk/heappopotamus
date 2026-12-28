@@ -112,6 +112,8 @@ Other languages leave them alone.
 - **`says` of an object** is what a pointer to it shows: a string its text, a
   list `3 of them`. At most 80 letters. Empty, and the type's name is shown.
 - **`addr`** is where the object begins, header and all; `size` from there.
+  If its type counts more for it (what lies before it, a table of its own),
+  that is `bytes`: all objects' together are the type's.
 - **`data`, `data_len`** for what is its bytes: a string, a byte array, a
   buffer. Where they are, without the header, wherever that is. Leave them
   0 for an array of objects.

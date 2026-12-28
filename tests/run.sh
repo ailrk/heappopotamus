@@ -232,6 +232,12 @@ ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc "$t/old.c" -o "$t/xdg
 XDG_CONFIG_HOME="$t/xdg3" "$hp" runtimes > "$t/rts5" 2>&1
 check "runtimes: a plugin built for another interface is not loaded, and why" \
     'grep -q "^runtime mine: .*was built for another heappopotamus (ABI 1, this one.s [0-9]*): build it again" "$t/rts5"'
+# nor is one of this number whose structs are of other sizes (built from this heappopotamus's code of another day)
+sed 's/^HEAP_RUNTIME_EXPORT/#undef HEAP_RUNTIME_SIZES\n#define HEAP_RUNTIME_SIZES (u32)sizeof(Runtime)\nHEAP_RUNTIME_EXPORT/' "$t/mine.c" > "$t/day.c"
+${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc "$t/day.c" -o "$t/xdg3/heappopotamus/runtimes/mine.so" 2>/dev/null
+XDG_CONFIG_HOME="$t/xdg3" "$hp" runtimes > "$t/rts6" 2>&1
+check "runtimes: nor one built with structs of other sizes" \
+    'grep -q "^runtime mine: .*was built for another heappopotamus" "$t/rts6"'
 # call sites as people read them
 names=$("$hp" name _ZN2os6mallocEm8MEMFLAGSRK15NativeCallStack)\|$("$hp" name _ZN6AnyObjnwEm)\|$("$hp" name new_keys_object.isra.0)\|$("$hp" name _RNvCsg899DppFvEh_7___rustc12___rust_alloc)\|$("$hp" name _ZN4node10cares_wrap9QueryWrapINS0_10AaaaTraitsEE10ParseErrorEi)\|$("$hp" name _ZN12v8_inspector12V8DebuggerIdC2Ev)
 check "names: C++ and Rust demangled, the compiler's clones' suffixes dropped ($names)" \

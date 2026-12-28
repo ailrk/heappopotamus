@@ -435,6 +435,10 @@ typedef struct {
         made; /* the place that made it: "load, shop.py:41", the nearest one in the program's own code; empty: not known
                    * (what `places` tells says why) */
     u64 place; /* HeapPlace.id of the place `places` counts it at; 0: not known, or it wasn't asked by one that has places */
+    /* What its type counts for it (HeapType.bytes): with what the language keeps before `addr`, and the blocks that belong to
+     * it alone (a list's table). Never less than size; 0: the same as size. Only told, nothing is read by it: from addr on
+     * there are `size` bytes of it and no more */
+    u64 bytes;
 } HeapObject;
 /* memory the runtime has and no object is in: "kept for later", "not filled yet" */
 typedef struct {

@@ -2891,6 +2891,11 @@ b32 Map_ObjectsBytes(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u6
     return b_true;
 }
 
+/* what its type counts for it, which may be more than there is to read at its address */
+internal u64 object_bytes(HeapObject const *of) {
+    return Max(of->bytes, (u64)of->size);
+}
+
 /* The columns of a page of objects: a field's name each. Two objects of one class may have different ones (Python), so what
  * stands under a name is what has it, wherever in its object that is */
 typedef struct {
@@ -2986,7 +2991,7 @@ b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, 
                 col += widths[c] + 2;
             }
             pen_to(&pen, col);
-            pen_put(&pen, Str8F(arena, "%u", row->size), Paint_Comment)->key = row_key;
+            pen_put(&pen, Str8F(arena, "%llu", (unsigned long long)object_bytes(row)), Paint_Comment)->key = row_key;
             pen_newline(&pen);
         }
         if (cols.others) {
@@ -3026,9 +3031,11 @@ internal b32 panel_column(Pen *pen, Map *map, HeapObject const *rows, u32 count,
     if (Str8Match(which, Str8Lit("bytes"))) {
         u64 all = 0;
         for (u32 i = 0; i < count; i++)
-            all += rows[i].size;
+            all += object_bytes(&rows[i]);
         pen_topic(pen, which,
-                  Str8F(arena, "what each takes by itself, without what it points to. On this page %.*s",
+                  Str8F(arena,
+                        "what each takes, with what belongs to it alone (a list's table), without what else it points "
+                        "to. On this page %.*s",
                         Str8Expand(Types_Size(arena, all))));
         return b_true;
     }
@@ -3504,9 +3511,12 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
                       : Str8Lit("where this one is now can't be told: the heap was collected since, and nothing in it "
                                 "tells it from others"));
     } else {
-        String8 where =
-            Str8F(arena, "%u bytes%s%s", it.size, from.moves ? ", only to look at: the collector moves it" : "",
-                  paused ? ", read now and not at the pause" : "");
+        String8 besides = object_bytes(&it) > it.size ? Str8F(arena, ", %llu with what belongs to it alone",
+                                                              (unsigned long long)object_bytes(&it))
+                                                      : Str8(0, 0);
+        String8 where = Str8F(arena, "%u bytes%.*s%s%s", it.size, Str8Expand(besides),
+                              from.moves ? ", only to look at: the collector moves it" : "",
+                              paused ? ", read now and not at the pause" : "");
         pen_topic(&pen, it.says.size ? value_short(arena, ends_shown(arena, it.says), it.full, 60) : name, where);
         if (panel) {
             pen_put(&pen, Str8Lit("its own box: "), Paint_Comment);

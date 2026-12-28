@@ -109,7 +109,7 @@ internal Runtime const *rt_load(String8 name) {
         rt_problem(name, Str8C(dlerror()));
     else if (!plug)
         rt_problem(name, Str8F(t.arena, "%.*s exports no heappopotamus_runtime", Str8Expand(path)));
-    else if (plug->abi != HEAP_RUNTIME_ABI || plug->size != sizeof(Runtime) || !plug->runtime)
+    else if (plug->abi != HEAP_RUNTIME_ABI || plug->size != HEAP_RUNTIME_SIZES || !plug->runtime)
         rt_problem(name, Str8F(t.arena,
                                "%.*s was built for another heappopotamus (ABI %u, this one's %u): build "
                                "it again",

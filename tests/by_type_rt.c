@@ -279,6 +279,7 @@ internal void a_buffer(Arena *arena, u32 i, u32 step, u64 at, HeapObject *out) {
         (HeapObject){ .addr = at + i * 64, .size = 64, .when = step, .mark = 0x88 + i, .key = Str8Lit("odd\tkey\n\\") };
     out->data = i ? at : out->addr + 16;
     out->data_len = i ? 600 * i : 48;
+    out->bytes = i == 2 ? 200 : 0; /* (one has a block of its own besides, that isn't read) */
     /* (and objects of one class that have different fields) */
     out->field_count = 2;
     out->fields = PushArray(arena, ObjectField, 2);

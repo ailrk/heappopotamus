@@ -21,12 +21,16 @@
 #define HEAP_RUNTIME_ABI 6
 typedef struct {
     u32 abi;
-    u32 size; /* sizeof(Runtime) as it was built */
+    u32 size; /* HEAP_RUNTIME_SIZES as it was built */
     Runtime const *runtime;
 } RuntimePlugin;
+/* of the structs that a runtime fills in or reads: one that was built with others is not loaded */
+#define HEAP_RUNTIME_SIZES                                                                                             \
+    (u32)(sizeof(Runtime) + sizeof(HeapObject) + sizeof(ObjectField) + sizeof(HeapPlace) + sizeof(HeapType) +          \
+          sizeof(HeapTypes) + sizeof(Chunk) + sizeof(ChunkField) + sizeof(PageView) + sizeof(RtFrames))
 #define HEAP_RUNTIME_EXPORT(rt)                                                                                        \
     __attribute__((visibility("default"))) RuntimePlugin const heappopotamus_runtime = { HEAP_RUNTIME_ABI,             \
-                                                                                         sizeof(Runtime), &(rt) }
+                                                                                         HEAP_RUNTIME_SIZES, &(rt) }
 
 /* the word at off of what was read (0 past it) */
 u64 Rt_WordAt(u8 const *bytes, u32 got, u32 off);
