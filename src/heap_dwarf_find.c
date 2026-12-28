@@ -118,8 +118,8 @@ internal b32 dw_has_pointers(DwFile *df, i64 t, u32 depth) {
 }
 
 /* What a pointer said of a chunk, as it is kept: (file << 48) | these | die */
-#define SAID_BY_FRAME (1ull << 47) /* only a variable of a function under way leads to it */
-#define SAID_BYTES    (1ull << 46) /* a pointer to letters, or to bytes: to anything */
+#define SAID_BY_FRAME (1ull << 41) /* only a variable of a function under way leads to it */
+#define SAID_BYTES    (1ull << 40) /* a pointer to letters, or to bytes: to anything */
 
 /* what a chunk's word is kept by: another that comes to its place was born later */
 internal u64 chunk_key(Chunk const *c) {
