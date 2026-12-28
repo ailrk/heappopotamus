@@ -291,6 +291,13 @@ if [ -x dist/toy-hs ]; then
         done | sort | uniq -c | awk '{ print $2 " (" $1 " of 5 times)" }' | tr '\n' ' ')
         check "ghc: by type, of a program with a big nursery and threads that come and go ($out)" 'echo "$out" | grep -qE "^3000 [(][2-5] of 5 times[)] $"'
     fi
+    # one that works out the fields of old objects while it collects many times a second
+    if command -v ghc > /dev/null && command -v python3 > /dev/null &&
+        ghc -O -threaded -rtsopts -outputdir "$t/hs-cells" -o "$t/toy-hs-cells" toys/hs/Cells.hs > "$t/hs-cells.log" 2>&1; then
+        out=$(python3 tests/cells.py "$hp" "$t/toy-hs-cells" 2>&1)
+        code=$?
+        check "ghc: no value is another object's, in a program that collects all the time ($(echo "$out" | tr '\n' ' '))" '[ $code = 0 ]'
+    fi
     # its heap by type: so many of each, as many as there are known to be
     if [ -x dist/toy-hs-types-map ] && command -v python3 > /dev/null; then
         out=$(python3 tests/types.py "$hp" dist/toy-hs-types dist/toy-hs-types-map 2>&1)

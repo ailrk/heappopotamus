@@ -87,6 +87,15 @@ internal String8 ghc_region(u32 cls, Arena *arena, String8 *name) {
     return Str8F(arena, "gen%u", gen);
 }
 
+/* Is there any of the collector that doesn't move (--nonmoving-gc)? Of its objects some values are another's (in
+ * tests/cells.py one in seven); why isn't known, it is neither the marks nor the segments being cleared: so it is said */
+internal b32 has_segments(Chunk const *chunks, u32 n) {
+    for (u32 i = 0; i < n; i++)
+        if (chunks[i].cls == GHC_NONMOVING)
+            return b_true;
+    return b_false;
+}
+
 /* what the last walk saw of the heap as a whole */
 typedef struct {
     u64 mblocks; /* megablocks GHC has: in use or kept */
@@ -1635,6 +1644,11 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
         "the program's selectors. It is then taken for a Double or "
         "a Float where nearly all in that place look like one, else shown as an Int: a Word, too, and a Char as its "
         "number. One smaller than a word (Int8, Word16) stands with what was left beside it, and looks bigger.");
+    if (has_segments(chunks, n))
+        out->values_told = Str8Lit(
+            "Some values here may be another object's: this program runs with --nonmoving-gc, and that "
+            "collector's objects can't be read for sure. A strict number may also be shown as another kind than "
+            "it is (a Word or a Char as an Int).");
     if (!ghc_ipes(p)->count)
         out->hint = Str8Lit("GHC says where each is made only if the program is built with -finfo-table-map");
     ScratchRelease(t);
@@ -1659,7 +1673,8 @@ internal b32 ghc_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
 /* ---- single objects ---- */
 
 /* The heap as it was at one moment, held whole for as long as a question about single objects takes; and the constants of
- * the program, read as they are asked for (they don't move) */
+ * the program, read as they are asked for (they don't move, and lie in its files). What is in neither is not said: the program
+ * has gone on, and at an address of its heap another object may stand by now */
 typedef struct {
     Proc *p;
     Arena *arena; /* what is said */
@@ -1668,6 +1683,7 @@ typedef struct {
     GhcCensus *c;
     GhcReading reading;
     RtCache constants; /* a constant's address -> its bytes, once read */
+    Mappings maps;     /* as they are now, if one was asked for that the census didn't know */
     u64 when;
 } GhcMoment;
 
@@ -1741,6 +1757,40 @@ typedef struct {
     u64 words;
 } GhcAt;
 
+/* is it in a file of the program's, where its constants are? */
+internal b32 in_files(GhcMoment *m, u64 addr) {
+    Mapping const *in = Maps_Find(m->c->g.maps, addr);
+    if (!in && !m->maps.count)
+        m->maps = Proc_Maps(m->p, m->t.arena); /* (a library loaded since) */
+    in = in ? in : Maps_Find(m->maps, addr);
+    return in && !in->anonymous && in->path.size && in->path.str[0] == '/';
+}
+
+/* the bytes from an address on: of the heap as it was then, of a constant as it is; 0: they aren't known */
+internal u8 const *bytes_at(GhcMoment *m, u64 addr, u32 *got, b32 *constant) {
+    GhcRead const *r = &m->reading.read;
+    u64 block = (addr - r->lo) / GHC_BLOCK;
+    u32 k = addr >= r->lo && block < r->blocks ? r->group[block] : 0;
+    *constant = !k;
+    *got = 0;
+    if (k) {
+        u64 off = addr - r->chunks[k - 1].addr;
+        if (off + 16 > r->got[k - 1])
+            return 0;
+        *got = (u32)Min(r->got[k - 1] - off, 0xfffffff0ull);
+        return r->bytes[k - 1] + off;
+    }
+    b32 found = b_false;
+    u64 *slot = addr ? Rt_CacheSlot(&m->constants, addr, &found) : 0;
+    u8 const *bytes = found                       ? (u8 const *)*slot
+                      : addr && in_files(m, addr) ? Rt_ReadBytes(m->p, m->t.arena, addr, GHC_CONSTANT)
+                                                  : 0;
+    if (slot && !found)
+        *slot = (u64)bytes;
+    *got = bytes ? GHC_CONSTANT : 0;
+    return bytes;
+}
+
 internal GhcAt closure_at(GhcMoment *m, u64 pointer) {
     enum {
         HOPS = 8
@@ -1748,23 +1798,8 @@ internal GhcAt closure_at(GhcMoment *m, u64 pointer) {
     GhcAt at = { 0 };
     for (u32 hop = 0; hop < HOPS; hop++) {
         at = (GhcAt){ .addr = pointer & ~7ull };
-        GhcRead const *r = &m->reading.read;
-        u64 block = (at.addr - r->lo) / GHC_BLOCK;
-        u32 k = at.addr >= r->lo && block < r->blocks ? r->group[block] : 0;
-        if (k) {
-            u64 off = at.addr - r->chunks[k - 1].addr;
-            if (off + 16 > r->got[k - 1])
-                return at;
-            at.bytes = r->bytes[k - 1] + off;
-            at.got = (u32)Min(r->got[k - 1] - off, 0xfffffff0ull);
-        } else {
-            b32 found = b_false;
-            u64 *slot = at.addr ? Rt_CacheSlot(&m->constants, at.addr, &found) : 0;
-            at.got = GHC_CONSTANT;
-            at.bytes = found ? (u8 const *)*slot : at.addr ? Rt_ReadBytes(m->p, m->t.arena, at.addr, at.got) : 0;
-            if (slot && !found)
-                *slot = (u64)at.bytes;
-        }
+        b32 constant = b_false;
+        at.bytes = bytes_at(m, at.addr, &at.got, &constant);
         if (!at.bytes)
             return at;
         at.info = GetLE(at.bytes, 8);
@@ -1777,15 +1812,25 @@ internal GhcAt closure_at(GhcMoment *m, u64 pointer) {
             return at;
         }
         u64 to = GetLE(at.bytes + 8, 8);
-        GhcAt behind = { .addr = to & ~7ull };
-        u8 const *there = Rt_ReadBytes(m->p, m->t.arena, behind.addr, 8);
+        if (constant && ghc_collections(m->p) != m->when)
+            break; /* (a name of the program's leads to where its value is now, not to where it was) */
+        u32 behind = 0;
+        u8 const *there = bytes_at(m, to & ~7ull, &behind, &constant);
         GhcInfo *of = there ? ghc_info(&m->c->g, GetLE(there, 8)) : 0;
-        if (!of || of->type == 52 || of->type == 37)
+        if (of && (of->type == 52 || of->type == 37))
             return at; /* a thunk somebody computes just now: a thread stands there */
         pointer = to;
     }
     at.gi = 0;
     return at;
+}
+
+/* bytes that no closure says are its own (a ByteString's): of the heap as it was, else where they are now, if no collection came
+ * that may have given their place to others; those of a file or of malloc's stay */
+internal u8 const *data_at(GhcMoment *m, u64 addr, u32 len) {
+    u8 const *held = read_at(&m->reading.read, addr, len);
+    u8 const *now = held ? 0 : Rt_ReadBytes(m->p, m->t.arena, addr, len);
+    return held ? held : now && (in_files(m, addr) || ghc_collections(m->p) == m->when) ? now : 0;
 }
 
 /* a constructor's own name: "Session" of "noodleos-0.1:NoodleOS.Session.Types.Session" */
@@ -1969,7 +2014,7 @@ internal b32 bytes_of(GhcMoment *m, GhcAt const *at, u64 most, GhcBytes *out) {
     }
     out->got = Min(out->n, most);
     if (!out->read && out->got)
-        out->read = Rt_ReadBytes(m->p, m->t.arena, out->at, (u32)Min(out->got, 0x7fffffffull));
+        out->read = data_at(m, out->at, (u32)Min(out->got, 0x7fffffffull));
     if (!out->read)
         out->got = 0;
     return b_true;
@@ -2491,6 +2536,7 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
     all = Min(all, (u64)FIELDS);
     GhcNames const *names = ghc_names(&m->c->g, at.info, GHC_DEEP);
     out->fields = PushArray(m->arena, ObjectField, all + names->count + 2);
+    b32 doubt = has_segments(m->reading.read.chunks, m->reading.n);
     if (first == 2 && at.gi->type >= 15 && at.gi->type <= 22)
         out->fields[out->field_count++] = (ObjectField){
             .name = Str8Lit("(free)"), .off = 8, .len = 8, .says = Str8Lit("kept for its value"), .kind = Type_Other
@@ -2515,7 +2561,7 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
         }
         ObjectField *f = &out->fields[out->field_count++];
         u64 v = word_of(&at, (u32)(first + i));
-        *f = (ObjectField){ .off = off, .len = 8, .kind = Type_Value, .certain = i < pointers };
+        *f = (ObjectField){ .off = off, .len = 8, .kind = Type_Value, .certain = i < pointers && !doubt };
         if (named)
             f->name = Str8Copy(m->arena, named->name), f->within = within_of(m, named);
         if (i >= pointers) {
