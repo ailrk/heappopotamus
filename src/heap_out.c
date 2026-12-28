@@ -23,6 +23,8 @@ void OutRelease(Out *o) {
 }
 
 void OutStr(Out *o, String8 s) {
+    if (!s.size)
+        return; /* (an empty one may point nowhere, and nothing may not be copied from there) */
     u8 *p = (u8 *)ArenaPushAligned(o->arena, s.size, 1);
     MemCopy(p, s.str, s.size);
 }
