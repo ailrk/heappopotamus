@@ -203,7 +203,9 @@ void Rust_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *
                 .too = out[i].when, .off = (u32)(off + field_of(&is, "state")->off), .size = 8, .is = { .is = WRITTEN }
             };
             out[i].when = made;
-            out[i].maybe = out[i].left = b_false;
+            out[i].left = b_false;
+            /* (and `maybe` stays: of two channels whose messages are the same in memory a compiler may make one, and then this
+             * may be the other's type. Who asked for a list's memory knows its own) */
         }
     } else if (len && node) {
         /* a node of a map's tree: only so many of its keys and values are there */

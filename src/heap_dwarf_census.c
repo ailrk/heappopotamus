@@ -839,6 +839,15 @@ internal Verdict begins_or_made(Census *c, DwState *s, Evidence const *e, u32 ki
                                                                           : (Verdict){ NO_KIND, 0, 0 };
 }
 
+/* Two of one generic type in Rust, for different ones, and just as big: of the functions that make them a compiler may have
+ * made one, if they are the same in memory, and that has the name of only one of them */
+internal b32 are_twins(Census const *c, u32 a, u32 b) {
+    Kind const *one = &c->kinds[a], *two = &c->kinds[b];
+    u64 at = Str8FindSubstr(one->name, Str8Lit("<"));
+    return a != b && one->rust && two->rust && one->size == two->size && at != STR8_NOT_FOUND &&
+           Str8HasPrefix(two->name, Str8Prefix(one->name, at + 1));
+}
+
 internal Verdict judged(Census *c, DwState *s, u32 chunk) {
     Known const *k = &c->all[chunk];
     Evidence const *e = &c->said[chunk];
@@ -850,6 +859,9 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
             return (Verdict){ vacant_of(c, e->made), 1, 0 };
         return (Verdict){ e->made, e->items, e->items_at };
     }
+    for (u32 i = 0; e->chosen && i < ArrayCount(e->claim); i++)
+        if (e->claim[i] != NO_KIND && are_twins(c, e->claim[i], e->made))
+            return none;
     if (e->chosen)
         return (Verdict){ e->made, (u32)Max(k->size / c->kinds[e->made].size, 1ull), 0 };
 

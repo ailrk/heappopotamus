@@ -4,8 +4,8 @@
 use std::hint::black_box;
 macro_rules! kinds { ($($name:ident)*) => { $(pub struct $name(pub i64);)* } }
 kinds! { Full Short Drained Emptied Eaten Last Boxed Unboxed Grown Moved Used Handed Queue Sent After }
-// (not as big as Sent: of two channels that are the same in memory a compiler may make one, and which it is nobody can say)
-pub struct Cut(pub i32);
+// (its channel is the same in memory as Sent's: then a compiler makes both with one function, and names one of them)
+pub struct Cut(pub i64);
 // (behind a trait, counted: the last of these is asked for by a Weak alone, what was in it is dropped)
 pub trait Pet { fn legs(&self) -> i64; }
 pub struct Cat { pub number: i64 }
