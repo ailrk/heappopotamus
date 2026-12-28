@@ -235,6 +235,22 @@ internal void ptrs_add(PtrsOf *o, u32 type, u64 off, u32 depth, b32 maybe, PtrIf
             o->out[i].len_at = (u32)(off + len->off) + 1;
             o->out[i].head_at = head ? (u32)(off + head->off) + 1 : 0;
         }
+    } else if (Str8HasPrefix(is.name, Str8Lit("RawTable<")) && field_of(&is, "table")) {
+        /* a hash table: its pointer is to the marks of its places, and the items lie before those, the first last */
+        DwField const *in = field_of(&is, "table");
+        DwType const inner = c->types[o->file].types[c->types[o->file].types[in->type].bare];
+        DwField const *marks = field_of(&inner, "ctrl"), *items = field_of(&inner, "items"),
+                      *mask = field_of(&inner, "bucket_mask");
+        i64 item = Rust_TypeFor(&o->s->files[o->file], c->trees[o->file].die_of[bare], Str8Lit("T"));
+        u32 to = Kind_OfDie(c, o->s, o->file, item);
+        for (u32 i = before; i < o->count; i++) {
+            if (!marks || !items || !mask || o->out[i].off != off + in->off + marks->off)
+                continue;
+            o->out[i].to = to;
+            o->out[i].table = b_true;
+            o->out[i].len_at = (u32)(off + in->off + items->off) + 1;
+            o->out[i].head_at = (u32)(off + in->off + mask->off) + 1;
+        }
     } else if (Str8HasPrefix(is.name, Str8Lit("alloc::boxed::Box<[")) && field_of(&is, "length")) {
         for (u32 i = before; i < o->count; i++)
             o->out[i].len_at = (u32)(off + field_of(&is, "length")->off) + 1;
@@ -358,11 +374,25 @@ b32 Kind_BeginsWith(Census *c, DwState *s, u32 whole, u32 part) {
 internal void follow_add(Census *c, DwState *s, u64 addr, u32 kind, u32 many, u32 root) {
     if (!many || !Kind_WithPtrs(c, s, kind)->ptr_count)
         return;
-    Follow *f = PushArrayNoZero(c->queue, Follow, 1); /* (one behind the other: an array) */
-    if (!c->follow_count)
-        c->follow = f;
-    *f = (Follow){ addr, kind, many, root, 0 };
-    c->follow_count++;
+    u64 size = c->kinds[kind].size;
+    u32 most = (u32)Max(READ_MOST / size, 1ull);
+    for (u32 at = 0; at < many; at += Min(most, many - at)) {
+        Follow *f = PushArrayNoZero(c->queue, Follow, 1); /* (one behind the other: an array) */
+        if (!c->follow_count)
+            c->follow = f;
+        *f = (Follow){ addr + at * size, kind, Min(most, many - at), root, 0 };
+        c->follow_count++;
+    }
+}
+
+u32 Known_Run(Known const *k, u64 size, u32 from, u64 *at) {
+    u32 most = (u32)Min(Max(READ_MOST / size, 1ull), (u64)(k->many - from)), run = 1;
+    *at = k->off + (k->slots ? k->slots[from] : from) * size;
+    if (!k->slots)
+        return most;
+    while (run < most && k->slots[from + run] == k->slots[from] + run)
+        run++;
+    return run;
 }
 
 /* the chunk an address is in; NO_KIND if none */
@@ -813,10 +843,9 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
     Evidence const *e = &c->said[chunk];
     Verdict const none = { NO_KIND, 0, 0 };
     if (e->list) {
-        u64 each = c->kinds[e->made].size;
         if (!e->counted || !e->items)
             return (Verdict){ vacant_of(c, e->made), 1, 0 };
-        return (Verdict){ e->made, e->items, (u32)(e->items_at * each) };
+        return (Verdict){ e->made, e->items, e->items_at };
     }
     if (e->chosen)
         return (Verdict){ e->made, (u32)Max(k->size / c->kinds[e->made].size, 1ull), 0 };
@@ -916,10 +945,15 @@ internal void judge_all(Census *c, DwState *s) {
         k->kind = v.kind;
         k->many = v.many;
         k->off = v.off;
+        k->slots = v.kind != NO_KIND && !c->kinds[v.kind].is_vacant ? c->said[i].slots : 0;
         Evidence *e = &c->said[i];
         if (v.kind == NO_KIND || e->followed >= v.many)
             continue;
-        follow_add(c, s, k->addr + v.off + e->followed * c->kinds[v.kind].size, v.kind, v.many - e->followed, 0);
+        for (u32 o = e->followed, run; o < v.many; o += run) {
+            u64 at;
+            run = Known_Run(k, c->kinds[v.kind].size, o, &at);
+            follow_add(c, s, k->addr + at, v.kind, run, 0);
+        }
         e->followed = v.many;
     }
 }
@@ -964,6 +998,7 @@ internal void siblings_take(Census *c) {
             continue;
         Kind const *its = &c->kinds[kind];
         k->kind = (u32)kind;
+        k->slots = 0;
         k->many = its->begins || its->open_end ? 1 : (u32)Min(Max(k->size / its->size, 1ull), 0xffffffffull);
     }
     ScratchRelease(t);
@@ -989,7 +1024,46 @@ internal void list_met(Census *c, u64 v, u32 to, u64 items, u64 first, b32 maybe
     e->chosen = e->list = 1;
     e->counted = maybe ? 1 : 2;
     e->items = (u32)items;
-    e->items_at = (u32)first;
+    e->items_at = (u32)(first * each);
+    e->slots = 0;
+}
+
+/* A hash table's owner was read. `v` is the marks of its places, a byte each, its highest bit set if nothing is there; the
+ * item of place 0 ends where they begin, the next lies before it */
+internal void table_met(Census *c, Proc *p, u64 v, u32 to, u64 items, u64 mask, b32 maybe) {
+    enum {
+        ALIGNED = 16 /* the marks, and so many more of them stand behind the last */
+    };
+    u32 chunk = to == NO_KIND ? NO_KIND : chunk_of(c, v);
+    u64 places = mask + 1;
+    if (chunk == NO_KIND || !mask || places & mask || places > c->all[chunk].size || !items || items > mask)
+        return;
+    Known const *k = &c->all[chunk];
+    Evidence *e = &c->said[chunk];
+    u64 each = c->kinds[to].size, before = (places * each + ALIGNED - 1) & ~(u64)(ALIGNED - 1);
+    b32 known = e->counted == 2 || (e->counted && maybe);
+    if (known || (e->chosen && !e->list) || before + places + ALIGNED > k->size || v - before != k->addr)
+        return;
+    ArenaTemp t = ScratchGet(&c->data, 1);
+    u8 *marks = Rt_ReadBytes(p, t.arena, v, (u32)places);
+    u32 count = 0;
+    for (u64 i = 0; marks && i < places; i++)
+        count += !(marks[i] & 0x80);
+    if (c->model)
+        Model_CatchUp(c->model);
+    if (count == items && Known_Lives(c->model, k)) { /* (else it was changed meanwhile) */
+        u32 *slots = PushArrayNoZero(c->data, u32, count), at = 0;
+        for (u64 i = places; i-- > 0;)
+            if (!(marks[i] & 0x80))
+                slots[at++] = (u32)(places - 1 - i);
+        e->made = to;
+        e->chosen = e->list = 1;
+        e->counted = maybe ? 1 : 2;
+        e->items = count;
+        e->items_at = (u32)(before - places * each);
+        e->slots = slots;
+    }
+    ScratchRelease(t);
 }
 
 /* `count` pieces of memory read, and each pointer in them told to `meet` */
@@ -1024,11 +1098,22 @@ internal void read_all(Census *c, DwState *s, Proc *p, Follow const *items, u32 
                 u64 read = v;
                 if (v && !Ptr_Holds(&ptrs[q], dst[i], e * size, got[i]))
                     continue;
-                if (v && ptrs[q].len_at && !gone && meet == meet_said) {
+                if (v && ptrs[q].len_at && meet == meet_said) {
                     u64 len_at = e * size + ptrs[q].len_at - 1, head_at = e * size + ptrs[q].head_at - 1;
-                    if (len_at + 8 <= got[i] && (!ptrs[q].head_at || head_at + 8 <= got[i]))
-                        list_met(c, v, ptrs[q].to, GetLE(dst[i] + len_at, 8),
-                                 ptrs[q].head_at ? GetLE(dst[i] + head_at, 8) : 0, ptrs[q].maybe);
+                    if (gone || len_at + 8 > got[i] || (ptrs[q].head_at && head_at + 8 > got[i]))
+                        continue;
+                    u64 filled = GetLE(dst[i] + len_at, 8), first = ptrs[q].head_at ? GetLE(dst[i] + head_at, 8) : 0;
+                    if (ptrs[q].table)
+                        table_met(c, p, v, ptrs[q].to, filled, first, ptrs[q].maybe);
+                    else
+                        list_met(c, v, ptrs[q].to, filled, first, ptrs[q].maybe);
+                    continue;
+                }
+                if (v && ptrs[q].len_at && !gone) { /* the owner of what is in it, if that is what was found there */
+                    u32 its = chunk_of(c, v);
+                    if (its != NO_KIND && c->all[its].kind == ptrs[q].to)
+                        meet(c, s, v, ptrs[q].to, from);
+                    continue;
                 }
                 if (v)
                     v = believed(c, ptrs, ptr_count, q, v);
@@ -1116,10 +1201,17 @@ b32 Census_Continue(Census *c, DwState *s, DwHeap const *heap, u64 ms, u32 *part
         for (; c->head < c->follow_count && n < BATCH; c->head++)
             if (c->follow[c->head].root)
                 items[n++] = c->follow[c->head];
-        for (; c->head == c->follow_count && c->linked < c->count && n < BATCH; c->linked++) {
+        while (c->head == c->follow_count && c->linked < c->count && n < BATCH) {
             Known const *k = &c->all[c->linked];
-            if (k->kind != NO_KIND && Kind_WithPtrs(c, s, k->kind)->ptr_count)
-                items[n++] = (Follow){ k->addr + k->off, k->kind, k->many, c->linked, 0 };
+            if (k->kind != NO_KIND && c->linked_at < k->many && Kind_WithPtrs(c, s, k->kind)->ptr_count) {
+                u64 at;
+                u32 run = Known_Run(k, c->kinds[k->kind].size, c->linked_at, &at);
+                items[n++] = (Follow){ k->addr + at, k->kind, run, c->linked, 0 };
+                c->linked_at += run;
+                continue;
+            }
+            c->linked++;
+            c->linked_at = 0;
         }
         if (n)
             read_all(c, s, p, items, n, meet_link);

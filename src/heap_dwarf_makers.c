@@ -181,24 +181,30 @@ void Makers_Ask(Census *c, DwState *s, DwHeap const *heap) {
     RtCache sizes = Rt_CacheMake(t.arena, 1 << 18);
 
     /* what Rust's library made, it says for certain */
-    RtCache rust = Rt_CacheMake(t.arena, 1 << 18); /* a stack (or a site) -> its kind + 1, and << 1 if it is a list */
+    RtCache rust =
+        Rt_CacheMake(t.arena, 1 << 18); /* a stack (or a site) -> its kind + 1, and in the lowest bits its room */
     for (u32 i = 0; i < heap->count; i++) {
-        b32 found, list = b_false;
+        b32 found;
+        RustRoom room = Rust_One;
         u64 unkept, *slot = Rt_CacheSlot(&rust, (u64)(heap->model ? heap->chunks[i].stack : heap->site[i]) + 1, &found);
         slot = slot ? slot : &unkept;
         if (!found) {
-            u32 kind = Rust_MadeAt(c, s, heap, i, &list);
-            *slot = kind == NO_KIND ? 0 : ((u64)kind + 1) << 1 | list;
+            u32 kind = Rust_MadeAt(c, s, heap, i, &room);
+            *slot = kind == NO_KIND ? 0 : ((u64)kind + 1) << 2 | room;
         }
-        Chunk const *of = &heap->chunks[i];
-        u64 each = *slot ? c->kinds[(*slot >> 1) - 1].size : 0, rest = !each       ? 0
-                                                                       : *slot & 1 ? of->size % each
-                                                                                   : of->size - each;
-        if (!each || of->size < each || rest >= (of->born_ns == BORN_BEFORE ? ROUNDED_BY : 1))
+        if (!*slot)
             continue;
-        c->said[i].made = (u32)(*slot >> 1) - 1;
+        Chunk const *of = &heap->chunks[i];
+        u32 kind = (u32)(*slot >> 2) - 1;
+        room = (RustRoom)(*slot & 3);
+        u64 each = c->kinds[kind].size, rest = room == Rust_Table  ? 0
+                                               : room == Rust_List ? of->size % each
+                                                                   : of->size - each;
+        if (of->size < each || rest >= (of->born_ns == BORN_BEFORE ? ROUNDED_BY : 1))
+            continue;
+        c->said[i].made = kind;
         c->said[i].chosen = 1;
-        c->said[i].list = *slot & 1;
+        c->said[i].list = room != Rust_One;
     }
 
     /* first what each of them makes at all */

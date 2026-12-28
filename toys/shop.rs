@@ -22,6 +22,13 @@ pub struct Kept { pub shapes: Vec<Shape>, pub pairs: Vec<Pair>, pub queue: VecDe
 pub struct Pair { pub left: u32, pub right: u32 }
 pub struct Job { pub at: u64, pub name: String }
 pub struct Ware { pub price: u64 }
+// a long one: more than is read at once, each with a text of its own
+pub struct Row { pub id: u64, pub words: String, pub spare: [u64; 4] }
+static LONG: OnceLock<Vec<Row>> = OnceLock::new();
+// a map whose items were taken out again, so that its table has gaps
+pub struct Tool { pub weight: u64, pub label: Box<Label> }
+pub struct Label { pub number: u64 }
+static TOOLS: OnceLock<HashMap<u32, Tool>> = OnceLock::new();
 static KEPT: OnceLock<Box<Kept>> = OnceLock::new();
 
 fn expr(d: u32) -> Expr { if d == 0 { Expr::Num(7) } else if d == 1 { Expr::Var(format!("variable-{d}")) } else { Expr::Add(Box::new(expr(d - 1)), Box::new(expr(d - 2))) } }
@@ -41,6 +48,10 @@ fn main() {
     for i in 0..40 { jobs.push_back(Job { at: i, name: format!("job-{i}") }); }
     for _ in 0..15 { jobs.pop_front(); }
     let maybe = (0..30).map(|i| (i % 3 == 0).then(|| { let mut v = Vec::with_capacity(9); v.push(Ware { price: i }); v.push(Ware { price: 5 }); v })).collect();
+    LONG.set((0..5000).map(|i| Row { id: i, words: format!("row {i}"), spare: [i; 4] }).collect()).ok();
+    let mut tools: HashMap<u32, Tool> = (0..200).map(|i| (i, Tool { weight: 7, label: Box::new(Label { number: i as u64 }) })).collect();
+    tools.retain(|k, _| k % 4 == 0);
+    TOOLS.set(tools).ok();
     KEPT.set(Box::new(Kept { shapes: spare, pairs, queue: jobs, maybe })).ok();
     let animals: Vec<Box<dyn Animal>> = (0..150u32).map(|i| if i % 3 == 0 { Box::new(Bird { wings: [i; 6] }) as Box<dyn Animal> } else { Box::new(Dog { name: format!("dog-{i}"), weight: i as u64 }) }).collect();
     let shapes: Vec<Shape> = (0..400).map(|i| match i % 4 { 0 => Shape::Circle { radius: i as f64 }, 1 => Shape::Rect(i as f64, 2.5), 2 => Shape::Named(format!("shape-{i}")), _ => Shape::Empty }).collect();

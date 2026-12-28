@@ -25,13 +25,17 @@ i64 Rust_TypeFor(DwFile *df, i64 i, String8 param) {
 }
 
 /* the type a function makes room for, one or a list of them; -1: it says nothing, and who called it may */
-internal i64 made_for(DwFile *df, i64 fn, b32 *list) {
+internal i64 made_for(DwFile *df, i64 fn, RustRoom *room) {
     String8 const t = Str8Lit("T"), name = df->dies[fn].name;
     i64 in = parent_of(df, fn);
     if (in < 0)
         return -1;
     if (Str8HasPrefix(df->dies[in].name, Str8Lit("RawVec<"))) {
-        *list = b_true;
+        *room = Rust_List;
+        return Rust_TypeFor(df, in, t);
+    }
+    if (Str8HasPrefix(df->dies[in].name, Str8Lit("RawTable<"))) {
+        *room = Rust_Table;
         return Rust_TypeFor(df, in, t);
     }
     /* (Box's are in blocks without a name: alloc::boxed::{impl#0}::new<T>) */
@@ -39,7 +43,7 @@ internal i64 made_for(DwFile *df, i64 fn, b32 *list) {
     if (module < 0 || !Str8Match(df->dies[module].name, Str8Lit("boxed")) ||
         !(Str8HasPrefix(name, Str8Lit("new")) || Str8HasPrefix(name, Str8Lit("try_new"))))
         return -1;
-    *list = Str8FindSubstr(name, Str8Lit("slice")) != STR8_NOT_FOUND;
+    *room = Str8FindSubstr(name, Str8Lit("slice")) != STR8_NOT_FOUND ? Rust_List : Rust_One;
     return Rust_TypeFor(df, fn, t);
 }
 
@@ -71,7 +75,7 @@ internal u32 letters(Census *c, DwState *s) {
 /* Is a function of Rust's own library, or not Rust at all? Past one that isn't nobody is asked: a list may have an allocator of
  * its own, and what that asks for is no list */
 internal b32 of_library(DwFile const *df, i64 fn) {
-    static char const *const known[] = { "alloc", "core", "std" };
+    static char const *const known[] = { "alloc", "core", "std", "hashbrown" };
     if (!df->dies[fn].rust)
         return b_true;
     i64 at = fn;
@@ -83,7 +87,7 @@ internal b32 of_library(DwFile const *df, i64 fn) {
     return b_false;
 }
 
-u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, b32 *list) {
+u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *room) {
     enum {
         FRAMES = 16,
         SCOPES = 64
@@ -100,12 +104,12 @@ u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, b32 *list)
             b32 text = makes_text(Proc_Symbol(heap->p, heap->maps, frames.frames[up], t.arena).name);
             ScratchRelease(t);
             if (text) {
-                *list = b_true;
+                *room = Rust_List;
                 return letters(c, s);
             }
         }
         for (u32 i = 0; i < deep; i++) {
-            i64 is = made_for(df, scopes[i], list);
+            i64 is = made_for(df, scopes[i], room);
             if (is >= 0)
                 return Kind_OfDie(c, s, (u32)(df - s->files), is);
             if (!of_library(df, scopes[i]))

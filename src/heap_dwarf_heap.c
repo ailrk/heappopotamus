@@ -236,6 +236,16 @@ internal u32 still_known(Census const *c, DwHeap const *heap, u64 addr) {
     return same ? at - 1 : NO_KIND;
 }
 
+/* where in a chunk the object begins that a place in it is in */
+internal u64 object_begin(Known const *k, Kind const *kind, u64 in) {
+    return in < k->off || kind->row || !kind->size ? k->off : k->off + (in - k->off) / kind->size * kind->size;
+}
+
+/* object number `e` of a chunk: how far it is from the first place */
+internal u64 object_at(Known const *k, Kind const *kind, u32 e) {
+    return (k->slots ? k->slots[e] : e) * kind->size;
+}
+
 internal u32 kind_by_key(Census *c, String8 key) {
     for (u32 k = 0; k < c->kind_count; k++)
         if (Str8Match(c->kinds[k].key, key))
@@ -327,7 +337,7 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
         f->says = !to ? Str8Lit("NULL") : part->leads;
         if (in != NO_KIND && c->all[in].kind != NO_KIND) {
             Kind const *its = &c->kinds[c->all[in].kind];
-            u64 inside = to - c->all[in].addr, first = its->row ? c->all[in].off : inside - inside % its->size;
+            u64 first = object_begin(&c->all[in], its, to - c->all[in].addr);
             f->to = c->all[in].addr + first;
             f->to_mark = mark_of(&c->all[in], first);
             f->to_key = Str8Copy(arena, its->key);
@@ -370,7 +380,7 @@ u32 Dwarf_HeapValues(DwHeap const *heap, Arena *arena, String8 key, u64 skip, u3
             continue;
         }
         for (u32 e = (u32)skip; e < many && count < max; e++)
-            count += object_said(c, Dw_State(heap->p), heap, i, e * c->kinds[kind].size, arena, &out[count]);
+            count += object_said(c, Dw_State(heap->p), heap, i, object_at(k, &c->kinds[kind], e), arena, &out[count]);
         skip = 0;
     }
     return count;
@@ -410,7 +420,7 @@ b32 Dwarf_HeapObjectAt(DwHeap const *heap, Arena *arena, u64 addr, HeapObject *o
     Known const *k = &c->all[at];
     Kind const *kind = &c->kinds[k->kind];
     u64 in = addr - k->addr;
-    in = in < k->off ? k->off : kind->row || !kind->size ? k->off : k->off + (in - k->off) / kind->size * kind->size;
+    in = object_begin(k, kind, in);
     *out = (HeapObject){ .addr = k->addr + in, .mark = mark_of(k, in), .key = Str8Copy(arena, kind->key) };
     return b_true;
 }
@@ -420,12 +430,11 @@ b32 Dwarf_HeapValueAt(DwHeap const *heap, Arena *arena, String8 key, u64 addr, u
     u32 kind = c ? kind_by_key(c, key) : NO_KIND;
     if (kind == NO_KIND)
         return b_false;
-    u64 size = c->kinds[kind].size;
     if (!addr) { /* where it was isn't known any more: nothing moves, so it is where that mark comes from */
         for (u32 i = 0; i < c->count && !addr; i++)
             for (u32 e = 0; c->all[i].kind == kind && e < (c->kinds[kind].row ? 1 : c->all[i].many) && !addr; e++)
-                if (mark_of(&c->all[i], c->all[i].off + e * size) == mark)
-                    addr = c->all[i].addr + c->all[i].off + e * size;
+                if (mark_of(&c->all[i], c->all[i].off + object_at(&c->all[i], &c->kinds[kind], e)) == mark)
+                    addr = c->all[i].addr + c->all[i].off + object_at(&c->all[i], &c->kinds[kind], e);
     }
     u32 at = addr ? still_known(c, heap, addr) : NO_KIND;
     if (at == NO_KIND || c->all[at].kind != kind || addr < c->all[at].addr + c->all[at].off ||
@@ -462,30 +471,38 @@ u32 Dwarf_HeapHeldBy(DwHeap const *heap, Arena *arena, u64 addr, u32 max, HeapOb
             continue;
         /* read again: which of its objects, and by which field, if it still does */
         Kind const *its = &c->kinds[from->kind];
-        ArenaTemp t = ScratchGet(&arena, 1);
-        u32 len = (u32)Min(its->size * from->many, (u64)READ_MOST);
-        u8 *bytes = Rt_ReadBytes(heap->p, t.arena, from->addr + from->off, len);
         b32 met = b_false;
-        for (u32 o = 0; bytes && o < from->many && o * its->size < len && !met; o++)
-            for (u32 q = 0; q < its->ptr_count && !met; q++) {
-                u64 at = o * its->size + its->ptrs[q].off, v = at + 8 <= len ? GetLE(bytes + at, 8) : 0;
-                if (v < addr || v >= addr + size || !Ptr_Holds(&its->ptrs[q], bytes, o * its->size, len))
-                    continue;
-                met = b_true;
-                if (count >= max)
-                    break;
-                u64 first = its->row ? 0 : o * its->size;
-                if (!object_said(c, s, heap, e.from, first, arena, &out[count]))
-                    break;
-                field_of[count] = (ObjectField){ .off = (u32)(at - first) };
-                for (u32 f = 0; f < out[count].field_count; f++)
-                    if (out[count].fields[f].off == at - first)
-                        field_of[count] = out[count].fields[f];
-                out[count].fields = 0;
-                out[count].field_count = 0;
-            }
+        for (u32 o = 0, run; o < from->many && !met; o += run) {
+            ArenaTemp t = ScratchGet(&arena, 1);
+            u64 begin;
+            run = Known_Run(from, its->size, o, &begin);
+            u32 len = (u32)Min(its->size * run, (u64)READ_MOST);
+            u8 *bytes = Rt_ReadBytes(heap->p, t.arena, from->addr + begin, len);
+            for (u32 r = 0; bytes && r < run && !met; r++)
+                for (u32 q = 0; q < its->ptr_count && !met; q++) {
+                    KindPtr const *ptr = &its->ptrs[q];
+                    u64 at = r * its->size + ptr->off, v = at + 8 <= len ? GetLE(bytes + at, 8) : 0;
+                    /* (a list's owner has all that are in it) */
+                    b32 leads = ptr->len_at ? v >= k->addr && v < k->addr + k->size : v >= addr && v < addr + size;
+                    if (!leads || !Ptr_Holds(ptr, bytes, r * its->size, len))
+                        continue;
+                    met = b_true;
+                    if (count >= max)
+                        break;
+                    u64 first = its->row ? 0 : begin - from->off + r * its->size;
+                    if (!object_said(c, s, heap, e.from, first, arena, &out[count]))
+                        break;
+                    u64 off = begin - from->off + at - first;
+                    field_of[count] = (ObjectField){ .off = (u32)off };
+                    for (u32 f = 0; f < out[count].field_count; f++)
+                        if (out[count].fields[f].off == off)
+                            field_of[count] = out[count].fields[f];
+                    out[count].fields = 0;
+                    out[count].field_count = 0;
+                }
+            ScratchRelease(t);
+        }
         count += met;
-        ScratchRelease(t);
     }
     return count;
 }

@@ -22,6 +22,7 @@ typedef struct {
     struct PtrIf const *when; /* it is one only then; 0: always */
     u32 len_at,
         head_at; /* to a list: where, in the same object, is how many are in it, and which is the first; + 1, 0: not said */
+    b32 table; /* that list is a hash table, the pointer to its middle; head_at: its places less one */
 } KindPtr;
 
 /* something else in the object that has to be so for a pointer in it to be one */
@@ -55,11 +56,12 @@ typedef struct {
 
 typedef struct {
     u64 addr, size, born;
-    u32 kind; /* NO_KIND: not known */
-    u32 many; /* so many objects (of a row: elements) */
-    u32 off;  /* of a row: where in the chunk it begins, behind a header */
-    u32 name; /* who made it, in Census.names */
-    u32 from; /* and from where malloc was called: that address, hashed */
+    u32 kind;         /* NO_KIND: not known */
+    u32 many;         /* so many objects (of a row: elements) */
+    u32 off;          /* of a row: where in the chunk it begins, behind a header */
+    u32 name;         /* who made it, in Census.names */
+    u32 from;         /* and from where malloc was called: that address, hashed */
+    u32 const *slots; /* a table's: which of its places have one, in their order; 0: they lie one behind the other */
 } Known;
 
 /* what is said of a chunk, by whoever says something: which type that makes, is judged once all is heard */
@@ -75,7 +77,8 @@ typedef struct {
     u8 weak_several, chosen;
     u8 list;             /* chosen: room for some */
     u8 counted;          /* and its owner says how many are in it: 1 if it may be an old one, */
-    u32 items, items_at; /* and from where in it */
+    u32 items, items_at; /* and from where in it, in bytes */
+    u32 const *slots;    /* Known.slots */
 } Evidence;
 
 /* memory to go on from: a chunk's object, a variable, a place in a chunk */
@@ -133,7 +136,7 @@ typedef struct {
     RtCache inside; /* places inside chunks gone on from */
     WalkStage stage;
     b32 frames_in, weak_too;
-    u32 rounds, linked;
+    u32 rounds, linked, linked_at; /* so many chunks, and of the next so many objects */
 } Census;
 
 /* a key's value in a cache, if it is there: nothing is put in */
@@ -164,6 +167,9 @@ String8 Census_Program(Mappings maps);
 u32 Kind_OfDie(Census *c, DwState *s, u32 file, i64 die);
 /* kind, with its pointers known. Good until another kind is made */
 Kind *Kind_WithPtrs(Census *c, DwState *s, u32 kind);
+/* Where in a chunk its object `from` begins (*at), and how many lie behind it without a gap, it among them: as many as are read at
+ * once */
+u32 Known_Run(Known const *k, u64 size, u32 from, u64 *at);
 /* is a pointer of an object's one at all: is what it is in there? `at` the object's place in the bytes */
 b32 Ptr_Holds(KindPtr const *ptr, u8 const *bytes, u64 at, u64 len);
 /* does one of `whole` begin with what a `part` is: the struct itself, or the same members at the same places? */
@@ -180,7 +186,12 @@ u32 Makers_FunctionsAt(DwState *s, DwHeap const *heap, u64 pc, DwFile **df, i64 
 
 /* the type an entry has for one of its parameters: `T` of RawVec<Shape>; -1: none */
 i64 Rust_TypeFor(DwFile *df, i64 i, String8 param);
-/* the kind a chunk is one of, or (*list) so many as there is room for; NO_KIND: it isn't Rust's, or nobody knows */
-u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, b32 *list);
+typedef enum {
+    Rust_One,
+    Rust_List,
+    Rust_Table, /* a hash table's: some of its places are empty, and marks stand behind them */
+} RustRoom;
+/* the kind a chunk is one of, or has room for (*room); NO_KIND: it isn't Rust's, or nobody knows */
+u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *room);
 
 #endif
