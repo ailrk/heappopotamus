@@ -1333,6 +1333,25 @@ else
     skip "haskell: who made it (just toy-hs builds the programs)"
 fi
 
+# every runtime that was there above, with reads that fail or bring something else, as of a program that ends or writes
+# meanwhile: heappopotamus comes to its end by itself, whatever it read
+if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -O1 -fPIC -shared tests/badreads.c -ldl -o "$t/badreads.so" 2> "$t/badreads.err"; then
+    set -- c "$(dirname "$toy")/toy-typed"
+    python3 -c 'import sys; sys.exit(not (3, 12) <= sys.version_info < (3, 15))' && set -- "$@" -- python "$(command -v python3)" toys/toy.py
+    [ ! -x dist/toy-hs-types ] || set -- "$@" -- haskell dist/toy-hs-types
+    [ ! -x dist/toy-ml ] || set -- "$@" -- ocaml dist/toy-ml
+    [ ! -e "$t/java/Toy.class" ] || set -- "$@" -- jvm "$jbin/java" -cp "$t/java" Toy
+    [ ! -x "$t/toy-go" ] || set -- "$@" -- go "$t/toy-go"
+    [ ! -s "$t/php" ] || set -- "$@" -- php "$(command -v "$php")" toys/php/toy.php
+    [ ! -e "$t/toy.beam" ] || set -- "$@" -- erlang "$(command -v "$erl")" -noshell -pa "$t" -s toy main
+    [ ! -s "$t/node" ] || set -- "$@" -- node "$(command -v "$node")" toys/node/toy.js
+    [ ! -e "$t/dotnet-types/out/Types.dll" ] || set -- "$@" -- dotnet "$(command -v dotnet)" "$t/dotnet-types/out/Types.dll"
+    out=$(python3 tests/badreads.py "$hp" "$t/badreads.so" 45 "$@" 2>&1)
+    check "a program that can't be read now and then, or writes meanwhile, ends no look and holds none up ($out)" '[ -z "$out" ]'
+else
+    skip "reads that fail (no python3, or no compiler: $(head -1 "$t/badreads.err" 2> /dev/null))"
+fi
+
 # a Python heap by type (3.12 to 3.14), against a program whose numbers are known
 if command -v python3 > /dev/null && python3 -c 'import sys; sys.exit(not (3, 12) <= sys.version_info < (3, 15))'; then
     out=$(python3 tests/py_types.py "$hp" "$(command -v python3)" 2>&1)
