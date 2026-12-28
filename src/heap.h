@@ -174,6 +174,27 @@ Mapping *Maps_Find(Mappings m, u64 addr);  /* 0 if none holds it */
 /* read n regions of its memory: dst[i] gets len[i] bytes from src[i];
  * got[i] says how many arrived (0: not there any more) */
 void Proc_ReadMany(Proc *p, u64 const *src, u8 **dst, u32 const *len, u32 *got, u32 n);
+
+/* Which of its pages are there (/proc/PID/pagemap), without touching them: to read one that was never touched makes a page
+ * table in the program, and one in swap comes back into its memory. A program we started may bear that; one we attached to is
+ * somebody else's. Asked a stretch at a time, so go through them by address */
+typedef enum {
+    Page_Unknown, /* the system doesn't say: it tells only the program's own user, and of a setuid one only root */
+    Page_There,
+    Page_Never, /* it has none: if it is no file's and not shared, it reads as zeros */
+    Page_Swapped,
+    Page_Filed, /* there, as the file has it, or shared with others */
+    Page_Guard, /* made to fail if touched (madvise's guard pages, at the end of a thread's stack) */
+} PageIs;
+typedef struct {
+    i32 fd; /* < 0: not known, of any */
+    u64 size, from, *words;
+    u32 count;
+} Pages;
+Pages Proc_Pages(Proc *p, Arena *arena);
+PageIs Proc_PageIs(Pages *pages, u64 addr);
+u64 Proc_PagesEnd(Pages const *pages); /* so far they are known without asking again; ~0: nothing is, nor will be */
+void Proc_PagesClose(Pages *pages);
 /* len bytes written to its memory at addr, all at once, with the access it is read by (its parent's, or
  * the capabilities' when attached); false if not all were (not mapped, not writable, gone) */
 b32 Proc_Write(Proc *p, u64 addr, u8 const *bytes, u32 len);
@@ -829,6 +850,9 @@ typedef struct {
     u64 left_out;         /* bytes of its heaps that were not read: too big */
     u64 looked;           /* pages looked at for big chunks, in mappings over 1 GB */
     b32 found_main_arena; /* so its fastbins could be taken out too (glibc before 2.43: newer has none) */
+    /* of a program attached to: so much was in swap and came back, as headers are in it; and so much stayed there, where big
+     * chunks may be that weren't found */
+    u64 back_from_swap, left_in_swap;
 } WalkStats;
 /* The live chunks of glibc's heaps, from the headers malloc writes before
  * each chunk: in use when the next one says so, less those it keeps aside

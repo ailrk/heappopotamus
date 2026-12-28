@@ -1008,6 +1008,48 @@ b32 Proc_Write(Proc *p, u64 addr, u8 const *bytes, u32 len) {
     return process_vm_writev(p->pid, &local, 1, &remote, 1, 0) == (ssize_t)len;
 }
 
+#define PAGES_ASKED 4096 /* so many at once */
+
+Pages Proc_Pages(Proc *p, Arena *arena) {
+    ArenaTemp t = ScratchGet(&arena, 1);
+    Pages pages = { .size = (u64)sysconf(_SC_PAGESIZE) };
+    pages.fd = open(Str8CStr(t.arena, Str8F(t.arena, "/proc/%d/pagemap", (int)p->pid)), O_RDONLY | O_CLOEXEC);
+    ScratchRelease(t);
+    if (pages.fd >= 0)
+        pages.words = PushArrayNoZero(arena, u64, PAGES_ASKED);
+    return pages;
+}
+
+PageIs Proc_PageIs(Pages *pages, u64 addr) {
+    if (pages->fd < 0)
+        return Page_Unknown;
+    if (addr < pages->from || addr >= Proc_PagesEnd(pages)) {
+        pages->from = addr - addr % pages->size;
+        isize got = pread(pages->fd, pages->words, PAGES_ASKED * 8, (off_t)(pages->from / pages->size * 8));
+        pages->count = got > 0 ? (u32)(got / 8) : 0;
+        if (!pages->count) { /* (nor will it say more of the next) */
+            Proc_PagesClose(pages);
+            return Page_Unknown;
+        }
+    }
+    u64 word = pages->words[(addr - pages->from) / pages->size];
+    return word >> 58 & 1   ? Page_Guard /* (it is said to be in swap, too) */
+           : !(word >> 62)  ? Page_Never
+           : word >> 61 & 1 ? Page_Filed
+           : word >> 63     ? Page_There
+                            : Page_Swapped;
+}
+
+u64 Proc_PagesEnd(Pages const *pages) {
+    return pages->fd < 0 ? ~(u64)0 : pages->from + pages->count * pages->size;
+}
+
+void Proc_PagesClose(Pages *pages) {
+    if (pages->fd >= 0)
+        close(pages->fd);
+    pages->fd = -1;
+}
+
 void Proc_ReadMany(Proc *p, u64 const *src, u8 **dst, u32 const *len, u32 *got, u32 n) {
     struct iovec local[1024], remote[1024];
     u32 i = 0;
