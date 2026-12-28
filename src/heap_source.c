@@ -64,6 +64,10 @@ b32 Source_Has(Look const *look, Proc *p) {
     return look && p && (Look_TypesOf(look, 0) || Dwarf_Has(p, look->maps));
 }
 
+b32 Source_Debug(Proc *p, Mappings maps) {
+    return Dwarf_Has(p, maps);
+}
+
 b32 Source_Types(TypeSource const *s, Arena *arena, HeapTypes *out) {
     return s->rt ? s->rt->types(s->p, s->chunks, s->count, arena, out) : Dwarf_HeapTypes(&s->debug, arena, out);
 }
@@ -87,6 +91,22 @@ u32 Source_HeldBy(TypeSource const *s, Arena *arena, u64 addr, u32 max, HeapObje
         return 0;
     return s->rt ? s->rt->held_by(s->p, s->chunks, s->count, arena, addr, max, out, field_of)
                  : Dwarf_HeapHeldBy(&s->debug, arena, addr, max, out, field_of);
+}
+
+u32 Source_Chunks(TypeSource const *s, Look const *look, Arena *arena, String8 key, u32 **out) {
+    if (s->rt)
+        return 0;
+    u32 count = Dwarf_HeapChunks(&s->debug, arena, key, out), kept = 0;
+    for (u32 i = 0; i < count; i++) {
+        i64 at = Look_ChunkAt(look->chunks, look->count, s->chunks[(*out)[i]].addr);
+        if (at >= 0)
+            (*out)[kept++] = (u32)at;
+    }
+    return kept;
+}
+
+b32 Source_ObjectAt(TypeSource const *s, Arena *arena, u64 addr, HeapObject *out) {
+    return !s->rt && Dwarf_HeapObjectAt(&s->debug, arena, addr, out);
 }
 
 u32 Source_Places(TypeSource const *s, Arena *arena, String8 key, u32 max, HeapPlace *out, String8 *told) {

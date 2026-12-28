@@ -940,6 +940,14 @@ else
     skip "types: the map by type (no python3, or no compiler: $(head -1 "$t/fake-types.err" 2>/dev/null))"
 fi
 
+# a C program's box of a type: C's own pages, to be changed there, and who holds what
+if command -v python3 > /dev/null && ${CC:-cc} -g -O1 -fno-omit-frame-pointer tests/type_pages.c -o "$t/type_pages" 2> "$t/type_pages.err"; then
+    out=$(python3 tests/type_pages.py "$hp" "$t/type_pages" 2>&1)
+    check "c by type: a type's chunks with C's own pages, a value changed there, who holds one ($out)" '[ -z "$out" ]'
+else
+    skip "c by type: its pages (no python3, or no compiler: $(head -1 "$t/type_pages.err" 2> /dev/null))"
+fi
+
 # all texts in a program's memory, which are known: how often each, what its copies take, where they are
 if command -v python3 > /dev/null && ${CC:-cc} -g -O1 -fno-omit-frame-pointer tests/texts.c -o "$t/texts" 2> "$t/texts.err"; then
     out=$(python3 tests/texts.py "$hp" "$t/texts" 2>&1)

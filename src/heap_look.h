@@ -152,10 +152,16 @@ typedef struct {
 b32 Source_Of(Look const *look, Proc *p, Arena *arena, TypeSource *out);
 /* is there anybody? Without a list of the chunks: asked at each look */
 b32 Source_Has(Look const *look, Proc *p);
+/* has the program debug info that could say it? Before there is a look */
+b32 Source_Debug(Proc *p, Mappings maps);
 /* as Runtime.types and what stands under it (heap.h) */
 b32 Source_Types(TypeSource const *s, Arena *arena, HeapTypes *out);
 u32 Source_Values(TypeSource const *s, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out);
 b32 Source_ValueAt(TypeSource const *s, Arena *arena, String8 key, u64 addr, u64 mark, u64 when, HeapObject *out);
 u32 Source_HeldBy(TypeSource const *s, Arena *arena, u64 addr, u32 max, HeapObject *out, ObjectField *field_of);
 u32 Source_Places(TypeSource const *s, Arena *arena, String8 key, u32 max, HeapPlace *out, String8 *told);
+/* what debug info answers for are chunks, and a type of it is some of those: their indexes in the look, by address. 0: it is a
+ * runtime's */
+u32 Source_Chunks(TypeSource const *s, Look const *look, Arena *arena, String8 key, u32 **out);
+b32 Source_ObjectAt(TypeSource const *s, Arena *arena, u64 addr, HeapObject *out); /* the same: whose the address is */
 String8 Source_ValueWhole(TypeSource const *s, Arena *arena, HeapObject const *of, u32 field, u64 most, u64 *all);

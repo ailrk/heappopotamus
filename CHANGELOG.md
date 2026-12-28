@@ -34,9 +34,10 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   each one's fields and who holds it. It is read from the program as it is:
   who made a piece of memory and every pointer to it say what it is. Where they
   disagree, or say nothing, it stands under `type not known`, by the function
-  that made it; and what is more than its struct says `begins with` it. Choose
-  `type` with `g`; it opens by call site, as before. Only from malloc; for C++
-  and Rust it isn't tried.
+  that made it; and what is more than its struct says `begins with` it. A
+  type's values can be changed there, as in a call site's box. The map opens
+  so now; `g` has the call sites, as before. Only from malloc; for C++ and
+  Rust it isn't tried.
 - A record in a record folds out under its field, as a struct in a C struct
   does, three levels deep.
 - By type a program that hasn't collected yet shows its own types by what was

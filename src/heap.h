@@ -358,6 +358,7 @@ typedef struct {
     u64 young_count, young_bytes; /* made since: some of them nobody uses any more */
     u64 holds, held; /* HeapTypes.holds_known: of the program's own, the others' bytes that are there through it; of the
                       * others, those of its bytes that are so */
+    u64 chunks;      /* debug info's: they lie in so many chunks of malloc's, and are shown and changed as those are */
 } HeapType;
 /* so many pointers in objects of one type (its index) to objects of another */
 typedef struct {
@@ -545,6 +546,10 @@ b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out);
 /* these go by the last whole answer of Dwarf_HeapTypes */
 u32 Dwarf_HeapValues(DwHeap const *heap, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out);
 b32 Dwarf_HeapValueAt(DwHeap const *heap, Arena *arena, String8 key, u64 addr, u64 mark, HeapObject *out);
+/* a type's chunks (also of one that isn't known, `?/NAME`), by address: their places in heap->chunks. Returns how many */
+u32 Dwarf_HeapChunks(DwHeap const *heap, Arena *arena, String8 key, u32 **out);
+/* the object of a known type at an address, or in whose bytes it is, without its fields: for a pointer's end */
+b32 Dwarf_HeapObjectAt(DwHeap const *heap, Arena *arena, u64 addr, HeapObject *out);
 u32 Dwarf_HeapHeldBy(DwHeap const *heap, Arena *arena, u64 addr, u32 max, HeapObject *out, ObjectField *field_of);
 
 /* what kind of value a field has: how it is shown, and how what is typed for it is read */
@@ -805,8 +810,10 @@ String8 Map_Hunks(Map *map, String8 id); /* LINE0 LINE1 ONLY_REMOVED OLD, a line
  * cells and its pointers' links among them: lines from 1 at the page's top); false if no such. tab: for the
  * editor's tab of bytes, which has a panel beside it: without what that says */
 b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32 tab, String8 *text, String8 *spans);
-#define TAB_VALUES  "values" /* a second tab, of a box of several chunks: a row for each, a column for each field */
-#define VALUES_ROWS 100      /* chunks on a page of it */
+b32 Map_OfChunks(Map *map, Arena *arena,
+                 String8 id); /* is the box one of chunks? A type of a runtime's isn't (Map_Objects) */
+#define TAB_VALUES  "values"  /* a second tab, of a box of several chunks: a row for each, a column for each field */
+#define VALUES_ROWS 100       /* chunks on a page of it */
 b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
 #define TAB_BYTES "bytes" /* the tab's name: what it is asked for by, the same in every language */
 #define TAB_TYPE  "type"  /* the tab of a type's box: how many there are, what points to them, and what they point to */

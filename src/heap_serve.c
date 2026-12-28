@@ -270,9 +270,11 @@ typedef struct {
  * wrapper, though, which gets things ready and then starts the program in its place: its runtime isn't there yet then, and
  * by type is offered before anybody can say it. Until somebody can, the map is by call site (types_wanted) */
 internal b32 types_offered(Session *s) {
-    if (Watch_SaysTypes(s->watch) || Source_Has(s->look, s->proc))
-        return b_true;
     ArenaTemp t = ScratchGet(0, 0);
+    if (Watch_SaysTypes(s->watch) || Source_Debug(s->proc, Proc_Maps(s->proc, t.arena))) {
+        ScratchRelease(t);
+        return b_true;
+    }
     FILE *f = fopen(Str8CStr(t.arena, Proc_Program(s->proc)), "rb");
     b32 script = f && fgetc(f) == '#' && fgetc(f) == '!';
     if (f)
@@ -760,7 +762,8 @@ internal b32 session_refresh(Session *s) {
      * (the JVM's library does), as long as nobody has begun with the map as it is */
     s->settled = s->settled || (s->vis.sel.size && !Str8Match(s->vis.sel, Str8Lit(".")));
     b32 late = s->unchosen && !s->view_unsaid && !s->settled && s->view != View_Type;
-    if ((s->view_unsaid || late) && Look_TypesOf(s->look, 0)) {
+    b32 by_debug = s->view_unsaid && s->look->count && Source_Debug(s->proc, s->look->maps);
+    if (((s->view_unsaid || late) && Look_TypesOf(s->look, 0)) || by_debug) {
         /* a runtime allocates for the whole program: which types there are says more */
         if (late)
             say(s, Str8Lit("."),
@@ -1242,7 +1245,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
                     known = Str8Match(id, Str8Lit(".")) && texts_page(s, arena, k, panel.size != 0, key, &text, &spans);
                 else if (!tab.size)
                     known = Map_Page(s->map, s->proc, s->paused, arena, id, k, b_false, &text, &spans);
-                else if (Str8HasPrefix(id, Str8Lit("type/")) && (values || Str8Match(tab, Str8Lit(TAB_BYTES))))
+                else if ((values || Str8Match(tab, Str8Lit(TAB_BYTES))) && !Map_OfChunks(s->map, arena, id))
                     known = panel.size ? Map_Object(s->map, s->proc, s->paused, arena, id, k, key, &text, &spans)
                             : !values  ? Map_ObjectsBytes(s->map, s->proc, s->paused, arena, id, k, &text, &spans)
                                        : Map_Objects(s->map, s->proc, s->paused, arena, id, k, &text, &spans);

@@ -232,7 +232,7 @@ internal void rows_take(Map *map, TypesKept *k, Arena *arena) {
     HeapTypes const *said = &k->said;
     for (u32 i = 0; i < k->count; i++) {
         HeapType *t = &k->rows[i].is;
-        t->count = t->bytes = t->young_count = t->young_bytes = t->holds = t->held = 0;
+        t->count = t->bytes = t->young_count = t->young_bytes = t->holds = t->held = t->chunks = 0;
         k->rows[i].answered = b_false;
     }
     u32 *by_size = PushArrayNoZero(arena, u32, said->count + 1);
@@ -263,6 +263,7 @@ internal void rows_take(Map *map, TypesKept *k, Arena *arena) {
         row->is.young_bytes += t->young_bytes;
         row->is.holds += t->holds;
         row->is.held += t->held;
+        row->is.chunks += t->chunks;
         row->answered = row->answered || !none;
     }
     /* What was just made is another crowd at each look, and is told in one box. But a program that hasn't collected yet has
@@ -1310,7 +1311,12 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
             OutField(&o, nd->id);
             HeapType const *is = &k->rows[item->row].is;
             OutStr(&o, Str8Lit("\ttabs\t"));
-            if (k->values && is->count && is->kind != Type_Unknown) {
+            if (is->chunks) { /* C's own pages, as of a call site's box */
+                OutF(&o,
+                     TAB_BYTES "\\t%llu\\t\\tpanel tint parts aside\\n" TAB_VALUES "\\t%llu\\t\\tpanel tint parts\\n",
+                     (unsigned long long)Max((is->bytes + PAGE_BYTES - 1) / PAGE_BYTES, 1ull),
+                     (unsigned long long)((is->chunks + VALUES_ROWS - 1) / VALUES_ROWS));
+            } else if (k->values && is->count && is->kind != Type_Unknown) {
                 unsigned long long pages = (is->count + OBJECTS_ROWS - 1) / OBJECTS_ROWS;
                 OutF(&o,
                      TAB_BYTES "\\t%llu\\t\\tpanel tint parts aside\\n" TAB_VALUES "\\t%llu\\t\\tpanel tint parts\\n",

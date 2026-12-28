@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""type_pages.py HEAPPOPOTAMUS PROGRAM: a C program's box of a type is one of chunks: C's own bytes, table and panel, with what can
+be changed; and who holds a chunk is said of all (PROGRAM: tests/type_pages.c, built with -g). Prints what is wrong."""
+import os, re, shutil, subprocess, sys, tempfile, time
+
+hp, program = sys.argv[1:3]
+T, NL = "\t", "\n"
+state = tempfile.mkdtemp()
+wrong = []
+
+
+def expect(what, true, shown=""):
+    if not true:
+        wrong.append(f"{what}: {str(shown)[:700]!r}")
+
+
+def unescape(t):
+    return re.sub(r"\\(.)", lambda m: {"t": "\t", "n": "\n"}.get(m[1], m[1]), t)
+
+
+class Session:
+    def __init__(self, grain):
+        self.p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=dict(os.environ, XDG_STATE_HOME=state, XDG_CONFIG_HOME=state))
+        self.opened = self.ask("open", program + T + grain)
+        time.sleep(1.2)
+        for _ in range(3):
+            self.ask("refresh", NL + T.join(["0", "0", "30000", "30000", "2", "", "150"]))
+            time.sleep(0.3)
+        self.nodes, self.a = {}, {}
+        for line in self.ask("index-delta", "0").split(NL):
+            f = [unescape(x) for x in line.split(T)]
+            if f[0] == "n":
+                self.nodes[f[1]] = f[7]
+            elif f[0] == "a":
+                self.a[f[1], f[2]] = f[3]
+
+    def ask(self, word, body=""):
+        b = body.encode()
+        self.p.stdin.write(f"{word}\t{len(b)}\n".encode() + b)
+        self.p.stdin.flush()
+        return self.p.stdout.read(int(self.p.stdout.readline().decode().rstrip(NL).split(T)[1])).decode()
+
+    def files(self, *asked):
+        back = self.ask("files", T.join(asked)).rstrip(NL).split(T)
+        return unescape(back[2]), [[unescape(f) for f in x.split(T)] for x in unescape(back[3]).split(NL) if x]
+
+    def box(self, name):
+        return next((i for i, v in self.nodes.items() if v.startswith(name + "  ")), "")
+
+    def end(self):
+        self.p.stdin.write(b"quit\t0\n")
+        self.p.stdin.close()
+        self.p.wait(10)
+
+
+s = Session("")
+expect("a program with debug info opens on its types, and they are the first grain", "type site address shape" in s.opened and s.box("Cat").startswith("type/"), (s.opened, list(s.nodes)[:9]))
+cat = s.box("Cat")
+expect("its tabs are those of a box of chunks, with as many pages", s.a.get((cat, "tabs")) == "bytes\t3\t\tpanel tint parts aside\nvalues\t3\t\tpanel tint parts\ntype\t1\t\ttint", (s.nodes.get(cat), s.a.get((cat, "tabs"))))
+text, spans = s.files(cat, "1", "bytes")
+expect("its bytes, each chunk under its type", text.startswith("250 chunks, by address") and text.count(NL + "Cat  0x") > 90, text[:200])
+expect("to be changed there", len([x for x in spans if len(x) > 7 and x[7]]) > 1000, len(spans))
+text, spans = s.files(cat, "3", "values")
+expect("the table's last page", len(re.findall(r'^0x\S+ +"cat 2\d\d" ', text, re.M)) == 50 and not s.files(cat, "4", "values")[0], text[:300])
+text, spans = s.files(cat, "1", "values")
+rows = {m[2]: m[1] for m in re.finditer(r'^(0x\S+) +"(cat \d+)" ', text, re.M)}
+age = next(x for x in spans if len(x) > 7 and x[7] and x[5].startswith("age = 7 ") and x[4].endswith("@" + rows["cat 7"][2:]))
+done = s.ask("edit", T.join(["write", age[7], "", "93"]))
+expect("a value changed in the table", re.search(r'^0x\S+ +"cat 7" +93 ', s.files(cat, "1", "values")[0], re.M), done)
+text, spans = s.files(cat, "1", "values", "panel", "+0@" + rows["cat 7"][2:])
+expect("beside it C's panel", all(f"\n{part}\n" in text for part in ("fields", "read as", "source", "held by")) and "struct Cat" in text and "pointers" not in text, text[:500])
+expect("who holds it is said, though no chunk is on screen: the cat before it, by its field", re.search(r"^held by\ntype +by its field +itself\nCat +next ", text, re.M), text[-300:])
+expect("the ways on lead to objects", all(x[6].startswith("object/") for x in spans if len(x) > 6 and x[6]) and any("/Cat/" in x[6] for x in spans if len(x) > 6), [x for x in spans if len(x) > 6 and x[6]][:4])
+unknown = next((i for i in s.nodes if i.startswith("type/?/")), "")  # (by the function that made it: main, if the compiler put the other into it)
+expect("a box of what isn't known has its bytes, too", (s.a.get((unknown, "tabs")) or "").startswith("bytes\t1\t"), (unknown, s.a.get((unknown, "tabs"))))
+text, _ = s.files(unknown, "1", "bytes", "panel", "")
+expect("and what holds one", "held by" in text and "g_blob" in text, text[-400:])
+s.end()
+
+s = Session("site")
+expect("by call site as before, if that is asked for", "site-cat_new" in s.nodes, list(s.nodes)[:9])
+s.end()
+shutil.rmtree(state)
+print("; ".join(wrong)[:4000], end="")
+sys.exit(1 if wrong else 0)

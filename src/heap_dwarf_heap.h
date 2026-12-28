@@ -33,7 +33,7 @@ typedef struct {
     b32 looked;     /* its pointers are known */
     KindPtr *ptrs;
     u32 ptr_count;
-    u64 count, bytes;
+    u64 count, bytes, chunks;
 } Kind;
 
 typedef struct {

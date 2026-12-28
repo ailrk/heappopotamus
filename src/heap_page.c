@@ -892,9 +892,26 @@ typedef struct {
     b32 apart; /* chunks of other boxes lie between them */
 } Block;
 
-internal b32 block_find(Build *b, Arena *arena, String8 id, Block *out) {
+internal void block_add(Block *out, Look const *look, u32 chunk) {
+    out->apart = out->apart || (out->count && out->chunks[out->count - 1] + 1 != chunk);
+    out->chunks[out->count] = chunk;
+    out->starts[out->count++] = out->total;
+    out->total += Max(look->chunks[chunk].size, 1ull);
+}
+
+internal b32 block_find(Build *b, Proc *p, Arena *arena, String8 id, Block *out) {
     MemZero(out, sizeof(*out));
     Look *look = b->look;
+    if (look && Str8HasPrefix(id, Str8Lit("type/"))) { /* a type of debug info's */
+        TypeSource from;
+        u32 *its,
+            count = Source_Of(look, p, arena, &from) ? Source_Chunks(&from, look, arena, Str8Skip(id, 5), &its) : 0;
+        out->chunks = PushArrayNoZero(arena, u32, count + 1);
+        out->starts = PushArrayNoZero(arena, u64, count + 1);
+        for (u32 i = 0; i < count; i++)
+            block_add(out, look, its[i]);
+        return count > 0;
+    }
     if (!look || !b->bucket_of || !look->count)
         return b_false;
     /* a bucket's id is its group's, `/`, and where it is */
@@ -912,10 +929,7 @@ internal b32 block_find(Build *b, Arena *arena, String8 id, Block *out) {
     for (u32 i = 0; i < look->count; i++) {
         if (!under[b->bucket_of[i]])
             continue;
-        out->apart = out->apart || (out->count && out->chunks[out->count - 1] + 1 != i);
-        out->chunks[out->count] = i;
-        out->starts[out->count++] = out->total;
-        out->total += Max(look->chunks[i].size, 1ull);
+        block_add(out, look, i);
     }
     return out->count > 0;
 }
@@ -934,7 +948,7 @@ internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id,
     Build *b = &map->builds[map->cur];
     Look *look = b->look;
     Block block;
-    if (!k || !block_find(b, arena, id, &block) || (k - 1) >= (block.total + PAGE_BYTES - 1) / PAGE_BYTES)
+    if (!k || !block_find(b, p, arena, id, &block) || (k - 1) >= (block.total + PAGE_BYTES - 1) / PAGE_BYTES)
         return b_false;
     u64 from = (k - 1) * PAGE_BYTES, to = Min(from + PAGE_BYTES, block.total);
     u32 first = block_at(&block, from), last = block_at(&block, to - 1);
@@ -1022,6 +1036,11 @@ internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id,
     *spans = spans_text(arena, &pen.spans);
     OutRelease(&pen.out);
     return b_true;
+}
+
+b32 Map_OfChunks(Map *map, Arena *arena, String8 id) {
+    TypeAbout about;
+    return !Str8HasPrefix(id, Str8Lit("type/")) || (Types_About(map, arena, id, &about) && about.type.chunks);
 }
 
 b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32 tab, String8 *text, String8 *spans) {
@@ -1255,6 +1274,18 @@ internal void panel_declaration(Pen *pen, String8 text, u32 first, u32 marked) {
     pen_line(pen, Str8Lit("..."), Paint_Comment);
 }
 
+/* the way to a chunk; by type there are no boxes of chunks, and it leads to the object there, if its type is known */
+internal void chunk_link(Build *b, Proc *p, Arena *arena, Span *span, i64 chunk, u64 at) {
+    if (b->bucket_of) {
+        span_link(b, arena, span, chunk, at);
+        return;
+    }
+    TypeSource from;
+    HeapObject there;
+    if (Source_Of(b->look, p, arena, &from) && Source_ObjectAt(&from, arena, at, &there))
+        span->dst = Types_ObjectId(arena, there.addr, there.mark, there.when, there.key);
+}
+
 /* what an address is: a link to the chunk it is in, with where in it; else what else is known of it */
 internal Span *panel_pointer(Pen *pen, Map *map, Proc *p, u64 to, String8 edit) {
     Build *b = &map->builds[map->cur];
@@ -1264,19 +1295,19 @@ internal Span *panel_pointer(Pen *pen, Map *map, Proc *p, u64 to, String8 edit) 
     span->edit = edit;
     if (to)
         span->note = word_says(map, p, pen->arena, to);
-    if (chunk >= 0 && b->bucket_of) /* (by type there are no boxes of chunks) */
-        span_link(b, pen->arena, span, chunk, to);
+    if (chunk >= 0)
+        chunk_link(b, p, pen->arena, span, chunk, to);
     return span;
 }
 
 /* beside a page of several chunks: the way to the one it is about, which has a box of its own if there is room for it */
-internal void panel_chunk_link(Pen *pen, Build *b, i64 chunk) {
-    if (!pen->key_tail.size || chunk < 0 || !b->buckets[b->bucket_of[chunk]].promoted)
+internal void panel_chunk_link(Pen *pen, Build *b, Proc *p, i64 chunk) {
+    if (!pen->key_tail.size || chunk < 0 || (b->bucket_of && !b->buckets[b->bucket_of[chunk]].promoted))
         return;
     u64 addr = b->look->chunks[chunk].addr;
     pen_put(pen, Str8Lit("its own box: "), Paint_Comment);
     Span *link = pen_put(pen, Str8F(pen->arena, "0x%llx", (unsigned long long)addr), Paint_Type);
-    span_link(b, pen->arena, link, chunk, addr);
+    chunk_link(b, p, pen->arena, link, chunk, addr);
     pen_newline(pen);
 }
 
@@ -2084,7 +2115,7 @@ b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
     Build *b = &map->builds[map->cur];
     Look *look = b->look;
     Block block;
-    if (!k || !block_find(b, arena, id, &block) || (k - 1) * VALUES_ROWS >= block.count)
+    if (!k || !block_find(b, p, arena, id, &block) || (k - 1) * VALUES_ROWS >= block.count)
         return b_false;
     u32 first = (u32)(k - 1) * VALUES_ROWS, end = Min(block.count, first + VALUES_ROWS);
 
@@ -2130,6 +2161,8 @@ b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
     return b_true;
 }
 
+internal b32 held_by(Pen *pen, Map *map, TypeSource const *from, HeapObject const *it);
+
 b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 values, u64 k, String8 key, String8 *text,
               String8 *spans) {
     Build *b = &map->builds[map->cur];
@@ -2137,7 +2170,7 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
     if (!paged_find(b, id, &of)) {
         /* a box of several chunks: the cell's key ends in whose it is (`f18@ADDR`); no key: the page's first */
         Block block;
-        if (!k || !block_find(b, arena, id, &block))
+        if (!k || !block_find(b, p, arena, id, &block))
             return b_false;
         /* each tab has its own number of pages: of small chunks there are more of values than of bytes */
         u64 pages =
@@ -2211,13 +2244,13 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
         if (object.chosen)
             which = Str8F(arena, "%.*s%sread so as you chose", Str8Expand(which), which.size ? "; " : "");
         pen_topic(&pen, object.type, which);
-        panel_chunk_link(&pen, b, of.chunk);
+        panel_chunk_link(&pen, b, p, of.chunk);
         panel_fields(&pen, map, p, &of, &object, at, writable, whose);
     } else if (said.by_runtime) {
         panel_runtime(&pen, &said, at);
     } else if (c) {
         pen_topic(&pen, of.where, Str8Lit("of what type is not known"));
-        panel_chunk_link(&pen, b, of.chunk);
+        panel_chunk_link(&pen, b, p, of.chunk);
     }
     if (!column)
         panel_read_as(&pen, map, p, &of, at, writable, whose);
@@ -2258,6 +2291,16 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
     if (!typed && !said.by_runtime && has_line)
         pen_line(&pen, Str8Lit("its type is not known: its debug info doesn't settle it"), Paint_Comment);
 
+    TypeSource source;
+    HeapObject itself;
+    if (!b->bucket_of && Source_Of(look, p, arena, &source)) {
+        if (!Source_ObjectAt(&source, arena, of.addr + at, &itself))
+            itself = (HeapObject){ .addr = of.addr, .size = (u32)Min(of.size, (u64)~0u) }; /* of no known type */
+        /* by type it is known of all chunks who holds this one, and not only of those on screen */
+        pen_part(&pen, Str8Lit("held by"));
+        held_by(&pen, map, &source, &itself);
+        goto done;
+    }
     pen_part(&pen, Str8Lit("pointers"));
     panel_held_by(&pen, map, p, &of);
     pen_newline(&pen);
@@ -3002,6 +3045,98 @@ internal void made_places(Pen *pen, Map *map, TypeSource const *from, String8 ke
     }
 }
 
+/* who holds an object: by which field, and on up to the first of the program's own. False: it was gone, or moved, as it was
+ * asked */
+internal b32 held_by(Pen *pen, Map *map, TypeSource const *from, HeapObject const *it) {
+    enum {
+        HOLDERS = 60
+    };
+    Arena *arena = pen->arena;
+    HeapObject *holders = PushArray(arena, HeapObject, HOLDERS);
+    ObjectField *by = PushArray(arena, ObjectField, HOLDERS);
+    u32 holding = Source_HeldBy(from, arena, it->addr, HOLDERS, holders, by);
+    /* (a collection in the meantime, and these are of what is at that address now) */
+    HeapObject still = { 0 };
+    b32 same = !it->key.size || (Source_ValueAt(from, arena, it->key, it->addr, it->mark, it->when, &still) &&
+                                 still.addr == it->addr && still.when == it->when);
+    b32 of_malloc = !from->allocator;
+    if (!same)
+        pen_line(pen,
+                 of_malloc ? Str8Lit("it is gone by now: the program freed it")
+                           : Str8Lit("the heap was collected as it was read: it is read again at the next look"),
+                 Paint_Comment);
+    else if (!holding)
+        pen_line(pen,
+                 of_malloc
+                     ? Str8Lit("nothing was found that holds it: it may be lost, and nobody can free it any more; or "
+                               "it is held from where nobody looked")
+                     : Str8Lit("nothing was found that holds it: an old one that nobody uses any more, which goes "
+                               "with the next collection; or it is held from where nobody looked"),
+                 Paint_Comment);
+    else {
+        u32 type_wide = 4;
+        for (u32 i = 0; i < Min(holding, (u32)HOLDERS); i++)
+            if (holders[i].key.size)
+                type_wide = Max(type_wide, Min(cells(key_name(map, arena, holders[i].key)), 44u));
+        pen_columns(pen, Str8F(arena, "%-*s  %-12s  itself", (int)type_wide, "type", "by its field"));
+        for (u32 i = 0; i < Min(holding, (u32)HOLDERS); i++) {
+            HeapObject const *h = &holders[i];
+            if (!h->key.size) { /* no object: a stack, a constant */
+                pen_put(pen, h->says, 0);
+                pen_newline(pen);
+                continue;
+            }
+            pen_put(pen, cut_to(arena, key_name(map, arena, h->key), 44), Paint_Type)->dst =
+                Types_ObjectId(arena, h->addr, h->mark, h->when, h->key);
+            pen_to(pen, type_wide + 3);
+            pen_put(pen, by[i].name.size ? cut_to(arena, by[i].name, 12) : Str8F(arena, "+0x%x", by[i].off),
+                    Paint_Comment);
+            pen_to(pen, type_wide + 3 + 14);
+            pen_put(pen, h->says.size ? cut_to(arena, h->says, 60) : Str8Lit("-"), 0);
+            pen_newline(pen);
+        }
+        if (holding > HOLDERS)
+            pen_line(pen, Str8F(arena, "and %u more", holding - HOLDERS), Paint_Comment);
+        /* one that is held by a single thing of the libraries' (a `Just`, a list's cell): who that is held by is what
+         * one wants to know, and so on, up to one of the program's */
+        HeapObject up = holders[0];
+        u64 begun = Map_Clock();
+        for (u32 step = 0; holding == 1 && up.key.size && step < HELD_ON && Map_Clock() - begun < HELD_ON_MS; step++) {
+            TypeAbout about;
+            if (Types_About(map, arena, Str8F(arena, "type/%.*s", Str8Expand(up.key)), &about) &&
+                about.type.whose == Whose_Own)
+                break;
+            HeapObject next = { 0 };
+            ObjectField through = { 0 };
+            holding = Source_HeldBy(from, arena, up.addr, 1, &next, &through);
+            HeapObject there = { 0 };
+            if (!holding || !Source_ValueAt(from, arena, up.key, up.addr, up.mark, up.when, &there) ||
+                there.when != up.when || there.addr != up.addr)
+                break;
+            if (!step)
+                pen_newline(pen);
+            pen_put(pen, Str8Lit("which is held by"), Paint_Comment);
+            pen_to(pen, 19);
+            if (next.key.size)
+                pen_put(pen, cut_to(arena, key_name(map, arena, next.key), 44), Paint_Type)->dst =
+                    Types_ObjectId(arena, next.addr, next.mark, next.when, next.key);
+            else
+                pen_put(pen, next.says, 0);
+            if (next.says.size && next.key.size) {
+                pen_to(pen, 0);
+                pen_put(pen, cut_to(arena, next.says, 60), 0);
+            }
+            if (holding > 1) {
+                pen_to(pen, 0);
+                pen_put(pen, Str8F(arena, "and %u others", holding - 1), Paint_Comment);
+            }
+            pen_newline(pen);
+            up = next;
+        }
+    }
+    return same;
+}
+
 /* a value of an object's whole, as far as one reads: its text with its lines, or the first of its items. part: `says`, what
  * its runtime says of it at once, is not all of it */
 internal void panel_whole(Pen *pen, TypeSource const *from, HeapObject const *of, u32 field, String8 says, b32 part,
@@ -3146,7 +3281,6 @@ internal void object_fields(Unfolding *u, Arena *arena, HeapObject const *of, St
 b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 key, String8 *text,
                String8 *spans) {
     enum {
-        HOLDERS = 60,
         BYTES = 4096 /* of itself, and of its content, on its own page */
     };
     /* which: the node's own id; or, beside its type's table, a cell's key (`f2@MARK.TWIN`), of the page as it was written */
@@ -3241,91 +3375,8 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
         }
 
         object_part(&pen, panel, "held by");
-        HeapObject *holders = PushArray(arena, HeapObject, HOLDERS);
-        ObjectField *by = PushArray(arena, ObjectField, HOLDERS);
         ObjectBytes const *read = panel ? 0 : objects_bytes(p, arena, &it, 1, BYTES);
-        u32 holding = Source_HeldBy(&from, arena, it.addr, HOLDERS, holders, by);
-        /* (a collection in the meantime, and these are of what is at that address now) */
-        HeapObject still = { 0 };
-        b32 same = Source_ValueAt(&from, arena, of.key, it.addr, it.mark, it.when, &still) && still.addr == it.addr &&
-                   still.when == it.when;
-        b32 of_malloc = !from.allocator;
-        if (!same)
-            pen_line(&pen,
-                     of_malloc ? Str8Lit("it is gone by now: the program freed it")
-                               : Str8Lit("the heap was collected as it was read: it is read again at the next look"),
-                     Paint_Comment);
-        else if (!holding)
-            pen_line(
-                &pen,
-                of_malloc
-                    ? Str8Lit("nothing was found that holds it: it may be lost, and nobody can free it any more; or "
-                              "it is held from where nobody looked")
-                    : Str8Lit("nothing was found that holds it: an old one that nobody uses any more, which goes "
-                              "with the next collection; or it is held from where nobody looked"),
-                Paint_Comment);
-        else {
-            u32 type_wide = 4;
-            for (u32 i = 0; i < Min(holding, (u32)HOLDERS); i++)
-                if (holders[i].key.size)
-                    type_wide = Max(type_wide, Min(cells(key_name(map, arena, holders[i].key)), 44u));
-            pen_columns(&pen, Str8F(arena, "%-*s  %-12s  itself", (int)type_wide, "type", "by its field"));
-            for (u32 i = 0; i < Min(holding, (u32)HOLDERS); i++) {
-                HeapObject const *h = &holders[i];
-                if (!h->key.size) { /* no object: a stack, a constant */
-                    pen_put(&pen, h->says, 0);
-                    pen_newline(&pen);
-                    continue;
-                }
-                pen_put(&pen, cut_to(arena, key_name(map, arena, h->key), 44), Paint_Type)->dst =
-                    Types_ObjectId(arena, h->addr, h->mark, h->when, h->key);
-                pen_to(&pen, type_wide + 3);
-                pen_put(&pen, by[i].name.size ? cut_to(arena, by[i].name, 12) : Str8F(arena, "+0x%x", by[i].off),
-                        Paint_Comment);
-                pen_to(&pen, type_wide + 3 + 14);
-                pen_put(&pen, h->says.size ? cut_to(arena, h->says, 60) : Str8Lit("-"), 0);
-                pen_newline(&pen);
-            }
-            if (holding > HOLDERS)
-                pen_line(&pen, Str8F(arena, "and %u more", holding - HOLDERS), Paint_Comment);
-            /* one that is held by a single thing of the libraries' (a `Just`, a list's cell): who that is held by is what
-             * one wants to know, and so on, up to one of the program's */
-            HeapObject up = holders[0];
-            u64 begun = Map_Clock();
-            for (u32 step = 0; holding == 1 && up.key.size && step < HELD_ON && Map_Clock() - begun < HELD_ON_MS;
-                 step++) {
-                TypeAbout about;
-                if (Types_About(map, arena, Str8F(arena, "type/%.*s", Str8Expand(up.key)), &about) &&
-                    about.type.whose == Whose_Own)
-                    break;
-                HeapObject next = { 0 };
-                ObjectField through = { 0 };
-                holding = Source_HeldBy(&from, arena, up.addr, 1, &next, &through);
-                HeapObject there = { 0 };
-                if (!holding || !Source_ValueAt(&from, arena, up.key, up.addr, up.mark, up.when, &there) ||
-                    there.when != up.when || there.addr != up.addr)
-                    break;
-                if (!step)
-                    pen_newline(&pen);
-                pen_put(&pen, Str8Lit("which is held by"), Paint_Comment);
-                pen_to(&pen, 19);
-                if (next.key.size)
-                    pen_put(&pen, cut_to(arena, key_name(map, arena, next.key), 44), Paint_Type)->dst =
-                        Types_ObjectId(arena, next.addr, next.mark, next.when, next.key);
-                else
-                    pen_put(&pen, next.says, 0);
-                if (next.says.size && next.key.size) {
-                    pen_to(&pen, 0);
-                    pen_put(&pen, cut_to(arena, next.says, 60), 0);
-                }
-                if (holding > 1) {
-                    pen_to(&pen, 0);
-                    pen_put(&pen, Str8F(arena, "and %u others", holding - 1), Paint_Comment);
-                }
-                pen_newline(&pen);
-                up = next;
-            }
-        }
+        b32 same = held_by(&pen, map, &from, &it);
 
         /* where what isn't computed yet was made: of the field one is on first, else of all */
         u32 made = 0;

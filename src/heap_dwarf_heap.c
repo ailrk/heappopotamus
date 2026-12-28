@@ -59,17 +59,19 @@ internal void census_told(Census *c, DwState *s, Proc *p, Arena *arena, HeapType
     u32 *of_kind = PushArrayNoZero(arena, u32, c->kind_count + 1), count = 0;
     HeapType *unknown = PushArray(arena, HeapType, c->name_count + 1);
     for (u32 k = 0; k < c->kind_count; k++)
-        c->kinds[k].count = c->kinds[k].bytes = 0;
+        c->kinds[k].count = c->kinds[k].bytes = c->kinds[k].chunks = 0;
     for (u32 i = 0; i < c->count; i++) {
         Known const *x = &c->all[i];
         out->malloc_bytes += x->size;
         if (x->kind == NO_KIND) {
             unknown[x->name].count++;
+            unknown[x->name].chunks++;
             unknown[x->name].bytes += x->size;
             continue;
         }
         Kind *k = &c->kinds[x->kind];
         k->count += k->row ? 1 : x->many;
+        k->chunks++;
         k->bytes += x->size;
     }
     out->malloc_count = c->count;
@@ -87,7 +89,8 @@ internal void census_told(Census *c, DwState *s, Proc *p, Arena *arena, HeapType
                                      .whose = whose,
                                      .kind = is->kind,
                                      .count = is->count,
-                                     .bytes = is->bytes };
+                                     .bytes = is->bytes,
+                                     .chunks = is->chunks };
     }
     for (u32 i = 0; i < c->name_count; i++) {
         if (!unknown[i].count)
@@ -307,6 +310,45 @@ u32 Dwarf_HeapValues(DwHeap const *heap, Arena *arena, String8 key, u64 skip, u3
         skip = 0;
     }
     return count;
+}
+
+u32 Dwarf_HeapChunks(DwHeap const *heap, Arena *arena, String8 key, u32 **out) {
+    Census *c = heap_kept(heap->p)->done;
+    u32 kind = c ? kind_by_key(c, key) : NO_KIND, name = NO_KIND, count = 0;
+    String8 maker = Str8Lit("?/");
+    if (c && kind == NO_KIND && Str8HasPrefix(key, maker))
+        for (u32 i = 0; i < c->name_count && name == NO_KIND; i++)
+            if (Str8Match(c->names[i], Str8Skip(key, maker.size)))
+                name = i;
+    *out = PushArrayNoZero(arena, u32, heap->count + 1);
+    if (kind == NO_KIND && name == NO_KIND)
+        return 0;
+    /* (both by address: once through) */
+    for (u32 i = 0, at = 0; i < c->count; i++) {
+        Known const *k = &c->all[i];
+        if (k->kind != kind || (kind == NO_KIND && k->name != name))
+            continue;
+        while (at < heap->count && heap->chunks[at].addr < k->addr)
+            at++;
+        if (at < heap->count && heap->chunks[at].addr == k->addr && heap->chunks[at].size == k->size &&
+            heap->chunks[at].born_ns == k->born)
+            (*out)[count++] = at;
+    }
+    return count;
+}
+
+b32 Dwarf_HeapObjectAt(DwHeap const *heap, Arena *arena, u64 addr, HeapObject *out) {
+    Census *c = heap_kept(heap->p)->done;
+    MemZero(out, sizeof(*out));
+    u32 at = c ? still_known(c, heap, addr) : NO_KIND;
+    if (at == NO_KIND || c->all[at].kind == NO_KIND)
+        return b_false;
+    Known const *k = &c->all[at];
+    Kind const *kind = &c->kinds[k->kind];
+    u64 in = addr - k->addr;
+    in = in < k->off ? k->off : kind->row || !kind->size ? k->off : k->off + (in - k->off) / kind->size * kind->size;
+    *out = (HeapObject){ .addr = k->addr + in, .mark = mark_of(k, in), .key = Str8Copy(arena, kind->key) };
+    return b_true;
 }
 
 b32 Dwarf_HeapValueAt(DwHeap const *heap, Arena *arena, String8 key, u64 addr, u64 mark, HeapObject *out) {

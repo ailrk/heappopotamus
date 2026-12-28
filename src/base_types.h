@@ -46,9 +46,13 @@ typedef i32 b32;
 #define Likely(x)          __builtin_expect(!!(x), 1)
 #define Unlikely(x)        __builtin_expect(!!(x), 0)
 
-#define MemZero(p, n)     __builtin_memset((p), 0, (n))
-#define MemSet(p, v, n)   __builtin_memset((p), (v), (n))
-#define MemCopy(d, s, n)  __builtin_memcpy((d), (s), (n))
+#define MemZero(p, n)   __builtin_memset((p), 0, (n))
+#define MemSet(p, v, n) __builtin_memset((p), (v), (n))
+/* (nothing may be copied from nowhere: memcpy may take a null pointer for a mistake even then) */
+static inline void *Mem_Copy(void *to, void const *from, usize n) {
+    return n ? __builtin_memcpy(to, from, n) : to;
+}
+#define MemCopy(d, s, n)  Mem_Copy((d), (s), (n))
 #define MemMove(d, s, n)  __builtin_memmove((d), (s), (n))
 #define MemMatch(a, b, n) (__builtin_memcmp((a), (b), (n)) == 0)
 #define MemCmp(a, b, n)   __builtin_memcmp((a), (b), (n))

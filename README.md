@@ -348,6 +348,13 @@ on meanwhile. Not for a program you attached to.
 
 ### By type
 
+A **C program built with debug info** (`cc -g`) opens by type: its structs, in
+the file that declares each, how many there are, what points to what and who
+holds one. `o` on a type has the bytes, the values and the fields of all its
+chunks, to be changed there. What nobody says the type of stands under
+`type not known`, by the function that made it. Without debug info, or with
+`g` and `site`, the map is by call site.
+
 In a language with a runtime, who allocated says little: it is always the
 runtime. Where the runtime can say what its heap is made of (Haskell,
 Python 3.12 to 3.14, Java, .NET 8 to 10, and Go from 1.22), the map opens by
