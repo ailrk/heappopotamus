@@ -244,8 +244,9 @@ typedef struct {
         u8 typed[256], word[256];
         u32 typed_len, len;
         u64 typed_ms, begun_ms, ended_ms, asked_ms;
-        FoundPart text, number;
-        b32 any_case;
+        FoundPart parts[FOUND_PARTS];
+        FoundPart next[FOUND_PARTS]; /* the same, read anew (again) */
+        b32 again, any_case, held;
     } found;
     Whose *whose; /* whose the texts and the places are that were found; 0: nothing was looked for yet */
     struct {      /* what was selected when another grain was chosen, and its chunks then: stands until the next is */
@@ -420,6 +421,10 @@ internal u8 lower(u8 c) {
     return c >= 'A' && c <= 'Z' ? (u8)(c + 32) : c;
 }
 
+internal b32 is_hex_digit(u8 c) {
+    return (c >= '0' && c <= '9') || (lower(c) >= 'a' && lower(c) <= 'f');
+}
+
 /* b is in a, letters' case aside */
 internal b32 holds_text(String8 a, String8 b) {
     for (usize i = 0; i + b.size <= a.size; i++) {
@@ -441,6 +446,26 @@ internal void find_say(Out *o, u32 *said, u32 max, String8 id, String8 name, Str
     OutField(o, name);
     OutF(o, "\t%.*s\t", Str8Expand(kind));
     OutField(o, where);
+}
+
+/* two pairs of hexadecimal digits or more, a space between: bytes */
+internal b32 word_of_bytes(String8 word) {
+    for (usize i = 0; i < word.size; i++)
+        if (i % 3 == 2 ? word.str[i] != ' ' : !is_hex_digit(word.str[i]))
+            return b_false;
+    return word.size >= 5 && word.size % 3 == 2;
+}
+
+/* an address of the program's, as people write it: with 0x, or only its digits if they are as many as such have */
+internal b32 word_of_address(String8 word, Mappings maps) {
+    b32 plain = !Str8HasPrefix(word, Str8Lit("0x")) && !Str8HasPrefix(word, Str8Lit("0X"));
+    String8 hex = plain ? word : Str8Skip(word, 2);
+    if (hex.size < (plain ? 8 : 4) || hex.size > 16)
+        return b_false;
+    for (usize i = 0; i < hex.size; i++)
+        if (!is_hex_digit(hex.str[i]))
+            return b_false;
+    return Maps_Find(maps, Str8ToU64(hex, 16)) != 0;
 }
 
 /* somebody typed that into the search: can it be looked for? */
@@ -481,7 +506,7 @@ internal void serve_find(Session *s, Arena *arena, u32 max, String8 words, Out *
         Str8HasPrefix(words, Str8Lit("0x")) || Str8HasPrefix(words, Str8Lit("0X")) ? Str8Skip(words, 2) : words;
     b32 is_hex = hex.size > 0 && hex.size <= 16;
     for (usize i = 0; i < hex.size && is_hex; i++)
-        is_hex = (hex.str[i] >= '0' && hex.str[i] <= '9') || (lower(hex.str[i]) >= 'a' && lower(hex.str[i]) <= 'f');
+        is_hex = is_hex_digit(hex.str[i]);
     if (is_hex) {
         u64 addr = Str8ToU64(hex, 16), mask = hex.size == 16 ? ~0ull : (1ull << (4 * hex.size)) - 1;
         i64 at = Look_ChunkAt(look->chunks, look->count, addr);
@@ -521,7 +546,10 @@ internal void serve_find(Session *s, Arena *arena, u32 max, String8 words, Out *
     u32 last = 0;
     if (in_memory)
         find_say(o, &last, 1, Str8Lit("."), Str8F(arena, "\"%.*s\" in all of its memory", Str8Expand(words)),
-                 Str8Lit("search"), Str8Lit("o shows each place"));
+                 Str8Lit("search"),
+                 word_of_address(words, look->maps) ? Str8Lit("o shows who holds it")
+                 : word_of_bytes(words)             ? Str8Lit("o shows each place, as text and as bytes")
+                                                    : Str8Lit("o shows each place"));
 }
 
 /* a line for the window's log: news */
@@ -637,24 +665,28 @@ internal b32 texts_page(Session *s, Arena *arena, u64 k, b32 panel, String8 key,
 
 #define FOUND_QUIET 700 /* ms: who still types isn't asking yet */
 
-internal void found_release(Session *s) {
-    FoundPart *parts[] = { &s->found.text, &s->found.number };
-    for (u32 i = 0; i < ArrayCount(parts); i++) {
-        if (parts[i]->search)
-            Search_Release(parts[i]->search);
-        free(parts[i]->order);
-        *parts[i] = (FoundPart){ 0 };
+internal void parts_release(FoundPart *parts) {
+    for (u32 i = 0; i < FOUND_PARTS; i++) {
+        if (parts[i].search)
+            Search_Release(parts[i].search);
+        free(parts[i].order);
+        parts[i] = (FoundPart){ 0 };
     }
 }
 
 internal void found_drop(Session *s) {
-    found_release(s);
+    parts_release(s->found.parts);
+    parts_release(s->found.next);
     MemZero(&s->found, sizeof(s->found));
 }
 
 internal FoundWord found_word(Session *s) {
-    return (FoundWord){ s->found.text, s->found.number, Str8(s->found.word, s->found.len), s->found.any_case,
-                        whose_now(s) };
+    FoundWord of = { .word = Str8(s->found.word, s->found.len),
+                     .any_case = s->found.any_case,
+                     .held = s->found.held,
+                     .whose = whose_now(s) };
+    MemCopy(of.parts, s->found.parts, sizeof(of.parts));
+    return of;
 }
 
 internal void found_pages(Session *s) {
@@ -667,19 +699,63 @@ internal void found_pages(Session *s) {
     }
 }
 
+/* the first that isn't through; 0: all are */
+internal FoundPart *parts_unread(FoundPart *parts) {
+    for (u32 i = 0; i < FOUND_PARTS; i++)
+        if (parts[i].search && !Search_Now(parts[i].search).ended)
+            return &parts[i];
+    return 0;
+}
+
 /* reads on. True: there is more to say than before */
 internal b32 found_step(Session *s) {
-    FoundPart *of = s->found.number.search && !Search_Now(s->found.number.search).ended ? &s->found.number
-                    : s->found.text.search && !Search_Now(s->found.text.search).ended   ? &s->found.text
-                                                                                        : 0;
+    FoundPart *of = parts_unread(s->found.parts);
+    b32 again = !of && s->found.again;
+    if (again)
+        of = parts_unread(s->found.next);
     if (!of)
         return b_false;
     /* (by address while it is read, so that a row stays where it is; once in order when it is through) */
     if (Search_Step(of->search, TEXTS_STEP))
         Map_FoundOrder(of, whose_now(s));
     s->found.ended_ms = OS_NowMs();
+    if (again) {
+        if (parts_unread(s->found.next))
+            return b_false;
+        /* what was read anew stands in the place of the older now, all at once. Of a program that has ended there is
+         * nothing to read, and what was found before is worth more */
+        b32 gone = b_false;
+        for (u32 i = 0; i < FOUND_PARTS; i++)
+            gone = gone || (s->found.next[i].search && Search_Now(s->found.next[i].search).gone);
+        s->found.again = b_false;
+        if (gone) {
+            parts_release(s->found.next);
+            return b_false;
+        }
+        parts_release(s->found.parts);
+        MemCopy(s->found.parts, s->found.next, sizeof(s->found.parts));
+        MemZero(s->found.next, sizeof(s->found.next));
+    }
     found_pages(s);
     return b_true;
+}
+
+internal void found_begin(Session *s, FoundPart *parts) {
+    String8 word = Str8(s->found.word, s->found.len), none;
+    Mappings maps = s->look->maps;
+    ArenaTemp t = ScratchGet(0, 0);
+    s->found.held = word_of_address(word, maps);
+    String8 number = s->found.held && lower(word.str[1]) != 'x' ? Str8F(t.arena, "0x%.*s", Str8Expand(word)) : word;
+    parts[Found_Number].search =
+        Search_Begin(s->live, maps,
+                     (SearchAsk){ .kind = Search_Number, .what = number, .widths = s->found.held ? 8 : 4 | 8 }, &none);
+    parts[Found_Text].search = Search_Begin(
+        s->live, maps, (SearchAsk){ .kind = Search_Text, .what = word, .any_case = s->found.any_case }, &none);
+    if (word_of_bytes(word))
+        parts[Found_Bytes].search =
+            Search_Begin(s->live, maps, (SearchAsk){ .kind = Search_Bytes, .what = word }, &none);
+    s->found.begun_ms = s->found.ended_ms = OS_NowMs();
+    ScratchRelease(t);
 }
 
 internal b32 found_page(Session *s, Arena *arena, u64 k, b32 panel, String8 key, String8 *text, String8 *spans) {
@@ -690,31 +766,26 @@ internal b32 found_page(Session *s, Arena *arena, u64 k, b32 panel, String8 key,
     String8 typed = Str8(s->found.typed, s->found.typed_len);
     b32 other = !Str8Match(typed, Str8(s->found.word, s->found.len)) &&
                 (!s->found.len || now - s->found.typed_ms > FOUND_QUIET);
-    b32 ended = (!s->found.text.search || Search_Now(s->found.text.search).ended) &&
-                (!s->found.number.search || Search_Now(s->found.number.search).ended);
     u64 stands = Max((u64)TEXTS_FRESH, TEXTS_TIMES * (s->found.ended_ms - Min(s->found.ended_ms, s->found.begun_ms)));
-    /* (read anew now and then, as the program goes on; not under who stands on a place of it) */
-    if (other || (ended && !panel && s->look->alive && now - s->found.ended_ms > stands)) {
-        found_release(s);
-        if (other) {
-            MemCopy(s->found.word, typed.str, typed.size);
-            s->found.len = (u32)typed.size;
-        }
-        String8 word = Str8(s->found.word, s->found.len), none;
+    if (other) {
+        parts_release(s->found.parts);
+        parts_release(s->found.next);
+        s->found.again = b_false;
+        MemCopy(s->found.word, typed.str, typed.size);
+        s->found.len = (u32)typed.size;
         s->found.any_case = b_true; /* (somebody who types a capital means it) */
         b32 letters = b_false;
-        for (usize i = 0; i < word.size; i++) {
-            s->found.any_case = s->found.any_case && !(word.str[i] >= 'A' && word.str[i] <= 'Z');
-            letters = letters || (word.str[i] >= 'a' && word.str[i] <= 'z') || word.str[i] >= 0x80;
+        for (usize i = 0; i < typed.size; i++) {
+            s->found.any_case = s->found.any_case && !(typed.str[i] >= 'A' && typed.str[i] <= 'Z');
+            letters = letters || (typed.str[i] >= 'a' && typed.str[i] <= 'z') || typed.str[i] >= 0x80;
         }
         s->found.any_case = s->found.any_case && letters;
-        s->found.text.search =
-            Search_Begin(s->live, s->look->maps,
-                         (SearchAsk){ .kind = Search_Text, .what = word, .any_case = s->found.any_case }, &none);
-        s->found.number.search = Search_Begin(
-            s->live, s->look->maps, (SearchAsk){ .kind = Search_Number, .what = word, .widths = 4 | 8 }, &none);
-        s->found.begun_ms = s->found.ended_ms = now;
+        found_begin(s, s->found.parts);
         found_step(s);
+    } else if (!parts_unread(s->found.parts) && !s->found.again && s->look->alive && now - s->found.ended_ms > stands) {
+        /* read anew now and then, as the program goes on: beside what there is, which stands until then */
+        s->found.again = b_true;
+        found_begin(s, s->found.next);
     }
     FoundWord of = found_word(s);
     return panel ? Map_FoundPanel(s->map, s->proc, &of, arena, k, key, text, spans)

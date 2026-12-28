@@ -385,7 +385,12 @@ for each place, with what stands around it and what it is in, the freed ones
 last once all is read; above them how many are whose; beside a place the
 whole text and the way to the chunk. `Order` finds just that, `order` also
 `ORDER`. A whole number is looked for as an integer and as a float, in 4 and in 8
-bytes. It is read as the texts above are, and what you typed is in no file and in
+bytes. Pairs of hexadecimal digits, `de ad be ef`, are looked for as bytes and, as
+they may be meant so, as text: one part of the page under the other. An address of
+the program's, `0x55555555a650`, shows every place that holds that very value, in
+chunks, stacks and variables; one that points into the middle isn't found by it.
+While you look, the page is read anew now and then, and changes once all is read.
+It is read as the texts above are, and what you typed is in no file and in
 no box's id.
 
 ### By type
