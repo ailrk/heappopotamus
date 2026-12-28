@@ -236,6 +236,15 @@ typedef struct {
         u64 begun_ms, ended_ms, asked_ms;
         u64 places_of; /* its hash; 0: none */
     } texts;
+    /* What was typed last into the window's search, and what of it was looked for in the program's memory (TAB_FOUND): the
+     * second follows the first once the program's own box is asked for it. Neither is written down anywhere, nor in an id */
+    struct {
+        u8 typed[256], word[256];
+        u32 typed_len, len;
+        u64 typed_ms, begun_ms, ended_ms, asked_ms;
+        HeapSearch *text, *number;
+        b32 any_case;
+    } found;
     b32 types_chosen; /* by type because its runtime can say it, not because somebody asked for it */
     b32 types_wanted; /* asked for by type, and nothing in the program can say it: by call site until something can */
     b32 types_elsewhere; /* that is as its memory was another allocator's (Source_Elsewhere) */
@@ -425,6 +434,23 @@ internal void find_say(Out *o, u32 *said, u32 max, String8 id, String8 name, Str
     OutField(o, where);
 }
 
+/* somebody typed that into the search: can it be looked for? */
+internal b32 found_typed(Session *s, String8 words) {
+    if (!Map_TextsPages(s->map) || words.size < 2 || words.size > sizeof(s->found.typed))
+        return b_false;
+    if (!Str8Match(words, Str8(s->found.typed, s->found.typed_len))) {
+        MemCopy(s->found.typed, words.str, words.size);
+        s->found.typed_len = (u32)words.size;
+        s->found.typed_ms = OS_NowMs();
+    }
+    if (!Map_FoundPages(s->map)) {
+        Map_SetFoundPages(s->map, 1);
+        s->version = 0;       /* (the tab is there from now on) */
+        s->view_new = b_true; /* (also of a program that does nothing) */
+    }
+    return b_true;
+}
+
 /* find MAX WORDS (lopan's search, for what is not on the map): MORE, then ID NAME KIND WHERE a line,
  * the best first. From the look the map was built of, so by the grain shown: in a shape, what the shape
  * has. What is typed is an address (with 0x or without): the chunk at it; the chunk it is inside, which
@@ -474,6 +500,15 @@ internal void serve_find(Session *s, Arena *arena, u32 max, String8 words, Out *
         if (holds_text(name, words))
             find_say(o, &said, max, ids[i], name, kinds[i],
                      cut == STR8_NOT_FOUND ? Str8(0, 0) : Str8Trim(Str8Skip(names[i], cut)));
+    }
+    /* and the word itself, wherever it stands in the program's memory. The id is the program's own box and not one with the word
+     * in it: a window writes down where its reader was, and what one looks for may be a secret */
+    if (found_typed(s, words)) {
+        u32 room = said < max ? 0 : 1; /* (it is there whatever else is) */
+        said -= room;
+        find_say(o, &said, max, Str8Lit("."), Str8F(arena, "\"%.*s\" in all of its memory", Str8Expand(words)),
+                 Str8Lit("search"), Str8Lit("o shows each place"));
+        said += room;
     }
     if (said > max)
         OutString(o).str[more_at] = '1';
@@ -575,6 +610,89 @@ internal b32 texts_page(Session *s, Arena *arena, u64 k, b32 panel, String8 key,
     return Map_TextPanel(s->map, s->proc, &of, s->texts.places, arena, text, spans);
 }
 
+/* ---- a word in its memory ---- */
+
+#define FOUND_QUIET 700 /* ms: who still types isn't asking yet */
+
+internal void found_release(Session *s) {
+    if (s->found.text)
+        Search_Release(s->found.text);
+    if (s->found.number)
+        Search_Release(s->found.number);
+    s->found.text = s->found.number = 0;
+}
+
+internal void found_drop(Session *s) {
+    found_release(s);
+    MemZero(&s->found, sizeof(s->found));
+}
+
+internal FoundWord found_word(Session *s) {
+    return (FoundWord){ s->found.text, s->found.number, Str8(s->found.word, s->found.len), s->found.any_case };
+}
+
+internal void found_pages(Session *s) {
+    FoundWord of = found_word(s);
+    u32 pages = Map_FoundCount(&of);
+    if (pages != Map_FoundPages(s->map)) {
+        Map_SetFoundPages(s->map, pages);
+        s->version = 0;       /* (the tab says how many pages it has) */
+        s->view_new = b_true; /* (also of a program that does nothing) */
+    }
+}
+
+/* reads on. True: there is more to say than before */
+internal b32 found_step(Session *s) {
+    HeapSearch *of = s->found.number && !Search_Now(s->found.number).ended ? s->found.number
+                     : s->found.text && !Search_Now(s->found.text).ended   ? s->found.text
+                                                                           : 0;
+    if (!of)
+        return b_false;
+    Search_Step(of, TEXTS_STEP);
+    s->found.ended_ms = OS_NowMs();
+    found_pages(s);
+    return b_true;
+}
+
+internal b32 found_page(Session *s, Arena *arena, u64 k, b32 panel, String8 key, String8 *text, String8 *spans) {
+    if (!Map_FoundPages(s->map) || !s->look)
+        return b_false;
+    u64 now = OS_NowMs();
+    s->found.asked_ms = now;
+    String8 typed = Str8(s->found.typed, s->found.typed_len);
+    b32 other = !Str8Match(typed, Str8(s->found.word, s->found.len)) &&
+                (!s->found.len || now - s->found.typed_ms > FOUND_QUIET);
+    b32 ended =
+        (!s->found.text || Search_Now(s->found.text).ended) && (!s->found.number || Search_Now(s->found.number).ended);
+    u64 stands = Max((u64)TEXTS_FRESH, TEXTS_TIMES * (s->found.ended_ms - Min(s->found.ended_ms, s->found.begun_ms)));
+    /* (read anew now and then, as the program goes on; not under who stands on a place of it) */
+    if (other || (ended && !panel && s->look->alive && now - s->found.ended_ms > stands)) {
+        found_release(s);
+        if (other) {
+            MemCopy(s->found.word, typed.str, typed.size);
+            s->found.len = (u32)typed.size;
+        }
+        String8 word = Str8(s->found.word, s->found.len), none;
+        s->found.any_case = b_true; /* (somebody who types a capital means it) */
+        b32 letters = b_false;
+        for (usize i = 0; i < word.size; i++) {
+            s->found.any_case = s->found.any_case && !(word.str[i] >= 'A' && word.str[i] <= 'Z');
+            letters = letters || (word.str[i] >= 'a' && word.str[i] <= 'z') || word.str[i] >= 0x80;
+        }
+        s->found.any_case = s->found.any_case && letters;
+        s->found.text =
+            Search_Begin(s->live, s->look->maps,
+                         (SearchAsk){ .kind = Search_Text, .what = word, .any_case = s->found.any_case }, &none);
+        s->found.number = Search_Begin(s->live, s->look->maps,
+                                       (SearchAsk){ .kind = Search_Number, .what = word, .widths = 4 | 8 }, &none);
+        s->found.begun_ms = s->found.ended_ms = now;
+        found_step(s);
+    }
+    FoundWord of = found_word(s);
+    return panel ? Map_FoundPanel(s->map, s->proc, &of, arena, k, key, text, spans)
+                 : Map_Found(s->map, s->proc, &of, arena, k, text, spans);
+}
+
 internal void session_close(Session *s) {
     Bpf_Detach(s->bpf); /* first: its thread feeds the model */
     s->bpf = 0;
@@ -595,6 +713,7 @@ internal void session_close(Session *s) {
     s->execs = 0;
     s->another_at = 0;
     texts_drop(s);
+    found_drop(s);
     free(s->shape_addrs); /* the chunks a shape was chosen of: the last choice's, kept until the next */
     s->shape_addrs = 0;
     s->shape_addr_count = 0;
@@ -1245,6 +1364,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             changed = session_refresh(s) || resumed;
         /* (2: the map is as it was, and what is being read has more to say) */
         b32 more = s->texts.asked_ms && OS_NowMs() - s->texts.asked_ms < TEXTS_WATCHED && texts_step(s);
+        more = (s->found.asked_ms && OS_NowMs() - s->found.asked_ms < TEXTS_WATCHED && found_step(s)) || more;
         OutF(o, "%u\t%llu\t%u",
              changed ? 1
              : more  ? 2
@@ -1312,6 +1432,8 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
                     spans = Str8(0, 0);
                 } else if (Str8Match(tab, Str8Lit(TAB_TEXTS)))
                     known = Str8Match(id, Str8Lit(".")) && texts_page(s, arena, k, panel.size != 0, key, &text, &spans);
+                else if (Str8Match(tab, Str8Lit(TAB_FOUND)))
+                    known = Str8Match(id, Str8Lit(".")) && found_page(s, arena, k, panel.size != 0, key, &text, &spans);
                 else if (!tab.size)
                     known = Map_Page(s->map, s->proc, s->paused, arena, id, k, b_false, &text, &spans);
                 else if ((values || Str8Match(tab, Str8Lit(TAB_BYTES))) && !Map_OfChunks(s->map, arena, id))
