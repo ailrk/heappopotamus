@@ -206,10 +206,9 @@ b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out) {
         return b_false;
     /* (what is missing may be a library's alone) */
     if (!whole || (kept->elsewhere && !kept->done && !knows_a_struct(c))) {
-        out->never = !Census_Program(heap->maps).size ? Str8Lit("it had ended before its memory could be read")
-                     : !Dwarf_Has(p, heap->maps)      ? Str8Lit("it has no debug info (cc -g)")
-                     : kept->elsewhere                ? Str8C(kept->elsewhere)
-                                                      : Str8Lit("its debug info can't be read");
+        out->never = !Dwarf_Has(p, heap->maps) ? Str8Lit("it has no debug info (cc -g)")
+                     : kept->elsewhere         ? Str8C(kept->elsewhere)
+                                               : Str8Lit("its debug info can't be read");
         Census_Free(c);
         kept->going = 0;
         return b_false;

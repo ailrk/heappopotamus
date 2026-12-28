@@ -64,7 +64,10 @@ internal void index_types(Look *look, Proc *p, Arena *arena) {
     static char const *const kinds[] = { "value", "thunk", "function", "array", "other", "bytes", "unknown" };
     TypeSource source;
     if (!Source_Of(look, p, arena, &source)) {
-        OS_WriteAll(OS_STDOUT, Str8Lit("types: it has no debug info (cc -g), and no runtime that says its types\n"));
+        OS_WriteAll(OS_STDOUT,
+                    look->maps.count
+                        ? Str8Lit("types: it has no debug info (cc -g), and no runtime that says its types\n")
+                        : Str8Lit("types: it had ended before its memory could be read\n"));
         return;
     }
     HeapTypes heap;

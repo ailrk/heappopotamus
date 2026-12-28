@@ -795,16 +795,21 @@ internal b32 session_refresh(Session *s) {
         ArenaTemp t = ScratchGet(0, 0);
         String8 child;
         i32 pid = Proc_Child(s->proc, t.arena, &child);
-        say(s, Str8Lit("."),
-            Str8F(
-                t.arena,
-                "shown **by call site**: by type needs a language's runtime that is read by type, or a program built "
-                "with debug info (cc -g), and this one has neither%.*s",
-                Str8Expand(pid ? Str8F(t.arena,
-                                       ". It runs %.*s (pid %d) as its child, and only the program opened is followed: "
-                                       "open that one itself",
-                                       Str8Expand(child), pid)
-                               : Str8(0, 0))));
+        if (!s->look->maps.count)
+            say(s, Str8Lit("."),
+                Str8Lit("shown **by call site**: it had ended before its memory could be read by type"));
+        else
+            say(s, Str8Lit("."),
+                Str8F(t.arena,
+                      "shown **by call site**: by type needs a language's runtime that is read by type, or a program "
+                      "built "
+                      "with debug info (cc -g), and this one has neither%.*s",
+                      Str8Expand(
+                          pid ? Str8F(t.arena,
+                                      ". It runs %.*s (pid %d) as its child, and only the program opened is followed: "
+                                      "open that one itself",
+                                      Str8Expand(child), pid)
+                              : Str8(0, 0))));
         ScratchRelease(t);
     } else if (s->types_wanted && Source_Has(s->look, s->proc)) { /* (it is loaded a moment after the start) */
         s->types_wanted = b_false;
