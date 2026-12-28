@@ -471,6 +471,10 @@ internal void serve_find(Session *s, Arena *arena, u32 max, String8 words, Out *
     u32 said = 0;
     if (!look || !words.size || !max)
         return;
+    /* the last of the rows is for the word itself, wherever it stands in the program's memory: it is there whatever else is,
+     * and a window takes no more rows than it asked for */
+    b32 in_memory = found_typed(s, words);
+    max -= in_memory;
     String8 hex =
         Str8HasPrefix(words, Str8Lit("0x")) || Str8HasPrefix(words, Str8Lit("0X")) ? Str8Skip(words, 2) : words;
     b32 is_hex = hex.size > 0 && hex.size <= 16;
@@ -508,17 +512,14 @@ internal void serve_find(Session *s, Arena *arena, u32 max, String8 words, Out *
             find_say(o, &said, max, ids[i], name, kinds[i],
                      cut == STR8_NOT_FOUND ? Str8(0, 0) : Str8Trim(Str8Skip(names[i], cut)));
     }
-    /* and the word itself, wherever it stands in the program's memory. The id is the program's own box and not one with the word
-     * in it: a window writes down where its reader was, and what one looks for may be a secret */
-    if (found_typed(s, words)) {
-        u32 room = said < max ? 0 : 1; /* (it is there whatever else is) */
-        said -= room;
-        find_say(o, &said, max, Str8Lit("."), Str8F(arena, "\"%.*s\" in all of its memory", Str8Expand(words)),
-                 Str8Lit("search"), Str8Lit("o shows each place"));
-        said += room;
-    }
     if (said > max)
         OutString(o).str[more_at] = '1';
+    /* The id is the program's own box and not one with the word in it: a window writes down where its reader was, and what one
+     * looks for may be a secret */
+    u32 last = 0;
+    if (in_memory)
+        find_say(o, &last, 1, Str8Lit("."), Str8F(arena, "\"%.*s\" in all of its memory", Str8Expand(words)),
+                 Str8Lit("search"), Str8Lit("o shows each place"));
 }
 
 /* a line for the window's log: news */

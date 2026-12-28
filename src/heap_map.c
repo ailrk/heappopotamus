@@ -2093,8 +2093,10 @@ internal u64 *holders_of(Arena *arena, Look const *look, TNode const *picked, Ch
     Chunk const *chunks = look->chunks;
     u32 const *members = picked->kind == N_Chunk ? &picked->chunk : picked->members;
     u32 count = picked->kind == N_Chunk ? 1 : picked->nmembers;
+    u8 *is_picked = PushArray(arena, u8, look->count + 1);
     for (u32 j = 0; j < count; j++) {
         Chunk const *c = &chunks[members[j]];
+        is_picked[members[j]] = 1;
         if (c->born_ns != BORN_BEFORE && c->born_ns > by->latest_born)
             continue; /* (its address was another's as it was asked) */
         for (u32 k = SortedFrom(by->links, by->count, to, c->addr); k < by->count && by->links[k].to == c->addr; k++)
@@ -2110,9 +2112,8 @@ internal u64 *holders_of(Arena *arena, Look const *look, TNode const *picked, Ch
             if (word < chunks[0].addr || !Refs_May(in->refs.bits ? &in->refs : 0, 0, off))
                 continue;
             i64 to = Look_ChunkAt(chunks, look->count, word);
-            for (u32 j = 0; to >= 0 && j < count; j++)
-                if (members[j] == (u32)to)
-                    of[look->site[i]] = 0;
+            if (to >= 0 && is_picked[to])
+                of[look->site[i]] = 0;
         }
     }
     return of;
