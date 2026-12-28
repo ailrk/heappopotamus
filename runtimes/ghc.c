@@ -1120,6 +1120,14 @@ internal HeapType ghc_code_type(GhcCensus *c, u64 info, TypeKind kind) {
     return type;
 }
 
+/* what is built into the language, and in no module's source; a program has it from this one */
+#define GHC_PRIMITIVE "GHC.Exts"
+internal HeapType ghc_primitive(char const *name, TypeKind kind) {
+    HeapType type = ghc_plain(name, Whose_Library, kind);
+    type.module = Str8Lit(GHC_PRIMITIVE);
+    return type;
+}
+
 /* a constructor's name as its table has it, PACKAGE:Module.Name, in its parts; the name an operator's perhaps (`:|`, `.:`) */
 typedef struct {
     String8 unit, module, name;
@@ -1150,6 +1158,50 @@ internal b32 ghc_is_bytes(String8 module, String8 name) {
            (bytes && (Str8Match(name, Str8Lit("BS")) || Str8Match(name, Str8Lit("SBS"))));
 }
 
+/* What GHC makes for itself while a program runs, by what its source calls it: a table of its own for each. Another, or a
+ * program without symbols: by the kind alone */
+internal HeapType ghc_runtime_type(GhcCensus *c, u64 info, GhcInfo const *gi) {
+    struct {
+        char const *called, *name;
+        u8 whose;
+    } const known[] = {
+        { "TVAR_WATCH_QUEUE", "a wait for a TVar to change", Whose_Runtime },
+        { "TREC_HEADER", "an STM transaction", Whose_Runtime },
+        { "TREC_CHUNK", "an STM transaction's log", Whose_Runtime },
+        { "MVAR_TSO_QUEUE", "a wait for an MVar", Whose_Runtime },
+        { "BLOCKING_QUEUE", "a wait for a value another thread computes", Whose_Runtime },
+        { "MSG_BLACKHOLE", "a wait for a value another thread computes", Whose_Runtime },
+        { "MSG_THROWTO", "an exception on its way to another thread", Whose_Runtime },
+        { "MSG_TRY_WAKEUP", "a message between GHC's own threads", Whose_Runtime },
+        { "MSG_CLONE_STACK", "a message between GHC's own threads", Whose_Runtime },
+        { "MSG_NULL", "a message between GHC's own threads", Whose_Runtime },
+        { "DEAD_WEAK", "a weak pointer whose object is gone", Whose_Runtime },
+        { "C_FINALIZER_LIST", "a C function to call when an object is gone", Whose_Runtime },
+        { "BCO", "byte code (GHCi's)", Whose_Runtime },
+        { "WHITEHOLE", "an object GHC is changing just now", Whose_Runtime },
+        { "CONTINUATION", "a captured continuation", Whose_Runtime },
+        { "STABLE_NAME", "StableName", Whose_Library },
+        { "PROMPT_TAG", "PromptTag", Whose_Library },
+    };
+    u32 t = gi->type;
+    String8 called = gi->name.size ? gi->name : Str8C(ghc_type_name(t));
+    for (u32 i = 0; i < ArrayCount(known); i++)
+        /* (PRIM and MUT_PRIM are one kind for many: which it is, its table's symbol says) */
+        if (Str8Match(called, Str8C(known[i].called)) ||
+            ((t == 50 || t == 51) &&
+             Proc_SymbolAddress(c->g.p, Str8F(c->arena, "stg_%s_info", known[i].called)) == info)) {
+            HeapType type = ghc_plain(known[i].name, known[i].whose, Type_Other);
+            if (type.whose == Whose_Library)
+                type.module = Str8Lit(GHC_PRIMITIVE);
+            return type;
+        }
+    if ((t >= 29 && t <= 36) || (t >= 55 && t <= 57))
+        return ghc_plain("a frame of a thread's stack", Whose_Runtime, Type_Other);
+    HeapType type = ghc_plain("", Whose_Runtime, Type_Other);
+    type.key = type.name = Str8F(c->arena, "GHC's own (%.*s)", Str8Expand(called));
+    return type;
+}
+
 /* what type the closures of an info pointer are of: its place in the census */
 internal u32 census_of(GhcCensus *c, u64 info, GhcInfo const *gi) {
     b32 found;
@@ -1158,7 +1210,7 @@ internal u32 census_of(GhcCensus *c, u64 info, GhcInfo const *gi) {
         return (u32)*slot - 1;
     u32 t = gi->type;
     HeapType type;
-    if (gi->name.size) {
+    if (gi->name.size && Str8FindByte(gi->name, ':') != STR8_NOT_FOUND) { /* (without a package: the runtime's own) */
         GhcCon con = ghc_con(gi->name);
         type = (HeapType){ .key = gi->name,
                            .module = con.module,
@@ -1177,16 +1229,16 @@ internal u32 census_of(GhcCensus *c, u64 info, GhcInfo const *gi) {
                : t == 25            ? ghc_plain("a function with some of its arguments", Whose_Library, Type_Function)
                : t == 26            ? ghc_plain("a computation that was broken off", Whose_Runtime, Type_Thunk)
                : t == 27 || t == 38 ? ghc_plain("what is left of an evaluated thunk", Whose_Runtime, Type_Other)
-               : t == 39 || t == 40 ? ghc_plain("MVar", Whose_Library, Type_Other)
-               : t == 41            ? ghc_plain("TVar", Whose_Library, Type_Other)
-               : t == 42            ? ghc_plain("ByteArray", Whose_Library, Type_Bytes)
-               : t >= 43 && t <= 46 ? ghc_plain("Array", Whose_Library, Type_Array)
-               : t == 47 || t == 48 ? ghc_plain("IORef, STRef (MutVar)", Whose_Library, Type_Other)
-               : t == 49            ? ghc_plain("weak pointer", Whose_Library, Type_Other)
-               : t >= 59 && t <= 62 ? ghc_plain("SmallArray", Whose_Library, Type_Array)
+               : t == 39 || t == 40 ? ghc_primitive("MVar", Type_Other)
+               : t == 41            ? ghc_primitive("TVar", Type_Other)
+               : t == 42            ? ghc_primitive("ByteArray", Type_Bytes)
+               : t >= 43 && t <= 46 ? ghc_primitive("Array", Type_Array)
+               : t == 47 || t == 48 ? ghc_primitive("IORef, STRef (MutVar)", Type_Other)
+               : t == 49            ? ghc_primitive("weak pointer", Type_Other)
+               : t >= 59 && t <= 62 ? ghc_primitive("SmallArray", Type_Array)
                : t == 52            ? ghc_plain("a Haskell thread", Whose_Runtime, Type_Other)
                : t == 53            ? ghc_plain("a Haskell thread's stack", Whose_Runtime, Type_Other)
-                                    : ghc_plain(ghc_type_name(t), Whose_Runtime, Type_Other);
+                                    : ghc_runtime_type(c, info, gi);
     }
     u32 at = census_type(c, type);
     if (slot)

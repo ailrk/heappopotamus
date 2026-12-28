@@ -50,6 +50,11 @@ for toy, options in ways:
         lazy = types.get("Main.Lazy", {}).get("key")
         expect(f"{program}: a thunk in each Lazy", holds.get((lazy, thunks[0]["key"])) == 5000, holds.get((lazy, thunks[0]["key"])))
     expect(f"{program}: rooms", len(rooms) >= 3, rooms)
+    # what is built into the language is in the module a program has it from, and what GHC makes for itself is said in words
+    built_in = {n for n, t in types.items() if t["key"] in ("ByteArray", "MVar", "Array", "IORef, STRef (MutVar)", "weak pointer")}
+    expect(f"{program}: what is built in", len(built_in) == 5 and all(n.startswith("GHC.Exts.") for n in built_in), built_in)
+    raw = [n for n, t in types.items() if not n or re.fullmatch(r"[A-Z]+(_[A-Z]+)*", t["key"]) or n.startswith("GHC's own (")]
+    expect(f"{program}: no name of GHC's own source", not raw, raw)
 # single objects: what they say, their fields, each found again (by its address, and by its mark as after a collection),
 # and what holds them
 def values(program, named):

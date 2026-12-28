@@ -77,6 +77,9 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   a Word, a Char; and with their types: `String`, `[Int]`, `Map`, and what a
   record unpacked there is. Read from the program's own code, without special
   flags; it needs GHC 9.8 or newer, or `DuplicateRecordFields`, and symbols.
+- What GHC makes for itself is said in words (`a wait for a TVar to change`,
+  `an STM transaction's log`), and what is built into Haskell (`ByteArray`,
+  `TVar`, `MVar`) is in `GHC.Exts`.
 - A record in a record folds out under its field, as a struct in a C struct
   does, three levels deep.
 - In C a struct's fields all stand in the panel, also those behind a long
