@@ -84,7 +84,7 @@ def objects(index):
 def filled(index):
     """what the made-up heap's chunks are filled with, as their texts on the map say"""
     of = [l.split(T)[2] for l in index.split(NL) if l.startswith("t\talloc-fakert/")]  # (after it: what it was before)
-    return sorted({b for l in of for b in re.findall(r"\b(11|22|33|44|55)(?: ?\1){3}", l)}), "read in the pause" in " ".join(of)
+    return sorted({b for l in of for b in re.findall(r"\b(11|22|33|44)(?: ?\1){3}", l)}), "read in the pause" in " ".join(of)
 
 
 def told(said):
