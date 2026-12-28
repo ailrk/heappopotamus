@@ -667,6 +667,8 @@ if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null
     left_out node JavaScript "V8 heap: " "$(command -v "$node")" toys/node/toy.js
     out=$(python3 tests/moves.py "$hp" "^V8 heap: " "$(command -v "$node")" toys/node/toy.js 2>&1)
     check "node: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
+    out=$(python3 tests/node_types.py "$hp" "$(command -v "$node")" 2>&1)
+    check "node: by type: each class's number, as V8 counts it, whose it is, every kind of value, what holds what, a leak ($out)" '[ -z "$out" ]'
 else
     skip "node: no node (NODE=path/to/node)"
 fi
