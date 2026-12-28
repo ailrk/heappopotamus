@@ -887,6 +887,11 @@ if command -v python3 > /dev/null; then
         check "panel ($compiler): fields, where declared and allocated; each kind of value written and undone; a source newer or gone ($out)" '[ -z "$out" ]'
         out=$(python3 tests/c_types.py "$hp" toys "$compiler" "$t/panel" 2>/dev/null) || out="${out:-it ended with an error}"
         check "C by type ($compiler): how many of each, what points to what, single ones with their fields and who holds them ($out)" '[ -z "$out" ]'
+        # what only the variables of a function lead to that keeps no frame pointer and pushes arguments for the call it waits in
+        out=$("$compiler" -g -O2 -fomit-frame-pointer -o "$t/pushed" toys/pushed.c && "$hp" index --after 800 --types "$t/pushed" 2>/dev/null |
+            awk -F"$tab" '$1 == "type" { print $4 " " $9 }' > "$t/pushed.types"
+            for want in Apple Berry Cherry Date; do grep -qxE "1 (struct )?$want" "$t/pushed.types" || echo "no $want;"; done)
+        check "C by type ($compiler): the variables of a function without a frame pointer, whose stack pointer moves ($out)" '[ -z "$out" ]'
         out=$(python3 tests/c_churn.py "$hp" toys "$compiler" "$t/panel" 2>/dev/null) || out="${out:-it ended with an error}"
         check "C by type ($compiler): of a program that makes and frees all the time ($out)" '[ -z "$out" ]'
         out=$(python3 tests/names.py "$hp" toys "$compiler" "$t/panel" 2>/dev/null) || out="${out:-it ended with an error}"

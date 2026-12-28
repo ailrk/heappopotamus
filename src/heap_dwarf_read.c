@@ -542,6 +542,17 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                                     : Arch_IsFpRegister(Arch_Here(), v.block[0]) ? L_fp
                                     : v.block[0] == 0x50 + Arch_Here()->dwarf_sp ? L_sp
                                                                                  : L_none;
+                        /* DW_OP_call_frame_cfa, DW_OP_consts N, DW_OP_plus: clang's, of a function that moves its stack
+                         * pointer for what it calls */
+                        if (v.kind == 3 && v.block_len >= 4 && v.block[0] == 0x9c && v.block[1] == 0x11 &&
+                            v.block[v.block_len - 1] == 0x22) {
+                            u64 z = 2;
+                            i64 off = sleb(v.block, v.block_len, &z);
+                            if (z == v.block_len - 1) {
+                                d.loc = L_cfa;
+                                d.addr = (u64)off;
+                            }
+                        }
                         break;
                     case 0x02: /* location: a global's, DW_OP_addr or DW_OP_addrx alone; a local's, from its
                                 * frame's base (DW_OP_fbreg and nothing after) */

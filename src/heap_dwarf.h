@@ -57,7 +57,7 @@ typedef struct {
     i64 value; /* a type's: Go's own description of it (go_type), -1 none; a member's offset (-1 none, a bit field too); a subrange's count; an enumerator's value */
     /* A function's range (of one in several pieces the first, which is the one that is run); a global's address. Of code that
      * a function was put into (T_inlined), and of a block (T_lexical): `low` its first piece in DwFile.pieces, `high` how many */
-    u64 low, high, addr;
+    u64 low, high, addr; /* (of a function: how much above its canonical address its variables count from, L_cfa) */
     u32 encoding;
     u8 loc; /* where it is: a function's frame base (L_cfa, L_fp); a variable's place from it (L_frame: value) */
     u32 decl_file, decl_line; /* where it is declared: the file's number in its unit's table; line 0: not said */

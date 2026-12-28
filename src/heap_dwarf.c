@@ -413,19 +413,24 @@ b32 Dwarf_Frames(Proc *p, Mappings maps, u64 pc, u64 sp, u8 const *stack, u64 le
 
 b32 Dw_FrameBase(Proc *p, Mappings maps, DwFile *df, i64 fn, u64 pc, u64 fp, u64 sp, u64 cfa, u64 *base) {
     u8 loc = df->dies[fn].loc;
+    u64 more = df->dies[fn].addr;
     if (!loc && df->dies[fn].origin) {
         i64 o = Dw_At(df, df->dies[fn].origin);
         loc = o >= 0 ? df->dies[o].loc : 0;
+        more = o >= 0 ? df->dies[o].addr : 0;
     }
     if (loc == L_fp) {
         *base = fp;
         return fp != 0;
     }
-    if (loc == L_sp || (loc == L_cfa && cfa)) {
-        *base = loc == L_sp ? sp : cfa;
-        return *base != 0;
+    if (loc == L_sp) {
+        *base = sp;
+        return sp != 0;
     }
-    return loc == L_cfa && fp && Dwarf_FrameBase(p, maps, pc, fp, base);
+    if (loc != L_cfa || (!cfa && !(fp && Dwarf_FrameBase(p, maps, pc, fp, &cfa))))
+        return b_false;
+    *base = cfa + more;
+    return b_true;
 }
 
 i64 Dw_VarType(DwFile *df, Die *v) {
