@@ -2308,6 +2308,11 @@ internal b32 panel_of(Map *map, Proc *p, Model *model, Arena *arena, String8 id,
     b32 typed = c && !said.by_runtime &&
                 Dwarf_ObjectWhole(p, look->maps, c, site_pc, look->chunks, look->count, at, PANEL_FIELDS,
                                   parts_open(map, c), arena, &object);
+    /* (and so its fields, which were read after that) */
+    if (typed && !Look_Lives(look, (u32)of.chunk)) {
+        pen_line(&pen, Str8Lit("this one is gone: the program freed it since the last look"), Paint_Comment);
+        goto done;
+    }
     if (typed && object.part_size)
         part_opened(map, &object);
     /* What says most about a cell comes first: that part is what opens. Before the parts, what it is, which is seen
