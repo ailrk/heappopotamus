@@ -895,6 +895,8 @@ if command -v python3 > /dev/null; then
     # the program starts another in its place: said, and nothing learned before is written into it
         out=$(python3 tests/exec.py "$hp" "$t/toy-told" 2>&1)
         check "exec: a program that became another is told, and an id from before is not written into it ($out)" '[ -z "$out" ]'
+        out=$(python3 tests/signals.py "$hp" 2>&1)
+        check "open: the program begins with no signal ignored and none held back ($out)" '[ -z "$out" ]'
         out=$(python3 tests/late.py "$hp" "$t/toy-told" "${CC:-cc}" 2>&1)
         check "late: an allocator that a wrapper's program or a library brings after the first look is found ($out)" '[ -z "$out" ]'
     fi

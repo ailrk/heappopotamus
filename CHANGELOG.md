@@ -169,6 +169,8 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   GLIBC_2.38 not found`. Now any from 2.17 on (2012) will do.
 - The stacks of all threads are on the map with new systems too (glibc from 2.42, Linux from 6.13). Most were missing there,
   and what only their variables point to had no type.
+- A program you open begins with no signal ignored, as from a terminal. SIGPIPE was: a script's endless writer into `head`
+  never ended.
 - Attached to a program, no living block is missing from the map any more. Many alike,
   with the same text in each, were taken for freed ones that malloc keeps.
 - Attached to a program that makes and frees all the time, a block that had

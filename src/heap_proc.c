@@ -306,6 +306,13 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
          * here without close-on-exec (the two just opened; a file a library opened; a pipe to another
          * program, whose reader would wait for ever while this one has its other end) is closed */
         close_but(fd, report[1], fds_end);
+        /* As from a terminal: no signal ignored, none held back. Both stay over an exec, and we ignore SIGPIPE, as whoever
+         * started us may: a script's endless writer into `head` would never end */
+        for (int sig = 1; sig < NSIG; sig++)
+            signal(sig, SIG_DFL);
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, 0);
         if (!probed) {
             setenv("LD_PRELOAD", preload, 1);
             setenv("HEAPPOPOTAMUS_FD", fd_text, 1);
