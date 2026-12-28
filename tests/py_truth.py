@@ -166,22 +166,25 @@ def measured(**env):
         return p.stdout.read(int(p.stdout.readline().split(b"\t")[1])).decode(errors="replace")
 
     look = lambda: ask("refresh", NL + T.join(["0", "0", "30000", "30000", "2", "", "150"]))
-    ask("open", T.join([python, "", state + "/truth.py", script]))
-    for _ in range(240):
-        time.sleep(0.25)
-        look()
-        ask("index-delta", "0")
-        if os.path.exists(truth):
-            break
+
+    def until(there):  # (the types are asked for again only when ten times as long has passed as they took: a while, if it is slow)
+        end = time.time() + 300
+        while time.time() < end and not there():
+            time.sleep(0.25)
+            look()
+            ask("index-delta", "0")
+        return there()
+
+    opened = ask("open", T.join([python, "", state + "/truth.py", script]))
+    there = until(lambda: os.path.exists(truth))
     time.sleep(1.5)
     os.path.exists(told) and os.remove(told)
     began = time.time()
-    look()
-    for _ in range(240):
-        if os.path.exists(told):
-            break
-        time.sleep(0.25)
-        look()
+    if not there or not until(lambda: os.path.exists(told)):
+        names = [l.split(T)[7] for l in ask("index").split(NL) if l.startswith("n" + T)]
+        p.kill()
+        print(f"{env}: {'the types were not told' if there else 'the program did not say its own numbers'} within 300 s; at open: {opened[:200]!r}; the map: {names[:12]}", end="")
+        sys.exit(1)
     took = time.time() - began
     p.stdin.write(b"quit\t0\n")
     p.stdin.close()

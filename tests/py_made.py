@@ -75,7 +75,8 @@ def asked(**env):
 
     ask("open", T.join([python, "", state + "/main.py"]))
     places, said, made = {}, {}, {}
-    for _ in range(120):
+    until = time.time() + 300  # (asked for again only when ten times as long has passed as it took)
+    while time.time() < until:
         time.sleep(0.5)
         ask("refresh", NL + T.join(["0", "0", "30000", "30000", "2", "", "150"]))
         if not os.path.exists(told):

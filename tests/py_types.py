@@ -39,11 +39,14 @@ class Session:
                 self.growing.add(f[1])
 
     def ready(self, key):
-        """until the toy is ready: the last thing it makes is there"""
-        for _ in range(40):
+        """until all that the toy makes was counted. Its last object is there before what it holds is, and the types are asked for
+        again only when ten times as long has passed as they took: on a slow machine that is a while"""
+        until = time.time() + 300
+        while time.time() < until:
             time.sleep(0.25)
             self.look()
-            if key in self.names:
+            held = re.search(r"holds ([0-9.]+) MB$", self.names.get(key, ""))
+            if held and float(held[1]) > 5:
                 break
         time.sleep(1)
         self.look()
@@ -78,9 +81,12 @@ for how in [{}, {"PYTHONMALLOC": "malloc"}]:
 
 s = Session("leak")
 s.ready("type/heap_shop.Wide")
-for _ in range(20):
+until = time.time() + 200  # (growing is told after some counts, and on a slow machine these are far apart)
+for k in range(200):
     time.sleep(1)
     s.look()
+    if k >= 20 and (s.growing or time.time() > until):
+        break
 expect("a leak: the class that is made, and not the strings it holds", s.growing == {"type/__main__.Box", "own/__main__"}, s.growing)
 s.end()
 shutil.rmtree(state, ignore_errors=True)
