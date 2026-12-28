@@ -236,7 +236,8 @@ internal int chunk_addr_cmp(void const *a, void const *b, void *ctx) {
 
 /* the chunks of runtimes that walk their own (GHC's), as they are now, in place of what events
  * said of them (a chunk the events knew keeps its stack and its birth). Sorted by address */
-internal Chunk *walked_in(Watch *map, Look *look, Mappings maps, Chunk *chunks, u32 *n, u64 *live_bytes, Arena *arena) {
+internal Chunk *walked_in(Watch *map, Look *look, Mappings maps, Chunk *chunks, u32 *n, u64 *live_bytes, b32 by_type,
+                          Arena *arena) {
     Proc *p = map->proc;
     Model *m = map->model;
     u32 none = Model_NoStack(m);
@@ -247,8 +248,10 @@ internal Chunk *walked_in(Watch *map, Look *look, Mappings maps, Chunk *chunks, 
         if (!rt || !rt->walk)
             continue;
         u32 got = 0;
+        b32 its_pages = by_type && rt->walk_pages;
+        look->pages = look->pages || its_pages;
         Rt_LeftOutTaken(p); /* (what was said between two looks is not this walk's) */
-        Chunk *walked = rt->walk(p, maps, id, arena, &got);
+        Chunk *walked = (its_pages ? rt->walk_pages : rt->walk)(p, maps, id, arena, &got);
         u64 left_out = Rt_LeftOutTaken(p);
         if (left_out)
             look->left_out = Str8F(look->arena, "%.*s of its %s heap are left out: it is too big to be read whole",
@@ -379,7 +382,7 @@ internal MappingSeen *mappings_seen(Watch *w, Look *look, Arena *arena) {
 
 /* ---- a look ---- */
 
-Look *Look_Take(Watch *w) {
+Look *Look_Take(Watch *w, b32 by_type) {
     Arena *arena = ArenaAlloc(GB(16));
     Look *look = PushStruct(arena, Look);
     look->arena = arena;
@@ -465,7 +468,7 @@ Look *Look_Take(Watch *w) {
             }
         }
     }
-    chunks = walked_in(w, look, maps, chunks, &n, &stats.live_bytes, aside.arena);
+    chunks = walked_in(w, look, maps, chunks, &n, &stats.live_bytes, by_type, aside.arena);
     look->chunks = PushArrayNoZero(arena, Chunk, n + 1);
     MemCopy(look->chunks, chunks, (usize)n * sizeof(Chunk));
     chunks = look->chunks;
@@ -502,6 +505,14 @@ Look *Look_Take(Watch *w) {
     look->alive = Proc_Alive(p);
     look->tap_trouble = Runtime_TapTrouble(p, arena).size > 0;
     return look;
+}
+
+b32 Look_IsPage(Look const *look, i64 chunk) {
+    if (!look->pages || chunk < 0)
+        return b_false;
+    u32 allocator = look->chunks[chunk].allocator;
+    Runtime const *rt = allocator ? Look_RuntimeOf(look, allocator) : 0;
+    return rt && rt->walk_pages;
 }
 
 Look *Look_Keep(Look *look) {

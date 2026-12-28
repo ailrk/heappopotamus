@@ -467,6 +467,44 @@ internal u32 fake_places(Proc *p, Chunk const *chunks, u32 n, Arena *arena, Stri
     return 2;
 }
 
+#ifdef WITH_WALK /* (tests/type_look.py) */
+enum {
+    PAGE = 4096,
+    EACH = 64 /* bytes of an object, and as many free behind it */
+};
+
+/* two pages of the program's own that no file has: there its heap is said to be */
+internal u64 fake_heap(Mappings maps) {
+    for (u32 i = 0; i < maps.count; i++) {
+        Mapping const *m = &maps.maps[i];
+        if (m->readable && m->writable && !m->path.size && m->hi - m->lo >= 2 * PAGE)
+            return m->lo;
+    }
+    return 0;
+}
+
+internal Chunk *fake_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
+    Unused(p);
+    u64 at = fake_heap(maps);
+    *count = at ? 2 * PAGE / (2 * EACH) : 0;
+    Chunk *out = PushArray(arena, Chunk, *count + 1);
+    for (u32 i = 0; i < *count; i++)
+        out[i] = (Chunk){ at + (u64)i * 2 * EACH, EACH, BORN_BEFORE, 0, (u16)allocator, 0, 0 };
+    return out;
+}
+#endif
+#ifdef WITH_PAGES
+internal Chunk *fake_walk_pages(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
+    Unused(p);
+    u64 at = fake_heap(maps);
+    *count = at ? 2 : 0;
+    Chunk *out = PushArray(arena, Chunk, 3);
+    for (u32 i = 0; i < *count; i++)
+        out[i] = (Chunk){ at + (u64)i * PAGE, PAGE, BORN_BEFORE, 0, (u16)allocator, 0, 0 };
+    return out;
+}
+#endif
+
 internal Runtime const Runtime_Fake = { .name = "fake",
                                         .language = "Fake",
                                         .types = fake_types,
@@ -476,5 +514,11 @@ internal Runtime const Runtime_Fake = { .name = "fake",
                                         .value_whole = fake_whole,
                                         .places = fake_places,
                                         .values_made = fake_values_made,
+#ifdef WITH_WALK
+                                        .walk = fake_walk,
+#endif
+#ifdef WITH_PAGES
+                                        .walk_pages = fake_walk_pages,
+#endif
                                         .moves = b_true };
 HEAP_RUNTIME_EXPORT(Runtime_Fake);
