@@ -68,7 +68,7 @@ fn main() {
     let letters: Vec<char> = "h\u{e9}y \u{732b}".chars().collect();
     println!("char[]\t{}", letters.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>().join(", "));
     let pets: Vec<std::rc::Rc<dyn Pet>> = (0..3).map(|i| std::rc::Rc::new(Cat { number: 131 + i }) as std::rc::Rc<dyn Pet>).collect();
-    println!("Rc<dyn left::Pet, alloc::alloc::Global>.ptr\t{}", pets.iter().map(|p| format!("Cat {{{}}}", p.legs())).collect::<Vec<_>>().join(", "));
+    println!("Rc<dyn left::Pet, alloc::alloc::Global>.value\t{}", pets.iter().map(|p| format!("Cat {{{}}}", p.legs())).collect::<Vec<_>>().join(", "));
     let had = std::rc::Rc::new(Gone { word: "dropped".to_string() + " word" });
     let gone = std::rc::Rc::downgrade(&had);
     drop(had);
