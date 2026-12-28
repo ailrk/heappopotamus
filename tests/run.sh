@@ -300,6 +300,19 @@ if [ -x dist/toy-hs ]; then
             check "ghc: by type, of a program with a nursery of $nursery MB and threads that come and go ($came of $looks looks $out)" '[ $came = 2 ]'
         done
     fi
+    # and one that makes ByteStrings: thousands of collections a second, and most of what outlives one is passing. Each person's name
+    # says their number, on every one shown
+    if command -v ghc > /dev/null && ghc -O -threaded -rtsopts -outputdir "$t/hs-pinned" -o "$t/toy-hs-pinned" toys/hs/Pinned.hs > "$t/hs-pinned.log" 2>&1; then
+        came=0 looks=0 shown=0 wrong=0
+        while [ $came -lt 3 ] && [ $looks -lt 9 ]; do
+            looks=$((looks + 1))
+            "$hp" index --after 1000 --types --values Main.Person "$t/toy-hs-pinned" > "$t/pinned" 2>/dev/null
+            grep -q "^type${tab}own${tab}value${tab}1000${tab}.*Main.Person" "$t/pinned" && came=$((came + 1))
+            shown=$((shown + $(grep -cE '^value.Person "n([0-9]+)" \1' "$t/pinned")))
+            wrong=$((wrong + $(grep '^value.Person ' "$t/pinned" | grep -cvE '^value.Person "n([0-9]+)" \1')))
+        done
+        check "ghc: by type, of a program that makes ByteStrings all the time, and each one's own values ($came of $looks looks, $shown right, $wrong wrong)" '[ $came = 3 ] && [ $shown -ge 20 ] && [ $wrong = 0 ]'
+    fi
     # one that works out the fields of old objects while it collects many times a second
     if command -v ghc > /dev/null && command -v python3 > /dev/null &&
         ghc -O -threaded -rtsopts -outputdir "$t/hs-cells" -o "$t/toy-hs-cells" toys/hs/Cells.hs > "$t/hs-cells.log" 2>&1; then
