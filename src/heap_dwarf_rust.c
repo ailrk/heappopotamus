@@ -102,3 +102,76 @@ u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *
     }
     return NO_KIND;
 }
+
+internal DwField const *field_of(DwType const *is, char const *name) {
+    for (u32 f = 0; f < is->field_count; f++)
+        if (Str8Match(is->fields[f].name, Str8C(name)))
+            return &is->fields[f];
+    return 0;
+}
+
+/* a type without its other names; good until another is taken */
+internal DwType const *bare_of(Census const *c, u32 file, u32 type) {
+    DwType const *types = c->types[file].types;
+    return &types[types[type].bare];
+}
+
+void Rust_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *out, u32 before, u32 count) {
+    DwFile *df = &s->files[file];
+    i64 die = c->trees[file].die_of[type];
+    DwType const is = c->types[file].types[type]; /* (a copy: making a kind may move them) */
+    DwField const *len = field_of(&is, "len");
+    b32 node = Str8HasPrefix(is.name, Str8Lit("LeafNode<"));
+    if (len && bare_of(c, file, len->type)->size != (node ? 2 : 8))
+        return; /* (another's, of the same name) */
+    if (Str8HasPrefix(is.name, Str8Lit("RawVec<"))) {
+        i64 item = Dw_TypeFor(df, die, Str8Lit("T"));
+        u32 to = Kind_OfDie(c, s, file, item);
+        for (u32 i = before; i < count; i++)
+            out[i].to = to;
+    } else if (len && (Str8HasPrefix(is.name, Str8Lit("Vec<")) || Str8HasPrefix(is.name, Str8Lit("VecDeque<")))) {
+        DwField const *head = field_of(&is, "head");
+        u64 cap = 0;
+        b32 has_cap = head && Rust_CapAt(df, die, &cap);
+        for (u32 i = before; i < count; i++) {
+            out[i].len_at = (u32)(off + len->off) + 1;
+            out[i].head_at = head ? (u32)(off + head->off) + 1 : 0;
+            out[i].cap_at = has_cap ? (u32)(off + cap) + 1 : 0;
+        }
+    } else if (Str8HasPrefix(is.name, Str8Lit("RawTable<")) && field_of(&is, "table")) {
+        /* a hash table: its pointer is to the marks of its places, and the items lie before those, the first last */
+        DwField const *in = field_of(&is, "table");
+        DwType const inner = *bare_of(c, file, in->type);
+        DwField const *marks = field_of(&inner, "ctrl"), *items = field_of(&inner, "items"),
+                      *mask = field_of(&inner, "bucket_mask");
+        i64 item = Dw_TypeFor(df, die, Str8Lit("T"));
+        u32 to = Kind_OfDie(c, s, file, item);
+        for (u32 i = before; i < count; i++) {
+            if (!marks || !items || !mask || out[i].off != off + in->off + marks->off)
+                continue;
+            out[i].to = to;
+            out[i].table = b_true;
+            out[i].len_at = (u32)(off + in->off + items->off) + 1;
+            out[i].head_at = (u32)(off + in->off + mask->off) + 1;
+        }
+    } else if (Str8HasPrefix(is.name, Str8Lit("alloc::boxed::Box<[")) && field_of(&is, "length")) {
+        for (u32 i = before; i < count; i++)
+            out[i].len_at = (u32)(off + field_of(&is, "length")->off) + 1;
+    } else if (len && node) {
+        /* a node of a map's tree: only so many of its keys and values are there */
+        for (u32 i = before; i < count; i++)
+            for (u32 f = 0; f < is.field_count; f++) {
+                DwType const *row = bare_of(c, file, is.fields[f].type);
+                u64 from = off + is.fields[f].off;
+                if (row->kind != DwType_Array || !row->count || out[i].off < from || out[i].off >= from + row->size)
+                    continue;
+                PtrIf *made = PushStruct(c->data, PtrIf);
+                *made = (PtrIf){ .too = out[i].when,
+                                 .off = (u32)(off + len->off),
+                                 .size = 2,
+                                 .below = (u32)((out[i].off - from) / (row->size / row->count)) + 1 };
+                out[i].when = made;
+                out[i].maybe = b_false;
+            }
+    }
+}

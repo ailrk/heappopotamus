@@ -177,13 +177,6 @@ internal u32 vacant_of(Census *c, u32 kind) {
     return c->kinds[kind].vacant - 1;
 }
 
-internal DwField const *field_of(DwType const *is, char const *name) {
-    for (u32 f = 0; f < is->field_count; f++)
-        if (Str8Match(is->fields[f].name, Str8C(name)))
-            return &is->fields[f];
-    return 0;
-}
-
 /* where the pointers of a type are looked for */
 typedef struct {
     Census *c;
@@ -228,68 +221,12 @@ internal void ptrs_add(PtrsOf *o, u32 type, u64 off, u32 depth, b32 maybe, PtrIf
     if (is.kind != DwType_Struct || o->count == before)
         return;
 
-    Die const *die = &o->s->files[o->file].dies[c->trees[o->file].die_of[bare]];
-    if (!die->rust) {
-        if (!die->c)
-            o->count = Cpp_Pointers(c, o->s, o->file, c->trees[o->file].die_of[bare], off, o->out, before, o->count);
-        return;
-    }
-    /* Rust's own: a list has its items as a pointer to letters, whatever they are, and its owner says how many */
-    DwField const *len = field_of(&is, "len");
-    b32 node = Str8HasPrefix(is.name, Str8Lit("LeafNode<"));
-    if (len && c->types[o->file].types[c->types[o->file].types[len->type].bare].size != (node ? 2 : 8))
-        return; /* (another's, of the same name) */
-    if (Str8HasPrefix(is.name, Str8Lit("RawVec<"))) {
-        i64 item = Dw_TypeFor(&o->s->files[o->file], c->trees[o->file].die_of[bare], Str8Lit("T"));
-        u32 to = Kind_OfDie(c, o->s, o->file, item);
-        for (u32 i = before; i < o->count; i++)
-            o->out[i].to = to;
-    } else if (len && (Str8HasPrefix(is.name, Str8Lit("Vec<")) || Str8HasPrefix(is.name, Str8Lit("VecDeque<")))) {
-        DwField const *head = field_of(&is, "head");
-        u64 cap = 0;
-        b32 has_cap = head && Rust_CapAt(&o->s->files[o->file], c->trees[o->file].die_of[bare], &cap);
-        for (u32 i = before; i < o->count; i++) {
-            o->out[i].len_at = (u32)(off + len->off) + 1;
-            o->out[i].head_at = head ? (u32)(off + head->off) + 1 : 0;
-            o->out[i].cap_at = has_cap ? (u32)(off + cap) + 1 : 0;
-        }
-    } else if (Str8HasPrefix(is.name, Str8Lit("RawTable<")) && field_of(&is, "table")) {
-        /* a hash table: its pointer is to the marks of its places, and the items lie before those, the first last */
-        DwField const *in = field_of(&is, "table");
-        DwType const inner = c->types[o->file].types[c->types[o->file].types[in->type].bare];
-        DwField const *marks = field_of(&inner, "ctrl"), *items = field_of(&inner, "items"),
-                      *mask = field_of(&inner, "bucket_mask");
-        i64 item = Dw_TypeFor(&o->s->files[o->file], c->trees[o->file].die_of[bare], Str8Lit("T"));
-        u32 to = Kind_OfDie(c, o->s, o->file, item);
-        for (u32 i = before; i < o->count; i++) {
-            if (!marks || !items || !mask || o->out[i].off != off + in->off + marks->off)
-                continue;
-            o->out[i].to = to;
-            o->out[i].table = b_true;
-            o->out[i].len_at = (u32)(off + in->off + items->off) + 1;
-            o->out[i].head_at = (u32)(off + in->off + mask->off) + 1;
-        }
-    } else if (Str8HasPrefix(is.name, Str8Lit("alloc::boxed::Box<[")) && field_of(&is, "length")) {
-        for (u32 i = before; i < o->count; i++)
-            o->out[i].len_at = (u32)(off + field_of(&is, "length")->off) + 1;
-    } else if (len && node) {
-        /* a node of a map's tree: only so many of its keys and values are there */
-        for (u32 i = before; i < o->count; i++)
-            for (u32 f = 0; f < is.field_count; f++) {
-                DwType const *row = &c->types[o->file].types[c->types[o->file].types[is.fields[f].type].bare];
-                u64 from = off + is.fields[f].off;
-                if (row->kind != DwType_Array || !row->count || o->out[i].off < from ||
-                    o->out[i].off >= from + row->size)
-                    continue;
-                PtrIf *made = PushStruct(c->data, PtrIf);
-                *made = (PtrIf){ .too = o->out[i].when,
-                                 .off = (u32)(off + len->off),
-                                 .size = 2,
-                                 .below = (u32)((o->out[i].off - from) / (row->size / row->count)) + 1 };
-                o->out[i].when = made;
-                o->out[i].maybe = b_false;
-            }
-    }
+    i64 die = c->trees[o->file].die_of[bare];
+    Die const *its = &o->s->files[o->file].dies[die];
+    if (its->rust)
+        Rust_Pointers(c, o->s, o->file, bare, off, o->out, before, o->count);
+    else if (!its->c)
+        o->count = Cpp_Pointers(c, o->s, o->file, die, off, o->out, before, o->count);
 }
 
 b32 Ptr_Holds(KindPtr const *ptr, u8 const *bytes, u64 at, u64 len) {

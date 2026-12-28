@@ -213,6 +213,9 @@ typedef enum {
 } RustRoom;
 /* the kind a chunk is one of, or has room for (*room); NO_KIND: it isn't Rust's, or nobody knows */
 u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *room);
+/* The pointers out[before..count) are those of a struct (a type of a file's): what they lead to, and where it says how many, if it
+ * is one of the library's own. It has a list's items as a pointer to letters, whatever they are, and its owner says how many */
+void Rust_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *out, u32 before, u32 count);
 
 /* ---- what C++ and its library put into a chunk (heap_dwarf_cpp.c) ---- */
 
