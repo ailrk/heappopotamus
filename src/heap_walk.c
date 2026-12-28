@@ -212,20 +212,66 @@ internal u32 take_out_fastbins(Walk *w, u64 arena) {
     return n;
 }
 
-/* Chunks in a tcache, by their key: glibc (2.34 and later) writes a
- * random number of its own, the same for the whole process, in the second
- * word of every chunk it puts in a tcache (to catch a double free). Wherever
- * the tcache's heads are (glibc 2.44 has them outside the heap), its chunks
- * say where they are. The key: the value most often found there that is no
- * address and looks random. */
+internal b32 is_libc(String8 path) {
+    return Str8HasPrefix(Str8PathBase(path), Str8Lit("libc.so")) || Str8HasPrefix(Str8PathBase(path), Str8Lit("libc-"));
+}
+
+#define LIBC_DATA_MAX MB(16)
+
+/* is mapping i data of glibc's: of its file, or the bss after it? (any: of any file) */
+internal b32 is_data_of_libc(Mappings maps, u32 i, b32 any) {
+    Mapping *m = &maps.maps[i];
+    if (!m->readable || !m->writable || m->hi - m->lo > LIBC_DATA_MAX)
+        return b_false;
+    Mapping *of = !m->path.size && i > 0 && m[-1].hi == m->lo ? m - 1 : m;
+    return any ? of->path.size && of->path.str[0] == '/' : is_libc(of->path);
+}
+
 internal int u64_cmp(void const *a, void const *b, void *ctx) {
     Unused(ctx);
     u64 x = *(u64 const *)a, y = *(u64 const *)b;
     return x < y ? -1 : x > y;
 }
 
-internal u32 take_out_keyed(Walk *w, Mappings maps, u64 *key_out) {
+/* The words of glibc's own variables, sorted: its data and the bss after it. Of a program with no libc of its own mapped
+ * (linked statically), those of its files */
+internal u64 *libc_words(Proc *p, Mappings maps, Arena *arena, u32 *count) {
+    u64 total = 0;
+    for (u32 pass = 0; pass < 2 && !total; pass++)
+        for (u32 i = 0; i < maps.count; i++)
+            if (is_data_of_libc(maps, i, pass == 1))
+                total += (maps.maps[i].hi - maps.maps[i].lo) / 8;
+    u64 *words = PushArrayNoZero(arena, u64, total + 1);
+    u32 n = 0;
+    for (u32 pass = 0; pass < 2 && !n; pass++)
+        for (u32 i = 0; i < maps.count; i++) {
+            if (!is_data_of_libc(maps, i, pass == 1))
+                continue;
+            Region r = read_region(p, maps.maps[i].lo, maps.maps[i].hi - maps.maps[i].lo, arena);
+            for (u64 off = 0; off + 8 <= r.len; off += 8)
+                words[n++] = GetLE(r.bytes + off, 8);
+        }
+    Sort(words, n, sizeof(u64), u64_cmp, 0);
+    *count = n;
+    return words;
+}
+
+/* may what is in a chunk be a tcache's link: the end of its list, or a chunk's address? */
+internal b32 links_on(Walk *w, Mappings maps, Raw const *r) {
+    u64 next = reveal(word_at(w, r->addr + 16), r->addr + 16);
+    Mapping *m = next && !(next & 15) ? Maps_Find(maps, next) : 0;
+    return !next || (m && m->writable);
+}
+
+/* Chunks in a tcache, by their key: glibc (2.34 and later) writes a random number of its own, the same for the whole
+ * process, in the second word of every chunk it puts in a tcache (to catch a double free). Wherever the tcache's heads
+ * are (glibc 2.44 has them outside the heap), its chunks say where they are. The key: the value most often found there that
+ * is one of glibc's own variables, too, in chunks whose first word is a link. (That many have it is no proof: the living
+ * ones of a type may all have the same text there, and were left out) */
+internal u32 take_out_keyed(Proc *p, Walk *w, Mappings maps) {
     ArenaTemp t = ScratchGet(&w->arena, 1);
+    u32 words = 0;
+    u64 *own = libc_words(p, maps, t.arena, &words);
     u64 *seen = PushArrayNoZero(t.arena, u64, w->raw_count + 1);
     u32 n = 0;
     for (u32 i = 0; i < w->raw_count; i++) {
@@ -234,9 +280,11 @@ internal u32 take_out_keyed(Walk *w, Mappings maps, u64 *key_out) {
             continue;
         u64 v = word_at(w, r->addr + 24);
         u32 bits = (u32)__builtin_popcountll(v);
-        if (bits < 16 || bits > 48 || Maps_Find(maps, v))
+        if (bits < 16 || bits > 48 || Maps_Find(maps, v) || !links_on(w, maps, r))
             continue;
-        seen[n++] = v;
+        u32 lo = SortedFromKeys(own, words, v);
+        if (lo < words && own[lo] == v)
+            seen[n++] = v;
     }
     Sort(seen, n, sizeof(u64), u64_cmp, 0);
     u64 key = 0;
@@ -252,13 +300,12 @@ internal u32 take_out_keyed(Walk *w, Mappings maps, u64 *key_out) {
         i = j;
     }
     ScratchRelease(t);
-    *key_out = key;
-    if (best < 2)
-        return 0; /* one alike is no pattern: a random word is as likely */
+    if (!best)
+        return 0;
     u32 taken = 0;
     for (u32 i = 0; i < w->raw_count; i++) {
         Raw *r = &w->raw[i];
-        if (r->inuse && !r->mmapped && word_at(w, r->addr + 24) == key) {
+        if (r->inuse && !r->mmapped && r->csize >= 32 && word_at(w, r->addr + 24) == key && links_on(w, maps, r)) {
             r->inuse = b_false;
             taken++;
         }
@@ -270,10 +317,6 @@ internal int raw_cmp(void const *a, void const *b, void *ctx) {
     Unused(ctx);
     u64 x = ((Raw const *)a)->addr, y = ((Raw const *)b)->addr;
     return x < y ? -1 : x > y;
-}
-
-internal b32 is_libc(String8 path) {
-    return Str8HasPrefix(Str8PathBase(path), Str8Lit("libc.so")) || Str8HasPrefix(Str8PathBase(path), Str8Lit("libc-"));
 }
 
 Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *stats) {
@@ -403,10 +446,7 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
     if (main_top) {
         for (u32 i = 0; i < maps.count && !main_arena; i++) {
             Mapping *m = &maps.maps[i];
-            b32 libc_data = m->writable && is_libc(m->path);
-            b32 libc_bss =
-                m->writable && !m->path.size && i > 0 && is_libc(maps.maps[i - 1].path) && maps.maps[i - 1].hi == m->lo;
-            if (!(libc_data || libc_bss) || m->hi - m->lo > MB(16))
+            if (!is_data_of_libc(maps, i, b_false))
                 continue;
             Region r = read_region(p, m->lo, m->hi - m->lo, arena);
             for (u64 off = ARENA_TOP; off + 8 <= r.len && !main_arena; off += 8) {
@@ -429,8 +469,7 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
     stats->found_main_arena = main_arena != 0;
 
     /* what malloc keeps aside, out: tcaches by their key (and by their heads, where those are in the heap) */
-    u64 key = 0;
-    stats->cached += take_out_keyed(&w, maps, &key);
+    stats->cached += take_out_keyed(p, &w, maps);
     for (u32 i = 0; i < tcache_count; i++)
         stats->cached += take_out_tcache(&w, tcaches[i]);
     if (main_arena)

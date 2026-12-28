@@ -1,26 +1,40 @@
 /* walked: the big blocks that malloc mapped on their own are found in a program that runs already, those next to each other
  * and small ones (M_MMAP_THRESHOLD), too; and what only reads like such a block's header, in memory the program mapped
- * itself, is none. Prints what is wrong; exits 1 if anything is. (Built with all of heappopotamus but main.c) */
+ * itself, is none. All living blocks are found, also many alike, and none that was freed and malloc keeps to give out again. Prints what is wrong; exits 1 if anything is. (Built with all of heappopotamus but main.c) */
 #define _GNU_SOURCE
 #include "heap.h"
 
 #include <malloc.h>
 #include <signal.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #define BIG   6
 #define SMALL 5
+#define ALIKE 300
+#define FREED 42 /* seven of each size: no more are kept (tcache_count) */
 
 typedef struct {
     void *big[BIG], *small[SMALL];
     u8 *own; /* mapped by the program */
+    void *alike[ALIKE], *freed[FREED];
 } Made;
 
 internal void child_run(int to) {
-    Made made;
+    static Made made;
+    for (u32 i = 0; i < FREED; i++)
+        made.freed[i] = malloc(100 + (i / 7) * 32);
+    /* the same text in the second word of each, where a block that is kept has malloc's mark; the first is a number, or 0 */
+    for (u32 i = 0; i < ALIKE; i++) {
+        u64 *words = made.alike[i] = malloc(40);
+        words[0] = i % 2 ? i : 0;
+        memcpy(words + 1, "somebody", 8);
+    }
+    for (u32 i = 0; i < FREED; i++)
+        free(made.freed[i]);
     for (u32 i = 0; i < BIG; i++)
         made.big[i] = malloc(200000 + i * 70001);
     mallopt(M_MMAP_THRESHOLD, 8192);
@@ -42,11 +56,12 @@ int main(void) {
     pid_t pid = fork();
     if (pid == 0)
         child_run(ends[1]);
-    Made made;
+    static Made made;
     Arena *arena = ArenaAlloc(GB(1));
     String8 error;
     Proc *p = pid > 0 && read(ends[0], &made, sizeof(made)) == sizeof(made) ? Proc_Attach(pid, arena, &error) : 0;
     b32 wrong = !p;
+    u32 alike = 0, freed = 0;
     if (p) {
         u32 count, big = 0, small = 0;
         WalkStats stats;
@@ -56,6 +71,10 @@ int main(void) {
                 big += chunks[c].addr == (u64)(usize)made.big[i] && chunks[c].size >= 200000 + i * 70001;
             for (u32 i = 0; i < SMALL; i++)
                 small += chunks[c].addr == (u64)(usize)made.small[i];
+            for (u32 i = 0; i < ALIKE; i++)
+                alike += chunks[c].addr == (u64)(usize)made.alike[i];
+            for (u32 i = 0; i < FREED; i++)
+                freed += chunks[c].addr == (u64)(usize)made.freed[i];
             if (chunks[c].addr - (u64)(usize)made.own < MB(2)) {
                 printf("%llu bytes at +0x%llx of the program's own memory are taken for malloc's; ",
                        (unsigned long long)chunks[c].size, (unsigned long long)(chunks[c].addr - (u64)(usize)made.own));
@@ -66,6 +85,10 @@ int main(void) {
             printf("%u of %u big blocks found, %u of %u small ones; ", big, BIG, small, SMALL);
             wrong = b_true;
         }
+    }
+    if (p && (alike != ALIKE || freed)) {
+        printf("%u of %u living blocks alike are found, and %u of %u that were freed; ", alike, ALIKE, freed, FREED);
+        wrong = b_true;
     }
     Proc_Stop(p);
     if (pid > 0) {
