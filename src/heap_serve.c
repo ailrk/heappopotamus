@@ -219,6 +219,7 @@ typedef struct {
     u64 *unheld_bytes;
     u32 unheld_sites;
     b32 unheld_partial;
+    u64 unheld_swap;
     SiteLink *site_links; /* and which site's chunks point to which other's */
     u32 site_link_count;
     HeldBy *held_by;            /* and to which chunks */
@@ -382,10 +383,11 @@ internal void unheld_say(Session *s) {
     if (asked) {
         ArenaTemp t = ScratchGet(0, 0);
         b32 all_read = b_true;
+        u64 in_swap = 0;
         SiteLink *links;
         u32 link_count;
         HeldBy_Release(s->held_by);
-        u8 *held = Look_Held(t.arena, look, s->live, &all_read, &links, &link_count, &s->held_by);
+        u8 *held = Look_Held(t.arena, look, s->live, &all_read, &in_swap, &links, &link_count, &s->held_by);
         free(s->site_links);
         s->site_links = (SiteLink *)malloc(((usize)link_count + 1) * sizeof(SiteLink));
         MemCopy(s->site_links, links, (usize)link_count * sizeof(SiteLink));
@@ -396,6 +398,7 @@ internal void unheld_say(Session *s) {
         s->unheld_chunks = (u32 *)calloc(look->site_count + 1, sizeof(u32));
         s->unheld_bytes = (u64 *)calloc(look->site_count + 1, sizeof(u64));
         s->unheld_partial = !all_read;
+        s->unheld_swap = in_swap;
         for (u32 i = 0; i < look->count; i++) {
             /* (not of a runtime that walks its own heap: what nothing points to there is garbage it has
              * not collected yet, or a frame of a stack) */
@@ -416,6 +419,7 @@ internal void unheld_say(Session *s) {
     MemCopy(look->unheld_chunks, s->unheld_chunks, (usize)Min(s->unheld_sites, look->site_count) * sizeof(u32));
     MemCopy(look->unheld_bytes, s->unheld_bytes, (usize)Min(s->unheld_sites, look->site_count) * sizeof(u64));
     look->unheld_partial = s->unheld_partial;
+    look->unheld_swap = s->unheld_swap;
     look->site_links = PushArrayNoZero(look->arena, SiteLink, s->site_link_count + 1);
     MemCopy(look->site_links, s->site_links, (usize)s->site_link_count * sizeof(SiteLink));
     look->site_link_count = s->site_link_count;
@@ -911,15 +915,22 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
             return b_false;
         }
         ArenaTemp t = ScratchGet(0, 0);
+        String8 swap = Str8(0, 0);
+        if (walked.back_from_swap)
+            swap = Str8F(t.arena, ". %.*s of its heap was in swap and came back for that",
+                         Str8Expand(Map_SizeText(t.arena, walked.back_from_swap)));
+        if (walked.left_in_swap >= KB(128)) /* (malloc maps none on its own that is smaller, unless it is told to) */
+            swap = Str8F(t.arena, "%.*s. %.*s was left in swap: big blocks in it may be missing on the map",
+                         Str8Expand(swap), Str8Expand(Map_SizeText(t.arena, walked.left_in_swap)));
         say(s, Str8(0, 0),
             Str8F(
                 t.arena,
                 "attached to %.*s (pid %d): its heap had **%u chunks** from before, found by walking it (%u heaps, %u "
                 "kept aside by malloc and left out, %u big ones mapped on their own). From now on each "
                 "allocation comes with where it was made. It stood still while it was walked: if it runs in a "
-                "terminal, its shell may take it for stopped and put it in the background (`fg` brings it back)",
+                "terminal, its shell may take it for stopped and put it in the background (`fg` brings it back)%.*s",
                 Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc), walked.chunks, walked.heaps, walked.cached,
-                walked.mmapped));
+                walked.mmapped, Str8Expand(swap)));
         ScratchRelease(t);
         s->map = Map_Make();
         s->watch = Watch_Make(s->proc, s->model);

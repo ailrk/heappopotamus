@@ -170,7 +170,9 @@ typedef struct {
 } ProcThread;
 ProcThread *Proc_Threads(Proc *p, Arena *arena, u32 *count);
 Mappings Proc_Maps(Proc *p, Arena *arena); /* sorted by address */
-Mapping *Maps_Find(Mappings m, u64 addr);  /* 0 if none holds it */
+/* is it memory of the program's alone, no file's and shared with nobody? Then what of it was never touched is zeros. 0: no */
+b32 Maps_Own(Mapping const *m);
+Mapping *Maps_Find(Mappings m, u64 addr); /* 0 if none holds it */
 /* read n regions of its memory: dst[i] gets len[i] bytes from src[i];
  * got[i] says how many arrived (0: not there any more) */
 void Proc_ReadMany(Proc *p, u64 const *src, u8 **dst, u32 const *len, u32 *got, u32 n);
@@ -190,6 +192,7 @@ typedef struct {
     i32 fd; /* < 0: not known, of any */
     u64 size, from, *words;
     u32 count;
+    b32 none_swapped; /* it had nothing in swap when this was made */
 } Pages;
 Pages Proc_Pages(Proc *p, Arena *arena);
 PageIs Proc_PageIs(Pages *pages, u64 addr);
