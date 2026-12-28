@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""whose.py HEAPPOPOTAMUS PROGRAM: whose each text and each place is, where it is known (tests/whose.c, built). Prints what is wrong; exits 1
-if anything is."""
+"""whose.py HEAPPOPOTAMUS PROGRAM [CPP]: whose each text and each place is, where it is known (tests/whose.c, built; tests/whose.cpp, too, if
+it is given). Prints what is wrong; exits 1 if anything is."""
 import os, re, subprocess, sys, tempfile, time
 
 hp, program = sys.argv[1:3]
+cpp = sys.argv[3] if len(sys.argv) > 3 else ""
 T, NL = "\t", "\n"
 wrong = []
 text = "".join(chr(ord("A") + (k * 11 + 5) % 26) for k in range(24))
@@ -112,6 +113,17 @@ _, spans = page("1", "found")
 key = next((x[4] for x in spans if len(x) > 4 and x[4] and noted.split(NL)[int(x[0]) - 1].endswith("40 B, +0")), "")
 side = page("1", "found", "panel", key)[0]
 expect("beside it who holds it, by which field", re.search(r"held by\n.*\nOrder +note +\{", side), (key, side, noted[:400]))
+
+# in C++, too, by the field as it was written: not by what a std::string is made of, nor lost behind a template's arguments
+if cpp:
+    ask("open", cpp + T + "type")
+    time.sleep(1.5)
+    for _ in range(3):
+        ask("refresh", NL + T.join(["0", "0", "3000", "3000", ".1", "", "150"]))
+        ask("index-delta", "0")
+    told = looked_for("quartz-")
+    heap = dict(re.findall(r"^0x\S+ +quartz-(\w+) .*  (\S.*), [\d.]+ K?B, \+\d+$", told, re.M))
+    expect("in C++ a place is told by the field as it was written", heap == {"name": "Dog.name", "chip": "Dog.chip", "code": "Dog.code", "value": "Box<...>.value", "more": "Box<...>.more"}, (heap, told[:1500]))
 p.stdin.write(b"quit\t0\n")
 p.stdin.close()
 expect("it ends as it should", p.wait(20) == 0)
