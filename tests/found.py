@@ -74,6 +74,13 @@ expect("each of the forty copies is told: where, and what stands around", len(fo
 key = next(x[4] for x in spans if len(x) > 4 and x[4] and x[4].startswith("h"))
 side, ways = page("panel", key)
 expect("beside it all of that text, and the way to its chunk", f"value{NL}" in side and copy in side and "copy_new" in side and any(len(x) > 6 and x[6].startswith("0x") for x in ways), (side, ways))
+# between another level and the next look there is no map: nothing is said, and nothing ends
+ask("grain", "address")
+expect("asked for before the next look: empty", (page("panel", key)[0], page()[0]) == ("", ""), "")
+look()
+expect("and there again after it", copy in page("panel", key)[0], page("panel", key)[0][:300])
+ask("grain", "site")
+look()
 _, text, _ = whole(part.upper())
 expect("a word in capitals is meant so", "0 times as text" in text and "none" in text, text)
 _, text, _ = whole("AB")
