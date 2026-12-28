@@ -3762,6 +3762,20 @@ internal String8 search_far(Arena *arena, SearchState const *is) {
     return Str8F(arena, "still reading, %llu %% so far", (unsigned long long)(is->all ? is->done * 100 / is->all : 0));
 }
 
+/* what of a program attached to wasn't read, and why: a line, or empty */
+internal String8 search_unread(Arena *arena, SearchState const *is) {
+    if (is->unseen)
+        return Str8F(
+            arena,
+            "%snot read: the system tells only root which of its pages are there, and reading the others would "
+            "change the program",
+            is->read ? "some of it was " : "");
+    if (is->swapped)
+        return Str8F(arena, "%.*s of it is in swap and wasn't read: that would bring it back into the program's memory",
+                     Str8Expand(Types_Size(arena, is->swapped)));
+    return Str8(0, 0);
+}
+
 /* `parse_row`, or `parse_row, others`: in so many places at most */
 internal String8 whose_short(Whose *whose, Arena *arena, u32 who, b32 others, u32 places) {
     String8 more = others ? Str8Lit(", others") : Str8(0, 0);
@@ -3827,8 +3841,9 @@ b32 Map_Texts(Map *map, HeapSearch *texts, Whose *whose, Arena *arena, u64 k, St
     u32 count = Search_Texts(texts, arena, first, TEXTS_ROWS, rows);
     Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
     String8 far = search_far(arena, &is);
-    if (is.ended && !is.read && is.failed) {
-        pen_put(&pen, Str8Lit("its memory can't be read"), Paint_Comment);
+    String8 unread = search_unread(arena, &is);
+    if (is.ended && !is.read && (is.failed || is.unseen)) {
+        pen_put(&pen, unread.size ? unread : Str8Lit("its memory can't be read"), Paint_Comment);
         pen_newline(&pen);
         goto done;
     }
@@ -3847,6 +3862,10 @@ b32 Map_Texts(Map *map, HeapSearch *texts, Whose *whose, Arena *arena, u64 k, St
                    : Str8Lit("also of what nobody uses any more, as long as nothing is written over it"),
             Paint_Comment);
     pen_newline(&pen);
+    if (unread.size) {
+        pen_put(&pen, unread, Paint_Comment);
+        pen_newline(&pen);
+    }
     pen_newline(&pen);
     pen_put(&pen, Str8Lit("times  copies take  each      from                      text"), Paint_Heading);
     pen_newline(&pen);
@@ -4091,6 +4110,9 @@ b32 Map_TextPanel(Map *map, Proc *p, SearchText const *of, HeapSearch *places, W
         String8 far = search_far(arena, &is);
         if (is.hits > n)
             pen_line(&pen, Str8F(arena, "and %.*s more", Str8Expand(Types_Number(arena, is.hits - n))), Paint_Comment);
+        String8 unread = search_unread(arena, &is);
+        if (unread.size)
+            pen_line(&pen, unread, Paint_Comment);
         if (far.size)
             pen_line(&pen, far, Paint_Comment);
         else if (!n)
@@ -4295,8 +4317,8 @@ b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, Strin
     HeapSearch *searches[FOUND_PARTS];
     SearchState is[FOUND_PARTS];
     u64 all = 0, kept = 0, begins[FOUND_PARTS + 1] = { 0 }; /* each part's first row */
-    String8 says = Str8(0, 0), far = says;
-    b32 gone = b_false;
+    String8 says = Str8(0, 0), far = says, unread = says;
+    b32 gone = b_false, none_read = b_false;
     u32 some = 0;
     for (u32 i = 0; i < FOUND_PARTS; i++) {
         searches[i] = of->parts[i].search;
@@ -4308,6 +4330,9 @@ b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, Strin
         gone = gone || is[i].gone;
         if (!far.size)
             far = search_far(arena, &is[i]);
+        if (!unread.size)
+            unread = search_unread(arena, &is[i]);
+        none_read = none_read || (is[i].unseen && !is[i].read);
         if (!searches[i] || (of->held && i != Found_Number && !is[i].hits))
             continue;
         String8 times = Types_Number(arena, is[i].hits);
@@ -4321,12 +4346,16 @@ b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, Strin
                                               : "text");
     }
     pen_topic(&pen, value_short(arena, Str8F(arena, "\"%.*s\"", Str8Expand(ends_shown(arena, of->word))), 0, 60),
-              Str8F(arena, "%.*s%s%.*s", Str8Expand(says), far.size ? "; " : "", Str8Expand(far)));
+              none_read ? Str8Lit("not looked for")
+                        : Str8F(arena, "%.*s%s%.*s", Str8Expand(says), far.size ? "; " : "", Str8Expand(far)));
     pen_line(&pen,
-             gone       ? Str8Lit("the program ended while it was read: this is not all of it")
+             none_read  ? unread
+             : gone     ? Str8Lit("the program ended while it was read: this is not all of it")
              : of->held ? Str8Lit("only this very value: what points into the middle of something isn't found by it")
                         : Str8Lit("also in what nobody uses any more, as long as nothing is written over it"),
              Paint_Comment);
+    if (unread.size && !none_read)
+        pen_line(&pen, unread, Paint_Comment);
     if (all) {
         pen_put(&pen, Str8Lit("in  "), Paint_Heading);
         pen_whose(&pen, of->whose, searches, FOUND_PARTS, 6);
@@ -4374,7 +4403,7 @@ b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, Strin
         pen_put(&pen, place_in(&in, arena, hit->addr), who <= WHOSE_FREED ? Paint_Comment : 0)->key = key;
         pen_newline(&pen);
     }
-    if (!count)
+    if (!count && !none_read)
         pen_line(&pen, far.size ? Str8Lit("none yet") : Str8Lit("none"), Paint_Comment);
     if (all > kept && k == Map_FoundCount(of))
         pen_line(&pen, Str8F(arena, "and %.*s more, which aren't kept", Str8Expand(Types_Number(arena, all - kept))),
