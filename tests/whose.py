@@ -76,6 +76,27 @@ tail = [r.split("  ")[-1].strip() for r in all_rows[-5:]]
 expect("what is somebody's first, what is freed last, each by address", tail == ["not known"] * 2 + ["freed"] * 3 and at[:319] == sorted(at[:319]) and at[319:321] == sorted(at[319:321]) and at[321:] == sorted(at[321:]), tail)
 where = [r[17 + 50 + 17 - 1:] for r in all_rows]
 expect("each says what it is in", sum(w == "parse_row, 160 B, +64" for w in where) == 293 and sum(w.startswith("variable, in ") for w in where) == 3 and sum(w == "keep_name, 48 B, +0" for w in where) == 20, where[-12:])
+
+
+def looked_for(word):
+    ask("find", "20" + T + word)
+    time.sleep(0.8)
+    page("1", "found")
+    return page("1", "found")[0]
+
+
+# who holds something, by its address; and bytes, which may be meant as text
+marked = looked_for("".join(chr(ord("a") + (k * 7 + 1) % 26) for k in range(20)))
+where = re.search(r"^(0x\S+)  .* held_new, 80 B, \+0$", marked, re.M)
+expect("the one that is held", where, marked)
+if where:
+    for typed in (where[1], where[1][2:]):
+        told = looked_for(typed)
+        whose = counted(told.split(NL)[2].removeprefix("in  "))
+        expect("who holds an address: five chunks and a variable, and not the one that has its middle", told.startswith(f'"{typed}"  held at ') and whose.get("hold_new") == 5
+               and len(re.findall(rf"^0x\S+  {where[1]} .* hold_new, 32 B, \+8$", told, re.M)) == 5 and f"holder, in {os.path.basename(program)}'s data" in told, told)
+told = looked_for("46 51 42 4d 58 49 54 45")
+expect("bytes are told as bytes, and as text", told.split(NL)[0].endswith("  0 times as text, in capitals or not, 324 times as bytes") and "46 51 42 4d 58 49 54 45  50 41 4c 57 48 53 44 4f" in told, told[:600])
 p.stdin.write(b"quit\t0\n")
 p.stdin.close()
 expect("it ends as it should", p.wait(20) == 0)
