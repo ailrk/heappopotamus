@@ -365,6 +365,8 @@ typedef struct {
 b32 Dw_Short(ShortIn const *in, i64 t, u8 const *b, u64 len, u32 deep, Short *out);
 /* one in another: its value, else its type */
 String8 Short_Item(ShortIn const *in, i64 t, u8 const *b, u64 len, u32 deep);
+/* a text of letters of 2 or 4 bytes each (char16_t, char32_t) as UTF-8, up to its end or `most` letters; *all: how many it has */
+String8 Short_Wide(Arena *arena, u8 const *bytes, u64 len, u32 each, u64 most, u64 *all);
 /* a list's first items, `[1, 2, 3, ...]`; empty: they can't be read */
 String8 Short_List(ShortIn const *in, i64 item, u64 at, u64 count, u32 deep);
 /* what a pointer leads to; its type if that can't be read, or is a second step */

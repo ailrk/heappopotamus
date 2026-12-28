@@ -425,9 +425,15 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
         .p = heap->p, .df = df, .arena = arena, .chunks = heap->chunks, .chunk_count = heap->count, .maps = &heap->maps
     };
     Short whole;
-    if (kind->row)
-        out->says = Str8F(arena, "%u of them", k->many);
-    else if (!df->dies[Dw_Strip(df, die)].c && Dw_Short(&in, die, bytes, len, 0, &whole)) {
+    if (kind->row) {
+        /* (letters of two or four bytes: what they read as, up to their end) */
+        u64 letters = 0;
+        String8 text = c->types[kind->file].types[kind->type].kind == DwType_Letter
+                           ? Short_Wide(arena, bytes, len, (u32)kind->size, TEXT, &letters)
+                           : Str8(0, 0);
+        out->says = letters ? Str8F(arena, "\"%.*s\"%s", Str8Expand(text), letters > TEXT ? "..." : "")
+                            : Str8F(arena, "%u of them", k->many);
+    } else if (!df->dies[Dw_Strip(df, die)].c && Dw_Short(&in, die, bytes, len, 0, &whole)) {
         out->says = Short_Cut(arena, whole.says, TEXT);
         out->full = whole.full;
         if (!out->field_count) /* (`None`: it has nothing in it, and says so) */

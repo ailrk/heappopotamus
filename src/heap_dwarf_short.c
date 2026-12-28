@@ -92,18 +92,45 @@ String8 Short_Members(ShortIn const *in, i64 core, u8 const *b, u64 len, u32 dee
     return *count > SHORT_ITEMS ? Str8F(in->arena, "%.*s, ...", Str8Expand(says)) : says;
 }
 
+/* a letter by its number in UTF-8, into at most 4 bytes; how many. 0: it is none that is to be seen */
+internal u32 utf8_put(u8 *utf, u32 c) {
+    u32 n = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+    if (c < 32 || c == 127 || (c >= 0x80 && c < 0xa0) || (c >= 0xd800 && c < 0xe000) || c > 0x10ffff)
+        return 0;
+    for (u32 i = n; i-- > 1; c >>= 6)
+        utf[i] = (u8)(0x80 | (c & 0x3f));
+    utf[0] = n == 1 ? (u8)c : (u8)((0xf0u << (4 - n)) | c);
+    return n;
+}
+
 /* one of Rust's letters, a number of 4 bytes: 'x' */
 internal String8 letter(Arena *arena, u32 c) {
     u8 utf[4];
-    u32 n = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
-    if (c < 32 || c == 127 || (c >= 0x80 && c < 0xa0) || (c >= 0xd800 && c < 0xe000) || c > 0x10ffff)
-        return Str8F(arena, "'\\u{%x}'", c);
-    if (n == 1)
-        return Str8F(arena, "'%c'", (char)c);
-    for (u32 i = n; i-- > 1; c >>= 6)
-        utf[i] = (u8)(0x80 | (c & 0x3f));
-    utf[0] = (u8)((0xf0u << (4 - n)) | c);
-    return Str8F(arena, "'%.*s'", (int)n, (char const *)utf);
+    u32 n = utf8_put(utf, c);
+    return n ? Str8F(arena, "'%.*s'", (int)n, (char const *)utf) : Str8F(arena, "'\\u{%x}'", c);
+}
+
+String8 Short_Wide(Arena *arena, u8 const *bytes, u64 len, u32 each, u64 most, u64 *all) {
+    u8 *out = PushArrayNoZero(arena, u8, most * 4 + 4);
+    usize at = 0;
+    *all = 0;
+    for (u64 i = 0; i + each <= len; i += each, ++*all) {
+        u32 c = (u32)GetLE(bytes + i, each);
+        if (!c)
+            break;
+        u32 next = each == 2 && i + 4 <= len ? (u32)GetLE(bytes + i + 2, 2) : 0;
+        if (c >= 0xd800 && c < 0xdc00 && next >= 0xdc00 && next < 0xe000) { /* (UTF-16: a letter in two) */
+            c = 0x10000 + ((c - 0xd800) << 10) + (next - 0xdc00);
+            i += 2;
+        }
+        if (*all >= most)
+            continue;
+        u32 n = c == '"' ? 0 : utf8_put(out + at, c);
+        if (!n)
+            out[at] = '.';
+        at += Max(n, 1u);
+    }
+    return Str8(out, at);
 }
 
 b32 Dw_Short(ShortIn const *in, i64 t, u8 const *b, u64 len, u32 deep, Short *out) {
