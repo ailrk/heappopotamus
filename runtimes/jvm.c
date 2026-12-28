@@ -1675,6 +1675,28 @@ internal void reach_from_words(Jvm *j, JvmRead *r, u8 const *b, u64 n) {
     }
 }
 
+/* The threads there are. When one begins or ends, Java makes a new list of them and frees the old one: a list counts only if
+ * it is still the one in use once it is read. (Of a freed one the length may be anything, and behind it lie older ones) */
+internal u64 *threads_now(Proc *p, Jvm *j, Arena *arena, u32 *count) {
+    *count = 0;
+    for (u32 tries = 0; tries < 64; tries++) {
+        b32 ok, ok2, ok3;
+        u64 list = Rt_ReadWord(p, j->threads, &ok);
+        u32 n = ok && list ? sym_u32(p, list + j->list_count) : 0;
+        u64 at = n ? Rt_ReadWord(p, list + j->list_threads, &ok2) : 0;
+        if (Rt_ReadWord(p, j->threads, &ok3) != list || !ok3)
+            continue;
+        if (!n || !ok2 || n > 1u << 16)
+            return 0;
+        u8 *all = Rt_ReadBytes(p, arena, at, n * 8);
+        if (Rt_ReadWord(p, j->threads, &ok3) != list || !ok3)
+            continue;
+        *count = all ? n : 0;
+        return (u64 *)(void *)all;
+    }
+    return 0;
+}
+
 /* the threads, and the part of each one's stack that is in use: a piece at a time to `see`, until it says so */
 typedef b32 (*StackSeen)(void *to, u64 thread, u8 const *bytes, u64 n);
 internal void stacks_walk(Proc *p, Jvm *j, Arena *not_in, StackSeen see, void *to) {
@@ -1684,15 +1706,14 @@ internal void stacks_walk(Proc *p, Jvm *j, Arena *not_in, StackSeen see, void *t
     };
     b32 ok;
     /* The pages that weren't there, of all stacks: some guard each one's end, and of the first thread's most aren't there yet
-     * (8 MB). That many more, and what was read is no list of threads: it was written over meanwhile */
+     * (8 MB). That many more, and what was read is no thread any more: it ended meanwhile */
     u32 missing = 0;
-    u64 list = Rt_ReadWord(p, j->threads, &ok);
-    u32 n = Min(sym_u32(p, list + j->list_count), 1u << 16);
-    u64 at = Rt_ReadWord(p, list + j->list_threads, &ok);
     ArenaTemp t = ScratchGet(&not_in, 1);
+    u32 n;
+    u64 *threads = threads_now(p, j, t.arena, &n);
     u8 *piece = PushArrayNoZero(t.arena, u8, PIECE);
     for (u32 i = 0; i < n && missing < MISSING_MOST; i++) {
-        u64 thread = Rt_ReadWord(p, at + (u64)i * 8, &ok);
+        u64 thread = threads[i];
         if (!thread)
             continue;
         b32 done = see(to, thread, 0, 0);
@@ -1862,12 +1883,11 @@ internal JvmGaps buffer_gaps(Proc *p, Jvm *j, Arena *arena) {
     if (!j->threads || !j->b_top)
         return g;
     b32 ok;
-    u64 list = Rt_ReadWord(p, j->threads, &ok);
-    u32 n = Min(sym_u32(p, list + j->list_count), 1u << 16);
-    u64 at = Rt_ReadWord(p, list + j->list_threads, &ok);
+    u32 n;
+    u64 *threads = threads_now(p, j, arena, &n);
     g.items = PushArray(arena, __typeof__(*g.items), n + 1);
     for (u32 i = 0; i < n; i++) {
-        u64 thread = Rt_ReadWord(p, at + (u64)i * 8, &ok);
+        u64 thread = threads[i];
         u64 top = thread ? Rt_ReadWord(p, thread + j->b_top, &ok) : 0;
         u64 end = top ? Rt_ReadWord(p, thread + j->b_end, &ok) : 0;
         if (top && top <= end && end - top <= GB(1)) {
