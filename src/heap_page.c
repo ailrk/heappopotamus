@@ -3533,6 +3533,8 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
         pen_topic(&pen, name,
                   of.mark
                       ? Str8Lit("this one is gone, can't be read just now, or there are now several that say the same")
+                  : !map->builds[map->cur].look->alive
+                      ? Str8Lit("the program has ended, and this one wasn't read before")
                       : Str8Lit("where this one is now can't be told: the heap was collected since, and nothing in it "
                                 "tells it from others"));
     } else {

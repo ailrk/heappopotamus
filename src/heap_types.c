@@ -129,6 +129,7 @@ typedef struct TypesKept {
     u32 said_of_next;
     OpenTypes open; /* those whose objects have a box each now */
     u64 builds;
+    u64 split[OPEN_TYPES];        /* the types (their keys' hash) that showed thousands at the last build */
     ObjectRow page[OBJECTS_ROWS]; /* the last page of objects */
     u32 page_count;
     u64 page_of;               /* its type's id and its number, hashed */
@@ -1385,6 +1386,14 @@ internal String8 hash_text(Arena *arena, String8 a, String8 b, String8 c) {
     return HashToHex(arena, HashEnd(&ctx));
 }
 
+/* are they too many for a box each? */
+internal b32 splits(TypesKept const *k, HeapType const *is) {
+    b32 did = b_false;
+    for (u32 i = 0; i < OPEN_TYPES; i++)
+        did = did || k->split[i] == Str8Hash(is->key);
+    return is->count > (did ? SPLITS_BACK : SAME_MOST);
+}
+
 /* Which of the boxes of a kind show their objects: those that fill much of the window, the biggest first; and the one a chosen object
  * is in. said: which nodes are there to be seen, 0: all */
 internal u32 near_boxes(Build const *b, u8 const *said, Visible const *vis, u32 kind, u32 most, u32 *out) {
@@ -1477,7 +1486,7 @@ internal NearNow near_make(TypesKept *k, Build *b, Look const *look, Memory *mem
     u64 thousands = 0;
     for (u32 i = 0; i < n; i++) {
         HeapType const *is = &k->rows[b->tree[at[i]].type].is;
-        if (is->count > SAME_MOST)
+        if (splits(k, is))
             thousands += Min((is->count + OPEN_GROUP - 1) / OPEN_GROUP, (u64)THOUSANDS_MOST);
     }
     if (n) {
@@ -1486,10 +1495,12 @@ internal NearNow near_make(TypesKept *k, Build *b, Look const *look, Memory *mem
         b->tree = more;
     }
     u32 room = OPEN_TYPES;
+    u64 split[OPEN_TYPES] = { 0 };
     for (u32 i = 0; i < n; i++) {
         TNode *box = &b->tree[at[i]];
         HeapType const *is = &k->rows[box->type].is;
-        if (is->count > SAME_MOST) {
+        if (splits(k, is)) {
+            split[i] = Str8Hash(is->key);
             u32 groups = (u32)Min((is->count + OPEN_GROUP - 1) / OPEN_GROUP, (u64)THOUSANDS_MOST);
             Places places = places_in(box, groups);
             box->opened = b_true;
@@ -1509,6 +1520,7 @@ internal NearNow near_make(TypesKept *k, Build *b, Look const *look, Memory *mem
         if (of && room)
             room--, now.node[now.count] = at[i], now.of[now.count++] = of;
     }
+    MemCopy(k->split, split, sizeof(split));
     u32 in[OPEN_TYPES], groups = room ? near_boxes(b, 0, vis, N_Thousand, room, in) : 0;
     for (u32 i = 0; i < groups; i++) {
         TNode const *box = &b->tree[in[i]];
@@ -1556,7 +1568,10 @@ internal void near_marks(Build *b, Build const *prev, NearNow const *now, b32 co
         TNode const *box = &b->tree[now->node[i]];
         b32 was_open = b_false;
         for (u32 q = 0; q < prev->tree_count && compare; q++)
-            was_open = was_open || (prev->tree[q].key == box->key && prev->tree[q].opened);
+            if (prev->tree[q].key == box->key)
+                was_open = prev->tree[q].opened;
+        for (u32 q = 0; q < prev->tree_count && was_open; q++) /* (it showed thousands: then no object was seen) */
+            was_open = prev->tree[q].kind != N_Thousand || prev->tree[prev->tree[q].parent].key != box->key;
         for (u32 q = 0; q < b->tree_count; q++) {
             TNode const *nd = &b->tree[q];
             if (nd->kind != N_Box || nd->parent != now->node[i])
@@ -1624,7 +1639,7 @@ b32 Types_ViewChanges(Build const *b, Visible const *vis) {
             open += b->tree[i].kind == kind && b->tree[i].opened;
         differs = differs || open != n;
         for (u32 i = 0; i < n && kind == N_Type; i++)
-            room -= b->kept->rows[b->tree[at[i]].type].is.count <= SAME_MOST;
+            room -= !splits(b->kept, &b->kept->rows[b->tree[at[i]].type].is);
         if (kind == N_Thousand)
             break;
     }

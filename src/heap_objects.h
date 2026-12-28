@@ -6,8 +6,9 @@
 #include "heap_look.h"
 #include "heap_same.h"
 
-#define OPEN_TYPES 3    /* so many types show their objects at once: the biggest on the screen */
-#define OPEN_GROUP 1000 /* a type with more than SAME_MOST objects opens into groups of so many */
+#define OPEN_TYPES  3    /* so many types show their objects at once: the biggest on the screen */
+#define SPLITS_BACK 4500 /* one that did shows them one by one again only below this: not now so, now so at 5,000 */
+#define OPEN_GROUP  1000 /* a type with more than SAME_MOST objects opens into groups of so many */
 
 typedef struct {
     u64 serial; /* its own for as long as it is known: its id's */
