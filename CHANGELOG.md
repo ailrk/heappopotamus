@@ -68,7 +68,9 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   without it the lines that may have made one.
 - **By call site a Haskell or Python program shows its own code**: a box for each
   module, and in it the lines that made what is there: `grown, Types.hs:24
-  x40,000  1.2 MB`. On a line's tab: what it made, and the source around it. All
+  x40,000  1.2 MB`. A line opens as a type does: its objects as bytes and as
+  values, with the panel beside them; on its tab `made` what it made, and the
+  source around it. All
   of it was one box before, `not seen being allocated`. Where the program doesn't
   say its lines, the same modules stand there with the same sizes, and what
   would tell the lines: the switches above.

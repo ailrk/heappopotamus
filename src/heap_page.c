@@ -1073,6 +1073,8 @@ internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id,
 
 b32 Map_OfChunks(Map *map, Arena *arena, String8 id) {
     TypeAbout about;
+    if (Str8HasPrefix(id, Str8Lit("line/")) || Str8HasPrefix(id, Str8Lit("made/")))
+        return b_false; /* (by call site: what a runtime made) */
     return !Str8HasPrefix(id, Str8Lit("type/")) || (Types_About(map, arena, id, &about) && about.type.chunks);
 }
 
@@ -1316,7 +1318,7 @@ internal void chunk_link(Build *b, Proc *p, Arena *arena, Span *span, i64 chunk,
     TypeSource from;
     HeapObject there;
     if (Source_Of(b->look, p, arena, &from) && Source_ObjectAt(&from, arena, at, &there))
-        span->dst = Types_ObjectId(arena, there.addr, there.mark, there.when, there.key);
+        span->dst = Types_ObjectId(arena, there.addr, there.mark, there.when, there.place, there.key);
 }
 
 /* what an address is: a link to the chunk it is in, with where in it; else what else is known of it */
@@ -2565,12 +2567,12 @@ internal String8 value_short(Arena *arena, String8 says, u64 full, u32 places) {
 
 /* a type's name from its key's, for a pointer to an object of it: without what stands before the last module */
 internal String8 key_name(Map *map, Arena *arena, String8 key) {
-    TypeAbout about;
-    if (Types_About(map, arena, Str8F(arena, "type/%.*s", Str8Expand(key)), &about)) {
-        if (about.type.kind == Type_Thunk && about.type.made.size)
-            return one_line(arena, about.type.made);
-        if (about.type.name.size)
-            return one_line(arena, about.type.name);
+    HeapType is;
+    if (Types_Known(map, key, &is)) {
+        if (is.kind == Type_Thunk && is.made.size)
+            return one_line(arena, is.made);
+        if (is.name.size)
+            return one_line(arena, is.name);
     }
     /* (a type without a box: a constant's, or one of which none is counted. Its package says little) */
     usize colon = Str8FindByte(key, ':');
@@ -2627,7 +2629,8 @@ internal String8 field_name(Arena *arena, HeapObject const *of, u32 at) {
 typedef struct {
     TypeAbout about;
     TypeSource from;
-    u64 first; /* the how manyeth of all the first is, from 0 */
+    u64 first;    /* the how manyeth of all the first is, from 0 */
+    b32 of_place; /* of a line's box, or of the one without a line (TypePage) */
     HeapObject *rows;
     ObjectRow *kept;
     String8
@@ -2636,17 +2639,27 @@ typedef struct {
     u32 count;
 } ObjectsPage;
 
+/* the first of the objects a page is of, at most so many */
+internal u32 page_values(TypeSource const *from, Arena *arena, TypePage const *page, u32 most, HeapObject *rows) {
+    String8 key = page->about.type.key;
+    if (page->of_place) /* (what was made since they were counted comes behind them, and is on no page) */
+        most = (u32)Min((u64)most, page->about.type.count - page->first);
+    return page->of_place ? Source_ValuesMade(from, arena, key, page->place, page->first, most, rows)
+                          : Source_Values(from, arena, key, page->first, most, rows);
+}
+
 /* false: no such page */
 internal b32 objects_read(Map *map, Proc *p, Arena *arena, String8 id, u64 k, ObjectsPage *out) {
     MemZero(out, sizeof(*out));
-    if (!k || !Types_About(map, arena, id, &out->about))
+    TypePage page;
+    if (!Types_PageOf(map, arena, id, k, &page) || !Source_Of(map->builds[map->cur].look, p, arena, &out->from) ||
+        !out->from.values)
         return b_false;
-    if (!Source_Of(map->builds[map->cur].look, p, arena, &out->from) || !out->from.values ||
-        (k - 1) * OBJECTS_ROWS >= Max(out->about.type.count, 1ull))
-        return b_false;
-    out->first = (k - 1) * OBJECTS_ROWS;
+    out->about = page.about;
+    out->of_place = page.of_place;
+    out->first = page.first;
     out->rows = PushArray(arena, HeapObject, OBJECTS_ROWS);
-    out->count = Source_Values(&out->from, arena, out->about.type.key, out->first, OBJECTS_ROWS, out->rows);
+    out->count = page_values(&out->from, arena, &page, OBJECTS_ROWS, out->rows);
     out->kept = PushArray(arena, ObjectRow, out->count + 1);
     out->tails = PushArray(arena, String8, out->count + 1);
     for (u32 i = 0; i < out->count; i++) {
@@ -2673,6 +2686,10 @@ internal b32 objects_head(Pen *pen, ObjectsPage const *page, b32 paused) {
     b32 unnamed = b_false;
     for (u32 f = 0; f < page->rows[0].field_count; f++)
         unnamed = unnamed || !page->rows[0].fields[f].name.size;
+    if (page->of_place) { /* (its box is called by the line, and may be of several types) */
+        pen_put(pen, type_whole(arena, &page->about.type, b_false), Paint_Heading);
+        pen_newline(pen);
+    }
     pen_put(pen,
             Str8F(arena, "%.*s to %.*s of %.*s, %sas they lie in memory at this moment, only to look at%s%s",
                   Str8Expand(Types_Number(arena, page->first + 1)),
@@ -3233,7 +3250,7 @@ internal b32 held_by(Pen *pen, Map *map, TypeSource const *from, HeapObject cons
                 continue;
             }
             pen_put(pen, cut_to(arena, key_name(map, arena, h->key), 44), Paint_Type)->dst =
-                Types_ObjectId(arena, h->addr, h->mark, h->when, h->key);
+                Types_ObjectId(arena, h->addr, h->mark, h->when, h->place, h->key);
             pen_to(pen, type_wide + 3);
             pen_put(pen, by[i].name.size ? cut_to(arena, by[i].name, 12) : Str8F(arena, "+0x%x", by[i].off),
                     Paint_Comment);
@@ -3248,9 +3265,8 @@ internal b32 held_by(Pen *pen, Map *map, TypeSource const *from, HeapObject cons
         HeapObject up = holders[0];
         u64 begun = Map_Clock();
         for (u32 step = 0; holding == 1 && up.key.size && step < HELD_ON && Map_Clock() - begun < HELD_ON_MS; step++) {
-            TypeAbout about;
-            if (Types_About(map, arena, Str8F(arena, "type/%.*s", Str8Expand(up.key)), &about) &&
-                about.type.whose == Whose_Own)
+            HeapType is;
+            if (Types_Known(map, up.key, &is) && is.whose == Whose_Own)
                 break;
             HeapObject next = { 0 };
             ObjectField through = { 0 };
@@ -3265,7 +3281,7 @@ internal b32 held_by(Pen *pen, Map *map, TypeSource const *from, HeapObject cons
             pen_to(pen, 19);
             if (next.key.size)
                 pen_put(pen, cut_to(arena, key_name(map, arena, next.key), 44), Paint_Type)->dst =
-                    Types_ObjectId(arena, next.addr, next.mark, next.when, next.key);
+                    Types_ObjectId(arena, next.addr, next.mark, next.when, next.place, next.key);
             else
                 pen_put(pen, next.says, 0);
             if (next.says.size && next.key.size) {
@@ -3424,7 +3440,7 @@ internal void object_fields(Unfolding *u, Arena *arena, HeapObject const *of, St
             shown->type = Str8Lit("-");
         row->type_note = f->to_key;
         if (f->to && f->to_key.size)
-            row->dst = Types_ObjectId(arena, f->to, f->to_mark, of->when, f->to_key);
+            row->dst = Types_ObjectId(arena, f->to, f->to_mark, of->when, f->to_place, f->to_key);
         if (f->made.size)
             row->note = Str8F(arena, "made by %.*s", Str8Expand(f->made));
         if (opens)
@@ -3448,27 +3464,28 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
     Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
     if (panel && Str8FindByte(key, '@') == STR8_NOT_FOUND) {
         /* no cell of a row's: a column's head, or none, and then it is about the first of the page */
-        TypeAbout about;
-        if (!k || !from.values || !Types_About(map, arena, id, &about) ||
-            (k - 1) * OBJECTS_ROWS >= Max(about.type.count, 1ull))
+        TypePage page;
+        if (!from.values || !Types_PageOf(map, arena, id, k, &page))
             return b_false;
         b32 column = key.size > 1 && key.str[0] == 'c';
         HeapObject *rows = PushArray(arena, HeapObject, OBJECTS_ROWS);
-        u32 count =
-            Source_Values(&from, arena, about.type.key, (k - 1) * OBJECTS_ROWS, column ? OBJECTS_ROWS : 1, rows);
+        u32 count = page_values(&from, arena, &page, column ? OBJECTS_ROWS : 1, rows);
         if (!count || column) {
             if (!column || !panel_column(&pen, map, rows, count, Str8Skip(key, 1)))
                 pen_line(&pen, Str8Lit("none could be read just now"), Paint_Comment);
             goto done;
         }
-        of = (ObjectId){ .addr = rows->addr, .mark = rows->mark, .when = rows->when, .key = about.type.key };
+        of = (ObjectId){ .addr = rows->addr, .mark = rows->mark, .when = rows->when, .key = page.about.type.key };
         key = Str8F(arena, "o@%llx.0", (unsigned long long)rows->mark);
     } else if (panel) {
         usize at = Str8FindByte(key, '@'), dot = Str8FindByte(key, '.');
-        if (at == STR8_NOT_FOUND || dot == STR8_NOT_FOUND || dot < at || !Str8HasPrefix(id, Str8Lit("type/")))
+        TypePage page;
+        b32 of_type = Str8HasPrefix(id, Str8Lit("type/"));
+        if (at == STR8_NOT_FOUND || dot == STR8_NOT_FOUND || dot < at ||
+            (!of_type && !Types_PageOf(map, arena, id, k, &page)))
             return b_false;
         of.mark = Str8ToU64(Str8Skip(Str8Prefix(key, dot), at + 1), 16);
-        of.key = Str8Skip(id, 5);
+        of.key = of_type ? Str8Skip(id, 5) : page.about.type.key;
         ObjectRow const *row = Types_PageRow(map, id, k, of.mark, (u32)Str8ToU64(Str8Skip(key, dot + 1), 10));
         /* (another page was written since: then by its mark, if one alone has it) */
         of.addr = row ? row->addr : 0;
@@ -3493,7 +3510,7 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
         pen_topic(&pen, it.says.size ? value_short(arena, ends_shown(arena, it.says), it.full, 60) : name, where);
         if (panel) {
             pen_put(&pen, Str8Lit("its own box: "), Paint_Comment);
-            pen_put(&pen, name, Paint_Type)->dst = Types_ObjectId(arena, it.addr, it.mark, it.when, of.key);
+            pen_put(&pen, name, Paint_Type)->dst = Types_ObjectId(arena, it.addr, it.mark, it.when, it.place, of.key);
             pen_newline(&pen);
         } else {
             Types_ObjectSays(map, id, it.says.size ? it.says : name);
@@ -3535,11 +3552,11 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
 
         /* where what isn't computed yet was made: of the field one is on first, else of all */
         u32 made = 0;
-        TypeAbout itself;
-        if (Types_About(map, arena, Str8F(arena, "type/%.*s", Str8Expand(of.key)), &itself) && itself.type.made.size) {
+        HeapType itself;
+        if (Types_Known(map, of.key, &itself) && itself.made.size) {
             made++;
             object_part(&pen, panel, "source");
-            pen_put(&pen, Str8F(arena, "it was made by %.*s", Str8Expand(itself.type.made)), 0);
+            pen_put(&pen, Str8F(arena, "it was made by %.*s", Str8Expand(itself.made)), 0);
             pen_newline(&pen);
         }
         if (it.made.size) {

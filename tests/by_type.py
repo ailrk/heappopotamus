@@ -398,6 +398,45 @@ s.look("9", one)
 expect("the shape of one chunk says what it reaches", "reached from 0x" in name(".") and "told by type" not in name("."), [one, name(".")])
 s.end()
 
+# by call site a line's box opens as a type's does: its objects, a type after the other, and what is of no line as well
+say(94)
+s = Session("site")
+for _ in range(3):
+    s.look()
+here = next((n for n, (_, name) in s.nodes.items() if name.startswith("grow, by_type_rt.c:12  x152")), "")
+there = next((n for n, (_, name) in s.nodes.items() if name.startswith("Lib, lib.hs:7  x250")), "")
+none = "made/own/Main/?"
+expect("the lines' boxes", here and there and none in s.nodes, s.nodes)
+tabs = lambda n: [t.split(T)[:2] for t in s.a.get((n, "tabs"), "").strip(NL).split(NL)]
+expect("a line has its objects first, then what it made", tabs(here) == [["bytes", "3"], ["values", "3"], ["made", "1"]] and tabs(there) == [["bytes", "3"], ["values", "3"], ["made", "1"]], [tabs(here), tabs(there)])
+expect("what is of no line has them, too", [t[0] for t in tabs(none)] == ["bytes", "values"], tabs(none))
+text, spans = files(here, "2", "values")
+expect("its second page: the rest of its nodes", text.startswith("Main.Node" + NL + "101 to 150 of 150, ") and '"no. 100"' in text and '"no. 99"' not in text, text[:300])
+text, spans = files(here, "3", "values")
+expect("its third: its leaves", text.startswith("Main.Leaf" + NL + "1 to 2 of 2, "), text[:200])
+expect("and no fourth", files(here, "4", "values")[0] == "" and files(here, "0", "values")[0] == "", "")
+expect("their bytes", files(there, "1", "bytes")[0].startswith("Main.Node" + NL + "1 to 100 of 250, "), files(there, "1", "bytes")[0][:200])
+text, spans = files(there, "1", "values")
+expect("only that line's", '"no. 150"' in text and '"no. 149"' not in text, text[:500])
+expect("of no line: only those", '"no. 400"' in files(none, "1", "values")[0], files(none, "1", "values")[0][:400])
+cell = next((x[4] for x in spans if len(x) > 4 and x[4].startswith("f0@")), "")
+text, ways = files(there, "1", "values", "panel", cell)
+expect("beside one: its fields, as by type", "fields" in text and "Node 150" in text and "held by" in text, text[:600])
+ids = [x[6] for x in ways if len(x) > 6 and x[6].startswith("object/")]
+expect("its ways know the line of what they lead to", ids and all(re.match(r"object/[0-9a-f]+\.[0-9a-f]+\.[0-9a-f]+(\.[0-9a-f]+)?/", i) for i in ids) and any(i.split("/")[1].count(".") == 3 for i in ids), ids)
+own = next((i for i in ids if i.split("/")[1].split(".")[1] == format(0x5000 + 150, "x")), "")
+holder = next((i for i in ids if i.split("/")[1].split(".")[1] == format(0x5000 + 74, "x")), "")
+left = next((i for i in ids if i.split("/")[1].split(".")[1] == format(0x5000 + 301, "x")), "")
+for one, box in ((own, there), (holder, here), (left, there)):
+    s.look(sel=one)
+    expect("one that is chosen stands in its line's box", one and s.nodes.get(one, ("",))[0] == box, [one, s.nodes.get(one), box])
+text, ways = files(none, "1", "values")
+cell = next((x[4] for x in ways if len(x) > 4 and x[4].startswith("f0@")), "")
+one = next((x[6] for x in files(none, "1", "values", "panel", cell)[1] if len(x) > 6 and x[6].startswith("object/")), "")
+s.look(sel=one)
+expect("one of no line stands in that box", one and s.nodes.get(one, ("",))[0] == none, [one, s.nodes.get(one)])
+s.end()
+
 # it never can: by call site then, and why is said; asked for by name, the reason stands on the map
 say(97)
 s = Session("")

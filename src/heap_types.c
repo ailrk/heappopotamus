@@ -91,6 +91,7 @@ typedef struct TypesKept {
     b32 c_apart;      /* no object of the runtime's is in a chunk of malloc's: those are C's alone */
     b32 of_malloc;    /* the types are of what the program got from malloc: C's own is not beside them, it is them */
     b32 values;       /* and single ones can be shown */
+    b32 values_made;  /* those of one line, too */
     String8 language; /* whose types they are, `Python`; of malloc's empty */
     u64 asked_ms, cost_ms, serial;
     Resident resident;
@@ -469,6 +470,7 @@ internal void types_ask(Map *map, TypesKept *k, Look const *look, Memory *memory
     k->of_malloc = !from.allocator;
     k->c_apart = from.allocator && !from.malloc_too;
     k->values = from.values;
+    k->values_made = from.values_made;
     k->language = k->of_malloc ? Str8(0, 0) : Str8C(from.language);
     u32 c_chunks = 0;
     u64 c_bytes = 0;
@@ -513,6 +515,7 @@ typedef struct {
     i32 row;    /* its type; -1: none */
     u32 line;   /* by call site: its row in TypesKept.lines, + 1 */
     u32 chunks; /* a call site of C's: so many of malloc's */
+    u64 pages;  /* by call site: so many pages of objects a line has, or what is of none (Types_PageOf) */
     b32 leaf;
     b32 shut;  /* closed until the reader goes into it */
     b32 own;   /* the program's own */
@@ -862,9 +865,14 @@ internal void line_add(Map *map, TypesKept *lines, String8 id, String8 module, S
     row->is.bytes += bytes;
 }
 
+internal u64 pages_of(u64 objects) {
+    return (objects + OBJECTS_ROWS - 1) / OBJECTS_ROWS;
+}
+
 /* What each line made, and what no line is known of, in the boxes of the modules (box_of_row: each type's). A program
  * without debug info has the same boxes, and in each only the last: what the lines add is what is in them */
 internal void lines_make(Map *map, Tree *t, TypesKept *k, u32 const *box_of_row) {
+    Build *build = &map->builds[map->cur];
     Arena *arena = t->arena;
     PlacesKept const *made = &k->all_made;
     TypesKept *lines = k->lines;
@@ -875,6 +883,12 @@ internal void lines_make(Map *map, Tree *t, TypesKept *k, u32 const *box_of_row)
     u64 *left = PushArray(arena, u64, t->count + 1), *left_bytes = PushArray(arena, u64, t->count + 1);
     u64 *of_row = PushArray(arena, u64, k->count + 1);
     String8 *left_of = PushArray(arena, String8, t->count + 1);
+    u64 *left_pages = PushArray(arena, u64, t->count + 1);
+    build->kept = k;
+    build->kept_rows = k->count;
+    build->line_of = PushArray(build->arena, u32, made->count + 1);
+    build->unplaced = PushArray(build->arena, u64, k->count + 1);
+    build->unplaced_in = PushArray(build->arena, u64, k->count + 1);
     for (u32 i = 0; i < made->count; i++) {
         HeapPlace const *at = &made->places[i];
         u64 hash = Str8Hash(at->key);
@@ -886,7 +900,9 @@ internal void lines_make(Map *map, Tree *t, TypesKept *k, u32 const *box_of_row)
         told[r] += at->count;
         if (at->line) {
             String8 module = t->items[box].id;
-            line_add(map, lines, line_id(arena, module, at), module, line_name(arena, at), at->count, at->bytes);
+            String8 id = line_id(arena, module, at);
+            line_add(map, lines, id, module, line_name(arena, at), at->count, at->bytes);
+            build->line_of[i] = *row_slot(lines, Str8Hash(id));
         } else {
             of_row[r] += at->count;
             left[box] += at->count;
@@ -907,9 +923,17 @@ internal void lines_make(Map *map, Tree *t, TypesKept *k, u32 const *box_of_row)
             left[box] += others;
             left_bytes[box] += (u64)((f64)is->bytes * (f64)others / (f64)is->count);
         }
-        if (of_row[r])
+        if (of_row[r]) {
             left_of[box] = types_more(arena, left_of[box], is, of_row[r]);
+            left_pages[box] += pages_of(of_row[r]);
+            build->unplaced[r] = of_row[r];
+            build->unplaced_in[r] = Str8Hash(Str8F(arena, "%.*s/?", Str8Expand(t->items[box].id)));
+        }
     }
+    u64 *line_pages = PushArray(arena, u64, lines->count + 1);
+    for (u32 i = 0; i < made->count; i++)
+        if (build->line_of[i])
+            line_pages[build->line_of[i] - 1] += pages_of(made->places[i].count);
 
     /* the lines as they came (the biggest first): one that is there stays in its place */
     u32 boxes = t->count;
@@ -938,6 +962,7 @@ internal void lines_make(Map *map, Tree *t, TypesKept *k, u32 const *box_of_row)
         Item *item = &t->items[at];
         item->leaf = b_true;
         item->line = i + 1;
+        item->pages = k->values_made ? line_pages[i] : 0;
         item->own = t->items[box].own;
         item->big = t->items[box].big;
         item->bytes = item->weighs = row->is.bytes;
@@ -962,6 +987,7 @@ internal void lines_make(Map *map, Tree *t, TypesKept *k, u32 const *box_of_row)
             row->step = size_step(row->step, bytes);
             Item *item = &t->items[at];
             item->leaf = b_true;
+            item->pages = way && k->values_made ? left_pages[b] : 0;
             item->own = t->items[b].own;
             item->big = t->items[b].big;
             item->bytes = item->weighs = bytes;
@@ -1241,15 +1267,46 @@ internal int item_order(void const *a, void const *b, void *ctx) {
 
 /* ---- what is closed ---- */
 
+/* by call site: the box an object is in, by its id's hash; 0: none it is known to be in. *more: the box of its line, if
+ * that is one of too many to have one */
+internal u64 box_of_object(Build const *b, ObjectId const *object, u64 *more) {
+    TypesKept *k = b->kept;
+    u64 hash = Str8Hash(object->key);
+    *more = 0;
+    if (!object->place) {
+        u32 row = row_known(k, hash) ? *row_slot(k, hash) : 0;
+        return row && row <= b->kept_rows ? b->unplaced_in[row - 1] : 0;
+    }
+    for (u32 i = 0; i < k->all_made.count; i++) {
+        HeapPlace const *at = &k->all_made.places[i];
+        if (at->id == object->place && b->line_of[i] && Str8Match(at->key, object->key)) {
+            HeapType const *line = &k->lines->rows[b->line_of[i] - 1].is;
+            ArenaTemp t = ScratchGet(0, 0);
+            *more = Str8Hash(Str8F(t.arena, "%.*s/more", Str8Expand(line->module)));
+            ScratchRelease(t);
+            return Str8Hash(line->key);
+        }
+    }
+    return 0;
+}
+
 internal u32 node_find(Build const *b, String8 id) {
-    /* (an object that isn't there yet: its type's box) */
+    /* (an object that isn't there yet: its type's box; by call site its line's) */
     ObjectId object;
     if (Types_ObjectOf(id, &object)) {
         for (u32 i = 0; i < b->tree_count; i++)
             if (b->tree[i].kind == N_Type && Str8HasPrefix(b->tree[i].id, Str8Lit("type/")) &&
                 Str8Match(Str8Skip(b->tree[i].id, 5), object.key))
                 return i;
-        return ~0u;
+        u64 more = 0, in = b->line_of ? box_of_object(b, &object, &more) : 0;
+        u32 among = ~0u;
+        for (u32 i = 0; i < b->tree_count && in; i++) {
+            if (b->tree[i].kind == N_Type && b->tree[i].key == in)
+                return i;
+            if (b->tree[i].kind == N_Type && b->tree[i].key == more)
+                among = i;
+        }
+        return among;
     }
     for (u32 i = 0; i < b->tree_count && id.size; i++)
         if (Str8Match(b->tree[i].id, id))
@@ -1273,6 +1330,12 @@ internal u8 *said_nodes(Arena *arena, Build const *b, Visible const *vis) {
                           (!in->shut || !vis || open[nd->parent] || sqrt(in->w * in->h) * vis->scale >= px));
     }
     return said;
+}
+
+/* a type's objects, or a line's */
+internal void object_tabs(Out *o, u64 pages) {
+    OutF(o, TAB_BYTES "\\t%llu\\t\\tpanel tint parts aside\\n" TAB_VALUES "\\t%llu\\t\\tpanel tint parts\\n",
+         (unsigned long long)pages, (unsigned long long)pages);
 }
 
 /* C's own pages, as of a call site's box */
@@ -1639,7 +1702,16 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
         if (item->line) {
             OutStr(&o, Str8Lit("a\t"));
             OutField(&o, nd->id);
-            OutStr(&o, Str8Lit("\ttabs\t" TAB_LINE "\\t1\\t\\ttint\n"));
+            OutStr(&o, Str8Lit("\ttabs\t"));
+            if (item->pages)
+                object_tabs(&o, item->pages);
+            OutStr(&o, Str8Lit(TAB_LINE "\\t1\\t\\ttint\n"));
+        } else if (item->pages) {
+            OutStr(&o, Str8Lit("a\t"));
+            OutField(&o, nd->id);
+            OutStr(&o, Str8Lit("\ttabs\t"));
+            object_tabs(&o, item->pages);
+            OutStr(&o, Str8Lit("\n"));
         } else if (item->chunks) {
             OutStr(&o, Str8Lit("a\t"));
             OutField(&o, nd->id);
@@ -1654,12 +1726,8 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
             OutStr(&o, Str8Lit("\ttabs\t"));
             if (is->chunks)
                 chunk_tabs(&o, is->bytes, is->chunks);
-            else if (k->values && is->count && is->kind != Type_Unknown) {
-                unsigned long long pages = (is->count + OBJECTS_ROWS - 1) / OBJECTS_ROWS;
-                OutF(&o,
-                     TAB_BYTES "\\t%llu\\t\\tpanel tint parts aside\\n" TAB_VALUES "\\t%llu\\t\\tpanel tint parts\\n",
-                     pages, pages);
-            }
+            else if (k->values && is->count && is->kind != Type_Unknown)
+                object_tabs(&o, pages_of(is->count));
             OutStr(&o, Str8Lit(TAB_TYPE "\\t1\\t\\ttint\n"));
         }
     }
@@ -1748,6 +1816,76 @@ internal int link_most(void const *a, void const *b, void *ctx) {
     return x->count != y->count ? (x->count > y->count ? -1 : 1) : Str8Cmp(x->type.key, y->type.key);
 }
 
+/* all but its links */
+internal void about_row(TypesKept const *k, u32 row, TypeAbout *out) {
+    MemZero(out, sizeof(*out));
+    out->type = k->rows[row].is;
+    out->holds = k->rows[row].holds;
+    out->counted = k->said.counted;
+    out->values_told = k->said.values_told;
+    out->holds_known = k->said.holds_known;
+    out->by_file = k->said.by_file;
+}
+
+b32 Types_Known(Map const *map, String8 key, HeapType *out) {
+    TypesKept *k = map->types;
+    u64 hash = Str8Hash(key);
+    if (!k || !row_known(k, hash))
+        return b_false;
+    *out = k->rows[*row_slot(k, hash) - 1].is;
+    return b_true;
+}
+
+/* so many of the type are in the box, of those that places are counted of: what was just made is not */
+internal void of_place(TypePage *page, u64 count) {
+    page->of_place = b_true;
+    page->about.type.count = count;
+    page->about.type.young_count = page->about.type.young_bytes = 0;
+}
+
+b32 Types_PageOf(Map *map, Arena *arena, String8 id, u64 k, TypePage *out) {
+    Build const *b = &map->builds[map->cur];
+    MemZero(out, sizeof(*out));
+    if (!k || !b->by_type)
+        return b_false;
+    if (Types_About(map, arena, id, &out->about)) {
+        out->first = (k - 1) * OBJECTS_ROWS;
+        return out->first < Max(out->about.type.count, 1ull);
+    }
+    TypesKept *kept = map->types;
+    if (!kept || !b->line_of || node_find(b, id) == ~0u)
+        return b_false;
+    u64 hash = Str8Hash(id), page = k - 1;
+    u32 line = row_known(kept->lines, hash) ? *row_slot(kept->lines, hash) : 0;
+    /* a line's: what it made of each type, as `made` lists them */
+    for (u32 i = 0; i < kept->all_made.count && line; i++) {
+        HeapPlace const *at = &kept->all_made.places[i];
+        if (b->line_of[i] != line)
+            continue;
+        if (page < pages_of(at->count)) {
+            about_row(kept, *row_slot(kept, Str8Hash(at->key)) - 1, &out->about);
+            of_place(out, at->count);
+            out->place = at->id;
+            out->first = page * OBJECTS_ROWS;
+            return b_true;
+        }
+        page -= pages_of(at->count);
+    }
+    /* or those of no line, as its label lists them */
+    for (u32 r = 0; r < b->kept_rows; r++) {
+        if (b->unplaced_in[r] != hash)
+            continue;
+        if (page < pages_of(b->unplaced[r])) {
+            about_row(kept, r, &out->about);
+            of_place(out, b->unplaced[r]);
+            out->first = page * OBJECTS_ROWS;
+            return b_true;
+        }
+        page -= pages_of(b->unplaced[r]);
+    }
+    return b_false;
+}
+
 b32 Types_About(Map *map, Arena *arena, String8 id, TypeAbout *out) {
     Build const *b = &map->builds[map->cur];
     TypesKept const *k = map->types;
@@ -1755,12 +1893,7 @@ b32 Types_About(Map *map, Arena *arena, String8 id, TypeAbout *out) {
     if (node == ~0u || b->tree[node].type < 0 || !k)
         return b_false;
     u32 row = (u32)b->tree[node].type;
-    out->type = k->rows[row].is;
-    out->holds = k->rows[row].holds;
-    out->counted = k->said.counted;
-    out->values_told = k->said.values_told;
-    out->holds_known = k->said.holds_known;
-    out->by_file = k->said.by_file;
+    about_row(k, row, out);
     u32 *node_of = PushArray(arena, u32, k->count + 1); /* (0, the program: a type without a box) */
     for (u32 i = 0; i < b->tree_count; i++)
         if (b->tree[i].type >= 0 && b->tree[i].kind == N_Type)
@@ -1798,9 +1931,10 @@ String8 Map_TypesNever(Map *map) {
     return map->types ? map->types->never : Str8(0, 0);
 }
 
-String8 Types_ObjectId(Arena *arena, u64 addr, u64 mark, u64 when, String8 key) {
-    return Str8F(arena, "object/%llx.%llx.%llx/%.*s", (unsigned long long)addr, (unsigned long long)mark,
-                 (unsigned long long)when, Str8Expand(key));
+String8 Types_ObjectId(Arena *arena, u64 addr, u64 mark, u64 when, u64 place, String8 key) {
+    String8 by = place ? Str8F(arena, ".%llx", (unsigned long long)place) : Str8(0, 0);
+    return Str8F(arena, "object/%llx.%llx.%llx%.*s/%.*s", (unsigned long long)addr, (unsigned long long)mark,
+                 (unsigned long long)when, Str8Expand(by), Str8Expand(key));
 }
 
 b32 Types_ObjectOf(String8 id, ObjectId *out) {
@@ -1814,11 +1948,12 @@ b32 Types_ObjectOf(String8 id, ObjectId *out) {
     u32 dots = 0;
     for (usize i = 0; i < numbers.size; i++)
         dots += numbers.str[i] == '.';
-    if (dots != 2)
+    if (dots != 2 && dots != 3)
         return b_false;
     out->addr = Str8ToU64(Str8Eat(&numbers, '.'), 16);
     out->mark = Str8ToU64(Str8Eat(&numbers, '.'), 16);
-    out->when = Str8ToU64(numbers, 16);
+    out->when = Str8ToU64(Str8Eat(&numbers, '.'), 16);
+    out->place = Str8ToU64(numbers, 16);
     out->key = Str8Skip(rest, slash + 1);
     return b_true;
 }

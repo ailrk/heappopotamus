@@ -39,6 +39,7 @@ b32 Source_Of(Look const *look, Proc *p, Arena *arena, TypeSource *out) {
         out->value_at = rt->value_at != 0;
         out->held_by = rt->held_by != 0;
         out->places = rt->places != 0;
+        out->values_made = rt->values_made != 0;
         out->value_whole = rt->value_whole != 0;
         out->chunks = chunks_of(look, allocator, rt->also_malloc, arena, &out->count, 0);
         return b_true;
@@ -86,6 +87,10 @@ u32 Source_Values(TypeSource const *s, Arena *arena, String8 key, u64 skip, u32 
         return 0;
     return s->rt ? s->rt->values(s->p, s->chunks, s->count, arena, key, skip, max, out)
                  : Dwarf_HeapValues(&s->debug, arena, key, skip, max, out);
+}
+
+u32 Source_ValuesMade(TypeSource const *s, Arena *arena, String8 key, u64 place, u64 skip, u32 max, HeapObject *out) {
+    return s->values_made ? s->rt->values_made(s->p, s->chunks, s->count, arena, key, place, skip, max, out) : 0;
 }
 
 b32 Source_ValueAt(TypeSource const *s, Arena *arena, String8 key, u64 addr, u64 mark, u64 when, HeapObject *out) {

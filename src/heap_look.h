@@ -157,8 +157,8 @@ b32 Watch_SaysTypes(Watch *w);
 typedef struct {
     char const *language; /* "Haskell"; "debug info" */
     b32 moves;            /* its collector moves objects: nothing of them is to be changed */
-    b32 values, value_at, held_by, places, value_whole; /* it answers these */
-    Chunk const *chunks;                                /* those it answers for, by address */
+    b32 values, value_at, held_by, places, value_whole, values_made; /* it answers these */
+    Chunk const *chunks;                                             /* those it answers for, by address */
     u32 count;
     u32 allocator;  /* whose they are; 0: malloc's */
     b32 malloc_too; /* and malloc's beside them */
@@ -179,6 +179,8 @@ b32 Source_Debug(Proc *p, Mappings maps);
 /* as Runtime.types and what stands under it (heap.h) */
 b32 Source_Types(TypeSource const *s, Arena *arena, HeapTypes *out);
 u32 Source_Values(TypeSource const *s, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out);
+/* only those one place made (HeapPlace.id; 0: of which none is known) */
+u32 Source_ValuesMade(TypeSource const *s, Arena *arena, String8 key, u64 place, u64 skip, u32 max, HeapObject *out);
 b32 Source_ValueAt(TypeSource const *s, Arena *arena, String8 key, u64 addr, u64 mark, u64 when, HeapObject *out);
 u32 Source_HeldBy(TypeSource const *s, Arena *arena, u64 addr, u32 max, HeapObject *out, ObjectField *field_of);
 u32 Source_Places(TypeSource const *s, Arena *arena, String8 key, u32 max, HeapPlace *out, String8 *told);

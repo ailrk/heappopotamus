@@ -145,6 +145,12 @@ typedef struct {
     b32 by_site; /* and it: the lines that made the objects, not their types */
     struct TNode *tree;
     u32 tree_count;
+    /* by site: whose object is in which box. By place (TypesKept.all_made): its line, a row of TypesKept.lines, + 1; and by
+     * type (its row): so many of which no line is known, and the box of those (its id's hash). 0: this build has none */
+    struct TypesKept *kept;
+    u32 kept_rows; /* types it had */
+    u32 *line_of;
+    u64 *unplaced, *unplaced_in;
     MapRegion *parts; /* what its memory is made of: name, bytes, and the box it is in, if one */
     u32 part_count;
     u64 resident;  /* what the kernel says it has: they add up to it */
@@ -304,15 +310,27 @@ typedef struct {
     u32 from_count, to_count;
 } TypeAbout;
 b32 Types_About(Map *map, Arena *arena, String8 id, TypeAbout *out); /* false: no type of the map */
-String8 Types_Size(Arena *arena, u64 bytes);                         /* `1.2 MB` */
-String8 Types_Number(Arena *arena, u64 n);                           /* `40,000` */
+b32 Types_Known(Map const *map, String8 key, HeapType *out);         /* what the runtime said last of the type */
+/* the objects that the kth page of a box is of (from 1): of a type's box its own; of a line's what it made, and of the box
+ * without a line what is in it, a type after the other, so that a page is always of one */
+typedef struct {
+    TypeAbout about; /* about.type.count: so many of the type are in this box */
+    b32 of_place;
+    u64 place; /* HeapPlace.id, if so */
+    u64 first; /* the how manyeth of them the page begins with, from 0 */
+} TypePage;
+b32 Types_PageOf(Map *map, Arena *arena, String8 id, u64 k, TypePage *out); /* false: it has no such page */
+String8 Types_Size(Arena *arena, u64 bytes);                                /* `1.2 MB` */
+String8 Types_Number(Arena *arena, u64 n);                                  /* `40,000` */
 void Types_Release(Map *map);
-/* an object as a node, `object/ADDR.MARK.WHEN/KEY` (hex): there while the reader is with it, in its type's box */
+/* an object as a node, `object/ADDR.MARK.WHEN/KEY` (hex), `object/ADDR.MARK.WHEN.PLACE/KEY` where it is known what made it:
+ * there while the reader is with it, in its type's box, by call site in that of its line */
 typedef struct {
     u64 addr, mark, when; /* as in HeapObject */
-    String8 key;          /* its type's */
+    u64 place;
+    String8 key; /* its type's */
 } ObjectId;
-String8 Types_ObjectId(Arena *arena, u64 addr, u64 mark, u64 when, String8 key);
+String8 Types_ObjectId(Arena *arena, u64 addr, u64 mark, u64 when, u64 place, String8 key);
 b32 Types_ObjectOf(String8 id, ObjectId *out); /* false: no object's */
 /* The rows of the page of a type's table that was written last. A cell is asked for by what stays the same when the objects
  * move, its row's mark (and which of those with that mark on the page it is): where the object was, and when, is here */

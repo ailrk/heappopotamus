@@ -21,6 +21,19 @@ internal u32 step_now(void) {
     return step;
 }
 
+#define PLACED                                                                                                         \
+    94 /* the step at which it is known what line made what: 150 nodes and two leaves here, 250 nodes elsewhere */
+#define PLACES_FILE Str8Lit("/none/lib.hs")
+internal u64 place_here(void) {
+    return Rt_PlaceId(Str8Lit("Main"), Str8Lit("grow"), Str8Lit(__FILE__), 12);
+}
+internal u64 place_there(void) {
+    return Rt_PlaceId(Str8Lit("Lib"), Str8(0, 0), PLACES_FILE, 7);
+}
+internal u64 node_place(u32 i, u32 step) {
+    return step != PLACED || i >= 400 ? 0 : i < 150 ? place_here() : place_there();
+}
+
 /* as many as a big program has: `n` types in 200 modules, four links from each */
 internal void many_types(Arena *arena, u32 n, u32 step, HeapTypes *out) {
     out->types = PushArray(arena, HeapType, n);
@@ -107,6 +120,8 @@ internal b32 fake_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
         }
         step = 3;
     }
+    if (step == PLACED)
+        step = 1;
     if (step == 97) {
         out->never = Str8Lit("a Fake of this age is not read by type");
         return b_false;
@@ -214,6 +229,7 @@ internal void a_node(Arena *arena, u32 i, u32 step, HeapObject *out) {
     out->size = 32;
     out->key = Str8Lit("Main.Node");
     out->says = Str8F(arena, "Node %u", i);
+    out->place = node_place(i, step);
     out->field_count = 4;
     out->fields = PushArray(arena, ObjectField, 4);
     b32 inner = i < NODES / 2;
@@ -223,6 +239,7 @@ internal void a_node(Arena *arena, u32 i, u32 step, HeapObject *out) {
                                     .says = inner ? Str8F(arena, "Node %u", i * 2 + 1) : Str8Lit("Leaf"),
                                     .to = inner ? node_addr(i * 2 + 1, step) : 0,
                                     .to_mark = inner ? node_mark(i * 2 + 1) : 0,
+                                    .to_place = inner ? node_place(i * 2 + 1, step) : 0,
                                     .to_key = inner ? Str8Lit("Main.Node") : Str8(0, 0) };
     out->fields[1] = (ObjectField){ .name = Str8Lit("number"),
                                     .off = 16,
@@ -291,6 +308,7 @@ internal void a_leaf(Arena *arena, u32 i, u32 step, u64 at, HeapObject *out) {
                          .when = step,
                          .mark = i < 2 ? 0x77 : 0,
                          .key = Str8Lit("Main.Leaf"),
+                         .place = i < 2 && step == PLACED ? place_here() : 0,
                          .says = i < 2 ? Str8Lit("two\nlines\tand a tab") : Str8(0, 0) };
     out->fields = PushArray(arena, ObjectField, 3);
     out->fields[0] =
@@ -323,6 +341,21 @@ internal u32 fake_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, Stri
     if (Str8Match(key, Str8Lit("GHC.Types.I#")))
         for (u64 i = skip; i < 2 && count < max; i++)
             a_box(arena, (u32)i, step, data_at(p, arena), &out[count++]);
+    return count;
+}
+
+/* the same, gone through whole for those of one place */
+internal u32 fake_values_made(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 place, u64 skip,
+                              u32 max, HeapObject *out) {
+    u32 count = 0;
+    HeapObject one;
+    for (u64 i = 0; count < max && fake_values(p, chunks, n, arena, key, i, 1, &one); i++)
+        if (one.place == place) {
+            if (skip)
+                skip--;
+            else
+                out[count++] = one;
+        }
     return count;
 }
 
@@ -403,6 +436,22 @@ internal String8 fake_whole(Proc *p, Chunk const *chunks, u32 n, Arena *arena, S
 internal u32 fake_places(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u32 max, HeapPlace *out,
                          String8 *told) {
     Unused(p), Unused(chunks), Unused(n), Unused(arena), Unused(max);
+    if (!key.size && step_now() == PLACED) {
+        HeapPlace all[] = {
+            { .key = Str8Lit("Main.Node"), .count = 39600, .bytes = 39600 * 32 },
+            { .key = Str8Lit("Main.Node"), .line = 7, .count = 250, .bytes = 8000, .id = place_there() },
+            { .key = Str8Lit("Main.Node"), .line = 12, .count = 150, .bytes = 4800, .id = place_here() },
+            { .key = Str8Lit("Main.Leaf"), .line = 12, .count = 2, .bytes = 32, .id = place_here() },
+            { .key = Str8Lit("Main.Leaf"), .count = 40998, .bytes = 40998 * 16 },
+        };
+        for (u32 i = 0; i < ArrayCount(all); i++) {
+            all[i].module = Str8C(all[i].line == 7 ? "Lib" : "Main");
+            all[i].in = Str8C(all[i].line == 12 ? "grow" : "");
+            all[i].file = all[i].line == 12 ? Str8Lit(__FILE__) : all[i].line == 7 ? PLACES_FILE : Str8(0, 0);
+            out[i] = all[i];
+        }
+        return ArrayCount(all);
+    }
     b32 node = Str8Match(key, Str8Lit("Main.Node")), leaf = Str8Match(key, Str8Lit("Main.Leaf"));
     if (Str8Match(key, Str8Lit("Main.Late")))
         *told = Str8Lit("Built with -places it says where.");
@@ -425,5 +474,6 @@ internal Runtime const Runtime_Fake = { .name = "fake",
                                         .held_by = fake_held_by,
                                         .value_whole = fake_whole,
                                         .places = fake_places,
+                                        .values_made = fake_values_made,
                                         .moves = b_true };
 HEAP_RUNTIME_EXPORT(Runtime_Fake);
