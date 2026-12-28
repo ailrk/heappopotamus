@@ -2683,8 +2683,11 @@ internal b32 objects_head(Pen *pen, ObjectsPage const *page, b32 paused) {
     Arena *arena = pen->arena;
     if (!page->count) {
         pen_put(pen,
-                Str8Lit("none could be read just now: the heap was being collected, or they are gone. It is read again "
-                        "at the next look."),
+                page->from.rt
+                    ? Str8Lit("none could be read just now: the heap changed while it was read, they are gone, or "
+                              "the heap is too big to show single ones. It is tried again at the next look.")
+                    : Str8Lit("none could be read just now: the program has freed them, or changed them while "
+                              "they were read. It is tried again at the next look."),
                 Paint_Comment);
         pen_newline(pen);
         return b_false;
