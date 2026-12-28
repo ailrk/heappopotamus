@@ -1230,6 +1230,9 @@ internal b32 machines_answer(void) {
           Arch_StackBelow(&Arch_X86_64, (u8 const[]){ 0x41, 0x55, 0x48, 0x63, 0xff, 0x48, 0x83, 0xec, 0x10 }, 9,
                           &below) &&
               below == 0x18 },
+        { "x86-64: up to a system call of its own, past a number of 16 bits",
+          Arch_StackBelow(&Arch_X86_64, (u8 const[]){ 0x53, 0x66, 0xb8, 0x68, 0x50, 0x0f, 0x05, 0x90 }, 8, &below) &&
+              below == 8 },
         { "x86-64: with nothing on the stack, as in glibc's nanosleep",
           Arch_StackBelow(&Arch_X86_64, (u8 const[]){ 0x31, 0xff, 0xe8, 0, 0, 0, 0 }, 7, &below) && !below },
         { "x86-64: behind a nop of ten bytes, and one of 16 bytes moved to the stack",

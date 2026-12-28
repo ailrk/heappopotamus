@@ -55,9 +55,10 @@ internal b32 stack_below(u8 const *code, u32 len, u64 *below) {
     *below = 0;
     while (at < len) {
         u32 rex = 0;
+        b32 narrow = b_false; /* (a number of 16 bits is two bytes long) */
         while (at < len &&
                (code[at] == 0x64 || code[at] == 0x66 || code[at] == 0x2e || code[at] == 0xf2 || code[at] == 0xf3))
-            at++; /* (%fs, 16 bits; a longer nop's; a wide move's) */
+            narrow = code[at++] == 0x66 || narrow; /* (%fs, 16 bits; a longer nop's; a wide move's) */
         if (at < len && (code[at] & 0xf0) == 0x40)
             rex = code[at++];
         if (at + 1 >= len)
@@ -67,12 +68,12 @@ internal b32 stack_below(u8 const *code, u32 len, u64 *below) {
         b32 const registers = next >> 6 == 3;
         if ((op & 0xf8) == 0x50 || op == 0x6a || op == 0x68) { /* push: a register, a number */
             *below += 8;
-            at += op == 0x6a ? 1 : op == 0x68 ? 4 : 0;
+            at += op == 0x6a ? 1 : op != 0x68 ? 0 : narrow ? 2 : 4;
             continue;
         }
         if ((op & 0xf0) == 0x70 || op == 0xe8 || op == 0xe9 || op == 0xeb || op == 0xc3 ||
-            (op == 0xff && (reg & 7) != 6) || (op == 0x0f && (next & 0xf0) == 0x80))
-            return b_true; /* a jump or a call: it is done with its frame */
+            (op == 0xff && (reg & 7) != 6) || (op == 0x0f && ((next & 0xf0) == 0x80 || next == 0x05)))
+            return b_true; /* a jump, a call, a system call: it is done with its frame */
         if (op == 0x90)    /* nop */
             continue;
         if (op == 0x0f) { /* a longer one, a byte or a word made wide, moves of 16 bytes */
@@ -86,7 +87,7 @@ internal b32 stack_below(u8 const *code, u32 len, u64 *below) {
             continue;
         }
         if ((op & 0xf8) == 0xb8) { /* a number into a register */
-            at += rex & 8 ? 8 : 4;
+            at += rex & 8 ? 8 : narrow ? 2 : 4;
             continue;
         }
         if ((op == 0x83 || op == 0x81) && registers && rm == 4) {
