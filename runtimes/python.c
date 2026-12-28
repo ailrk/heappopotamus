@@ -2149,10 +2149,10 @@ internal HeapObject py_object(PyCensus *c, Arena *arena, u32 block, u64 only, u3
                 continue;
             if (py_object_at(c, to) == PY_NONE) {
                 u8 const *its = Rt_ReadBytes(c->p, c->arena, to, 16);
-                String8 type = its ? py_type_name(&c->names, GetLE(its + 8, 8)) : Str8(0, 0);
-                if (Str8HasPrefix(type, Str8Lit("<dummy key>")))
+                String8 called = its ? py_type_name(&c->names, GetLE(its + 8, 8)) : Str8(0, 0);
+                if (Str8HasPrefix(called, Str8Lit("<dummy key>")))
                     taken_out = to;
-                if (!type.size || to == taken_out)
+                if (!called.size || to == taken_out)
                     continue;
             }
             py_row_add(&r, Str8(0, 0), 0, to);
