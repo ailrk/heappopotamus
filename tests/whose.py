@@ -135,7 +135,7 @@ if cpp:
         ask("index-delta", "0")
     told = looked_for("quartz-")
     heap = dict(re.findall(r"^0x\S+ +quartz-(\w+) .*  (\S.*), [\d.]+ K?B, \+\d+$", told, re.M))
-    expect("in C++ a place is told by the field as it was written", heap == {"name": "Dog.name", "chip": "Dog.chip", "code": "Dog.code", "either": "Dog", "words": "Dog.said", "value": "Box<...>.value", "more": "Box<...>.more"}, (heap, told[:1500]))
+    expect("in C++ a place is told by the field as it was written", heap == {"name": "Dog.name", "chip": "Dog.chip", "code": "Dog.code", "either": "Dog", "words": "Dog.said", "value": "Box<std::string, std::string>.value", "more": "Box<std::string, std::string>.more"}, (heap, told[:1500]))
 p.stdin.write(b"quit\t0\n")
 p.stdin.close()
 expect("it ends as it should", p.wait(20) == 0)
