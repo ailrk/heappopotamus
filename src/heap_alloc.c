@@ -204,7 +204,8 @@ internal void specs_read(String8 text, String8 source) {
             String8 **list = module ? &a->rt_modules : &a->rt_functions;
             u32 *count = module ? &a->rt_module_count : &a->rt_function_count;
             String8 *grown = PushArrayNoZero(g_alloc_arena, String8, *count + n);
-            MemCopy(grown, *list, *count * sizeof(String8));
+            if (*count) /* (nothing may not be copied from nowhere) */
+                MemCopy(grown, *list, *count * sizeof(String8));
             for (u32 i = 2; i < n; i++)
                 grown[(*count)++] = Str8Copy(g_alloc_arena, w[i]);
             *list = grown;
