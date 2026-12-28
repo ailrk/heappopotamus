@@ -27,8 +27,9 @@
 
 typedef struct {
     String8 name;
-    u32 off, len; /* in the object, in bytes */
-    String8 box;  /* the constructor its value would be in, had it been left as it was: "I#"; empty for a pointer */
+    u32 off, len;   /* in the object, in bytes */
+    String8 box;    /* the constructor its value would be in, had it been left as it was: "I#"; empty for a pointer */
+    String8 within; /* the types of the records it was unpacked from, "Line.Point"; empty: of none that has a name */
 } GhcField;
 
 typedef struct {
@@ -58,8 +59,15 @@ typedef struct {
     u32 rep_count;
 } GhcSelectors;
 
+/* a constructor's type, for people: "Shape" of a `Circle` */
+typedef struct {
+    String8 name; /* empty: it isn't known */
+    b32 alone;    /* it is given no other types, as Maybe is: the name says all of it */
+} GhcTypeName;
+
 /* what was found, kept while the program runs: it doesn't change */
 typedef struct {
+    RtCache types;   /* a constructor's info pointer -> its GhcTypeName* */
     RtCache fields;  /* a constructor's info pointer -> its GhcNames* */
     RtCache modules; /* a module as symbols have it, its hash -> its GhcSelectors* */
     String8 *names;  /* the program's symbols that matter here: selectors, constructors' tables and their types */
@@ -94,6 +102,7 @@ internal GhcRecords *ghc_records(GhcCtx *g) {
     b32 fresh;
     GhcRecords *r = Rt_Kept(g->p, "ghc records", sizeof(GhcRecords), &fresh);
     if (fresh) {
+        r->types = Rt_CacheMake(g->arena, MOST);
         r->fields = Rt_CacheMake(g->arena, MOST);
         r->modules = Rt_CacheMake(g->arena, MOST);
         char const *applies[] = { "v", "p", "pv", "pp", "ppv", "ppp", "pppv", "pppp", "ppppp", "pppppp" };
@@ -241,6 +250,116 @@ internal void ghc_type_of(GhcCtx *g, u64 at, GhcRep *rep) {
     OutRelease(&o);
 }
 
+/* a type's own name, from its TyCon; empty: it can't be read */
+internal String8 ghc_tycon_name(GhcCtx *g, u64 at) {
+    enum {
+        LONGEST = 128
+    };
+    String8 name;
+    u64 words[4];
+    if (!ghc_constant(g, at, &name, words) || !Str8Match(name, Str8Lit("TyCon")) ||
+        !ghc_constant(g, words[2], &name, words) || !Str8Match(name, Str8Lit("TrNameS")))
+        return Str8(0, 0);
+    u8 bytes[LONGEST], *to = bytes;
+    u32 len = LONGEST, got = 0;
+    Proc_ReadMany(g->p, &words[1], &to, &len, &got, 1);
+    usize end = Str8FindByte(Str8(bytes, got), 0);
+    return end == STR8_NOT_FOUND ? Str8(0, 0) : Str8Copy(g->arena, Str8(bytes, end));
+}
+
+/* The type of constructors that are in most programs: GHC keeps nothing of its own ones' (`I#`, `Just`), and a program
+ * without symbols doesn't say where it keeps the others' */
+internal GhcTypeName ghc_known_type(GhcCtx *g, GhcCon con) {
+    struct {
+        char const *module, *con, *type;
+        b32 alone;
+    } const known[] = {
+        { "GHC.Types", "I#", "Int", b_true },
+        { "GHC.Types", "W#", "Word", b_true },
+        { "GHC.Types", "D#", "Double", b_true },
+        { "GHC.Types", "F#", "Float", b_true },
+        { "GHC.Types", "C#", "Char", b_true },
+        { "GHC.Types", "True", "Bool", b_true },
+        { "GHC.Types", "False", "Bool", b_true },
+        { "GHC.Int", "I8#", "Int8", b_true },
+        { "GHC.Word", "W8#", "Word8", b_true },
+        { "GHC.Int", "I16#", "Int16", b_true },
+        { "GHC.Word", "W16#", "Word16", b_true },
+        { "GHC.Int", "I32#", "Int32", b_true },
+        { "GHC.Word", "W32#", "Word32", b_true },
+        { "GHC.Int", "I64#", "Int64", b_true },
+        { "GHC.Word", "W64#", "Word64", b_true },
+        { "GHC.Num.Integer", "IS", "Integer", b_true },
+        { "GHC.Num.Integer", "IP", "Integer", b_true },
+        { "GHC.Num.Integer", "IN", "Integer", b_true },
+        { "GHC.Num.Natural", "NS", "Natural", b_true },
+        { "GHC.Num.Natural", "NB", "Natural", b_true },
+        { "GHC.Maybe", "Nothing", "Maybe", b_false },
+        { "GHC.Maybe", "Just", "Maybe", b_false },
+        { "Data.Either", "Left", "Either", b_false },
+        { "Data.Either", "Right", "Either", b_false },
+        { "GHC.Data.Either", "Left", "Either", b_false },
+        { "GHC.Data.Either", "Right", "Either", b_false },
+        { "Data.Text.Internal", "Text", "Text", b_true },
+        { "Data.Text.Internal.Lazy", "Chunk", "Text", b_true },
+        { "Data.Text.Internal.Lazy", "Empty", "Text", b_true },
+        { "Data.ByteString.Internal.Type", "BS", "ByteString", b_true },
+        { "Data.ByteString.Internal", "BS", "ByteString", b_true },
+        { "Data.ByteString.Lazy.Internal", "Chunk", "ByteString", b_true },
+        { "Data.ByteString.Lazy.Internal", "Empty", "ByteString", b_true },
+        { "Data.Map.Internal", "Bin", "Map", b_false },
+        { "Data.Map.Internal", "Tip", "Map", b_false },
+        { "Data.Set.Internal", "Bin", "Set", b_false },
+        { "Data.Set.Internal", "Tip", "Set", b_false },
+    };
+    String8 module = con.module, inside = Str8Lit("GHC.Internal.");
+    if (Str8HasPrefix(module, inside)) /* (GHC 9.10 has moved them there) */
+        module = Str8F(g->arena, "GHC.%.*s", Str8Expand(Str8Skip(module, inside.size)));
+    for (u32 i = 0; i < ArrayCount(known) && !Str8Match(con.unit, Str8Lit("main")); i++)
+        if (Str8Match(module, Str8C(known[i].module)) && Str8Match(con.name, Str8C(known[i].con)))
+            return (GhcTypeName){ Str8C(known[i].type), known[i].alone };
+    return (GhcTypeName){ 0 };
+}
+
+/* What type a constructor is of, as its writer called it, by what GHC keeps for Typeable; a tuple's is its constructor. Not
+ * known: the name is empty */
+internal GhcTypeName ghc_type_name_of(GhcCtx *g, u64 info) {
+    b32 found;
+    u64 *slot = Rt_CacheSlot(&ghc_records(g)->types, info, &found);
+    if (found && *slot)
+        return *(GhcTypeName *)*slot;
+    GhcTypeName *is = PushStruct(g->arena, GhcTypeName);
+    GhcInfo *gi = ghc_info(g, info);
+    if (gi && gi->name.size) {
+        GhcCon con = ghc_con(gi->name);
+        ArenaTemp t = ScratchGet(&g->arena, 1);
+        String8 module = ghc_symbols_of(t.arena, con), called = ghc_zencode(t.arena, con.name);
+        u64 at =
+            Proc_SymbolAddress(g->p, Str8F(t.arena, "%.*szdtczq%.*s_closure", Str8Expand(module), Str8Expand(called)));
+        GhcRep rep = { 0 };
+        if (con.name.str[0] == '(')
+            is->name = Str8Copy(g->arena, con.name);
+        else if (at)
+            ghc_type_of(g, at, &rep);
+        if (rep.type) {
+            is->name = ghc_tycon_name(g, rep.type);
+            is->alone = is->name.size && !rep.args.size;
+        }
+        if (!is->name.size)
+            *is = ghc_known_type(g, con);
+        /* (both kinds of them have one name) */
+        b32 lazy = (Str8Match(con.name, Str8Lit("Chunk")) || Str8Match(con.name, Str8Lit("Empty"))) &&
+                   (Str8HasPrefix(con.module, Str8Lit("Data.Text.")) ||
+                    Str8HasPrefix(con.module, Str8Lit("Data.ByteString.")));
+        if (lazy && is->name.size)
+            is->name = Str8F(g->arena, "lazy %.*s", Str8Expand(is->name));
+        ScratchRelease(t);
+    }
+    if (slot)
+        *slot = (u64)is;
+    return *is;
+}
+
 internal b32 ghc_same_type(GhcRep const *a, GhcRep const *b) {
     return a->type && a->type == b->type && Str8Match(a->args, b->args);
 }
@@ -352,12 +471,12 @@ internal GhcNames *ghc_names(GhcCtx *g, u64 info, u32 deep);
 
 /* what a selector gave back, into `out`: the field itself, or what it was wrapped in, whose parts are the object's bytes.
  * false: something in it isn't */
-internal b32 ghc_unwrap(GhcCtx *g, Selecting const *s, SelValue v, String8 name, String8 box, GhcNames *out, u32 most,
-                        u32 deep) {
+internal b32 ghc_unwrap(GhcCtx *g, Selecting const *s, SelValue v, String8 name, String8 box, String8 within,
+                        GhcNames *out, u32 most, u32 deep) {
     if (v.kind == Sel_Field) {
         if (out->count == most)
             return b_false;
-        out->fields[out->count++] = (GhcField){ name, (u32)v.v, v.len, box };
+        out->fields[out->count++] = (GhcField){ name, (u32)v.v, v.len, box, within };
         return b_true;
     }
     u64 word = (v.v & ~SEL_AREA(v.v)) / 8;
@@ -387,7 +506,7 @@ internal b32 ghc_unwrap(GhcCtx *g, Selecting const *s, SelValue v, String8 name,
         if (in[i].kind == Sel_Unknown)
             continue;
         number++;
-        String8 called = name, wrapped = ghc_con(gi->name).name;
+        String8 called = name, wrapped = ghc_con(gi->name).name, records = within;
         GhcField const *of = 0;
         for (u32 k = 0; k < names->count; k++)
             if (names->fields[k].off == 8 + i)
@@ -398,7 +517,13 @@ internal b32 ghc_unwrap(GhcCtx *g, Selecting const *s, SelValue v, String8 name,
             called = Str8F(g->arena, "%.*s.%.*s", Str8Expand(name), Str8Expand(of->name));
         else if (parts > 1 && ordered)
             called = Str8F(g->arena, "%.*s.%u", Str8Expand(name), number);
-        if (!ghc_unwrap(g, s, in[i], called, i < gi->ptrs * 8 ? Str8(0, 0) : wrapped, out, most, deep - 1))
+        if (parts > 1 && (of || ordered)) {
+            String8 type = ghc_type_name_of(g, info).name, more = of ? of->within : Str8(0, 0);
+            records =
+                Str8F(g->arena, "%.*s%s%.*s%s%.*s", Str8Expand(within), within.size ? "." : "",
+                      Str8Expand(type.size ? type : ghc_con(gi->name).name), more.size ? "." : "", Str8Expand(more));
+        }
+        if (!ghc_unwrap(g, s, in[i], called, i < gi->ptrs * 8 ? Str8(0, 0) : wrapped, records, out, most, deep - 1))
             return b_false;
     }
     return parts != 0;
@@ -440,7 +565,7 @@ internal GhcNames *ghc_names(GhcCtx *g, u64 info, u32 deep) {
             u64 code = Rt_ReadWord(g->p, is->closure, &ok);
             u32 before = got.count;
             if (ok && Select_Follow(s, &from, code, info, (u32)GetLE(table, 4), 8 + (gi->ptrs + gi->nptrs) * 8) &&
-                !ghc_unwrap(g, s, s->result, is->field, Str8(0, 0), &got, MOST, GHC_DEEP))
+                !ghc_unwrap(g, s, s->result, is->field, Str8(0, 0), Str8(0, 0), &got, MOST, GHC_DEEP))
                 got.count = before;
         }
         /* by place; bytes that two lay claim to are neither's */

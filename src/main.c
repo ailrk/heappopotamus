@@ -132,7 +132,7 @@ internal void index_fields(Map *map, Proc *p, Arena *arena, String8 index, Strin
 }
 
 /* `--values TYPE` (`Main.Node`; of a C program `Node`): the first objects of a type: `value SAYS SIZE MARKED`, their fields, `field NAME
- * SAYS KIND TO MADE`, whether each is found again (`again 1`), by its mark alone, too (`marked 1`); and of the first what
+ * SAYS KIND TO MADE TYPE WITHIN`, whether each is found again (`again 1`), by its mark alone, too (`marked 1`); and of the first what
  * holds it: `held-by SAYS TYPE OFFSET`; and its values of which only the beginning is said, whole: `whole NAME FULL ALL TEXT`;
  * where its own bytes are, if it is some: `data LENGTH` */
 internal void index_values(Look *look, Proc *p, Arena *arena, String8 named) {
@@ -166,7 +166,8 @@ internal void index_values(Look *look, Proc *p, Arena *arena, String8 named) {
             ObjectField const *f = &x->fields[k];
             OutF(&o, "field\t%.*s\t", Str8Expand(f->name));
             OutField(&o, f->says);
-            OutF(&o, "\t%u\t%.*s\t%.*s\n", f->kind, Str8Expand(f->to_key), Str8Expand(f->made));
+            OutF(&o, "\t%u\t%.*s\t%.*s\t%.*s\t%.*s\n", f->kind, Str8Expand(f->to_key), Str8Expand(f->made),
+                 Str8Expand(f->type), Str8Expand(f->within));
         }
         HeapObject same;
         b32 again = Source_ValueAt(&source, arena, key, x->addr, x->mark, x->when, &same);

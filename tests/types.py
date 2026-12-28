@@ -98,6 +98,8 @@ if rows:
     expect("a Map, in the order of its keys", table[0] == 100 and table[2].split("\n") == [f'{i} -> Account "guest" {i} {i / 4}' for i in range(1, 101)], table[2][:200])
     expect("what is no text has none", cells.get("picture") == "400 bytes" and whole.get("picture", (0, 0, ""))[2] == "", (cells.get("picture"), whole.get("picture")))
     expect("a field says what it is", (cells.get("nobody"), cells.get("somebody"), cells.get("nothing"), cells.get("table")) == ("Nothing", "Just 100", "()", "a Map of 100"), cells)
+    said = {f[1]: f[6] for f in rows[0]["fields"]}
+    expect("a field's type as Haskell has it", said == {"note": "String", "body": "Text", "raw": "ByteString", "picture": "ByteString", "pages": "lazy Text", "items": "[Int]", "table": "Map", "nobody": "Maybe", "somebody": "Maybe", "nothing": "()", "later": ""}, said)
     expect("an object only what tells something", not re.search(r"Nothing|_|\(\)", rows[0]["says"]), rows[0]["says"])
 print("; ".join(wrong), end="")
 sys.exit(1 if wrong else 0)

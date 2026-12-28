@@ -45,6 +45,10 @@ data Shape
   | Square { tag :: String, corner :: String, side :: Double, extra :: Int }
   | Nowhere { reason :: String }
 
+-- one that isn't unpacked, as there are several constructors
+data Picture = Blank | Photo Int Int Int Int
+data Framed = Framed { inFrame :: Picture, wide :: Int }
+
 -- more than a pointer's tag can count
 data Many
   = M0 | M1 { m :: Int } | M2 { k :: String, m :: Int } | M3 | M4 | M5 | M6 { k :: String }
@@ -100,13 +104,14 @@ keep n = do
     , this (Circle (fromIntegral n + 0.5) (s 2))
     , this (Square (s 1) (s 2) (fromIntegral n + 0.75) (n + 4))
     , this (Nowhere (s 1))
+    , this (Framed (Photo (n + 1) (n + 2) (n + 3) (n + 4)) (n + 5))
     , this (M1 (n + 1)), this (M2 (s 1) (n + 2)), this (M6 (s 1)), this (M7 (n + 1) (n + 2)), this (M8 (n + 1) (s 2)), this (M9 (n + 1))
     , this (Sum (if even n then L n else R n) (n + 2))
     , this (FI (n + 1) (n + 2)), this (FB (n + 1) (n + 2))
     , this (GI (n + 1) (s 2)), this (GB (n + 1) (s 2))
     , this (HI (n + 1) (s 2)), this (HB (n + 1) (s 2))
     , this ((:+:) (n + 1) (n + 2) (n + 3) (n + 4))
-    , this (Param (s 1) (Just (s 2)))
+    , this (Param (s 1) (Just $! s 2))
     , this (Rank id (n + 1))
     , this (Positional (n + 1) (s 2))
     , this (hidden n), this (ranked n), this (classy n)

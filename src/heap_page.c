@@ -3360,6 +3360,14 @@ internal usize name_group(String8 name, String8 next, usize at) {
     return Str8HasPrefix(next, Str8Prefix(name, at + dot + 1)) ? dot + 1 : 0;
 }
 
+/* the type of the record that is the `at`th, from outside, of those a field was unpacked from; `-`: it isn't known */
+internal String8 record_type(ObjectField const *f, u32 at) {
+    String8 rest = f->within, type = Str8(0, 0);
+    for (u32 i = 0; i <= at; i++)
+        type = Str8Eat(&rest, '.');
+    return type.size ? type : Str8Lit("-");
+}
+
 /* its fields, each a row; and under one that is a record itself that one's, a level further in, which the window folds
  * away. before: the fields that led here, in a key: `0/2/`; in: how far in the rows stand */
 internal void object_fields(Unfolding *u, Arena *arena, HeapObject const *of, String8 before, String8 tail, u32 level,
@@ -3383,7 +3391,8 @@ internal void object_fields(Unfolding *u, Arena *arena, HeapObject const *of, St
         String8 next = i + 1 < of->field_count ? field_name(arena, of, i + 1) : Str8(0, 0);
         for (usize more; f->name.size && u->count + 1 < u->cap && (more = name_group(called, next, group.size)) != 0;) {
             TypedField *record = PushStruct(arena, TypedField);
-            *record = (TypedField){ .kind = Value_Other, .type = Str8Lit("-"), .value = Str8Lit("unpacked here") };
+            *record =
+                (TypedField){ .kind = Value_Other, .type = record_type(f, groups), .value = Str8Lit("unpacked here") };
             record->name = Str8Prefix(Str8Skip(called, group.size), more - 1);
             u->rows[u->count++] =
                 (FieldRow){ .field = record, .level = in + groups, .told = b_true, .paint = Paint_Comment };
@@ -3403,11 +3412,11 @@ internal void object_fields(Unfolding *u, Arena *arena, HeapObject const *of, St
             row->paint = Paint_Comment;
             return;
         }
-        shown->type = f->to_key.size ? key_name(u->map, arena, f->to_key) : Str8Lit("-");
+        shown->type = f->type.size ? f->type : f->to_key.size ? key_name(u->map, arena, f->to_key) : Str8Lit("-");
         HeapObject inside = { 0 };
         b32 opens = field_inside(u, arena, of, f, level, &inside);
-        if (opens && cells(says) > SHORT)
-            says = shown->type;
+        if (opens && cells(says) > SHORT) /* (its constructor, where the type is called otherwise) */
+            says = key_name(u->map, arena, f->to_key);
         shown->value = value_short(arena, says, opens ? 0 : f->full, FIELD_WIDEST);
         row->paint = value_paint(f, says);
         /* (where a type is called by what made the value, as GHC's are, it says nothing that the value doesn't) */

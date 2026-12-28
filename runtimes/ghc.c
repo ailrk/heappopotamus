@@ -2070,6 +2070,28 @@ internal b32 whole_text(Out *o, GhcBytes const *b, b32 text, u64 *most) {
     return b_true;
 }
 
+/* What type a value is of, as one would write it: `Shape`, `String`, `[Int]`; empty: it isn't known. What a type is given
+ * isn't said (`Maybe`), nor what a list is of whose first item isn't computed yet, or is such a one: `[..]` */
+internal String8 type_said(GhcMoment *m, GhcAt const *at) {
+    if (!at->gi->name.size)
+        return Str8(0, 0);
+    if (Str8Match(constructor(m, at), Str8Lit("[]")))
+        return Str8Lit("[..]");
+    if (!is_list(m, at))
+        return Str8Copy(m->arena, ghc_type_name_of(&m->c->g, at->info).name);
+    GhcAt head = closure_at(m, word_of(at, 1));
+    if (is_letter(m, &head))
+        return Str8Lit("String");
+    if (head.gi && is_list(m, &head)) {
+        GhcAt first = closure_at(m, word_of(&head, 1));
+        return is_letter(m, &first) ? Str8Lit("[String]") : Str8Lit("[[..]]");
+    }
+    GhcTypeName of = { 0 };
+    if (head.gi && head.gi->name.size)
+        of = ghc_type_name_of(&m->c->g, head.info);
+    return of.alone ? Str8F(m->arena, "[%.*s]", Str8Expand(of.name)) : Str8Lit("[..]");
+}
+
 /* What a pointer leads to, with only what tells something by itself: texts, numbers, and what has such in it. No `Nothing`,
  * no constructor alone, no `_`: of a record with many fields that was most of it. Empty: nothing in it tells anything */
 internal String8 telling(GhcMoment *m, u64 pointer, u32 deep, b32 inside) {
@@ -2308,6 +2330,16 @@ internal u64 mark_of(GhcMoment *m, GhcAt const *at) {
     return told && !hash ? 1 : hash;
 }
 
+/* the records a field was unpacked from, if each part of its name but the last is one (an operator has dots of its own) */
+internal String8 within_of(GhcMoment *m, GhcField const *f) {
+    u32 parts = f->within.size != 0, dots = 0;
+    for (usize i = 0; i < f->within.size; i++)
+        parts += f->within.str[i] == '.';
+    for (usize i = 0; i < f->name.size; i++)
+        dots += f->name.str[i] == '.';
+    return parts == dots ? Str8Copy(m->arena, f->within) : Str8(0, 0);
+}
+
 internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *out) {
     enum {
         FIELDS = 100
@@ -2359,7 +2391,8 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
                                                                  .len = named->len,
                                                                  .says = Str8Copy(m->arena, OutString(&o)),
                                                                  .kind = Type_Value,
-                                                                 .certain = (u8)certain };
+                                                                 .certain = (u8)certain,
+                                                                 .within = within_of(m, named) };
                 OutRelease(&o);
             }
             continue;
@@ -2368,7 +2401,7 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
         u64 v = word_of(&at, (u32)(first + i));
         *f = (ObjectField){ .off = off, .len = 8, .kind = Type_Value, .certain = i < pointers };
         if (named)
-            f->name = Str8Copy(m->arena, named->name);
+            f->name = Str8Copy(m->arena, named->name), f->within = within_of(m, named);
         if (i >= pointers) {
             Out o = OutMake();
             say_word(m, &o, type, (u32)(i - pointers), v);
@@ -2389,7 +2422,7 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
         if (put_off)
             f->kind = Type_Thunk;
         else
-            f->says = told_of(m, v, 1, b_true), f->full = full_of(m, v);
+            f->says = told_of(m, v, 1, b_true), f->full = full_of(m, v), f->type = type_said(m, &to);
         /* (a constant of the program is in no block of the heap) */
         if (read_at(&m->reading.read, to.addr, 8)) {
             f->to = to.addr;

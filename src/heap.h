@@ -400,6 +400,10 @@ typedef struct {
     /* How long the value is if `says` is only its beginning: in letters, of a list or a map in items, of a Type_Bytes in
      * bytes. 0: `says` is all of it, or it isn't known (and `says` ends in "...") */
     u64 full;
+    String8 type; /* the value's type as the language writes it, "String"; empty: it is called as to_key is */
+    /* The types of the records it was unpacked from into this object, outermost first, "Line.Point": one for each dot in its
+     * name (`first.from.px`). Empty: not known, or it wasn't */
+    String8 within;
 } ObjectField;
 typedef struct {
     u64 addr;

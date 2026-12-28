@@ -104,6 +104,10 @@ Other languages leave them alone.
   if you have it, `to_mark`. A pointer to something that says itself well (a
   string, a boxed number) has both. `off` and `len` are where in the object it is, from
   `addr`; the part `bytes` is annotated by them.
+- **`type` and `within`** may stay empty. `type`: the value's type as the
+  language writes it (`String`), where `to_key` is called otherwise (`:`).
+  `within`: the types of the records a field was unpacked from, `Line.Point`
+  for `first.from.px`.
 - **`says` of an object** is what a pointer to it shows: a string its text, a
   list `3 of them`. At most 80 letters. Empty, and the type's name is shown.
 - **`addr`** is where the object begins, header and all; `size` from there.

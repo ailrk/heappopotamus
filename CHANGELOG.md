@@ -18,7 +18,8 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   Read only.
 - **A Haskell record's fields have their names** there, and those unpacked
   into it (`from.px`), with numbers shown as what they are declared: an Int8,
-  a Word, a Char. Read from the program's own code, without special flags; it
+  a Word, a Char, and with their types: `String`, `[Int]`, `Map`, and what a
+  record unpacked there is. Read from the program's own code, without special flags; it
   needs GHC 9.8 or newer, or `DuplicateRecordFields`, and symbols.
 - **All texts in the program's memory**, on a tab of its own box: how often
   each stands there, those first whose copies take the most; beside one, all
