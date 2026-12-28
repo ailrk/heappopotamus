@@ -390,6 +390,7 @@ typedef struct {
     u8 whose; /* TypeWhose: Whose_Own, the program's code; else a library's, of which nothing of the program's was found */
     u64 count,
         bytes; /* of those there are now, how many it made; 0: not known, only that the code there makes such ones */
+    u64 id; /* the place's own (file, line, function, module), whatever it makes: the same at every look. 0: it isn't known */
 } HeapPlace;
 /* a single object of a runtime's heap, as a row of its type's table */
 typedef struct {
@@ -409,6 +410,7 @@ typedef struct {
     /* The types of the records it was unpacked from into this object, outermost first, "Line.Point": one for each dot in its
      * name (`first.from.px`). Empty: not known, or it wasn't */
     String8 within;
+    u64 to_place; /* HeapObject.place of the one it points to */
 } ObjectField;
 typedef struct {
     u64 addr;
@@ -430,6 +432,7 @@ typedef struct {
     String8
         made; /* the place that made it: "load, shop.py:41", the nearest one in the program's own code; empty: not known
                    * (what `places` tells says why) */
+    u64 place; /* HeapPlace.id of the place `places` counts it at; 0: not known, or it wasn't asked by one that has places */
 } HeapObject;
 /* memory the runtime has and no object is in: "kept for later", "not filled yet" */
 typedef struct {
@@ -535,6 +538,10 @@ typedef struct {
     /* set if what its walk gives is only a part of what it made: which part, and where the rest is told, for the titles
      * where its chunks stand; 0: they are all of it */
     char const *part;
+    /* As values, but only those of the type that `places` counts at one place (HeapPlace.id); place 0: those of which no
+     * place is known, all of them if none is of any. 0: it can't, and has no places then either */
+    u32 (*values_made)(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 place, u64 skip, u32 max,
+                       HeapObject *out);
 } Runtime;
 /* allocator id's runtime (its spec's `describe`), its plugin loaded the first time; 0 if none */
 Runtime const *Runtime_Of(u32 allocator);
