@@ -163,6 +163,20 @@ u64 Dw_Count(DwFile *df, i64 i);
 /* The number that says that a Rust enum is this variant; which: the member that has it. Rust writes it as short as it goes: a
  * -5 is a byte, 0xfb, and only a sign in that member's type says that it isn't 251 */
 u64 Dw_VariantValue(DwFile *df, i64 which, i64 variant);
+/* a member of a struct by name: its entry; -1: none */
+i64 Dw_Member(DwFile *df, i64 t, char const *name);
+/* One of several types is in a struct, and a number in it says which, as C++'s library declares what may be this or that, or
+ * nothing (heap_dwarf_cpp.c) */
+typedef struct {
+    i64 type[64];
+    u32 count;
+    u64 off;       /* where in the struct each of them would be */
+    u64 at, first; /* where the number is, and which means the first; any that means none: nothing is there */
+    u32 at_size;
+} OneOf;
+b32 Dw_OneOf(DwFile *df, i64 i, OneOf *out);
+/* how many a std::variant may hold, by the union it has for them: their types, the first `most`; 0: it is another union */
+u32 Dw_VariantsOf(DwFile *df, i64 i, i64 *types, u32 most);
 /* the type an entry has for one of its parameters: `T` of RawVec<Shape>; -1: none */
 i64 Dw_TypeFor(DwFile *df, i64 i, String8 param);
 /* what lies in a struct that is only room for it, as C++'s library declares one: letters, as many as a T is big; -1: it is

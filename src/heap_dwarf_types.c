@@ -194,6 +194,14 @@ i64 Dw_TypeFor(DwFile *df, i64 i, String8 param) {
     return -1;
 }
 
+i64 Dw_Member(DwFile *df, i64 t, char const *name) {
+    for (u32 k = (u32)t + 1; k < df->count && df->dies[k].depth > df->dies[t].depth; k++)
+        if (df->dies[k].tag == T_member && df->dies[k].depth == df->dies[t].depth + 1 &&
+            Str8Match(df->dies[k].name, Str8C(name)))
+            return k;
+    return -1;
+}
+
 u64 Dw_Count(DwFile *df, i64 i) {
     u64 n = 1;
     b32 any = b_false;
@@ -380,6 +388,18 @@ internal void tree_variants(DwTree *t, u32 part, DwType *is) {
     }
 }
 
+/* one of several, each a member that is there or not */
+internal void tree_one_of(DwTree *t, OneOf const *of, DwType *is) {
+    is->fields = PushArray(t->arena, DwField, of->count);
+    for (u32 i = 0; i < of->count; i++) {
+        DwWhen *when = PushStruct(t->arena, DwWhen);
+        *when = (DwWhen){ .off = of->at, .size = of->at_size, .is = of->first + i };
+        is->fields[is->field_count++] = (DwField){
+            .name = Str8F(t->arena, "%u", i), .off = of->off, .type = tree_type(t, of->type[i]), .when = when
+        };
+    }
+}
+
 /* the types from `from` on, filled in; those they lead to come behind them and are filled in in turn */
 internal void tree_grow(DwTree *t, u32 from) {
     DwFile *df = t->df;
@@ -451,6 +471,11 @@ internal void tree_grow(DwTree *t, u32 from) {
                 for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth; k++)
                     count += df->dies[k].depth == d->depth + 1 &&
                              (df->dies[k].tag == T_member || df->dies[k].tag == T_inheritance);
+                OneOf of;
+                if (d->tag != T_union && Dw_OneOf(df, core, &of)) {
+                    tree_one_of(t, &of, &is);
+                    break;
+                }
                 is.fields = PushArray(t->arena, DwField, count + 1);
                 for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth; k++) {
                     Die *m = &df->dies[k];

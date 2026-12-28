@@ -176,15 +176,6 @@ String8 Dw_BaseSaid(Arena *arena, Die const *d, u8 const *b) {
     return Str8F(arena, "0x%llx", (unsigned long long)GetLE(b, (u32)Min(size, 8ull)));
 }
 
-/* a member of a struct by name: its DIE; -1 if none */
-internal i64 dw_member(DwFile *df, i64 t, char const *name) {
-    for (u32 k = (u32)t + 1; k < df->count && df->dies[k].depth > df->dies[t].depth; k++)
-        if (df->dies[k].tag == T_member && df->dies[k].depth == df->dies[t].depth + 1 &&
-            Str8Match(df->dies[k].name, Str8C(name)))
-            return k;
-    return -1;
-}
-
 /* Go's strings and slices, as its debug info has them (a struct "string" of str and len, a struct "[]T"
  * of array, len and cap): a string's text, a slice's length and room, as Go's runtime types say them */
 internal b32 emit_go(Emit *e, i64 core, u64 off, String8 path) {
@@ -192,8 +183,8 @@ internal b32 emit_go(Emit *e, i64 core, u64 off, String8 path) {
     Die *d = &df->dies[core];
     if (d->c || !d->name.size)
         return b_false;
-    if (Str8Match(d->name, Str8Lit("string")) && d->size == 16 && dw_member(df, core, "str") >= 0 &&
-        dw_member(df, core, "len") >= 0) {
+    if (Str8Match(d->name, Str8Lit("string")) && d->size == 16 && Dw_Member(df, core, "str") >= 0 &&
+        Dw_Member(df, core, "len") >= 0) {
         if (!emit_in(e, off, 16) || emit_skips(e, off, 16))
             return b_true;
         u8 const *b = Rt_PageAt(e->pg, off);
@@ -212,8 +203,8 @@ internal b32 emit_go(Emit *e, i64 core, u64 off, String8 path) {
                          (unsigned long long)len));
         return b_true;
     }
-    if (Str8HasPrefix(d->name, Str8Lit("[]")) && d->size == 24 && dw_member(df, core, "array") >= 0 &&
-        dw_member(df, core, "len") >= 0 && dw_member(df, core, "cap") >= 0) {
+    if (Str8HasPrefix(d->name, Str8Lit("[]")) && d->size == 24 && Dw_Member(df, core, "array") >= 0 &&
+        Dw_Member(df, core, "len") >= 0 && Dw_Member(df, core, "cap") >= 0) {
         if (!emit_in(e, off, 24) || emit_skips(e, off, 24))
             return b_true;
         u8 const *b = Rt_PageAt(e->pg, off);
@@ -473,27 +464,24 @@ internal void emit_ranges(Emit *e, LongArray const *a, u64 lo, u64 hi, b32 all, 
     }
 }
 
-/* What a std::variant may hold, one in another: the first, and a union of the rest (libstdc++'s names, and libc++'s). How many
- * they are; 0: it is another union. Which one is there, a number beside it says, and that isn't read */
-internal u32 variant_of(DwFile *df, i64 core) {
-    enum {
-        MOST = 256
-    };
-    static struct {
-        char const *name, *first, *rest;
-    } const known[] = { { "_Variadic_union<", "_M_first", "_M_rest" }, { "__union<", "__head", "__tail" } };
-    for (u32 i = 0; i < ArrayCount(known); i++) {
-        u32 count = 0;
-        for (i64 in = core; in >= 0 && df->dies[in].tag == T_union && count < MOST; count++) {
-            if (!Str8HasPrefix(df->dies[in].name, Str8C(known[i].name)) || dw_member(df, in, known[i].first) < 0)
-                break;
-            i64 rest = dw_member(df, in, known[i].rest);
-            in = rest >= 0 && df->dies[rest].type ? Dw_Strip(df, Dw_At(df, df->dies[rest].type)) : -1;
-        }
-        if (count)
-            return count;
+/* one of several, and which is there a number beside it says: that one, under the name of the whole; false: it is no such struct */
+internal b32 emit_one_of(Emit *e, i64 core, u64 off, String8 path, u32 depth) {
+    OneOf of;
+    if (!Dw_OneOf(e->df, core, &of))
+        return b_false;
+    u64 size = Dw_Size(e->df, core);
+    u64 which = emit_in(e, off + of.at, of.at_size) ? GetLE(Rt_PageAt(e->pg, off + of.at), of.at_size) : ~0ull;
+    if (which >= of.first && which - of.first < of.count) {
+        Dw_EmitType(e, of.type[which - of.first], off + of.off, path, depth + 1);
+        return b_true;
     }
-    return 0;
+    if (emit_skips(e, off, size))
+        return b_true;
+    String8 const none = Str8Lit("none");
+    if (e->typed)
+        emit_part(e, Value_Other, off, (u32)size, path, none, Dw_Name(e->arena, e->df, core));
+    Dw_EmitAdd(e, off, (u32)size, Str8F(e->arena, "%.*s: %.*s", Str8Expand(path), Str8Expand(none)));
+    return b_true;
 }
 
 /* ---- a value in one line (heap_dwarf_short.c) ---- */
@@ -626,7 +614,9 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
             Dw_EmitType(e, room_for, off, dot == STR8_NOT_FOUND ? path : Str8Prefix(path, dot), depth + 1);
             break;
         }
-        u32 variants = d->tag == T_union && (!e->typed || e->alone) ? variant_of(df, core) : 0;
+        if (emit_one_of(e, core, off, path, depth))
+            break;
+        u32 variants = d->tag == T_union && (!e->typed || e->alone) ? Dw_VariantsOf(df, core, 0, 0) : 0;
         if (variants) { /* (its first is all that would be shown, whatever is there) */
             if (emit_skips(e, off, size))
                 break;
