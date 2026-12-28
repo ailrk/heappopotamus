@@ -832,17 +832,26 @@ typedef struct {
  * for reuse. The program should be paused (Proc_Pause). Sorted by address. */
 Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *stats);
 
+/* The first two words of a chunk that looks in use. malloc may keep it aside to give it out again (a tcache): then they are a
+ * link and the program's tcache key, a random number that glibc (2.34 and later) makes for each process */
+typedef struct {
+    u64 at, first, mark;
+} HeapAside;
+/* The key, by such chunks: the mark that most have of those that are one of glibc's own variables, too, and stand behind a
+ * link; 0: none is. That many have it alone is no proof: the living ones of a type may all have the same text there */
+u64 Heap_KeyOf(Proc *p, Mappings maps, HeapAside const *chunks, u32 count);
+b32 Heap_MayBeAside(Mappings maps, HeapAside const *c); /* the key isn't known: is it worth asking for this one? */
+b32 Heap_IsAside(Mappings maps, u64 key, HeapAside const *c);
+
 /* One address in glibc's heap, and what its headers say of the piece it is in; the program runs on */
 typedef struct {
-    u64 lo, hi; /* the piece, from its header to the next one's */
-    b32 free;   /* it is in no use. Else it is, or malloc keeps it aside, and then `mark` is the program's tcache key */
-    u64 mark;   /* the second word of what it gave out */
+    u64 lo, hi;      /* the piece, from its header to the next one's */
+    b32 free;        /* it is in no use. Else it is, or malloc keeps it aside: */
+    HeapAside aside; /* so Heap_IsAside says */
 } HeapPiece;
 /* Header to header from the one at `from` (16 before what malloc gave out) to the piece with addr in it. end: of its mapping.
- * false: the headers don't lead there */
+ * false: the headers don't lead there, or not yet, as it is a long way. out->lo is how far they led then, to go on from */
 b32 Heap_PieceAt(Proc *p, u64 from, u64 addr, u64 end, HeapPiece *out);
-/* may a word be the tcache key? It is random, and no address */
-b32 Heap_MayBeKey(Mappings maps, u64 word);
 
 /* ---- events from eBPF (heap_bpf.c) ---- */
 
