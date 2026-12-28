@@ -471,6 +471,13 @@ internal u32 *shape_starts(Arena *arena, Look const *of, Memory *memory, u8 cons
     return starts;
 }
 
+/* a call site as a link names it: what is none is called as by call site */
+internal String8 site_called(String8 name) {
+    return Str8Match(name, Str8Lit(SITE_FOUND))    ? Str8Lit("those not seen being allocated")
+           : Str8Match(name, Str8Lit(SITE_STACKS)) ? Str8Lit("the threads' stacks")
+                                                   : name;
+}
+
 Look *Shape_Look(Look *of, Memory *memory, ShapeFrom what) {
     Arena *arena = ArenaAlloc(GB(4));
     Look *look = PushStruct(arena, Look);
@@ -694,8 +701,8 @@ walk:
                     off[noff++] = l->off[k];
                 else if (!l->more)
                     few = Str8F(arena, "%.*s; +%u -> %.*s (%u of %u)", Str8Expand(few), l->off[k],
-                                Str8Expand(l->from == l->to ? Str8Lit("its own") : of->sites[l->to].name), l->n[k],
-                                kinds[l->from].count);
+                                Str8Expand(l->from == l->to ? Str8Lit("its own") : site_called(of->sites[l->to].name)),
+                                l->n[k], kinds[l->from].count);
             }
             /* by offset, as a struct's fields are */
             for (u32 a = 1; a < noff; a++)
@@ -704,7 +711,7 @@ walk:
                     off[b] = off[b - 1];
                     off[b - 1] = swap;
                 }
-            String8 says = Str8(0, 0), to = of->sites[l->to].name;
+            String8 says = Str8(0, 0), to = site_called(of->sites[l->to].name);
             /* many offsets: a table of pointers, not fields */
             b32 table = l->more > 0;
             if (table) {

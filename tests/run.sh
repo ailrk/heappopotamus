@@ -1049,6 +1049,17 @@ END
          echo "$out" | grep -qx "site-(stacks): stacks, the threads. stacks" && ! echo "$out" | grep -q "but its box"'
 fi
 
+# (its objects' shares are of what is on the map: malloc's live bytes are less than them, and every bar was full)
+{
+    msg open "$(dirname "$toy")/toy-typed${tab}type"
+    sleep 1.5
+    msg refresh ""
+    msg quit ""
+} | "$hp" serve 2> /dev/null | LC_ALL=C awk -F"$tab" '
+    $1 == "stat" && $2 == "by type" { print $5; n++; sum += $5; if ($5 > most) most = $5 }
+    END { print (n > 1 && most > 0 && sum <= 1.01 ? "fine" : "not") }' > "$t/shares"
+check "by type: the stats panel's shares are parts of one whole ($(tr '\n' ' ' < "$t/shares"))" 'grep -qx fine "$t/shares"'
+
 # which lines made a Haskell program's values, by GHC's table of places if it has one (`just toy-hs`)
 if [ -x "$dist/toy-hs-types-map" ] && command -v python3 > /dev/null &&
     ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc tests/ghc_rt.c -o "$t/ghc-told.so" 2> "$t/ghc-told.err"; then

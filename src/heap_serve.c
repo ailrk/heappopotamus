@@ -993,11 +993,17 @@ internal void stats_of(Session *s, Arena *arena, Out *o) {
     String8 by = s->view == View_Type   ? Str8Lit("by type")
                  : s->view == View_Site ? Str8Lit("by call site")
                                         : Str8Lit("by region");
+    /* (objects are weighed against all on the map: `live` is malloc's, and a runtime's heap may be no part of it) */
+    b32 objects = Map_OfObjects(s->map);
+    u64 whole = objects ? 0 : live;
+    for (u32 i = 0; objects && i < count; i++)
+        whole += rg[i].bytes;
     for (u32 i = 0; i < count && i < 6; i++)
-        stat_row(o, by, rg[i].short_name, bytes_short(arena, rg[i].bytes), live ? (f64)rg[i].bytes / (f64)live : 0,
+        stat_row(o, by, rg[i].short_name, bytes_short(arena, rg[i].bytes), whole ? (f64)rg[i].bytes / (f64)whole : 0,
                  rg[i].id,
-                 Str8F(arena, "%.*s\n%u %s, %llu bytes: the line is its share of the heap", Str8Expand(rg[i].name),
-                       rg[i].chunks, Map_OfObjects(s->map) ? "objects" : "chunks", (unsigned long long)rg[i].bytes));
+                 Str8F(arena, "%.*s\n%u %s, %llu bytes: the line is its share of %s", Str8Expand(rg[i].name),
+                       rg[i].chunks, objects ? "objects" : "chunks", (unsigned long long)rg[i].bytes,
+                       objects ? "what is on the map" : "the heap"));
     for (u32 i = 0; i < hn; i++) {
         OutStr(o, hs[i]);
         OutStr(o, Str8Lit("\n"));
