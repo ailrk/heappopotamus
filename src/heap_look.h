@@ -28,6 +28,23 @@ typedef struct {
     u64 count;
 } SiteLink;
 
+/* and so many of them to one chunk of the other's */
+typedef struct {
+    u64 to; /* its address */
+    u32 from, count;
+} HeldLink;
+
+/* Which sites' chunks point to which chunk, of all there is as last asked (heap_held.c): by address, each two once. Kept by
+ * whoever asked and by the looks it is said of, and never changed. Not all of them: what is not here is in the
+ * SiteLinks alone */
+typedef struct {
+    Arena *arena; /* all of it is in here; released with the last HeldBy_Release */
+    u32 refs;
+    u32 count;
+    u64 latest_born; /* of the chunks asked about: one born later has an address that was another's then */
+    HeldLink *links;
+} HeldBy;
+
 struct Look {
     Arena *arena; /* all of it is in here; released with the last Look_Release */
     u32 refs;
@@ -81,7 +98,8 @@ struct Look {
     /* and which site's chunks point to which other's, of the same asking */
     SiteLink *site_links;
     u32 site_link_count;
-    u8 *head; /* where a structure begins: its head, or a tree's root */
+    HeldBy *held_by; /* 0: not known */
+    u8 *head;        /* where a structure begins: its head, or a tree's root */
     /* the links that make its structures (a chain's to the next, a tree's to its children), chunk to chunk:
      * the map says them all, for a window that draws all of a map's links */
     u32 *link_from, *link_to;
@@ -122,8 +140,12 @@ Look *Shape_Look(Look *of, Memory *memory, ShapeFrom from);
 
 /* By chunk: something was found to point to it (heap_held.c): another chunk, or the program's memory that
  * may be written and is no chunk's (its variables, its stacks). The whole heap is read for it. *links: how many pointers
- * there are from each call site's chunks to each other's, in no order */
-u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, SiteLink **links, u32 *link_count);
+ * there are from each call site's chunks to each other's, in no order. *held_by: and to which chunk; the caller's, to
+ * release */
+u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, SiteLink **links, u32 *link_count,
+              HeldBy **held_by);
+HeldBy *HeldBy_Keep(HeldBy *by); /* (0: none, as in the next) */
+void HeldBy_Release(HeldBy *by);
 
 /* mappings i to the one returned (not included) are one to the map: a file's mappings together, the
  * gaps without access between them skipped; any other mapping alone. *hi: where the run ends */

@@ -59,6 +59,37 @@ if any(l.startswith("n" + T + "0x") for l in index) or links.get(("site-table_ne
     wrong.append(f"the table's site is not said to point to the small ones: {links}")
 if [x for x in links if x[1] == "site-lost_new"]:
     wrong.append(f"something is said to point to what was dropped: {links}")
+# and of the block that is picked, one of its site's many, and of a chunk: what is asked of them is who holds them
+def held_by(picked):
+    ask("refresh", NL + T.join(["0", "0", "30000", "30000", "0.001", picked, "150"]))
+    index = ask("index-delta", "0").split(NL)
+    return {f[2] for f in (l.split(T) for l in index) if f[:2] == ["e", "use"] and f[3] == picked}, index
+
+
+blocks = {site: [l.split(T)[1] for l in index if l.startswith(f"n{T}site-{site}/")] for site in ("small_new", "lost_new")}
+if min(map(len, blocks.values())) < 2:
+    wrong.append(f"the sites have not several blocks each: {blocks}")
+for site, holders in [("small_new", {"site-table_new"}), ("lost_new", set())]:
+    for block in (blocks[site][0], blocks[site][-1]):
+        said, index = held_by(block)
+        if said != holders:
+            wrong.append(f"{block}, picked, is held by {said}, not {holders}")
+        chunk = next((l.split(T)[1] for l in index if l.startswith(f"n{T}0x") and l.split(T)[2] == block), "")
+        said, index = held_by(chunk)
+        if not chunk or said != holders:
+            wrong.append(f"{chunk} of {block}, picked, is held by {said}, not {holders}")
+# a block whose chunks were shown before it was picked, too: then the pick alone changes the map
+block = blocks["small_new"][0]
+boxes = {f[1]: [float(v) for v in f[2:6]] for f in (l.split(T) for l in index) if f[0] == "b"}
+x, y, w, h = boxes[block]
+x, y = x + boxes["site-small_new"][0], y + boxes["site-small_new"][1]  # (each is said from its parent's corner)
+view = [str(v) for v in (x, y, x + w, y + h)]
+for picked, holders in [("", set()), (block, {"site-table_new"})]:
+    ask("refresh", NL + T.join([*view, "40", picked, "150"]))
+    index = ask("index-delta", "0").split(NL)
+    said = {f[2] for f in (l.split(T) for l in index) if f[:2] == ["e", "use"] and f[3] == block}
+    if said != holders or not any(l.startswith(f"n{T}0x") and l.split(T)[2] == block for l in index):
+        wrong.append(f"{block}, in sight, '{picked}' picked: held by {said}, not {holders}")
 # by address there are no call sites to say it of; and a shape is of parts of sites
 if any("pointed" in n for n in sites("address").values()) or any("pointed" in n for n in sites("shape").values()):
     wrong.append("said by address, or of a shape")
