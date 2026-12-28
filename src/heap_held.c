@@ -148,12 +148,13 @@ internal void held_mark(Holders *h, u8 const *bytes, u32 got, u32 self, ChunkRef
     }
 }
 
-u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, SiteLink **links, u32 *link_count,
-              HeldBy **held_by) {
+u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, u64 *in_swap, SiteLink **links,
+              u32 *link_count, HeldBy **held_by) {
     u32 n = look->count;
     Chunk const *chunks = look->chunks;
     u8 *held = PushArray(arena, u8, n + 1);
     *all_read = b_true;
+    *in_swap = 0;
     *links = 0;
     *link_count = 0;
     *held_by = 0;
@@ -163,11 +164,21 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, Sit
     Holders h = { .look = look, .lo = lo, .hi = hi, .held = held, .arena = arena };
     h.first = PushArray(arena, FirstHolder, n);
     Arena *batch = ArenaAlloc(GB(1));
+    Pages pages = { .fd = -1 };
+    if (memory->live && Proc_Attached(memory->live))
+        pages = Proc_Pages(memory->live, arena);
     /* The chunks, each whole: a table of a million pointers holds its chunks at any of its words, and
      * read by its first kilobytes alone the rest of them would be told as held by nothing. Small ones
      * together, a big one by itself, a piece at a time */
-    for (u32 done = 0; done < n;) {
+    for (u32 done = 0, m = 0; done < n;) {
         ArenaClear(batch);
+        /* (both are by address. A chunk may lie in shared memory: where this process has no page, there may well be something) */
+        while (m < look->maps.count && look->maps.maps[m].hi <= chunks[done].addr)
+            m++;
+        Mapping const *in =
+            m < look->maps.count && look->maps.maps[m].lo <= chunks[done].addr ? &look->maps.maps[m] : 0;
+        u64 in_hi = in ? in->hi : 0;
+        b32 own = Maps_Own(in) && chunks[done].addr + chunks[done].size <= in_hi;
         if (chunks[done].size > HELD_SMALL) {
             b32 none = b_false; /* (a long text: behind its beginning there is none) */
             for (u64 off = 0; off < chunks[done].size && !none; off += HELD_PIECE) {
@@ -176,7 +187,7 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, Sit
                 u32 len = (u32)Min((u64)HELD_PIECE, chunks[done].size - off), got = 0;
                 u8 *dst = PushArrayNoZero(batch, u8, len + 8);
                 b32 late = b_false;
-                memory->read(memory, &at, &dst, &len, &got, &late, 1);
+                Memory_ReadThere(memory, &pages, own, &at, &dst, &len, &got, &late, 1, in_swap);
                 ChunkRefs *refs = off ? 0 : Look_Refs(look, memory->live, batch, 0, done, &dst, &got, 1);
                 none = refs && refs[0].none_after;
                 held_mark(&h, dst, got, done, refs, 0);
@@ -185,8 +196,9 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, Sit
             done++;
             continue;
         }
-        u32 count = 0;
-        while (done + count < n && count < HELD_BATCH && chunks[done + count].size <= HELD_SMALL)
+        u32 count = 1; /* (as far as they are in one mapping, if that is asked) */
+        while (done + count < n && count < HELD_BATCH && chunks[done + count].size <= HELD_SMALL &&
+               (!own || chunks[done + count].addr + chunks[done + count].size <= in_hi))
             count++;
         u64 *addr = PushArrayNoZero(batch, u64, count);
         u8 **dst = PushArrayNoZero(batch, u8 *, count);
@@ -197,7 +209,7 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, Sit
             len[i] = (u32)chunks[done + i].size;
             dst[i] = PushArrayNoZero(batch, u8, len[i] + 8);
         }
-        memory->read(memory, addr, dst, len, got, late, count);
+        Memory_ReadThere(memory, &pages, own, addr, dst, len, got, late, count, in_swap);
         ChunkRefs *refs = Look_Refs(look, memory->live, batch, 0, done, dst, got, count);
         for (u32 i = 0; i < count; i++) {
             held_mark(&h, dst[i], got[i], done + i, refs, i);
@@ -232,11 +244,13 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, Sit
             u32 len = (u32)Min((u64)HELD_PIECE, mp->hi - at), got = 0;
             u8 *dst = PushArrayNoZero(batch, u8, len + 8);
             b32 late = b_false;
-            memory->read(memory, &at, &dst, &len, &got, &late, 1);
+            Memory_ReadThere(memory, &pages, Maps_Own(mp), &at, &dst, &len, &got, &late, 1, in_swap);
             held_mark(&h, dst, got, ~0u, 0, 0);
         }
     }
     ArenaRelease(batch);
+    Proc_PagesClose(&pages);
+    *all_read = *all_read && !*in_swap;
     *links = PushArrayNoZero(arena, SiteLink, h.sites.count + 1);
     for (u32 i = 0; i < h.sites.cap; i++)
         if (h.sites.all[i].count)

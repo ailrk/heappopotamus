@@ -864,7 +864,7 @@ HeapSearch *Search_Begin(Memory *mem, Mappings maps, SearchAsk ask, String8 *wro
             s->state.left_out += m->hi - m->lo;
             continue;
         }
-        b32 file = !m->anonymous && m->path.size && m->path.str[0] == '/';
+        b32 file = !Maps_Own(m); /* (or shared) */
         s->regions[s->region_count++] = (Region){ m->lo, m->hi, s->state.all, file, m->writable || !file };
         s->state.all += m->hi - m->lo;
     }
