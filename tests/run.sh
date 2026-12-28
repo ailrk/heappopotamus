@@ -934,6 +934,16 @@ if command -v python3 > /dev/null; then
                 awk -F"$tab" '$1 == "type" { print $4 " " $9 }' | grep -qxE "1 (struct )?Pear" || out="$out no Pear ($keeps);"
         done
         check "C by type ($compiler): what a thread's variable leads to, though another thread is deep in a recursion ($out)" '[ -z "$out" ]'
+        # threads whose stacks lie side by side in one mapping, with pages between them that can't be read
+        "$compiler" -g -O2 -o "$t/guarded" toys/guarded.c -lpthread && { timeout 1 "$t/guarded"; guards=$?; }
+        if [ "$guards" = 3 ]; then
+            skip "stacks side by side ($compiler): this kernel has no pages of this kind (from Linux 6.13 on)"
+        else
+            "$hp" index --after 800 --types "$t/guarded" > "$t/guarded.types" 2> /dev/null
+            "$hp" index --after 800 "$t/guarded" > "$t/guarded.map" 2> /dev/null
+            out="$(awk -F"$tab" '$1 == "type" && $9 ~ /Plum$/ { print $4 }' "$t/guarded.types") $(grep -c "^n${tab}alloc-stack-thread[0-9]*$tab" "$t/guarded.map")"
+            check "stacks side by side ($compiler): six threads' variables and all seven stacks are read ($out)" '[ "$out" = "6 7" ]'
+        fi
         out=$(python3 tests/c_churn.py "$hp" toys "$compiler" "$t/panel" 2>/dev/null) || out="${out:-it ended with an error}"
         check "C by type ($compiler): of a program that makes and frees all the time ($out)" '[ -z "$out" ]'
         out=$(python3 tests/names.py "$hp" toys "$compiler" "$t/panel" 2>/dev/null) || out="${out:-it ended with an error}"

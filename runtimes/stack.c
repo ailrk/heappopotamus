@@ -141,8 +141,15 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
          * for any but the deepest) */
         b32 main_stack = Str8Match(m->path, Str8Lit("[stack]"));
         u64 hi = m->hi, len = Min(hi - sp, (u64)(main_stack ? ST_READ_MAX : ST_READ_MAX / 4));
-        u8 *b = Rt_ReadBytes(p, arena, sp, (u32)len);
-        if (!b)
+        /* (Linux from 6.13 on and glibc from 2.42 on have the threads' stacks side by side in one mapping, and between two a
+         * page that can't be read and that the mappings don't tell: there this one ends) */
+        u32 const want = (u32)len;
+        u32 got = 0;
+        u8 *b = PushArrayNoZero(arena, u8, want + 8);
+        Proc_ReadMany(p, &sp, &b, &want, &got, 1);
+        if (got < want)
+            hi = sp + (len = got & ~7u);
+        if (!len)
             continue;
         u16 cls = (u16)(slot + 1);
         /* By the unwind tables, for debug info alone (a program without frame pointers has its frames there); what they
