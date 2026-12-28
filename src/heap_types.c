@@ -2021,7 +2021,11 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
         OutField(&o, nd->id);
         OutStr(&o, Str8Lit("\t"));
         OutField(&o, nodes[nd->parent].id);
-        OutF(&o, "\t%s\t%.*s\t0\t0\t", nd->opened ? "dir" : "file", Str8Expand(nd->hash));
+        OutF(&o, "\t%s\t%.*s\t0\t0\t",
+             nd->opened               ? "dir"
+             : nd->kind == N_Thousand ? "file"
+                                      : "object",
+             Str8Expand(nd->hash));
         OutField(&o, nd->name);
         OutStr(&o, Str8Lit("\na\t"));
         OutField(&o, nd->id);
