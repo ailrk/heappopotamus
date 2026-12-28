@@ -4,6 +4,11 @@
 use std::hint::black_box;
 macro_rules! kinds { ($($name:ident)*) => { $(pub struct $name(pub i64);)* } }
 kinds! { Full Short Drained Emptied Eaten Last Boxed Unboxed Grown Moved Used Handed Queue }
+// (behind a trait, counted: the last of these is asked for by a Weak alone, what was in it is dropped)
+pub trait Pet { fn legs(&self) -> i64; }
+pub struct Cat { pub number: i64 }
+impl Pet for Cat { fn legs(&self) -> i64 { self.number } }
+pub struct Gone { pub word: String }
 pub struct Words { pub word: String }
 pub struct Kept { pub grown: Vec<Grown>, pub handed: std::vec::IntoIter<Handed> }
 macro_rules! say { ($name:expr, $list:expr) => { println!("{}\t{}", $name, $list.iter().map(|x| x.0.to_string()).collect::<Vec<_>>().join(" ")) } }
@@ -62,9 +67,15 @@ fn main() {
     say!("Queue", queue);
     let letters: Vec<char> = "h\u{e9}y \u{732b}".chars().collect();
     println!("char[]\t{}", letters.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>().join(", "));
+    let pets: Vec<std::rc::Rc<dyn Pet>> = (0..3).map(|i| std::rc::Rc::new(Cat { number: 131 + i }) as std::rc::Rc<dyn Pet>).collect();
+    println!("Rc<dyn left::Pet, alloc::alloc::Global>.ptr\t{}", pets.iter().map(|p| format!("Cat {{{}}}", p.legs())).collect::<Vec<_>>().join(", "));
+    let had = std::rc::Rc::new(Gone { word: "dropped".to_string() + " word" });
+    let gone = std::rc::Rc::downgrade(&had);
+    drop(had);
+    println!("RcInner<left::Gone>.value\tdropped");
     println!("there");
     loop {
-        black_box((&full, &short, &drained, &emptied, &eaten, &last, &words, &boxed, &unboxed, &kept, &to, &using, &queue, &letters));
+        black_box((&full, &short, &drained, &emptied, &eaten, &last, &words, &boxed, &unboxed, &kept, &to, &using, &queue, &letters, &pets, &gone));
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }

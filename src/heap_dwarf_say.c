@@ -683,6 +683,9 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
             break;
         b32 opened = emit_open(e, path, Dw_Name(e->arena, df, t), off, size), other = e->other;
         u32 union_members = 0;
+        u64 counts = 0;
+        b32 dropped = e->typed && e->alone && d->rust && emit_in(e, off, size) &&
+                      Rust_IsDropped(df, core, Rt_PageAt(e->pg, off), size, &counts);
         for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth; k++) {
             Die *m = &df->dies[k];
             if ((m->tag != T_member && m->tag != T_inheritance) || m->depth != d->depth + 1 || !m->type)
@@ -709,6 +712,14 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
             e->other = other || (d->tag == T_union && union_members++ > 0);
             i64 of_member = Libcxx_MemberType(df, core, m);
             String8 its_path = Str8F(e->arena, "%.*s.%.*s", Str8Expand(path), Str8Expand(name));
+            if (dropped && (u64)place >= counts) {
+                u64 its = Dw_Size(df, Dw_At(df, m->type));
+                if (its && !emit_skips(e, off + (u64)place, its))
+                    emit_part(e, Value_Other, off + (u64)place, (u32)its, its_path, Str8Lit("dropped"),
+                              Dw_Name(e->arena, df, Dw_At(df, m->type)))
+                        ->said = b_true;
+                continue;
+            }
             if (of_member >= 0) {
                 emit_room(e, of_member, off + (u64)place, its_path, depth);
                 continue;

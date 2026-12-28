@@ -157,6 +157,14 @@ void Rust_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *
             out[i].len_at = (u32)(off + field_of(&is, "end")->off) + 1;
             out[i].head_at = (u32)(off + field_of(&is, "ptr")->off) + 1;
         }
+    } else if (field_of(&is, "strong") && field_of(&is, "weak") && Rust_IsLibrary(df, die)) {
+        /* what Rc and Arc lead to: once nobody has it any more, its pointers lead to what may be another's */
+        for (u32 i = before; i < count; i++) {
+            PtrIf *made = PushStruct(c->data, PtrIf);
+            *made =
+                (PtrIf){ .too = out[i].when, .off = (u32)(off + field_of(&is, "strong")->off), .size = 4, .bits = ~0u };
+            out[i].when = made;
+        }
     } else if (Str8HasPrefix(is.name, Str8Lit("RawTable<")) && field_of(&is, "table")) {
         /* a hash table: its pointer is to the marks of its places, and the items lie before those, the first last */
         DwField const *in = field_of(&is, "table");

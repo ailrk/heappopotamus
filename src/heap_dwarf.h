@@ -384,6 +384,9 @@ b32 Cpp_IsWhole(DwFile *df, i64 core);
 
 /* is a type or a function of Rust's own library? */
 b32 Rust_IsLibrary(DwFile const *df, i64 i);
+/* What Rc and Arc lead to: is nobody left who has it, but somebody who may ask (Weak)? Then what was in it is dropped, and its
+ * bytes say nothing. *off: where its counts end, before that */
+b32 Rust_IsDropped(DwFile *df, i64 core, u8 const *b, u64 size, u64 *off);
 /* false: it is no enum, nor of the library, or can't be said */
 b32 Rust_Short(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, Short *out);
 enum {

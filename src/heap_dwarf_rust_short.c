@@ -83,6 +83,13 @@ internal b32 number(DwFile *df, i64 t, char const *name, u8 const *b, u64 size, 
     return b_true;
 }
 
+b32 Rust_IsDropped(DwFile *df, i64 core, u8 const *b, u64 size, u64 *off) {
+    u64 strong, weak;
+    *off = 16;
+    return df->dies[core].rust && df->dies[core].tag == T_struct && number(df, core, "strong", b, size, &strong) &&
+           number(df, core, "weak", b, size, &weak) && !strong && Rust_IsLibrary(df, core);
+}
+
 i64 Rust_VariantOf(DwFile *df, i64 core, u8 const *b, u64 size, u64 *off, u32 *len) {
     Die const *d = &df->dies[core];
     i64 part = -1;
@@ -324,15 +331,17 @@ internal i64 behind(ShortIn const *in, u64 vtable) {
     return -1;
 }
 
-/* `Box<dyn T>`, `&dyn T`, and (counted) Rc's and Arc's, where it lies behind the counts, as its alignment has it */
-internal b32 trait_object(ShortIn const *in, i64 t, u8 const *b, u64 size, u32 deep, b32 is_counted, Short *out) {
+/* `Box<dyn T>`, `&dyn T`, and Rc's, Arc's and Weak's, where it lies behind the counts, as its alignment has it */
+internal b32 trait_object(ShortIn const *in, i64 t, u8 const *b, u64 size, u32 deep, Short *out) {
     DwFile *df = in->df;
     u64 at = 0, table_at = 0, table, align = 0;
     i64 to = member(df, t, "pointer", &at);
     if (to < 0 || Dw_Size(df, to) != 8 || member(df, t, "vtable", &table_at) < 0 || Max(at, table_at) + 8 > size)
         return b_false;
     table = GetLE(b + table_at, 8);
-    i64 is = behind(in, table);
+    i64 is = behind(in, table), leads = Dw_Strip(df, to);
+    i64 counts = leads >= 0 && df->dies[leads].type ? Dw_At(df, df->dies[leads].type) : -1;
+    b32 is_counted = member(df, counts, "strong", &(u64){ 0 }) >= 0 && member(df, counts, "weak", &(u64){ 0 }) >= 0;
     if (is < 0) {
         /* (a constant's isn't described: then the trait is all that is known) */
         i64 pointer = Dw_Strip(df, to);
@@ -350,7 +359,14 @@ internal b32 trait_object(ShortIn const *in, i64 t, u8 const *b, u64 size, u32 d
     if (is_counted && (!align || align > 4096 || align & (align - 1)))
         return b_false;
     out->ptr = (i64)at;
-    out->says = Short_Leads(in, is, GetLE(b + at, 8) + (is_counted ? Max(align, 16ull) : 0), deep);
+    u64 addr = GetLE(b + at, 8);
+    u8 *strong = is_counted ? Short_Read(in, addr, 8, 8) : 0;
+    if (is_counted && (!strong || !GetLE(strong, 8))) {
+        /* (a Weak's: nobody has it any more, and it is gone; its type is what is left) */
+        out->says = Short_Cut(in->arena, Dw_Name(in->arena, df, is), SHORT_NAME);
+        return b_true;
+    }
+    out->says = Short_Leads(in, is, addr + (is_counted ? Max(align, 16ull) : 0), deep);
     /* (its type, too: the trait alone doesn't say it. A closure's is only `{closure_env#0}`) */
     String8 name = Dw_Name(in->arena, df, is);
     if (out->says.size && out->says.str[0] == '{' && name.size && name.str[0] != '{')
@@ -423,7 +439,7 @@ internal b32 shared(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep
         out->says = text(in, to + behind, len, b_false, deep, &out->full);
         return out->says.size > 0;
     }
-    if (trait_object(in, wide_one, b + thin, size - thin, deep, b_true, out)) {
+    if (trait_object(in, wide_one, b + thin, size - thin, deep, out)) {
         out->ptr += (i64)thin;
         return b_true;
     }
@@ -495,11 +511,16 @@ b32 Rust_Short(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, Sho
     if (enum_said(in, core, b, size, deep, out, &is_enum) || is_enum)
         return b_true;
     if (wide(in, core, b, size, deep, out) ||
-        (member(df, core, "vtable", &(u64){ 0 }) >= 0 && trait_object(in, core, b, size, deep, b_false, out)))
+        (member(df, core, "vtable", &(u64){ 0 }) >= 0 && trait_object(in, core, b, size, deep, out)))
         return b_true;
     if (!Rust_IsLibrary(df, core))
         return b_false;
     u64 at = 0, len;
+    if (Rust_IsDropped(df, core, b, size, &at)) {
+        out->says = Str8Lit("dropped");
+        return b_true;
+    }
+    at = 0;
     if (ONE_OF(name, texts)) {
         i64 vec = inner(df, core, "Vec<u8,", &at, 0);
         u64 to = at;

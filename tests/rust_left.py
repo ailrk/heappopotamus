@@ -11,9 +11,12 @@ hp, how, programs = sys.argv[1], sys.argv[2], sys.argv[3:]
 
 
 def values(program, name):
+    name, _, field = name.partition(".")  # (or one field of each)
     out = subprocess.run([hp, "index", "--after", "700", "--values", name, program], capture_output=True, text=True, errors="replace").stdout
-    if name.endswith("[]"):  # (one of a row is a field of it)
-        each = [line.split("\t")[2] for line in out.split("\n") if line.startswith("field\t")]
+    if name.startswith("RcInner<") and "\nvalue\t" not in "\n" + out:  # (as older ones call it)
+        return values(program, "RcBox" + name[7:] + "." + field)
+    if name.endswith("[]") or field:  # (one of a row is a field of it)
+        each = [line.split("\t")[2] for line in out.split("\n") if line.startswith("field\t" + field)]
         return [", ".join(each)] if each else []
     return [line.split("\t")[1].replace("\\", "").strip('{}"') for line in out.split("\n") if line.startswith("value\t")]
 
@@ -27,14 +30,14 @@ for program in programs:
         truth.append(line.rstrip("\n").split("\t"))
     run.kill()
     run.wait()
-    if len(truth) < 15:
+    if len(truth) < 17:
         print(f"{program}: it says only {len(truth)} lists")
     with ThreadPoolExecutor(4) as four:
         said = list(four.map(lambda t: values(program, t[0]), truth))
         room = list(four.map(lambda t: values(program, "room for " + t[0]), truth))
     for (name, want), got, only_room in zip(truth, said, room):
         unsure = want.startswith("?")
-        right = [want] if name in ("Words", "char[]") else want.lstrip("? ").split()
+        right = [want] if name in ("Words", "char[]") or "." in name else want.lstrip("? ").split()
         if got and got != right:
             print(f"{program}: {name}: {got}, and there are {right}")
         elif not got and not only_room and how == "all":
