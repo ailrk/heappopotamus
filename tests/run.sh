@@ -672,13 +672,14 @@ static A: Own = Own;
 extern "C" { fn many(n: usize) -> usize; }
 fn main() { println!("{} {}", vec![1, 2, 3].len(), unsafe { many(5) }); }
 EOF
-    # (also if a library beside it is on malloc: it doesn't speak for the program)
+    # (also if a library beside it is on malloc: it doesn't speak for the program. By their symbols: in the debug info that rustup's
+    # library brings along, the name is there in both)
     printf '#[no_mangle]\npub extern "C" fn many(n: usize) -> usize { let v: Vec<String> = (0..n).map(|i| i.to_string()).collect(); v.len() }\n' > "$t/beside.rs"
     rustc --crate-type cdylib -o "$t/libbeside.so" "$t/beside.rs" 2>/dev/null
     rustc -L "$t" -l dylib=beside -C link-arg=-Wl,--no-as-needed -C link-arg="-Wl,-rpath,$t" -o "$t/own-rs" "$t/own.rs" 2>/dev/null
     out="$("$hp" allocators "$t/toy-rs" | tail -1 | sed 's/.*: rust/rust/'), $("$hp" allocators "$t/own-rs" | tail -1 | sed 's/.*: rust/rust/')"
     check "rust: probes only for a program that chose its allocator ($out)" \
-        'grep -q ___rdl_alloc "$t/libbeside.so" && ! grep -q ___rdl_alloc "$t/own-rs" && echo "$out" | grep -qE "^rust; started with the tap, rust; started with (probes|the tap .probes need)"'
+        'nm "$t/libbeside.so" | grep -q ___rdl_alloc && ! nm "$t/own-rs" | grep -q ___rdl_alloc && echo "$out" | grep -qE "^rust; started with the tap, rust; started with (probes|the tap .probes need)"'
     check "rust: a Rust program found to have Rust's allocator (its mangled names)" \
         '"$hp" allocators "$t/toy-rs" | grep -q ": rust"'
     # a Vec has its items as a pointer to letters, and what the allocator returns is one, too: neither says what is there
