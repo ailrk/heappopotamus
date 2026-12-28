@@ -7,14 +7,6 @@
 
 #include "heap_dwarf_heap.h"
 
-i64 Rust_TypeFor(DwFile *df, i64 i, String8 param) {
-    for (u32 k = (u32)i + 1; k < df->count && df->dies[k].depth > df->dies[i].depth; k++)
-        if (df->dies[k].tag == T_type_param && df->dies[k].depth == df->dies[i].depth + 1 && df->dies[k].type &&
-            Str8Match(df->dies[k].name, param))
-            return Dw_At(df, df->dies[k].type);
-    return -1;
-}
-
 /* the type a function makes room for, one or a list of them; -1: it says nothing, and who called it may */
 internal i64 made_for(DwFile *df, i64 fn, RustRoom *room) {
     String8 const t = Str8Lit("T"), name = df->dies[fn].name;
@@ -23,11 +15,11 @@ internal i64 made_for(DwFile *df, i64 fn, RustRoom *room) {
         return -1;
     if (Str8HasPrefix(df->dies[in].name, Str8Lit("RawVec<"))) {
         *room = Rust_List;
-        return Rust_TypeFor(df, in, t);
+        return Dw_TypeFor(df, in, t);
     }
     if (Str8HasPrefix(df->dies[in].name, Str8Lit("RawTable<"))) {
         *room = Rust_Table;
-        return Rust_TypeFor(df, in, t);
+        return Dw_TypeFor(df, in, t);
     }
     /* (Box's are in blocks without a name: alloc::boxed::{impl#0}::new<T>) */
     i64 module = df->dies[in].tag == T_namespace ? Dw_Parent(df, in) : -1;
@@ -35,7 +27,7 @@ internal i64 made_for(DwFile *df, i64 fn, RustRoom *room) {
         !(Str8HasPrefix(name, Str8Lit("new")) || Str8HasPrefix(name, Str8Lit("try_new"))))
         return -1;
     *room = Str8FindSubstr(name, Str8Lit("slice")) != STR8_NOT_FOUND ? Rust_List : Rust_One;
-    return Rust_TypeFor(df, fn, t);
+    return Dw_TypeFor(df, fn, t);
 }
 
 /* Rust's library itself comes without its types in the debug info: what of it is known are its functions' names. These make a

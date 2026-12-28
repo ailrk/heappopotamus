@@ -23,6 +23,9 @@ typedef struct {
     u32 len_at,
         head_at; /* to a list: where, in the same object, is how many are in it, and which is the first; + 1, 0: not said */
     u32 cap_at; /* and for how many it has room, + 1: a queue may go round its end; 0: not said */
+    b32 by_end; /* and it isn't how many that is said at len_at, but where the last one ends */
+    u32 blocks; /* a queue's: it leads to a list of blocks, each with some of that kind, + 1; 0: it is none */
+    b32 ring;   /* it stands where a list's last node leads back to, and that is no node */
     b32 table;  /* that list is a hash table, the pointer to its middle; head_at: its places less one */
 } KindPtr;
 
@@ -45,6 +48,7 @@ typedef struct {
     b32 begins;      /* no type of the program's: a chunk that begins with one, and what follows is not known */
     u32 tail;        /* that kind of this one, + 1; 0: not made yet */
     u32 vacant;      /* and that of room for some, + 1 */
+    b32 node;        /* what one of a library's containers has for each that is in it: always a chunk of its own */
     b32 rust;        /* in Rust a pointer to one says nothing of more behind it: a list's owner does */
     b32 is_vacant;   /* it is that: a list's room, and nobody knows how many are in it */
     u32 whole, part; /* chunks that begin with it, by pointers: a whole number of it; and others */
@@ -118,7 +122,11 @@ typedef struct {
     DwGlobals types[DW_FILES];
     u32 *kind_of[DW_FILES]; /* by a tree's type: its kind + 1 */
     u32 kind_cap[DW_FILES];
-    u32 letters;             /* the kind of Rust's letters, + 2; 1: it has none; 0: not looked for yet */
+    u32 letters;          /* the kind of Rust's letters, + 2; 1: it has none; 0: not looked for yet */
+    u32 chars;            /* of C++'s, the same */
+    i64 *nodes[DW_FILES]; /* the entries of the nodes of C++'s containers, each name once */
+    u32 node_count[DW_FILES];
+    b32 nodes_read[DW_FILES];
     RtCache bases[DW_FILES]; /* names of the classes that others inherit from (is_base) */
     Kind *kinds;
     u32 kind_count, kinds_cap;
@@ -141,6 +149,7 @@ typedef struct {
     RtCache borne_out; /* the same: of how many a pointer says just that */
     RtCache words; /* a maker's word (maker_word): of how many chunks, and << 32 of how many a pointer says otherwise */
     RtCache inside; /* places inside chunks gone on from */
+    RtCache rings;  /* the places that lists' last nodes lead back to */
     WalkStage stage;
     b32 frames_in, weak_too;
     u32 rounds, linked, linked_at; /* so many chunks, and of the next so many objects */
@@ -163,6 +172,10 @@ Tally Tally_Make(Arena *arena, u32 cap);
 void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, Tally *proven);
 /* goes on for so long; true when it is done. *part: how much of a hundred is, about */
 b32 Census_Continue(Census *c, DwState *s, DwHeap const *heap, u64 ms, u32 *part);
+/* A list's owner was read: how many are in it, from where. It is that owner's word that counts, too, if the room was made for
+ * another type: Rust turns one list into another without asking for new memory. A queue may go round the end of its room (`cap`,
+ * 0: not known): what doesn't fit behind the first is at the beginning. maybe: it may be an old one's word */
+void List_Met(Census *c, u64 v, u32 to, u64 items, u64 first, u64 cap, b32 maybe);
 /* is a chunk still the one it was when the list was made? The program runs on: asked after something of it was read
  * (Model_CatchUp), and what was read of another is thrown away */
 b32 Known_Lives(Model *model, Known const *k);
@@ -203,5 +216,18 @@ u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *
 
 /* the class of each object that has virtual functions (itself, itself_many) */
 void Cpp_SayThemselves(Census *c, DwState *s, DwHeap const *heap);
+/* the kind that C++'s library asked for memory for, one or (*list) as many as there is room for; NO_KIND: it didn't, or nobody
+ * knows. Letters are a text, however many */
+u32 Cpp_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, b32 *list);
+/* A queue's owner was read, from its pointer to the list of its blocks on (`queue`, QUEUE_BYTES): how many are in each */
+#define QUEUE_BYTES 80
+void Cpp_QueueMet(Census *c, Proc *p, u8 const *queue, u32 list, u32 kind, b32 maybe);
+/* is a struct of that name a container's node (Kind.node)? */
+b32 Cpp_IsNode(String8 name);
+/* is it what the library's nodes begin with, and no more? A pointer to one says nothing: any small struct is as big */
+b32 Cpp_IsNodeBase(Kind const *is);
+/* The pointers out[before..count) are those of a struct (an entry of a file's): what they lead to if it is one of the library's
+ * containers, whose own types say less. How many there are then */
+u32 Cpp_Pointers(Census *c, DwState *s, u32 file, i64 die, KindPtr *out, u32 before, u32 count);
 
 #endif

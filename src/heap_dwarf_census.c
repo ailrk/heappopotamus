@@ -123,6 +123,7 @@ internal u32 kind_of(Census *c, DwState *s, u32 file, u32 type) {
     if (record) {
         made.open_end = has_open_end(all, is);
         made.header = !die->c && is_base(c, s, file, name);
+        made.node = !die->c && !die->rust && Cpp_IsNode(name);
         made.key = Str8F(c->data, "%.*s/%llu/%08x", Str8Expand(name), (unsigned long long)is->size,
                          (u32)shape_of(all, is) ^ other);
     } else {
@@ -220,15 +221,19 @@ internal void ptrs_add(PtrsOf *o, u32 type, u64 off, u32 depth, b32 maybe, PtrIf
     if (is.kind != DwType_Struct || o->count == before)
         return;
 
-    if (!o->s->files[o->file].dies[c->trees[o->file].die_of[bare]].rust)
+    Die const *die = &o->s->files[o->file].dies[c->trees[o->file].die_of[bare]];
+    if (!die->rust) {
+        if (!die->c)
+            o->count = Cpp_Pointers(c, o->s, o->file, c->trees[o->file].die_of[bare], o->out, before, o->count);
         return;
+    }
     /* Rust's own: a list has its items as a pointer to letters, whatever they are, and its owner says how many */
     DwField const *len = field_of(&is, "len");
     b32 node = Str8HasPrefix(is.name, Str8Lit("LeafNode<"));
     if (len && c->types[o->file].types[c->types[o->file].types[len->type].bare].size != (node ? 2 : 8))
         return; /* (another's, of the same name) */
     if (Str8HasPrefix(is.name, Str8Lit("RawVec<"))) {
-        i64 item = Rust_TypeFor(&o->s->files[o->file], c->trees[o->file].die_of[bare], Str8Lit("T"));
+        i64 item = Dw_TypeFor(&o->s->files[o->file], c->trees[o->file].die_of[bare], Str8Lit("T"));
         u32 to = Kind_OfDie(c, o->s, o->file, item);
         for (u32 i = before; i < o->count; i++)
             o->out[i].to = to;
@@ -247,7 +252,7 @@ internal void ptrs_add(PtrsOf *o, u32 type, u64 off, u32 depth, b32 maybe, PtrIf
         DwType const inner = c->types[o->file].types[c->types[o->file].types[in->type].bare];
         DwField const *marks = field_of(&inner, "ctrl"), *items = field_of(&inner, "items"),
                       *mask = field_of(&inner, "bucket_mask");
-        i64 item = Rust_TypeFor(&o->s->files[o->file], c->trees[o->file].die_of[bare], Str8Lit("T"));
+        i64 item = Dw_TypeFor(&o->s->files[o->file], c->trees[o->file].die_of[bare], Str8Lit("T"));
         u32 to = Kind_OfDie(c, o->s, o->file, item);
         for (u32 i = before; i < o->count; i++) {
             if (!marks || !items || !mask || o->out[i].off != off + in->off + marks->off)
@@ -306,6 +311,9 @@ Kind *Kind_WithPtrs(Census *c, DwState *s, u32 kind) {
         PtrsOf of = { .c = c, .s = s, .file = c->kinds[kind].file, .out = found };
         ptrs_add(&of, c->kinds[kind].type, 0, 0, b_false, 0);
         u32 count = of.count;
+        for (u32 i = 0; i < count; i++)
+            if (found[i].to != NO_KIND && Cpp_IsNodeBase(&c->kinds[found[i].to]))
+                found[i].to = NO_KIND;
         /* (making kinds may have moved them: only now is this one's place taken) */
         Kind *k = &c->kinds[kind];
         k->ptrs = PushArrayNoZero(c->data, KindPtr, count + 1);
@@ -559,7 +567,10 @@ internal void pointer_met(Census *c, DwState *s, u64 v, u32 to) {
     u32 chunk = to == NO_KIND ? NO_KIND : chunk_of(c, v);
     if (to == NO_KIND)
         return;
-    b32 begins = chunk != NO_KIND && c->all[chunk].addr == v;
+    b32 begins = chunk != NO_KIND && c->all[chunk].addr == v, ring;
+    (void)Kept_Has(&c->rings, v, &ring);
+    if (ring && c->kinds[to].node)
+        return;
     b32 asked = begins && (c->said[chunk].claim[0] == to || c->said[chunk].row == to);
     if (begins && !asked && !Known_Lives(c->model, &c->all[chunk])) {
         hearsay(c, v, to);
@@ -574,6 +585,8 @@ internal void pointer_met(Census *c, DwState *s, u64 v, u32 to) {
     Known const *k = &c->all[chunk];
     Evidence *e = &c->said[chunk];
     u64 off = v - k->addr;
+    if (c->kinds[to].node && off)
+        return; /* (a list's end is where its owner is) */
     if (c->kinds[to].size > k->size - off)
         return;
     if (c->kinds[to].row) {
@@ -714,6 +727,7 @@ void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, Tally *pro
     while (cap < heap->count && cap < 1u << 22)
         cap *= 2;
     c->inside = Rt_CacheMake(c->heard, cap * 2);
+    c->rings = Rt_CacheMake(c->heard, 1 << 16);
     c->heard_of = Tally_Make(c->heard, 1 << 15);
     c->by_stack = Rt_CacheMake(c->heard, 1 << 17);
     c->borne_out = Rt_CacheMake(c->heard, 1 << 16);
@@ -1029,10 +1043,7 @@ internal void siblings_take(Census *c) {
 
 /* ---- going on ---- */
 
-/* A list's owner was read: how many are in it, from where. It is that owner's word that counts, too, if the room was made for
- * another type: Rust turns one list into another without asking for new memory. A queue may go round the end of its room (`cap`,
- * 0: not known): what doesn't fit behind the first is at the beginning */
-internal void list_met(Census *c, u64 v, u32 to, u64 items, u64 first, u64 cap, b32 maybe) {
+void List_Met(Census *c, u64 v, u32 to, u64 items, u64 first, u64 cap, b32 maybe) {
     u32 chunk = to == NO_KIND ? NO_KIND : chunk_of(c, v);
     if (chunk == NO_KIND || c->all[chunk].addr != v || !Known_Lives(c->model, &c->all[chunk]))
         return;
@@ -1097,6 +1108,22 @@ internal void table_met(Census *c, Proc *p, u64 v, u32 to, u64 items, u64 mask, 
     ScratchRelease(t);
 }
 
+/* A list's owner was read: at `at` in it is where the last node leads back to. If that was taken for a node, as the last one
+ * was read before the owner, it is none */
+internal void ring_met(Census *c, u64 at) {
+    b32 found;
+    (void)Rt_CacheSlot(&c->rings, at, &found);
+    u32 chunk = found ? NO_KIND : chunk_of(c, at);
+    if (chunk == NO_KIND || c->all[chunk].addr != at)
+        return;
+    Evidence *e = &c->said[chunk];
+    for (u32 i = 0; i < ArrayCount(e->claim); i++)
+        if (e->claim[i] != NO_KIND && c->kinds[e->claim[i]].node) {
+            e->claim[i] = i ? NO_KIND : e->claim[1];
+            e->claim[1] = NO_KIND;
+        }
+}
+
 /* `count` pieces of memory read, and each pointer in them told to `meet` */
 typedef void Meet(Census *c, DwState *s, u64 v, u32 to, u32 from);
 internal void meet_said(Census *c, DwState *s, u64 v, u32 to, u32 from);
@@ -1129,17 +1156,31 @@ internal void read_all(Census *c, DwState *s, Proc *p, Follow const *items, u32 
                 u64 read = v;
                 if (v && !Ptr_Holds(&ptrs[q], dst[i], e * size, got[i]))
                     continue;
+                if (ptrs[q].ring && !gone && meet == meet_said)
+                    ring_met(c, items[i].addr + at);
+                if (v && c->kinds[items[i].kind].size > v - items[i].addr - e * size)
+                    continue; /* (into the object itself: it says nothing new) */
+                if (v && ptrs[q].blocks && meet == meet_said) {
+                    if (!gone && at + QUEUE_BYTES <= got[i])
+                        Cpp_QueueMet(c, p, dst[i] + at, ptrs[q].to, ptrs[q].blocks - 1, ptrs[q].maybe);
+                    continue;
+                }
                 if (v && ptrs[q].len_at && meet == meet_said) {
                     u64 len_at = e * size + ptrs[q].len_at - 1, head_at = e * size + ptrs[q].head_at - 1;
                     if (gone || len_at + 8 > got[i] || (ptrs[q].head_at && head_at + 8 > got[i]))
                         continue;
-                    u64 filled = GetLE(dst[i] + len_at, 8), first = ptrs[q].head_at ? GetLE(dst[i] + head_at, 8) : 0;
+                    u64 filled = GetLE(dst[i] + len_at, 8),
+                        each = ptrs[q].to != NO_KIND ? c->kinds[ptrs[q].to].size : 1;
+                    if (ptrs[q].by_end && (filled < v || (filled - v) % each))
+                        continue;
+                    filled = ptrs[q].by_end ? (filled - v) / each : filled;
+                    u64 first = ptrs[q].head_at ? GetLE(dst[i] + head_at, 8) : 0;
                     u64 cap_at = e * size + ptrs[q].cap_at - 1;
                     u64 cap = ptrs[q].cap_at && cap_at + 8 <= got[i] ? GetLE(dst[i] + cap_at, 8) : 0;
                     if (ptrs[q].table)
                         table_met(c, p, v, ptrs[q].to, filled, first, ptrs[q].maybe);
                     else
-                        list_met(c, v, ptrs[q].to, filled, first, cap, ptrs[q].maybe);
+                        List_Met(c, v, ptrs[q].to, filled, first, cap, ptrs[q].maybe);
                     continue;
                 }
                 if (v && ptrs[q].len_at && !gone) { /* the owner of what is in it, if that is what was found there */

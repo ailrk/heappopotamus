@@ -154,7 +154,7 @@ internal b32 map(ShortIn const *in, i64 table, u8 const *b, u64 size, u32 deep, 
     };
     DwFile *df = in->df;
     u64 at = 0, ctrl = 0, items, mask;
-    i64 inside = member(df, table, "table", &at), item = Rust_TypeFor(df, table, Str8Lit("T"));
+    i64 inside = member(df, table, "table", &at), item = Dw_TypeFor(df, table, Str8Lit("T"));
     i64 marks = inside >= 0 ? member(df, inside, "ctrl", &ctrl) : -1;
     if (marks < 0 || item < 0 || at + ctrl + 8 > size || !number(df, inside, "items", b + at, size - at, &items) ||
         !number(df, inside, "bucket_mask", b + at, size - at, &mask))
@@ -204,8 +204,8 @@ internal String8 tree_first(ShortIn const *in, i64 tree, u8 const *b, u64 size, 
     String8 const unread = Str8Lit("{...}");
     u64 at = 0, which, height;
     u32 which_len;
-    i64 root = member(df, tree, "root", &at), key = Rust_TypeFor(df, tree, Str8Lit("K")),
-        value = Rust_TypeFor(df, tree, Str8Lit("V"));
+    i64 root = member(df, tree, "root", &at), key = Dw_TypeFor(df, tree, Str8Lit("K")),
+        value = Dw_TypeFor(df, tree, Str8Lit("V"));
     u64 room = root >= 0 ? Dw_Size(df, root) : 0;
     if (!room || key < 0 || at + room > size)
         return unread;
@@ -254,7 +254,7 @@ internal String8 tree_first(ShortIn const *in, i64 tree, u8 const *b, u64 size, 
 internal b32 list(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, Short *out) {
     DwFile *df = in->df;
     u64 buf = 0, len, first = 0;
-    i64 raw = member(df, core, "buf", &buf), item = Rust_TypeFor(df, core, Str8Lit("T"));
+    i64 raw = member(df, core, "buf", &buf), item = Dw_TypeFor(df, core, Str8Lit("T"));
     u64 const raw_at = buf;
     if (raw < 0 || item < 0 || !number(df, core, "len", b, size, &len) || inner(df, raw, 0, &buf, 0) < 0 ||
         buf + 8 > size)

@@ -186,6 +186,14 @@ i64 Dw_Strip(DwFile *df, i64 i) {
     return -1;
 }
 
+i64 Dw_TypeFor(DwFile *df, i64 i, String8 param) {
+    for (u32 k = (u32)i + 1; k < df->count && df->dies[k].depth > df->dies[i].depth; k++)
+        if (df->dies[k].tag == T_type_param && df->dies[k].depth == df->dies[i].depth + 1 && df->dies[k].type &&
+            Str8Match(df->dies[k].name, param))
+            return Dw_At(df, df->dies[k].type);
+    return -1;
+}
+
 u64 Dw_Count(DwFile *df, i64 i) {
     u64 n = 1;
     b32 any = b_false;
@@ -429,6 +437,16 @@ internal void tree_grow(DwTree *t, u32 from) {
             case T_class:
             case T_union: {
                 is.kind = d->tag == T_union ? DwType_Union : DwType_Struct;
+                i64 room_for = Dw_RoomFor(df, core);
+                if (room_for >= 0) {
+                    is.fields = PushArray(t->arena, DwField, 1);
+                    is.field_count = 1;
+                    is.fields[0] = (DwField){ .type = tree_type(t, room_for) };
+                    for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth; k++)
+                        if (df->dies[k].depth == d->depth + 1 && df->dies[k].tag == T_member)
+                            is.fields[0].name = df->dies[k].name;
+                    break;
+                }
                 u32 count = 0;
                 for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth; k++)
                     count += df->dies[k].depth == d->depth + 1 &&

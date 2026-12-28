@@ -618,6 +618,14 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
             (d->rust ? emit_variant(e, t, core, off, path, depth) || emit_whole(e, t, core, off, path, depth)
                      : emit_go(e, core, off, path)))
             break;
+        i64 room_for = Dw_RoomFor(df, core), in_room = room_for >= 0 ? Dw_Strip(df, room_for) : -1;
+        if (in_room >= 0) {
+            /* (`_M_storage.first` is `first`: the room has no name of its own) */
+            b32 has_members = df->dies[in_room].tag == T_struct || df->dies[in_room].tag == T_class;
+            usize dot = has_members ? Str8FindByteRev(path, '.') : STR8_NOT_FOUND;
+            Dw_EmitType(e, room_for, off, dot == STR8_NOT_FOUND ? path : Str8Prefix(path, dot), depth + 1);
+            break;
+        }
         u32 variants = d->tag == T_union && (!e->typed || e->alone) ? variant_of(df, core) : 0;
         if (variants) { /* (its first is all that would be shown, whatever is there) */
             if (emit_skips(e, off, size))

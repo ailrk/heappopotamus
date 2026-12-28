@@ -163,6 +163,11 @@ u64 Dw_Count(DwFile *df, i64 i);
 /* The number that says that a Rust enum is this variant; which: the member that has it. Rust writes it as short as it goes: a
  * -5 is a byte, 0xfb, and only a sign in that member's type says that it isn't 251 */
 u64 Dw_VariantValue(DwFile *df, i64 which, i64 variant);
+/* the type an entry has for one of its parameters: `T` of RawVec<Shape>; -1: none */
+i64 Dw_TypeFor(DwFile *df, i64 i, String8 param);
+/* what lies in a struct that is only room for it, as C++'s library declares one: letters, as many as a T is big; -1: it is
+ * another struct */
+i64 Dw_RoomFor(DwFile *df, i64 i);
 /* a type's size in bytes; 0 if not known */
 u64 Dw_Size(DwFile *df, i64 i);
 /* as the source calls it: `struct node`, `char *`, `int[2][3]` */
@@ -339,8 +344,6 @@ String8 Short_Cut(Arena *arena, String8 said, usize most);
 
 /* ---- Rust's own (heap_dwarf_rust.c, heap_dwarf_rust_short.c) ---- */
 
-/* the type an entry has for one of its parameters: `T` of RawVec<Shape>; -1: none */
-i64 Rust_TypeFor(DwFile *df, i64 i, String8 param);
 /* is a type or a function of Rust's own library? */
 b32 Rust_IsLibrary(DwFile const *df, i64 i);
 /* false: it is no enum, nor of the library, or can't be said */
