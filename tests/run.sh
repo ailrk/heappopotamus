@@ -1419,6 +1419,10 @@ if command -v python3 > /dev/null && python3 -c 'import sys; sys.exit(not (3, 12
     check "python by address: a line is a reference, no letters, hashes or leftovers that read like an address ($out)" '[ -z "$out" ]'
     out=$(python3 tests/py_edit.py "$hp" "$(command -v python3)" 2>&1)
     check "python by type: what is changed on a page is seen at the next question ($out)" '[ -z "$out" ]'
+    # its threads replace the objects while they are read
+    out=$(python3 tests/py_moment.py "$hp" "$(command -v python3)" 10 2>&1)
+    code=$?
+    check "python: no row mixes two objects, in a program that replaces them all the time ($(echo "$out" | tr '\n' ' '))" '[ $code = 0 ]'
     # and against Python's own word on what is there and what refers to what (tests/python_rt.c writes ours down)
     if ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc tests/python_rt.c -o "$t/python-told.so" 2> "$t/python-told.err"; then
         out=$(python3 tests/py_truth.py "$hp" "$(command -v python3)" "$t/python-told.so" 2>&1)

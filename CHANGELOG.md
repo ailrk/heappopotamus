@@ -181,6 +181,8 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
 - A program you open has no variable of heappopotamus's: a `bash` handed them on to what it ran.
 - In a Haskell program that collects many times a second, one field in some hundreds showed the value of another object that
   had come to its place. What isn't known for sure is `?` now; with `--nonmoving-gc` that is so for all that a field points to.
+- By type, a row of a Python program that replaces its objects all the time could show the number of one object and the name
+  of another. All that a row says is of one moment now; a value that changes too fast for that is `?`.
 - With the rights for probes (`just caps`), a Rust program's memory is on the map once: Rust's allocator and the malloc
   under it both reported it, and by type the map was empty. Opened, it is seen by the tap now, as without the rights, if it
   uses malloc; its call sites are the program's own again. A spec can say so: `over another`, `malloc SYMBOL`.
