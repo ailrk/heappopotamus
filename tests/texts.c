@@ -41,9 +41,10 @@ int main(void) {
     for (int k = 0; k < 223; k++)
         strcat(narrow, k < 23 ? "\u00e9" : "\u1e01");
     kept[8] = narrow;
-    int *number = malloc(sizeof(int)); /* (tests/found.py) */
+    int volatile *number =
+        malloc(sizeof(int)); /* (tests/found.py; volatile: else gcc leaves it out, as nobody reads it) */
     *number = 424242424;
-    kept[9] = number;
+    kept[9] = (void *)number;
     for (int i = 40;; i = 50) {
         sleep(3);
         while (i < 50)
