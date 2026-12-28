@@ -80,6 +80,28 @@ internal void places_give(Arena *arena, OpenType *of, ObjectBox *boxes, u32 coun
         }
 }
 
+/* What stands on an object's box: itself in a few words, as its language says it; where that is only its type's name, its first fields */
+internal String8 box_says(Arena *arena, HeapObject const *of) {
+    enum {
+        LETTERS = 60,
+        FIELDS = 4
+    };
+    if (Str8FindByte(of->says, ' ') != STR8_NOT_FOUND || !of->field_count)
+        return Str8Copy(arena, Str8PrefixUtf8(of->says, LETTERS));
+    ArenaTemp t = ScratchGet(&arena, 1);
+    String8 all = Str8(0, 0);
+    for (u32 i = 0, shown = 0; i < of->field_count && shown < FIELDS && all.size < LETTERS; i++) {
+        ObjectField const *f = &of->fields[i];
+        if (!f->says.size || !f->name.size || f->name.str[0] == '(' || f->name.str[0] == '_')
+            continue; /* (that it points to something says nothing of it; in brackets are the runtime's own places) */
+        all = Str8F(t.arena, "%.*s%s%.*s %.*s", Str8Expand(all), shown++ ? ", " : "", Str8Expand(f->name),
+                    Str8Expand(Str8PrefixUtf8(f->says, 24)));
+    }
+    String8 out = Str8Copy(arena, Str8PrefixUtf8(all.size ? all : of->says, LETTERS));
+    ScratchRelease(t);
+    return out;
+}
+
 internal void objects_take(OpenType *of, HeapObject const *objects, u32 count) {
     Arena *arena = of->in[of->cur ^ 1];
     ArenaTemp t = ScratchGet(&arena, 1);
@@ -103,7 +125,7 @@ internal void objects_take(OpenType *of, HeapObject const *objects, u32 count) {
                             .when = objects[i].when,
                             .size = objects[i].size,
                             .slot = was ? was->slot : ~0u,
-                            .says = Str8Copy(arena, Str8PrefixUtf8(objects[i].says, 60)) };
+                            .says = box_says(arena, &objects[i]) };
         if (!again || said.how[i] == Same_Unsure)
             quiet[quiets++] = box->serial;
     }
