@@ -55,10 +55,11 @@ caps:
     sudo setcap cap_bpf,cap_perfmon,cap_sys_ptrace+ep dist/heappopotamus
     getcap dist/heappopotamus
 
-# the tap, loaded into the program with LD_PRELOAD -> dist/libheappopotamus.so
+# the tap, loaded into the program with LD_PRELOAD -> dist/libheappopotamus.so. It says no place to look for libraries, as
+# nix's linker would have it: it takes the C library that the program has, never the one it was built with
 tap flags="-O2 -g":
     mkdir -p dist
-    {{cc}} {{warn}} {{flags}} -fPIC -shared -fvisibility=hidden src/tap.c -lpthread -o dist/libheappopotamus.so
+    NIX_DONT_SET_RPATH=1 {{cc}} {{warn}} {{flags}} -fPIC -shared -fvisibility=hidden -ftls-model=initial-exec src/tap.c -o dist/libheappopotamus.so
 
 # the program to look at, built so its functions have names -> dist/toy
 toy:

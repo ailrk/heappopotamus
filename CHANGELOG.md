@@ -141,6 +141,9 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   on Linux 7.2 and 7.3**, with every version up to 0.4.1. A fault of newer
   kernels, set off by how much stack our probes used: they use little now,
   and keep nothing where another thread could write over it.
+- A program whose C library is older than the one heappopotamus was built with
+  (nix's, on another Linux) can be opened. It was ended at its start: `version
+  GLIBC_2.38 not found`. Now any from 2.17 on (2012) will do.
 - Attached to a program, no living block is missing from the map any more. Many alike,
   with the same text in each, were taken for freed ones that malloc keeps.
 - Attached to a program that makes and frees all the time, a block that had

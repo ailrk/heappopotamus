@@ -103,14 +103,23 @@ internal void tap_forked(void) {
     g_ring = 0;
 }
 
+/* a number of the environment's, up to what is no digit. Not atoi: built with glibc 2.38 or later it needs that one, and in a
+ * program with an older glibc the loader then ends the program. The tap asks for nothing newer than 2.17 (tests/run.sh) */
+internal int number(char const *text) {
+    int n = 0;
+    for (; *text >= '0' && *text <= '9' && n < 100000000; text++)
+        n = n * 10 + (*text - '0');
+    return n;
+}
+
 __attribute__((constructor)) internal void tap_start(void) {
     char const *fd_text = getenv("HEAPPOPOTAMUS_FD");
     if (!fd_text)
         return;
-    int fd = atoi(fd_text);
+    int fd = number(fd_text);
     char const *frames = getenv("HEAPPOPOTAMUS_FRAMES");
     if (frames)
-        g_frames = (u32)Clamp(0, atoi(frames), TAP_FRAMES);
+        g_frames = (u32)Clamp(0, number(frames), TAP_FRAMES);
     char const *hold = getenv("HEAPPOPOTAMUS_HOLD");
     g_hold = hold && hold[0] == '1';
     /* programs this one runs are not ours to watch: they would write into the same ring */

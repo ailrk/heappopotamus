@@ -905,6 +905,13 @@ String8 Proc_TapTrouble(Proc *p, Arena *arena) {
                      "the tap did not load in %.*s: it is %s, and the loader ignores LD_PRELOAD in such programs. "
                      "Start a copy without that, or attach to it running (lopan PID --with heappopotamus)",
                      Str8Expand(p->name), caps ? "given capabilities (setcap)" : "setuid or setgid");
+    /* (a C library that can't take the tap ends the program before its first line) */
+    if (p->dead)
+        return Str8F(
+            arena,
+            "%.*s has ended, and the tap had not loaded in it. If it runs without heappopotamus, its C library "
+            "refused the tap: that has to be glibc, 2.17 or newer (Alpine's is musl). Or it is linked statically",
+            Str8Expand(p->name));
     return Str8F(arena,
                  "the tap did not load in %.*s: it may be linked statically, or not use glibc's malloc in a shared "
                  "libc, which is what heappopotamus sees (attaching needs that too)",

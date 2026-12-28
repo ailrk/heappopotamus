@@ -801,7 +801,7 @@ if command -v python3 > /dev/null; then
         command -v "${compiler%% *}" > /dev/null || continue
         case " $panel_tried " in *" $compiler "*) continue ;; esac
         panel_tried="$panel_tried $compiler"
-        # (a compiler from outside nix builds for the system's C library, and one older than the tap's cannot load it)
+        # (a compiler from outside nix builds for the system's C library: whether its programs load the tap is seen first)
         echo 'int main(void) { return 0; }' > "$t/loads.c"
         if $compiler -o "$t/loads" "$t/loads.c" 2> /dev/null &&
             ! LD_PRELOAD="$(realpath "$dist")/libheappopotamus.so" "$t/loads" > "$t/loads.log" 2>&1 || [ -s "$t/loads.log" ]; then
@@ -871,6 +871,18 @@ if command -v addr2line > /dev/null && command -v objcopy > /dev/null && command
     done
 else
     skip "lines: no addr2line, objcopy and objdump, or no compiler with the sanitizers"
+fi
+
+# the tap goes into programs with a C library of their own: one it asks too much of is ended by the loader at its start
+if command -v readelf > /dev/null; then
+    # (GLIBC_ABI_...: what only newer ones offer, by its name; sorted after the numbers)
+    newest=$(readelf -VW "$dist/libheappopotamus.so" | grep -o 'GLIBC_[0-9A-Z][0-9A-Z_.]*' | sort -Vu | tail -1)
+    check "tap: it loads with a C library as old as 2.17 ($newest)" \
+        '[ "$(printf "%s\n" GLIBC_2.17 "$newest" | sort -V | tail -1)" = GLIBC_2.17 ]'
+    check "tap: it brings no C library along" \
+        '! readelf -dW "$dist/libheappopotamus.so" | grep -E "RUNPATH|RPATH" | grep -q glibc'
+else
+    skip "tap: no readelf"
 fi
 
 # unwind tables by themselves: where each function has saved its caller's frame pointer, at each address where that
