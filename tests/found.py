@@ -69,7 +69,7 @@ rows, text, spans = whole(part)
 expect("the search has a row for it, last, that leads to the program's box and doesn't have the word in its id",
        rows[-1][0] == "." and part in rows[-1][1] and rows[-1][2] == "search" and not any(part in r[0] for r in rows), rows)
 expect("the tab is there, before the texts", re.match(r"found\t1\t\S*\tpanel", tabs()) or tabs().startswith("found\t1\t"), tabs())
-found = [l for l in text.split(NL) if copy[:20] in l and " text " in l]
+found = [l for l in text.split(NL) if copy[:20] in l and l.endswith("  text")]
 expect("each of the forty copies is told: where, and what stands around", len(found) == 40 and all("copy_new" in l for l in found) and text.split(NL)[0].startswith(f'"{part}"  40 times as text, in capitals or not'), text[:900])
 key = next(x[4] for x in spans if len(x) > 4 and x[4] and x[4].startswith("h"))
 side, ways = page("panel", key)
@@ -86,7 +86,7 @@ expect("a word in capitals is meant so", "0 times as text" in text and "none" in
 _, text, _ = whole("AB")
 expect("in UTF-16, too", len(re.findall("text, UTF-16", text)) >= 7 and "ABCDEFGHIJKLMNOPQRST" in text, text[:900])
 _, text, _ = whole("424242424")
-expect("a number is looked for as one, and is there in four bytes", re.search(r"^0x\S+ +424242424 +number, 4 bytes +main, 4 B, \+0", text, re.M) and "as a number" in text, text[:600])
+expect("a number is looked for as one, and is there in four bytes", re.search(r"^0x\S+ +main, 4 B, \+0 +424242424 +number, 4 bytes$", text, re.M) and "as a number" in text, text[:600])
 _, text, _ = whole("no such text %s \\ there")
 expect("what isn't there", "0 times as text" in text and f"{NL}  none" in text, text)
 ask("find", "20" + T + "x")
