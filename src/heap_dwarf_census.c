@@ -733,10 +733,12 @@ void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, Tally *pro
                                  .into = { NO_KIND, NO_KIND },
                                  .row = NO_KIND,
                                  .made = NO_KIND,
-                                 .weak = NO_KIND };
+                                 .weak = NO_KIND,
+                                 .itself = NO_KIND };
     }
     globals_in(c, s, p, heap->maps);
     Makers_Ask(c, s, heap);
+    Cpp_SayThemselves(c, s, heap);
     for (u32 i = 0; i < heap->count; i++) {
         Chunk const *of = &heap->chunks[i];
         Evidence *e = &c->said[i];
@@ -749,6 +751,8 @@ void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, Tally *pro
         }
         if (e->chosen && !e->list)
             follow_add(c, s, of->addr, e->made, 1, 0);
+        else if (!e->chosen && e->itself != NO_KIND)
+            follow_add(c, s, of->addr, e->itself, Max(e->itself_many, 1u), 0);
     }
 }
 
@@ -856,6 +860,16 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
     }
     if (e->chosen)
         return (Verdict){ e->made, (u32)Max(k->size / c->kinds[e->made].size, 1ull), 0 };
+
+    /* It says itself what it is. (One that is gone may have left its first word to what came after it: then who knows that
+     * one by a pointer says otherwise) */
+    if (e->itself != NO_KIND) {
+        for (u32 i = 0; i < ArrayCount(e->claim); i++)
+            if (e->claim[i] != NO_KIND && fits(k, c->kinds[e->claim[i]].size) &&
+                !Kind_BeginsWith(c, s, e->itself, e->claim[i]))
+                return none;
+        return e->itself_many ? (Verdict){ e->itself, e->itself_many, 0 } : with_tail(c, e->itself);
+    }
 
     /* a pointer to a struct that is just as big as the chunk; and all else that is said goes together with it. If not, one of
      * them is an old pointer, to what was there before, or a type was wrong that led here: nobody can say which */

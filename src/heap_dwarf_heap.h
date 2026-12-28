@@ -74,10 +74,12 @@ typedef struct {
     u32 row, row_off;       /* one to letters or numbers leads there, or a little behind it */
     u32 into[2], at_off[2]; /* pointers to these lead into it, there */
     u32 made;               /* the function that made it declares a pointer to this one, which is just as big */
-    u32 weak;       /* and returns, or declares, one to this, of which it would be several or only the beginning */
-    u32 followed;   /* so many of its objects were gone on from */
-    u8 more_claims; /* to others as well */
-    u8 made_sure;   /* that function makes few things: it is no accident of the size */
+    u32 weak; /* and returns, or declares, one to this, of which it would be several or only the beginning */
+    u32 itself,
+        itself_many; /* what it says itself that it is (heap_dwarf_cpp.c), and how many; 0: only its beginning */
+    u32 followed;    /* so many of its objects were gone on from */
+    u8 more_claims;  /* to others as well */
+    u8 made_sure;    /* that function makes few things: it is no accident of the size */
     u8 weak_several, chosen;
     u8 list;             /* chosen: room for some */
     u8 counted;          /* and its owner says how many are in it: 1 if it may be an old one, */
@@ -196,5 +198,10 @@ typedef enum {
 } RustRoom;
 /* the kind a chunk is one of, or has room for (*room); NO_KIND: it isn't Rust's, or nobody knows */
 u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *room);
+
+/* ---- what C++ and its library put into a chunk (heap_dwarf_cpp.c) ---- */
+
+/* the class of each object that has virtual functions (itself, itself_many) */
+void Cpp_SayThemselves(Census *c, DwState *s, DwHeap const *heap);
 
 #endif

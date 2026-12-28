@@ -7,15 +7,6 @@
 
 #include "heap_dwarf_heap.h"
 
-/* what an entry is written in: a struct for its functions, the module of a struct; -1: none */
-internal i64 parent_of(DwFile const *df, i64 i) {
-    u32 depth = df->dies[i].depth;
-    while (depth && --i >= 0)
-        if (df->dies[i].depth < depth)
-            return i;
-    return -1;
-}
-
 i64 Rust_TypeFor(DwFile *df, i64 i, String8 param) {
     for (u32 k = (u32)i + 1; k < df->count && df->dies[k].depth > df->dies[i].depth; k++)
         if (df->dies[k].tag == T_type_param && df->dies[k].depth == df->dies[i].depth + 1 && df->dies[k].type &&
@@ -27,7 +18,7 @@ i64 Rust_TypeFor(DwFile *df, i64 i, String8 param) {
 /* the type a function makes room for, one or a list of them; -1: it says nothing, and who called it may */
 internal i64 made_for(DwFile *df, i64 fn, RustRoom *room) {
     String8 const t = Str8Lit("T"), name = df->dies[fn].name;
-    i64 in = parent_of(df, fn);
+    i64 in = Dw_Parent(df, fn);
     if (in < 0)
         return -1;
     if (Str8HasPrefix(df->dies[in].name, Str8Lit("RawVec<"))) {
@@ -39,7 +30,7 @@ internal i64 made_for(DwFile *df, i64 fn, RustRoom *room) {
         return Rust_TypeFor(df, in, t);
     }
     /* (Box's are in blocks without a name: alloc::boxed::{impl#0}::new<T>) */
-    i64 module = df->dies[in].tag == T_namespace ? parent_of(df, in) : -1;
+    i64 module = df->dies[in].tag == T_namespace ? Dw_Parent(df, in) : -1;
     if (module < 0 || !Str8Match(df->dies[module].name, Str8Lit("boxed")) ||
         !(Str8HasPrefix(name, Str8Lit("new")) || Str8HasPrefix(name, Str8Lit("try_new"))))
         return -1;
@@ -81,7 +72,7 @@ internal b32 of_library(DwFile const *df, i64 fn) {
 b32 Rust_IsLibrary(DwFile const *df, i64 i) {
     static char const *const known[] = { "alloc", "core", "std", "hashbrown" };
     i64 at = i;
-    for (i64 up = parent_of(df, at); up >= 0 && df->dies[up].tag != T_compile_unit; up = parent_of(df, at))
+    for (i64 up = Dw_Parent(df, at); up >= 0 && df->dies[up].tag != T_compile_unit; up = Dw_Parent(df, at))
         at = up;
     for (u32 k = 0; k < ArrayCount(known); k++)
         if (df->dies[at].tag == T_namespace && Str8Match(df->dies[at].name, Str8C(known[k])))

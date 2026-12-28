@@ -68,14 +68,7 @@ u32 Dw_Scopes(DwFile *df, i64 fn, u64 vaddr, i64 *out, u32 most) {
     }
     while (deep && count < most) {
         /* what is said of it once, for all places it was put into: all that it declares is there */
-        i64 is = in[--deep];
-        for (u32 guard = 0; guard < 4 && df->dies[is].origin; guard++) {
-            i64 origin = Dw_At(df, df->dies[is].origin);
-            if (origin < 0)
-                break;
-            is = origin;
-        }
-        out[count++] = is;
+        out[count++] = Dw_Origin(df, in[--deep]);
     }
     return count;
 }

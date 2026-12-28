@@ -149,6 +149,10 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df);
 
 /* An entry is named by its place in DwFile.dies; -1: none. A type is an entry: the one its offset says (Die.type) */
 i64 Dw_At(DwFile *df, u32 off);
+/* what an entry is written in: a struct for its functions, the module of a struct; -1: none */
+i64 Dw_Parent(DwFile const *df, i64 i);
+/* what is said of an entry once, for all places it is at: all that it declares is there; itself, if it is that */
+i64 Dw_Origin(DwFile *df, i64 i);
 /* finds each struct's definition by its name, for Dw_Strip, and the names that several have; Dw_Read's last step */
 void Dw_Definitions(DwFile *df, Arena *arena);
 /* a type with its typedefs and qualifiers seen through, and one only declared as where it is defined (as it is, if

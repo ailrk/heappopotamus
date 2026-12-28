@@ -10,6 +10,24 @@ i64 Dw_At(DwFile *df, u32 off) {
     return lo < df->count && df->dies[lo].off == off ? (i64)lo : -1;
 }
 
+i64 Dw_Parent(DwFile const *df, i64 i) {
+    u32 depth = df->dies[i].depth;
+    while (depth && --i >= 0)
+        if (df->dies[i].depth < depth)
+            return i;
+    return -1;
+}
+
+i64 Dw_Origin(DwFile *df, i64 i) {
+    for (u32 guard = 0; guard < 4 && df->dies[i].origin; guard++) {
+        i64 origin = Dw_At(df, df->dies[i].origin);
+        if (origin < 0)
+            break;
+        i = origin;
+    }
+    return i;
+}
+
 /* what may be declared in one place and defined in another */
 internal b32 is_defined_apart(u16 tag) {
     return tag == T_struct || tag == T_class || tag == T_union || tag == T_enum;

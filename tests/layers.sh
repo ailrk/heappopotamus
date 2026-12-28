@@ -14,7 +14,7 @@ search | Source_ Look_ Watch_ Map_ Types_ Dwarf_ Runtime_
 source | Map_ Types_ Proc_ Model_ Dw_ Watch_
 dwarf runtime | Look_ Watch_ Map_ Types_
 dwarf_read | Proc_ Look_ Watch_ Map_ Types_ Runtime_
-dwarf_types dwarf_find dwarf_pick dwarf_say dwarf_heap dwarf_census dwarf_makers dwarf_rust dwarf_rust_short dwarf_short | Look_ Watch_ Map_ Types_ Runtime_
+dwarf_types dwarf_find dwarf_pick dwarf_say dwarf_heap dwarf_census dwarf_makers dwarf_rust dwarf_rust_short dwarf_short dwarf_cpp | Look_ Watch_ Map_ Types_ Runtime_
 map types order | Proc_ Model_ Dwarf_ Dw_ Bpf_
 page | Proc_ Dwarf_ Dw_ Bpf_ Watch_ Model_
 serve | Dwarf_ Dw_ Rt_
