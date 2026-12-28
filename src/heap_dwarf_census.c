@@ -308,11 +308,13 @@ internal u64 believed(Census const *c, KindPtr const *ptrs, u32 count, u32 at, u
 }
 
 /* A marked pointer, its marks off, to the beginning of a chunk that isn't as big as its type, nor so many of it: the mark
- * may be what says that something else is there. Such a one says who holds it, and not what it is */
+ * may be what says that something else is there. Such a one says who holds it, and not what it is. (Of a chunk that was
+ * there before only malloc's own size is known: several of a small type go into that too easily) */
 internal b32 told_by_mark(Census const *c, u64 v, u32 to) {
     u32 chunk = v && to != NO_KIND && !c->kinds[to].row ? chunk_of(c, v) : NO_KIND;
-    return chunk != NO_KIND && c->all[chunk].addr == v && !may_be(&c->all[chunk], &c->kinds[to]) &&
-           !fits_many(&c->all[chunk], c->kinds[to].size);
+    if (chunk == NO_KIND || c->all[chunk].addr != v || may_be(&c->all[chunk], &c->kinds[to]))
+        return b_false;
+    return c->all[chunk].born == BORN_BEFORE || c->all[chunk].size % c->kinds[to].size;
 }
 
 b32 Known_Lives(Model *model, Known const *k) {
