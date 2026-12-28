@@ -1016,8 +1016,10 @@ internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id,
                 pen_newline(&pen);
             }
         }
+        /* (what was read may be another's by now: then none of it is shown) */
+        b32 gone = !Look_Lives(look, at);
         PageFields said = { 0 };
-        if (got[i])
+        if (got[i] && !gone)
             said = page_fields(map, p, arena, c, site->pc, c->addr, c->addr + c->size, offs[i], bytes[i], got[i]);
 
         /* Whose the rows under it are: a title, which lopan puts beside the first of them where there is room (the
@@ -1034,9 +1036,11 @@ internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id,
                              said.type.size ? ", " : "", Str8Expand(said.type.size ? where : Str8(0, 0)));
         if (offs[i])
             more = Str8F(arena, "%.*s, from +0x%llx on", Str8Expand(more), (unsigned long long)offs[i]);
+        if (gone)
+            more = Str8F(arena, "%.*s, gone: the program freed it since the last look", Str8Expand(more));
         pen_put(&pen, more, Paint_Comment);
         pen_newline(&pen);
-        if (c->size) {
+        if (c->size && !gone) {
             Paged of = { at, c->addr, c->size, where };
             String8 key_tail = Str8F(arena, "@%llx", (unsigned long long)c->addr);
             page_rows(&pen, map, p,
@@ -2157,15 +2161,23 @@ b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
                     object.field_count;
         if (!typed) {
             rows[count++] = (ValueRow){ .chunk = at, .says = value_says(map, p, arena, c, site) };
+            if (!Look_Lives(look, at))
+                rows[count - 1].says = Str8Lit("gone: the program freed it since the last look");
             continue;
         }
-        u32 shown = (u32)Min(object.count, (u64)ELEMENTS);
+        u32 shown = (u32)Min(object.count, (u64)ELEMENTS), begun = count;
         for (u32 e = 0; e < shown; e++) {
             if (e && !Dwarf_Object(p, look->maps, c, site->pc, look->chunks, look->count, e * object.size,
                                    VALUES_COLUMNS, b_true, arena, &object))
                 break;
             values_only(&object);
             rows[count++] = (ValueRow){ .chunk = at, .typed = b_true, .object = object };
+        }
+        if (!Look_Lives(look, at)) { /* (another's values, maybe) */
+            count = begun;
+            rows[count++] =
+                (ValueRow){ .chunk = at, .says = Str8Lit("gone: the program freed it since the last look") };
+            continue;
         }
         rows[count - 1].left = (u32)Min(object.count - shown, (u64)~0u);
     }

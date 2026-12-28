@@ -60,7 +60,8 @@ for rate in ("1", "20"):
                 alive += shown is not None
                 if shown and shown.group(1) != row.group(1):
                     wrong.append(f"{rate}/ms: beside order {row.group(1)} the panel shows {shown.group(1)}, and doesn't say so")
-        if not seen or (rate == "1" and not alive):
+        # (a row whose order was freed since the look says so, and at such a pace that may be all of them)
+        if (not seen and "gone: the program freed it" not in table) or (rate == "1" and not alive):
             wrong.append(f"{rate}/ms: a page of {seen} orders, {alive} panels")
     p.stdin.close()
     p.wait()
