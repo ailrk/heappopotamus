@@ -58,7 +58,8 @@ internal b32 types_whole(TypeSource const *source, Arena *arena, HeapTypes *heap
 }
 
 /* `--types`: a runtime's heap by type, a line each: `type WHOSE KIND COUNT BYTES YOUNG BYTES KEY MADE` (`own?`: nothing says
- * whose), then its links and rooms */
+ * whose), then its links and rooms. One look only: `types: not now` where it came to nothing, which is no error (0): a script looks
+ * for that line, and asks again */
 internal void index_types(Look *look, Proc *p, Arena *arena) {
     static char const *const whose[] = { "own", "library", "runtime" };
     static char const *const kinds[] = { "value", "thunk", "function", "array", "other", "bytes", "unknown" };

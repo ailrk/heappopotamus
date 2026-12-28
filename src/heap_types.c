@@ -42,9 +42,11 @@
 #define GREW_LEAST KB(64)
 /* so many of the program's modules stand side by side, whatever they weigh; of more, those that ever had so much, with
  * what they hold */
-#define FEW      12
-#define WEIGHTY  KB(16)
-#define ASK_REST 10 /* the runtime is asked again after so many times what the last answer cost */
+#define FEW         12
+#define WEIGHTY     KB(16)
+#define ASK_REST    10    /* the runtime is asked again after so many times what the last answer cost */
+#define STARTING_MS 10000 /* so long a program without an answer is taken to be starting */
+#define OLD_MS      5000  /* an answer older than this, with none since though asked, is said to be old */
 
 /* A type once seen: kept as long as the map is. They stand in the order they came: the biggest first in the first answer,
  * new ones after */
@@ -94,6 +96,8 @@ typedef struct TypesKept {
     b32 values_made;  /* those of one line, too */
     String8 language; /* whose types they are, `Python`; of malloc's empty */
     u64 asked_ms, cost_ms, serial;
+    u64 first_ms, said_ms; /* when it was asked first, and when it answered last */
+    b32 missed;            /* asked since then, and there was no answer */
     Resident resident;
     u64 c_bytes;
     u32 c_chunks;
@@ -485,6 +489,9 @@ internal void types_ask(Map *map, TypesKept *k, Look const *look, Memory *memory
     k->asked_ms = Map_Clock();
     k->cost_ms = k->asked_ms - t0 + (k->working ? k->cost_ms : 0);
     k->working = answered ? 0 : Min(said.working, 99u);
+    k->first_ms = k->first_ms ? k->first_ms : t0;
+    k->said_ms = answered ? t0 : k->said_ms;
+    k->missed = !answered && !k->working;
     if (!answered && said.never.size && !k->never.size)
         k->never = Str8Copy(map->keep, said.never);
     if (answered) {
@@ -506,6 +513,22 @@ internal void types_ask(Map *map, TypesKept *k, Look const *look, Memory *memory
         rooms_take(k, arena);
     }
     ScratchRelease(t);
+}
+
+/* The program's own name says how things stand where there is no answer, or an old one */
+internal String8 types_waited(TypesKept const *k) {
+    if (Map_Clock() - k->first_ms < STARTING_MS)
+        return Str8Lit("its heap can't be read by type yet, it may still be starting");
+    return Str8Lit("its heap can't be read by type yet: it may still be starting, or its memory changes too fast to be "
+                   "read. It is tried again at each look");
+}
+
+internal String8 types_old(TypesKept const *k, Look const *look, Arena *arena) {
+    u64 old = k->missed && look->alive && !look->held ? Map_Clock() - k->said_ms : 0;
+    if (old < OLD_MS)
+        return Str8(0, 0);
+    return Str8F(arena, ", as it was %llu s ago: its memory changes too fast to be read just now",
+                 (unsigned long long)(old / 1000));
 }
 
 /* ---- the tree ---- */
@@ -1481,10 +1504,10 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
             Str8Expand(k->never.size    ? k->never
                        : elsewhere.size ? elsewhere
                        : !k->answered
-                           ? (k->working ? Str8F(arena, "its heap is being read: %u %%", k->working)
-                                         : Str8Lit("its heap can't be read by type yet, it may still be starting"))
-                       : !b->resident ? Str8Lit("by type")
-                                      : Str8F(arena, "%.*s in memory", Str8Expand(size_text(arena, b->resident)))));
+                           ? (k->working ? Str8F(arena, "its heap is being read: %u %%", k->working) : types_waited(k))
+                       : !b->resident ? Str8F(arena, "by type%.*s", Str8Expand(types_old(k, look, arena)))
+                                      : Str8F(arena, "%.*s in memory%.*s", Str8Expand(size_text(arena, b->resident)),
+                                              Str8Expand(types_old(k, look, arena)))));
         /* (how the boxes are to be read, once for all of them) */
         String8 parts = parts_text(aside.arena, b);
         if (parts.size)
