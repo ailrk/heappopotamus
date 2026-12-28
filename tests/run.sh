@@ -1146,6 +1146,8 @@ if command -v python3 > /dev/null && python3 -c 'import sys; sys.exit(not (3, 12
         check "python by type: no reference that isn't one, and each object's fields and holders ($out)" '[ -z "$out" ]'
         out=$(python3 tests/py_made.py "$hp" "$(command -v python3)" "$t/python-told.so" 2>&1)
         check "python: the lines that make a class' objects, and with tracemalloc how many each ($out)" '[ -z "$out" ]'
+        out=$(python3 tests/py_rows.py "$hp" "$(command -v python3)" "$t/python-told.so" 2>&1)
+        check "python by type: a type's rows come to its bytes ($out)" '[ -z "$out" ]'
     else
         skip "python by type: against its own word (no compiler: $(head -1 "$t/python-told.err"))"
     fi

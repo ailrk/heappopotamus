@@ -2,7 +2,8 @@
  * The Python runtime as it is, that writes down all it says: with $PY_TOLD set, each count of the heap by type is
  * written there (tests/py_truth.py holds it against what Python says itself). $PY_ASK: `KEY FIELD` lines, the types
  * whose values are written, too, and who holds what that field leads to. With $PY_PLACES also whether what each line made can
- * be had object by object (tests/made_rt.h).
+ * be had object by object (tests/made_rt.h). With $PY_ROWS, of each type how many objects its pages have, what they are counted
+ * with together (HeapObject.bytes) and how many are said to be counted with less than there is to read of them.
  */
 #include "heap_rt.h"
 #pragma push_macro("HEAP_RUNTIME_EXPORT")
@@ -21,6 +22,30 @@ internal void told_object(FILE *f, char const *what, HeapObject const *o) {
     for (u32 k = 0; k < o->field_count; k++)
         fprintf(f, "\t%.*s=%.*s", Str8Expand(o->fields[k].name), Str8Expand(o->fields[k].says));
     fprintf(f, "\n");
+}
+
+/* all objects of a type, in pieces as the map asks for them */
+internal void told_rows(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapType const *type, FILE *f) {
+    enum {
+        PIECE = 500
+    };
+    u64 count = 0, bytes = 0, less = 0;
+    for (u32 some = PIECE; some == PIECE; count += some) {
+        ArenaTemp one = ArenaTempBegin(arena);
+        HeapObject *rows = PushArray(arena, HeapObject, PIECE), again;
+        some = py_values(p, chunks, n, arena, type->key, count, PIECE, rows);
+        for (u32 i = 0; i < some; i++) {
+            bytes += rows[i].bytes;
+            less += rows[i].bytes < rows[i].size;
+        }
+        /* asked for by itself, it is counted with the same */
+        if (some && (!py_value_at(p, chunks, n, arena, type->key, rows[0].addr, rows[0].mark, 0, &again) ||
+                     again.bytes != rows[0].bytes))
+            less++;
+        ArenaTempEnd(one);
+    }
+    fprintf(f, "R\t%.*s\t%llu\t%llu\t%llu\n", Str8Expand(type->key), (unsigned long long)count,
+            (unsigned long long)bytes, (unsigned long long)less);
 }
 
 internal b32 told_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
@@ -89,6 +114,9 @@ internal b32 told_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
             }
         }
     }
+    for (u32 i = 0; getenv("PY_ROWS") && i < out->count; i++)
+        if (!Str8Match(out->types[i].key, Str8Lit("no object")))
+            told_rows(p, chunks, n, arena, &out->types[i], f);
     if (getenv("PY_PLACES"))
         made_told(&Runtime_Python, p, chunks, n, arena, out, f);
     fclose(f);

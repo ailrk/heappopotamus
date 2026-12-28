@@ -703,8 +703,8 @@ typedef struct {
     Proc *p;
     Arena *arena; /* for the time of the counting */
     PyLayout l;
-    PyPool *pools; /* by address */
-    u32 pool_count;
+    PyPool *pools;                   /* by address */
+    u32 pool_count, pool_last;       /* (and the one asked for last: the next block asked for is mostly in it, too) */
     u32 *pool_table, pool_table_cap; /* a pool's place + 1, by its address (open addressing) */
     Chunk *big;                      /* malloc's chunks, by address; each is one block, after the pools' */
     u8 **big_bytes;
@@ -719,6 +719,7 @@ typedef struct {
     u32 form_count, form_cap;
     u32 *refs, *parts; /* what an object refers to, and the blocks that belong to it (py_refs) */
     u32 ref_count, ref_cap, part_count, part_cap;
+    b32 parts_only;  /* no references are asked for (py_counted): looking them up is most of the work */
     RtCache type_at; /* a type object's address -> its form's place + 1; 0: it is none */
     RtCache by_key;
     PyCtx names;
@@ -726,6 +727,7 @@ typedef struct {
     String8 program; /* the installed package that is the program (py_installed); empty: none */
     b32 live; /* asked again some time after it was read: what is shown of malloc's blocks is read once more (py_block_live) */
     struct PyMade *made; /* which line made each block (py_made); 0: not asked yet */
+    u64 *counted;        /* of an object's block, what its type counts for it (py_counted); 0: not asked yet */
 } PyCensus;
 
 /* where the pool at an address stands in the table, or would */
@@ -778,8 +780,11 @@ internal u8 const *py_block_bytes(PyCensus *c, u32 block, u64 *size, u32 *got) {
         *got = c->big_got[at];
         bytes = c->big_bytes[at];
     } else {
-        u32 lo = SortedAfter(c->pools, c->pool_count, first, block) - 1;
-        PyPool *pool = &c->pools[lo];
+        PyPool *pool = &c->pools[c->pool_last];
+        if (block < pool->first || block - pool->first >= pool->count) {
+            c->pool_last = SortedAfter(c->pools, c->pool_count, first, block) - 1;
+            pool = &c->pools[c->pool_last];
+        }
         *size = *got = pool->size;
         bytes = pool->bytes + PY_POOL_HEAD + (usize)(block - pool->first) * pool->size;
     }
@@ -1282,6 +1287,8 @@ internal void py_whose(PyCensus *c) {
  * interpreter's file is not) */
 internal void py_ref(PyCensus *c, u64 word) {
     u64 start = 0;
+    if (c->parts_only)
+        return;
     u32 to = word < 0x10000 || word >> PY_ADDR_BITS || word & 7 ? PY_NONE : py_block_at(c, word, &start);
     if (to == PY_NONE || !c->blocks[to].used || c->blocks[to].type == PY_NONE || word != start + c->blocks[to].off)
         return;
@@ -1318,7 +1325,7 @@ internal void py_part(PyCensus *c, u64 word) {
 
 /* n references one after another at an address, `step` bytes from one to the next */
 internal void py_ref_array(PyCensus *c, u64 addr, u64 n, u32 step) {
-    if (addr & 7 || n > MB(256) / step)
+    if (c->parts_only || addr & 7 || n > MB(256) / step)
         return;
     u8 const *b = n ? py_bytes(c, addr, (u32)((n - 1) * step + 8)) : 0;
     for (u64 i = 0; b && i < n; i++)
@@ -1534,21 +1541,31 @@ internal u64 py_array_apart(PyCensus *c, u32 object, u64 *data) {
     return span >> 40 ? 0 : span;
 }
 
-/* what an object refers to, as links from type to type, and what belongs to it counted with it */
-internal void py_object_links(PyCensus *c, PyLinks *links, u32 object) {
-    u32 owner = c->blocks[object].type;
+/* The bytes an object is counted with: its block, the blocks that belong to it, each the first's that leads to it, and an
+ * array's elements (`apart` of them, at `data`). To be asked once of each object, in their order; what it refers to is in
+ * `refs` then */
+internal u64 py_object_count(PyCensus *c, u32 object, u64 *apart, u64 *data) {
+    u64 all, size;
+    u32 got;
+    (void)py_block_bytes(c, object, &all, &got);
     py_refs(c, object);
     for (u32 i = 0; i < c->part_count; i++) {
         PyBlock *part = &c->blocks[c->parts[i]];
         if (part->claimed)
             continue;
-        u64 size;
-        u32 got;
         part->claimed = 1;
         c->of[c->parts[i]] = object + 1;
         (void)py_block_bytes(c, c->parts[i], &size, &got);
-        c->types[owner].is.bytes += size;
+        all += size;
     }
+    *data = 0;
+    *apart = py_array_apart(c, object, data);
+    return all + *apart;
+}
+
+/* what an object refers to (`refs`), as links from type to type */
+internal void py_object_links(PyCensus *c, PyLinks *links, u32 object) {
+    u32 owner = c->blocks[object].type;
     for (u32 i = 0; i < c->ref_count; i++) {
         u32 to = c->blocks[c->refs[i]].type;
         b32 found;
@@ -1690,12 +1707,10 @@ internal b32 py_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTyp
         PyBlock *b = &c.blocks[i];
         if (!b->used || b->type == PY_NONE)
             continue;
-        (void)py_block_bytes(&c, i, &size, &got);
+        u64 data, apart;
         c.types[b->type].is.count++;
-        c.types[b->type].is.bytes += size;
+        c.types[b->type].is.bytes += py_object_count(&c, i, &apart, &data);
         py_object_links(&c, &links, i);
-        u64 data, apart = py_array_apart(&c, i, &data);
-        c.types[b->type].is.bytes += apart;
         if (apart && data >= heap_lo && data < heap_hi)
             out->malloc_bytes += apart; /* (what is in a mapping of its own is in nobody's count) */
     }
@@ -2047,6 +2062,23 @@ internal u32 py_dict_place(PyCensus *c, u64 type, u32 have) {
     return at >= 16 && !(at & 7) && at + 8 <= have ? (u32)at : 0;
 }
 
+/* What each object is counted with, by its block. All of them are gone through for it, as when the types are counted: whose a
+ * block is that two lead to is only known so, and a type's objects come to the type's bytes */
+internal u64 const *py_counted(PyCensus *c) {
+    if (c->counted)
+        return c->counted;
+    b32 live = c->live; /* (it shows nothing of what it goes through) */
+    c->live = b_false;
+    c->parts_only = b_true;
+    u64 *counted = PushArray(c->arena, u64, c->block_count + 1), apart, data;
+    for (u32 i = 0; i < c->block_count; i++)
+        if (c->blocks[i].used && c->blocks[i].type != PY_NONE)
+            counted[i] = py_object_count(c, i, &apart, &data);
+    c->live = live;
+    c->parts_only = b_false;
+    return c->counted = counted;
+}
+
 /* an object with its fields. only: only those that lead to that address */
 internal HeapObject py_object(PyCensus *c, Arena *arena, u32 block, u64 only, u32 max) {
     PyBlock const *self = &c->blocks[block];
@@ -2061,6 +2093,7 @@ internal HeapObject py_object(PyCensus *c, Arena *arena, u32 block, u64 only, u3
     u64 type = have >= 16 ? GetLE(o + 8, 8) : 0;
     HeapObject out = { .addr = addr,
                        .size = (u32)Min(size - self->off, 0xffffffffull),
+                       .bytes = py_counted(c)[block],
                        .key = Str8Copy(arena, c->types[self->type].is.key) };
     PyRow r = { c, arena, PushArray(arena, ObjectField, max), 0, max, only };
 #define WORD(at) ((at) + 8u <= have ? GetLE(o + (at), 8) : 0)
