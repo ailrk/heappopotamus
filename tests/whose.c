@@ -24,7 +24,7 @@ __attribute__((noinline)) static void put(volatile char *to) {
 
 void *__libc_malloc(size_t size);
 
-static void *volatile kept[330];
+static void *volatile kept[340];
 static volatile char variable[3][AT];
 
 /* (behind its beginning, which free writes over) */
@@ -37,6 +37,19 @@ __attribute__((noinline)) static char *keep_name(void) {
     char *name = calloc(1, 48);
     put(name);
     return name;
+}
+/* one that is held by its beginning at five chunks and a variable, and by its middle at one more */
+static void *volatile holder;
+__attribute__((noinline)) static char *held_new(void) {
+    char *held = calloc(1, 80);
+    for (int k = 0; k < 20; k++)
+        held[k] = (char)('a' + (k * 7 + 1) % 26);
+    return held;
+}
+__attribute__((noinline)) static void *hold_new(void *what) {
+    void **holds = calloc(4, sizeof(void *));
+    holds[1] = what;
+    return holds;
 }
 static void *stands(void *unused) {
     volatile char mine[AT];
@@ -78,6 +91,10 @@ int main(void) {
         kept[315 + i] = 0, free(more[i]);
     free(gone[1]);
     free(gone[3]);
+    char *held = held_new();
+    holder = held;
+    for (int i = 0; i < 6; i++)
+        kept[323 + i] = hold_new(i < 5 ? held : held + 8);
     puts("there");
     fflush(stdout);
     for (;;)

@@ -4053,7 +4053,9 @@ void Map_FoundOrder(FoundPart *part, Whose *whose) {
 }
 
 u32 Map_FoundCount(FoundWord const *of) {
-    u64 rows = found_kept(of->number) + found_kept(of->text);
+    u64 rows = 0;
+    for (u32 i = 0; i < FOUND_PARTS; i++)
+        rows += found_kept(of->parts[i]);
     return (u32)Clamp(1ull, (rows + FOUND_ROWS - 1) / FOUND_ROWS, 10000ull);
 }
 
@@ -4133,11 +4135,28 @@ internal b32 found_around(Proc *p, Arena *arena, SearchHit const *hit, u32 most,
     return b_true;
 }
 
-/* a number as it stands there now; empty: it can't be read */
-internal String8 found_number(Proc *p, Arena *arena, SearchHit const *hit) {
+/* a number as it stands there now, or bytes, and those after them; empty: it can't be read */
+internal String8 found_number(Proc *p, Arena *arena, SearchHit const *hit, b32 address) {
+    enum {
+        BYTES = 16
+    };
     u8 const *b = Rt_ReadBytes(p, arena, hit->addr, hit->len);
     if (!b)
         return Str8(0, 0);
+    if (hit->as == As_Bytes) {
+        u8 const *more = hit->len < BYTES ? Rt_ReadBytes(p, arena, hit->addr, BYTES) : 0;
+        u32 n = more ? BYTES : Min(hit->len, (u32)BYTES);
+        String8 says = Str8(0, 0);
+        for (u32 i = 0; i < n; i++)
+            says = Str8F(arena, "%.*s%s%02x", Str8Expand(says),
+                         i == hit->len ? "  "
+                         : i           ? " "
+                                       : "",
+                         (more ? more : b)[i]);
+        return hit->len > n ? Str8Cat2(arena, says, Str8Lit(" ...")) : says;
+    }
+    if (address && hit->len == 8)
+        return Str8F(arena, "0x%llx", (unsigned long long)GetLE(b, 8));
     u64 v = GetLE(b, hit->len);
     if (hit->as == As_F64 || hit->as == As_F32) {
         f64 d;
@@ -4153,7 +4172,7 @@ internal String8 found_number(Proc *p, Arena *arena, SearchHit const *hit) {
 }
 
 internal b32 found_as_text(SearchHit const *hit) {
-    return hit->as == As_Utf8 || hit->as == As_Utf16 || hit->as == As_Bytes;
+    return hit->as == As_Utf8 || hit->as == As_Utf16;
 }
 
 internal u32 part_rows(FoundPart part, u64 first, u32 max, SearchHit *out) {
@@ -4165,9 +4184,14 @@ internal u32 part_rows(FoundPart part, u64 first, u32 max, SearchHit *out) {
 }
 
 internal u32 found_rows(FoundWord const *of, u64 first, u32 max, SearchHit *out) {
-    u64 numbers = found_kept(of->number);
-    u32 n = first < numbers ? part_rows(of->number, first, max, out) : 0;
-    return n < max ? n + part_rows(of->text, first + n - Min(first + n, numbers), max - n, out + n) : n;
+    u32 n = 0;
+    for (u32 i = 0; i < FOUND_PARTS && n < max; i++) {
+        u64 kept = found_kept(of->parts[i]);
+        if (first < kept)
+            n += part_rows(of->parts[i], first, max - n, out + n);
+        first -= Min(first, kept);
+    }
+    return n;
 }
 
 b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, String8 *text, String8 *spans) {
@@ -4178,24 +4202,44 @@ b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, Strin
     if (!k || k > Max(map->found_pages, 1u))
         return b_false;
     Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
-    SearchState texts = of->text.search ? Search_Now(of->text.search) : (SearchState){ .ended = b_true };
-    SearchState numbers = of->number.search ? Search_Now(of->number.search) : (SearchState){ .ended = b_true };
-    String8 far = search_far(arena, texts.ended ? &numbers : &texts);
+    HeapSearch *searches[FOUND_PARTS];
+    SearchState is[FOUND_PARTS];
+    u64 all = 0, kept = 0, begins[FOUND_PARTS + 1] = { 0 }; /* each part's first row */
+    String8 says = Str8(0, 0), far = says;
+    b32 gone = b_false;
+    u32 some = 0;
+    for (u32 i = 0; i < FOUND_PARTS; i++) {
+        searches[i] = of->parts[i].search;
+        is[i] = searches[i] ? Search_Now(searches[i]) : (SearchState){ .ended = b_true };
+        all += is[i].hits;
+        kept += is[i].kept;
+        begins[i + 1] = kept;
+        some += is[i].kept != 0;
+        gone = gone || is[i].gone;
+        if (!far.size)
+            far = search_far(arena, &is[i]);
+        if (!searches[i] || (of->held && i != Found_Number && !is[i].hits))
+            continue;
+        String8 times = Types_Number(arena, is[i].hits);
+        char const *s = is[i].hits == 1 ? "" : "s", *comma = says.size ? ", " : "";
+        says = i == Found_Number && of->held
+                   ? Str8F(arena, "held at %.*s place%s", Str8Expand(times), s)
+                   : Str8F(arena, "%.*s%s%.*s time%s as %s", Str8Expand(says), comma, Str8Expand(times), s,
+                           i == Found_Number  ? "a number"
+                           : i == Found_Bytes ? "bytes"
+                           : of->any_case     ? "text, in capitals or not"
+                                              : "text");
+    }
     pen_topic(&pen, value_short(arena, Str8F(arena, "\"%.*s\"", Str8Expand(ends_shown(arena, of->word))), 0, 60),
-              Str8F(arena, "%.*s time%s as text%s%s%s%.*s", Str8Expand(Types_Number(arena, texts.hits)),
-                    texts.hits == 1 ? "" : "s", of->any_case ? ", in capitals or not" : "",
-                    of->number.search ? Str8CStr(arena, Str8F(arena, ", %.*s as a number",
-                                                              Str8Expand(Types_Number(arena, numbers.hits))))
-                                      : "",
-                    far.size ? "; " : "", Str8Expand(far)));
+              Str8F(arena, "%.*s%s%.*s", Str8Expand(says), far.size ? "; " : "", Str8Expand(far)));
     pen_line(&pen,
-             texts.gone || numbers.gone
-                 ? Str8Lit("the program ended while it was read: this is not all of it")
-                 : Str8Lit("also in what nobody uses any more, as long as nothing is written over it"),
+             gone       ? Str8Lit("the program ended while it was read: this is not all of it")
+             : of->held ? Str8Lit("only this very value: what points into the middle of something isn't found by it")
+                        : Str8Lit("also in what nobody uses any more, as long as nothing is written over it"),
              Paint_Comment);
-    if (texts.hits + numbers.hits) {
+    if (all) {
         pen_put(&pen, Str8Lit("in  "), Paint_Heading);
-        pen_whose(&pen, of->whose, (HeapSearch *const[]){ of->number.search, of->text.search }, 2, 6);
+        pen_whose(&pen, of->whose, searches, FOUND_PARTS, 6);
     }
     pen_newline(&pen);
 
@@ -4206,11 +4250,18 @@ b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, Strin
     for (u32 i = 0; i < count; i++) {
         SearchHit const *hit = &rows[i];
         String8 key = Str8F(arena, "h%llx.%u", (unsigned long long)hit->addr, (u32)hit->as);
+        u64 row = (k - 1) * FOUND_ROWS + i;
+        for (u32 part = 0; part < FOUND_PARTS && some > 1; part++)
+            if (is[part].kept && (row == begins[part] || (!i && row > begins[part] && row < begins[part + 1])))
+                pen_part(&pen, part == Found_Text    ? Str8Lit("as text")
+                               : part == Found_Bytes ? Str8Lit("as bytes")
+                               : of->held            ? Str8Lit("who holds it")
+                                                     : Str8Lit("as a number"));
         pen_put(&pen, Str8F(arena, "0x%llx", (unsigned long long)hit->addr), Paint_Type)->key = key;
         pen_to(&pen, 17);
         String8 before, after;
         if (!found_as_text(hit)) {
-            String8 now = found_number(p, arena, hit);
+            String8 now = found_number(p, arena, hit, of->held);
             pen_put(&pen, now.size ? now : Str8Lit("(can't be read any more)"), now.size ? Paint_Number : Paint_Comment)
                 ->key = key;
         } else if (found_around(p, arena, hit, 4 * THERE, &before, &after)) {
@@ -4234,7 +4285,6 @@ b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, Strin
     }
     if (!count)
         pen_line(&pen, far.size ? Str8Lit("none yet") : Str8Lit("none"), Paint_Comment);
-    u64 kept = found_kept(of->text) + found_kept(of->number), all = texts.hits + numbers.hits;
     if (all > kept && k == Map_FoundCount(of))
         pen_line(&pen, Str8F(arena, "and %.*s more, which aren't kept", Str8Expand(Types_Number(arena, all - kept))),
                  Paint_Comment);
@@ -4274,7 +4324,7 @@ b32 Map_FoundPanel(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, 
     pen_part(&pen, Str8Lit("value"));
     String8 before, after;
     if (!found_as_text(&hit)) {
-        String8 now = found_number(p, arena, &hit);
+        String8 now = found_number(p, arena, &hit, of->held);
         pen_line(&pen, now.size ? now : Str8Lit("(it can't be read any more)"),
                  now.size ? Paint_Number : Paint_Comment);
     } else if (found_around(p, arena, &hit, AROUND, &before, &after)) {

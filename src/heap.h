@@ -952,10 +952,17 @@ typedef struct {
     u32 *order;
     u32 ordered;
 } FoundPart;
+enum {
+    Found_Number, /* the word as a number: they are told under each other, in this order */
+    Found_Text,
+    Found_Bytes, /* `de ad be ef`: beside the text, as it may be meant so */
+    FOUND_PARTS
+};
 typedef struct {
-    FoundPart text, number;
+    FoundPart parts[FOUND_PARTS];
     String8 word;
     b32 any_case; /* it was looked for as if A were a */
+    b32 held;     /* the number is an address of the program's: who holds it is asked */
     struct Whose *whose;
 } FoundWord;
 void Map_FoundOrder(FoundPart *part, struct Whose *whose); /* order is the caller's, to free() */
