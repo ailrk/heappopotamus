@@ -93,6 +93,11 @@ typedef struct {
     u32 returns;   /* the register whose place is the return address's */
 } Cie;
 
+/* a number of the table's in bytes. (What a broken one says may be of any size: it wraps) */
+internal i64 stepped(u64 number, Cie const *cie) {
+    return (i64)(number * (u64)cie->data_step);
+}
+
 /* the entry at `at`: a reader of it alone, past its length; *next where the one after it begins */
 internal b32 entry_open(String8 section, u64 at, Reader *entry, u64 *next) {
     Reader r = { section, at, b_false };
@@ -224,7 +229,7 @@ internal b32 rules_run(Reader *r, Cie const *cie, u64 section_address, u64 pc, u
             break;
         case 0x80: /* offset */
             which = low;
-            now = (Rule){ b_true, (i64)rd_leb(r, b_false) * cie->data_step };
+            now = (Rule){ b_true, stepped(rd_leb(r, b_false), cie) };
             break;
         case 0xc0: /* restore */
             which = low;
@@ -250,11 +255,11 @@ internal b32 rules_run(Reader *r, Cie const *cie, u64 section_address, u64 pc, u
                 break;
             case 0x05: /* offset_extended */
                 which = rd_leb(r, b_false);
-                now = (Rule){ b_true, (i64)rd_leb(r, b_false) * cie->data_step };
+                now = (Rule){ b_true, stepped(rd_leb(r, b_false), cie) };
                 break;
             case 0x11: /* offset_extended_sf */
                 which = rd_leb(r, b_false);
-                now = (Rule){ b_true, (i64)rd_leb(r, b_true) * cie->data_step };
+                now = (Rule){ b_true, stepped(rd_leb(r, b_true), cie) };
                 break;
             case 0x06: /* restore_extended */
                 which = rd_leb(r, b_false);
@@ -290,7 +295,7 @@ internal b32 rules_run(Reader *r, Cie const *cie, u64 section_address, u64 pc, u
             case 0x0c: /* def_cfa, def_cfa_sf: how the canonical address is found */
             case 0x12: {
                 u32 from = (u32)rd_leb(r, b_false);
-                i64 more = op == 0x0c ? (i64)rd_leb(r, b_false) : (i64)rd_leb(r, b_true) * cie->data_step;
+                i64 more = op == 0x0c ? (i64)rd_leb(r, b_false) : stepped(rd_leb(r, b_true), cie);
                 next = (Canonical){ b_true, from, more, next.known && next.reg == from ? next.since : *at };
                 break;
             }
@@ -302,7 +307,7 @@ internal b32 rules_run(Reader *r, Cie const *cie, u64 section_address, u64 pc, u
                 next.offset = (i64)rd_leb(r, b_false);
                 break;
             case 0x13:
-                next.offset = (i64)rd_leb(r, b_true) * cie->data_step;
+                next.offset = stepped(rd_leb(r, b_true), cie);
                 break;
             case 0x2e: /* GNU_args_size */
                 rd_leb(r, b_false);
