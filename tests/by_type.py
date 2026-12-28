@@ -477,11 +477,20 @@ s.end()
 if child:
     subprocess.run(["kill", child[1]], stderr=subprocess.DEVNULL)
 program = native
-# asked for by type where nobody can say it: not an empty map, but by call site, and why
 real, state = state, tempfile.mkdtemp()  # (no runtime is found there)
+# where there is no runtime, debug info says the types
 s = Session("type")
 s.look()
-expect("by type of a program without a runtime is by call site, said so", any(n.startswith("site-") for n in s.nodes) and "by type needs a language's runtime" in s.told, (list(s.nodes)[:5], s.told[-300:]))
+expect("by type of a program with debug info", any(n.startswith("own/") for n in s.nodes) and "typeless" in s.nodes and "runtime" not in s.nodes, list(s.nodes)[:9])
+s.end()
+# asked for by type where nobody can say it: not an empty map, but by call site, and why
+bare = os.path.join(state, "bare")
+shutil.copy(native, bare)
+subprocess.run(["strip", "-g", bare], check=True)
+program = bare
+s = Session("type")
+s.look()
+expect("by type of a program without a runtime or debug info is by call site, said so", any(n.startswith("site-") for n in s.nodes) and "by type needs a language's runtime" in s.told, (list(s.nodes)[:5], s.told[-300:]))
 s.end()
 shutil.rmtree(state)
 shutil.rmtree(real)

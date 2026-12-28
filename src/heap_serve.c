@@ -270,7 +270,7 @@ typedef struct {
  * wrapper, though, which gets things ready and then starts the program in its place: its runtime isn't there yet then, and
  * by type is offered before anybody can say it. Until somebody can, the map is by call site (types_wanted) */
 internal b32 types_offered(Session *s) {
-    if (Watch_SaysTypes(s->watch))
+    if (Watch_SaysTypes(s->watch) || Source_Has(s->look, s->proc))
         return b_true;
     ArenaTemp t = ScratchGet(0, 0);
     FILE *f = fopen(Str8CStr(t.arena, Proc_Program(s->proc)), "rb");
@@ -785,7 +785,7 @@ internal b32 session_refresh(Session *s) {
         }
     }
     /* asked for by type (as the reader had it last time), and there is nobody to say the types: an empty map says nothing */
-    if (s->view == View_Type && !s->types_chosen && s->look->count && !Look_TypesOf(s->look, 0)) {
+    if (s->view == View_Type && !s->types_chosen && s->look->count && !Source_Has(s->look, s->proc)) {
         s->types_wanted = b_true;
         s->view = View_Site;
         s->version = 0;
@@ -795,15 +795,15 @@ internal b32 session_refresh(Session *s) {
         say(s, Str8Lit("."),
             Str8F(
                 t.arena,
-                "shown **by call site**: by type needs a language's runtime that is read by type, and none was found "
-                "in this program%.*s",
+                "shown **by call site**: by type needs a language's runtime that is read by type, or a program built "
+                "with debug info (cc -g), and this one has neither%.*s",
                 Str8Expand(pid ? Str8F(t.arena,
                                        ". It runs %.*s (pid %d) as its child, and only the program opened is followed: "
                                        "open that one itself",
                                        Str8Expand(child), pid)
                                : Str8(0, 0))));
         ScratchRelease(t);
-    } else if (s->types_wanted && Look_TypesOf(s->look, 0)) { /* (it is loaded a moment after the start) */
+    } else if (s->types_wanted && Source_Has(s->look, s->proc)) { /* (it is loaded a moment after the start) */
         s->types_wanted = b_false;
         say(s, Str8Lit("."), Str8Lit("shown **by type** now: its language's runtime has been loaded"));
         s->view = View_Type;
