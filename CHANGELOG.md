@@ -3,6 +3,23 @@
 The version is in `VERSION`; `heappopotamus version` prints it. What is
 under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
+## After 0.5.0
+
+- **Look for a word, a number or bytes in all of the program's memory**: type it
+  in the search (`/`), take the last row, `"word" in all of its memory`, and
+  press `o`: whose the places are, and each place, what stands around it, and
+  what it is in. Also in UTF-16; without capitals it is found with them, too. A
+  number is looked for in 4 and 8 bytes. Bytes are typed as `de ad be ef`; an
+  address, `0x55555555a650`, shows who holds it. What you look for is written
+  nowhere. For a program you started, not one attached to.
+- **What you chose stays marked** when you go to another grain, with lopan 0.11: a
+  struct's chunks among all others by address, or whose call site they are. And `g`
+  says what is missing where `type` can't be had.
+- The tab of all texts says from whom each is: the function that got the memory,
+  a stack, a library's data. What is freed and still there is told as that.
+- By call site, pick a block or a chunk, and a line from who holds it ends at that
+  very one, not at its site.
+
 ## Unreleased
 
 Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
