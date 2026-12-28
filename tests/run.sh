@@ -83,13 +83,17 @@ if command -v python3 > /dev/null; then
 fi
 
 # ---- memory of the program's own in a gap between a file's segments ----
-if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -Wl,-z,max-page-size=0x10000,-z,noseparate-code,-z,norelro \
-    toys/gap.c -o "$t/toy-gap" 2> "$t/gap.log"; then
-    out=$(python3 tests/moves.py "$hp" "^mapped by main" "$t/toy-gap" 2>&1)
-    check "a gap between a file's segments: what lies in it isn't taken for the file's variables ($out)" '[ -z "$out" ]'
-else
-    skip "a gap between a file's segments: it could not be built ($(head -1 "$t/gap.log"))"
-fi
+# (two ways to lay it out: with a page of the file for each segment; and so small that both are in its first page)
+for layout in "-O1" "-Os -fno-asynchronous-unwind-tables -Wl,--build-id=none,-z,common-page-size=0x10000"; do
+    # shellcheck disable=SC2086
+    if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -D_GNU_SOURCE $layout -g \
+        -Wl,-z,max-page-size=0x10000,-z,noseparate-code,-z,norelro toys/gap.c -o "$t/toy-gap" 2> "$t/gap.log"; then
+        out=$(python3 tests/moves.py "$hp" "^mapped by main" "$t/toy-gap" 2>&1)
+        check "a gap between a file's segments ($layout): what lies in it isn't taken for the file's variables ($out)" '[ -z "$out" ]'
+    else
+        skip "a gap between a file's segments: it could not be built ($(head -1 "$t/gap.log"))"
+    fi
+done
 
 # ---- a program whose file is gone ----
 cp "$toy" "$t/gone"

@@ -1027,13 +1027,20 @@ internal Mapping *mapping_of_file(Mappings maps, u64 addr) {
     return m && m->path.size && m->path.str[0] == '/' ? m : 0;
 }
 
-/* may addr, by the file's mapping m, be of its segment l? In m itself, yes. Behind it only if m is of l, too: segments lie
+/* May addr, by the file's mapping m, be of its segment l? In m itself, yes. Behind it only if m is of l, too: segments lie
  * close together in the file and apart in memory (arm64's by 64 KB), so what the program maps into the gap behind one
- * would be reckoned to be at the next one's place in the file */
-internal b32 segment_reaches(Load const *l, Mapping const *m, u64 addr) {
-    u64 page = Arch_PageSize();
-    return addr < m->hi ||
-           ((l->offset & ~(page - 1)) <= m->offset && m->offset < AlignUpPow2(l->offset + l->filesz, page));
+ * would be reckoned to be at the next one's place in the file. m's own place there may be in two segments' pages: which it
+ * is of, its address says. By the right one the file's first segment is where the program has it */
+internal b32 segment_reaches(Mappings maps, Module const *mod, Load const *l, Mapping const *m, u64 addr) {
+    u64 page = Arch_PageSize(), start = ~(page - 1);
+    if (addr < m->hi)
+        return b_true;
+    if (m->offset < (l->offset & start) || m->offset >= AlignUpPow2(l->offset + l->filesz, page))
+        return b_false;
+    Load const *first = &mod->loads[0];
+    u64 file_at = m->lo - (m->offset - (l->offset & start)) - (l->vaddr & start); /* (where its address 0 would be) */
+    Mapping const *has = Maps_Find(maps, file_at + (first->vaddr & start));
+    return has && has->offset == (first->offset & start) && Str8Match(has->path, m->path);
 }
 
 b32 Proc_FileAddress(Proc *p, Mappings maps, u64 addr, String8 *path, u64 *vaddr) {
@@ -1044,7 +1051,7 @@ b32 Proc_FileAddress(Proc *p, Mappings maps, u64 addr, String8 *path, u64 *vaddr
     u64 at = addr - m->lo + m->offset;
     for (u32 i = 0; i < mod->load_count; i++) {
         Load *l = &mod->loads[i];
-        if (l->offset <= at && at < l->offset + l->memsz && segment_reaches(l, m, addr)) {
+        if (l->offset <= at && at < l->offset + l->memsz && segment_reaches(maps, mod, l, m, addr)) {
             *path = mod->path;
             *vaddr = at - l->offset + l->vaddr;
             return b_true;
@@ -1063,7 +1070,7 @@ b32 Proc_InFile(Proc *p, Mappings maps, u64 addr, String8 *path) {
     for (u32 i = 0; i < mod->load_count; i++) {
         Load *l = &mod->loads[i];
         if (l->memsz && (l->offset & ~(page - 1)) <= at && at < AlignUpPow2(l->offset + l->memsz, page) &&
-            segment_reaches(l, m, addr))
+            segment_reaches(maps, mod, l, m, addr))
             return b_true;
     }
     return b_false;
