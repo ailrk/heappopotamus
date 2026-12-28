@@ -43,6 +43,9 @@ typedef struct PtrIf {
 
 /* A type as people know it: the same struct in each unit that declares it is one; two that share only their name are two */
 typedef struct {
+    String8
+        module; /* where the language says it by a type's path, not by a file: that, and whose it is; empty: by the file */
+    u8 whose;
     String8 key, name;
     String8 plain;   /* its name as a pointer to it has it: `Item`, where `name` is `a::Item` as there is another */
     u32 file, type;  /* one of those: DwState.files, and its place in that file's tree */
@@ -136,6 +139,8 @@ typedef struct {
     i64 *nodes[DW_FILES]; /* the entries of the nodes of C++'s containers, each name once */
     u32 node_count[DW_FILES];
     b32 nodes_read[DW_FILES];
+    RtCache crates; /* of a Rust program: its own, by their names, hashed (Rust_Whose); no room: not looked for yet */
+    b32 has_crates;
     RtCache bases[DW_FILES]; /* names of the classes that others inherit from (is_base) */
     Kind *kinds;
     u32 kind_count, kinds_cap;
@@ -229,6 +234,8 @@ typedef enum {
 u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *room);
 /* The pointers out[before..count) are those of a struct (a type of a file's): what they lead to, and where it says how many, if it
  * is one of the library's own. It has a list's items as a pointer to letters, whatever they are, and its owner says how many */
+/* the program's own or a library's, and *module the path it is written in, `shop::stock` */
+u8 Rust_Whose(Census *c, DwState *s, u32 file, i64 die, Arena *arena, String8 *module);
 void Rust_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *out, u32 before, u32 count);
 
 /* ---- what C++ and its library put into a chunk (heap_dwarf_cpp.c) ---- */

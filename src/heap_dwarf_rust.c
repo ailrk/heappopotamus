@@ -72,6 +72,57 @@ b32 Rust_IsLibrary(DwFile const *df, i64 i) {
     return b_false;
 }
 
+/* The program's own crates. A unit is called `src/main.rs/@/shop.1b2c-cgu.0`: the crate's first file, and its name. Cargo builds
+ * what is the user's by a path from the workspace, or where it lies on their disk, and what it fetched from its own places. (One
+ * without a unit has no code, or no debug info, as many have it for what they fetch: it isn't taken for the program's) */
+internal void crates_read(Census *c, DwState *s) {
+    static char const *const fetched[] = { "/registry/src/", "/git/checkouts/", "vendor/", "/cargo-vendor-dir/",
+                                           "/rustc/",        "/nix/store/",     "/usr/" };
+    c->crates = Rt_CacheMake(c->data, 1 << 12);
+    for (u32 f = 0; f < s->file_count; f++)
+        for (u32 i = 0; i < s->files[f].count; i++) {
+            Die const *d = &s->files[f].dies[i];
+            usize at = d->rust && d->tag == T_compile_unit ? Str8FindSubstr(d->name, Str8Lit("/@/")) : STR8_NOT_FOUND;
+            if (at == STR8_NOT_FOUND)
+                continue;
+            String8 path = Str8Prefix(d->name, at), crate = Str8Skip(d->name, at + 3);
+            usize end = Str8FindSubstr(crate, Str8Lit("."));
+            b32 own = end != STR8_NOT_FOUND, found;
+            for (u32 k = 0; k < ArrayCount(fetched); k++)
+                own = own && Str8FindSubstr(path, Str8C(fetched[k])) == STR8_NOT_FOUND;
+            c->has_crates = c->has_crates || own;
+            if (own)
+                (void)Rt_CacheSlot(&c->crates, Str8Hash(Str8Prefix(crate, end)) | 1, &found);
+        }
+}
+
+u8 Rust_Whose(Census *c, DwState *s, u32 file, i64 die, Arena *arena, String8 *module) {
+    DwFile const *df = &s->files[file];
+    ArenaTemp t = ScratchGet(&arena, 1);
+    String8 full = Dw_FullName(t.arena, df, die, b_false), name = df->dies[die].name;
+    usize own = name.size;
+    /* (of a `Box<dyn T>` the path stands in its name) */
+    b32 bare = full.size == name.size;
+    for (usize i = 0;
+         bare && i + 1 < name.size && Str8FindSubstr(Str8Lit("<([&* "), Str8Substr(name, i, i + 1)) == STR8_NOT_FOUND;
+         i++)
+        if (name.str[i] == ':' && name.str[i + 1] == ':')
+            own = name.size - i - 2;
+    if (!c->crates.cap)
+        crates_read(c, s);
+    /* (numbers and tuples are the language's: they are written nowhere) */
+    b32 found = b_false;
+    *module = Str8Lit("core");
+    if (full.size > own + 2) {
+        *module = Str8Copy(arena, Str8Prefix(full, full.size - own - 2));
+        usize end = Str8FindSubstr(*module, Str8Lit("::"));
+        (void)Kept_Has(&c->crates, Str8Hash(end == STR8_NOT_FOUND ? *module : Str8Prefix(*module, end)) | 1, &found);
+        found = found || (!c->has_crates && !Rust_IsLibrary(df, die));
+    }
+    ScratchRelease(t);
+    return found ? Whose_Own : Whose_Library;
+}
+
 u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *room) {
     enum {
         FRAMES = 16,

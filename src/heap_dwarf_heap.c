@@ -43,6 +43,10 @@ internal u8 kind_whose(Census const *c, DwState *s, Proc *p, Kind const *k, Aren
         *module = Str8Lit("texts and rows");
         return Whose_Library; /* the language's: letters, numbers */
     }
+    if (k->module.size) {
+        *module = Str8Copy(arena, k->module);
+        return k->whose;
+    }
     ArenaTemp t = ScratchGet(&arena, 1);
     String8 path = Dw_DeclaredIn(p, &s->files[k->file], c->trees[k->file].die_of[k->type], t.arena);
     u8 whose = Whose_Own;

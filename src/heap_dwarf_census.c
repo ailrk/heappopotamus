@@ -153,12 +153,15 @@ internal u32 kind_of(Census *c, DwState *s, u32 file, u32 type) {
     if (!die->c && !die->rust) {
         String8 node = made.node ? Cpp_NodeName(c->data, &s->files[file], c->trees[file].die_of[bare]) : Str8(0, 0);
         name = node.size ? node : Cpp_ShortName(c->data, name);
-        if (record && !die->name.size && Str8Match(name, Str8Lit("struct"))) /* (a lambda, mostly) */
+        if (record && !die->name.size && (Str8Match(name, Str8Lit("struct")) || Str8Match(name, Str8Lit("class"))))
+            /* (a lambda, mostly: clang calls it a class) */
             name = Str8F(c->data, "unnamed, line %u", die->decl_line);
     }
     made.name = made.plain = name;
     if (!die->c && !made.node && !Str8HasPrefix(name, Str8Lit("_")))
         made.name = told_apart(c, &s->files[file], c->trees[file].die_of[bare], name);
+    if (die->rust && !made.row)
+        made.whose = Rust_Whose(c, s, file, c->trees[file].die_of[bare], c->data, &made.module);
     u32 kind = kind_add(c, made);
     if (kind != NO_KIND)
         c->kind_of[file][type] = kind + 1;
