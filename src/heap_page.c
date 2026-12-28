@@ -3516,7 +3516,7 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
     if (!Source_ValueAt(&from, arena, of.key, of.addr, of.mark, of.when, &it)) {
         pen_topic(&pen, name,
                   of.mark
-                      ? Str8Lit("this one is gone, or there are now several that say the same")
+                      ? Str8Lit("this one is gone, can't be read just now, or there are now several that say the same")
                       : Str8Lit("where this one is now can't be told: the heap was collected since, and nothing in it "
                                 "tells it from others"));
     } else {

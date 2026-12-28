@@ -2696,7 +2696,9 @@ internal b32 teller_open(Proc *p, Arena *arena, JvmTeller *t, Arena **data) {
     if (!j || !j->typed || j->collector == Gc_Unread)
         return b_false;
     *t = (JvmTeller){ .p = p, .j = j, .c = jvm_census(p, j), .arena = arena };
-    for (u32 i = 0; i < 4; i++) {
+    /* (a program that collects all the time leaves only the moments between: it is tried for half a second) */
+    u64 begun = OS_NowMs();
+    for (u32 i = 0; i < 4 || OS_NowMs() - begun < 500; i++) {
         ArenaTemp scratch = ScratchGet(&arena, 1);
         u32 collections = jvm_collections(p, j); /* (before the spaces: they are of this moment, too) */
         JvmSpaceList now = jvm_spaces(p, j, scratch.arena);
