@@ -975,6 +975,15 @@ b32 Map_Choose(Map *map, Proc *p, Arena *arena, String8 edit, String8 text, Stri
 /* the chunks under a node of the last build (a bucket's, a region's or call site's, the program's: all),
  * by address; none if no such node or it holds no chunk */
 u64 *Map_Under(Map *map, Arena *arena, String8 id, u32 *count);
+/* What the reader chose in the grain before, as chunks: marked on every box that has some of them (`lit`), as long as they
+ * live. By address; the map doesn't copy them */
+typedef struct {
+    u64 *addrs, *borns;
+    u32 count;
+} MapLit;
+MapLit Map_Chosen(Map *map, Proc *p, Arena *arena,
+                  String8 id); /* what is under that box now; count 0: no chunks, or no such box */
+void Map_SetLit(Map *map, MapLit lit);
 /* the boxes right under the program's in the last build (call sites, or regions and mappings): their
  * ids, their names as the map shows them and their kinds; how many */
 u32 Map_Tops(Map *map, Arena *arena, String8 **ids, String8 **names, String8 **kinds);
