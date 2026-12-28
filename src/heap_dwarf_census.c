@@ -1118,11 +1118,12 @@ void List_Met(Census *c, u64 v, u32 to, ListSays says) {
     b32 known = e->counted == 2 || (e->counted && says.maybe);
     if (e->counted == 2 && !says.maybe && says.owner && e->owner && says.owner != e->owner) {
         /* Two have it, and one of them has it no more: `let w = v` leaves in v's place what was there. If one is in the heap, it is
-         * that one: a variable is what it was made in */
-        if (e->by_variable && !says.variable)
+         * that one: a variable is what it was made in. But out of a box it may have been moved to a variable */
+        b32 differ = e->made != to || e->items != items || e->first != first;
+        if (e->by_variable == !!says.variable || e->movable || says.movable)
+            e->unsure = e->unsure || differ;
+        else if (e->by_variable)
             known = b_false;
-        else if (e->by_variable == !!says.variable && (e->made != to || e->items != items || e->first != first))
-            e->unsure = b_true;
     }
     if (known)
         return;
@@ -1134,6 +1135,7 @@ void List_Met(Census *c, u64 v, u32 to, ListSays says) {
     e->first = (u32)first;
     e->owner = says.owner;
     e->by_variable = says.variable != 0;
+    e->movable = says.movable != 0;
     e->unsure = b_false;
     u32 *slots = twice ? PushArrayNoZero(c->data, u32, items) : 0;
     for (u64 i = 0; slots && i < items; i++)
@@ -1197,6 +1199,14 @@ internal void ring_met(Census *c, u64 at) {
             e->claim[i] = i ? NO_KIND : e->claim[1];
             e->claim[1] = NO_KIND;
         }
+}
+
+/* is it a pointer in what is there only as long as somebody counts it (Rust's Rc)? */
+internal b32 is_counted(KindPtr const *ptr) {
+    for (PtrIf const *w = ptr->when; w; w = w->too)
+        if (w->bits)
+            return b_true;
+    return b_false;
 }
 
 /* `count` pieces of memory read, and each pointer in them told to `meet` */
@@ -1282,7 +1292,9 @@ internal void read_all(Census *c, DwState *s, Proc *p, Follow const *items, u32 
                                              .cap = cap,
                                              .maybe = ptrs[q].maybe,
                                              .owner = k->rust ? items[i].addr + at : 0,
-                                             .variable = from && c->frames_in });
+                                             .variable = from && c->frames_in,
+                                             .movable = k->rust && in != NO_KIND && c->said[in].chosen &&
+                                                        !c->said[in].list && !is_counted(&ptrs[q]) });
                     continue;
                 }
                 if (v && ptrs[q].len_at && !gone) { /* the owner of what is in it, if that is what was found there */
