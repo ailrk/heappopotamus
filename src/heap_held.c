@@ -21,15 +21,30 @@
 #define HELD_SMALL KB(4) /* a chunk up to this is read with others, a bigger one by itself in pieces */
 #define HELD_MOST  GB(4) /* a mapping larger than this is not looked through: then not all is known */
 
+/* A chunk is mostly held from one other site: that one is kept by chunk, the others apart, OTHERS_MOST of them; and
+ * of all that is said to be held by whom, HELD_BY_MOST (64 MB). What is more is not said of its chunk */
+#define OTHERS_MOST  (1u << 20)
+#define HELD_BY_MOST (1u << 22)
+
+/* so many of each two, open addressing: count 0, none */
+typedef struct {
+    SiteLink *all;
+    u32 count, cap;
+} Pairs;
+
+typedef struct {
+    u32 from, count; /* count 0: none */
+} FirstHolder;
+
 /* what is being found out: of each chunk whether it is held, and of each two sites how often */
 typedef struct {
     Look const *look;
     u64 lo, hi; /* the chunks' addresses */
     u8 *held;
-    /* pairs of sites, open addressing: count 0, none */
     Arena *arena;
-    SiteLink *pairs;
-    u32 pair_count, pair_cap;
+    Pairs sites;        /* of site to site */
+    FirstHolder *first; /* by chunk: the first other site found to point to it */
+    Pairs others;       /* of any more: site to chunk */
 } Holders;
 
 internal SiteLink *pair_slot(SiteLink *pairs, u32 cap, u32 from, u32 to) {
@@ -39,22 +54,73 @@ internal SiteLink *pair_slot(SiteLink *pairs, u32 cap, u32 from, u32 to) {
     return &pairs[at];
 }
 
-internal void pair_count(Holders *h, u32 from, u32 to) {
-    if ((h->pair_count + 1) * 2 > h->pair_cap) {
-        u32 cap = Max(h->pair_cap * 2, 256u);
-        SiteLink *more = PushArray(h->arena, SiteLink, cap);
-        for (u32 i = 0; i < h->pair_cap; i++)
-            if (h->pairs[i].count)
-                *pair_slot(more, cap, h->pairs[i].from, h->pairs[i].to) = h->pairs[i];
-        h->pairs = more;
-        h->pair_cap = cap;
+internal void pair_count(Arena *arena, Pairs *pairs, u32 from, u32 to, u32 most) {
+    if ((pairs->count + 1) * 2 > pairs->cap) {
+        u32 cap = Max(pairs->cap * 2, 256u);
+        SiteLink *more = PushArray(arena, SiteLink, cap);
+        for (u32 i = 0; i < pairs->cap; i++)
+            if (pairs->all[i].count)
+                *pair_slot(more, cap, pairs->all[i].from, pairs->all[i].to) = pairs->all[i];
+        pairs->all = more;
+        pairs->cap = cap;
     }
-    SiteLink *pair = pair_slot(h->pairs, h->pair_cap, from, to);
+    SiteLink *pair = pair_slot(pairs->all, pairs->cap, from, to);
+    if (!pair->count && pairs->count >= most)
+        return;
     if (!pair->count++) {
         pair->from = from;
         pair->to = to;
-        h->pair_count++;
+        pairs->count++;
     }
+}
+
+internal int by_held(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    SiteLink const *x = a, *y = b;
+    return x->to != y->to ? (x->to < y->to ? -1 : 1) : x->from < y->from ? -1 : x->from > y->from;
+}
+
+/* Who holds each chunk, by address. Not of a runtime that walks its own heap: its objects may be moved, and at an address
+ * is another one by the time this is said */
+internal HeldBy *held_by_make(Holders *h) {
+    Look const *look = h->look;
+    SiteLink *others = PushArrayNoZero(h->arena, SiteLink, h->others.count + 1);
+    u32 other_count = 0;
+    for (u32 i = 0; i < h->others.cap; i++)
+        if (h->others.all[i].count)
+            others[other_count++] = h->others.all[i];
+    Sort(others, other_count, sizeof(SiteLink), by_held, 0);
+    u32 most = other_count;
+    for (u32 i = 0; i < look->count; i++)
+        most += h->first[i].count != 0;
+    most = Min(most, HELD_BY_MOST);
+    Arena *arena = ArenaAlloc(MB(1) + (usize)most * sizeof(HeldLink));
+    HeldBy *by = PushStruct(arena, HeldBy);
+    *by = (HeldBy){ .arena = arena, .refs = 1, .links = PushArrayNoZero(arena, HeldLink, most + 1) };
+    for (u32 i = 0, k = 0; i < look->count; i++) {
+        Chunk const *c = &look->chunks[i];
+        if (c->born_ns != BORN_BEFORE)
+            by->latest_born = Max(by->latest_born, c->born_ns);
+        Runtime const *rt = c->allocator ? Look_RuntimeOf(look, c->allocator) : 0;
+        b32 moves = rt && rt->walk;
+        if (h->first[i].count && !moves && by->count < most)
+            by->links[by->count++] = (HeldLink){ c->addr, h->first[i].from, h->first[i].count };
+        for (; k < other_count && others[k].to == i; k++)
+            if (!moves && by->count < most)
+                by->links[by->count++] = (HeldLink){ c->addr, others[k].from, (u32)others[k].count };
+    }
+    return by;
+}
+
+HeldBy *HeldBy_Keep(HeldBy *by) {
+    if (by)
+        by->refs++;
+    return by;
+}
+
+void HeldBy_Release(HeldBy *by) {
+    if (by && !--by->refs)
+        ArenaRelease(by->arena);
 }
 
 /* the words of `bytes`: those that are an address in a chunk other than `self` (~0: none) mark it. refs: which of them may
@@ -68,22 +134,34 @@ internal void held_mark(Holders *h, u8 const *bytes, u32 got, u32 self, ChunkRef
         if (to < 0 || (u32)to == self)
             continue;
         h->held[to] = 1;
-        if (self != ~0u && h->look->site[self] != h->look->site[to])
-            pair_count(h, h->look->site[self], h->look->site[to]);
+        if (self == ~0u || h->look->site[self] == h->look->site[to])
+            continue;
+        u32 from = h->look->site[self];
+        pair_count(h->arena, &h->sites, from, h->look->site[to], ~0u);
+        FirstHolder *first = &h->first[to];
+        if (!first->count)
+            first->from = from;
+        if (first->from == from)
+            first->count++;
+        else
+            pair_count(h->arena, &h->others, from, (u32)to, OTHERS_MOST);
     }
 }
 
-u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, SiteLink **links, u32 *link_count) {
+u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, SiteLink **links, u32 *link_count,
+              HeldBy **held_by) {
     u32 n = look->count;
     Chunk const *chunks = look->chunks;
     u8 *held = PushArray(arena, u8, n + 1);
     *all_read = b_true;
     *links = 0;
     *link_count = 0;
+    *held_by = 0;
     if (!n)
         return held;
     u64 lo = chunks[0].addr, hi = chunks[n - 1].addr + Max(chunks[n - 1].size, 1ull);
     Holders h = { .look = look, .lo = lo, .hi = hi, .held = held, .arena = arena };
+    h.first = PushArray(arena, FirstHolder, n);
     Arena *batch = ArenaAlloc(GB(1));
     /* The chunks, each whole: a table of a million pointers holds its chunks at any of its words, and
      * read by its first kilobytes alone the rest of them would be told as held by nothing. Small ones
@@ -159,9 +237,10 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, Sit
         }
     }
     ArenaRelease(batch);
-    *links = PushArrayNoZero(arena, SiteLink, h.pair_count + 1);
-    for (u32 i = 0; i < h.pair_cap; i++)
-        if (h.pairs[i].count)
-            (*links)[(*link_count)++] = h.pairs[i];
+    *links = PushArrayNoZero(arena, SiteLink, h.sites.count + 1);
+    for (u32 i = 0; i < h.sites.cap; i++)
+        if (h.sites.all[i].count)
+            (*links)[(*link_count)++] = h.sites.all[i];
+    *held_by = held_by_make(&h);
     return held;
 }

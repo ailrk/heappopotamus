@@ -509,6 +509,7 @@ Look *Look_Keep(Look *look) {
 void Look_Release(Look *look) {
     if (look && !--look->refs) {
         Look *of = look->of;
+        HeldBy_Release(look->held_by);
         ArenaRelease(look->arena);
         Look_Release(of);
     }
