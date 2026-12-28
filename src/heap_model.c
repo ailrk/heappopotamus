@@ -43,7 +43,9 @@ struct Model {
     b32 threaded;
     pthread_mutex_t lock;
     b32 stop;
-    u64 start_ns; /* when events started (no ring: given) */
+    u64 start_ns;                 /* when events started (no ring: given) */
+    void (*up_to_now)(void *ctx); /* no ring: how whoever feeds it takes all the program has done (Model_FedBy) */
+    void *fed_ctx;
     ChunkTable chunks;
     StackTable stacks;
     Arena *mapped_arena; /* the program's own mappings, one after another: addr, size, born, stack */
@@ -431,7 +433,14 @@ void Model_Settle(Model *m) {
     }
 }
 
+void Model_FedBy(Model *m, void (*up_to_now)(void *ctx), void *ctx) {
+    m->up_to_now = up_to_now;
+    m->fed_ctx = ctx;
+}
+
 void Model_CatchUp(Model *m) {
+    if (m->up_to_now)
+        m->up_to_now(m->fed_ctx);
     TapRing *r = m->ring;
     u64 made = r && m->threaded ? __atomic_load_n(&r->head, __ATOMIC_ACQUIRE) : 0;
     for (u32 i = 0; made && i < 100; i++) {

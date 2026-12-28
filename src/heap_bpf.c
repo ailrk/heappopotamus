@@ -110,6 +110,16 @@ internal void *bpf_main(void *arg) {
     return 0;
 }
 
+/* The events up to now into the model. (What comes meanwhile is taken too, or not: Bpf_Drain goes on until there is none,
+ * which a program that is at work may never let happen) */
+internal void caught_up(void *ctx) {
+    Bpf *b = (Bpf *)ctx;
+    pthread_mutex_lock(&b->poll_lock);
+    ring_buffer__consume(b->ring);
+    flush(b);
+    pthread_mutex_unlock(&b->poll_lock);
+}
+
 /* which of the capabilities attaching needs this process has, in effect */
 internal String8 caps_in_effect(Arena *arena) {
     struct __user_cap_header_struct head = { _LINUX_CAPABILITY_VERSION_3, 0 };
@@ -416,6 +426,7 @@ Bpf *Bpf_Attach(Proc *p, Model *m, String8 const *files, u32 nfiles, Arena *aren
         return 0;
     }
     pthread_create(&b->thread, 0, bpf_main, b);
+    Model_FedBy(m, caught_up, b);
     return b;
 }
 
@@ -508,6 +519,7 @@ void Bpf_Detach(Bpf *b) {
     if (!b)
         return;
     if (b->ring) {
+        Model_FedBy(b->model, 0, 0);
         __atomic_store_n(&b->stop, b_true, __ATOMIC_RELEASE);
         pthread_join(b->thread, 0);
     }

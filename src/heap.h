@@ -260,6 +260,8 @@ void Model_Settle(Model *m);
 /* What the program had done when this was called is taken: it isn't waited for what it does since, nor longer than some
  * milliseconds. After something of a running program's memory was read, Model_At then says whose it was */
 void Model_CatchUp(Model *m);
+/* Who feeds it (Model_Feed) says how it is caught up with: up_to_now takes all the program has done. 0: no more */
+void Model_FedBy(Model *m, void (*up_to_now)(void *ctx), void *ctx);
 /* is a chunk of a look still the one it was, and not freed, or another in its place? */
 b32 Model_Lives(Model *m, Chunk const *c);
 /* every chunk known dropped: the program became another (exec), and they were the first one's */
