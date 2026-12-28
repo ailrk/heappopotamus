@@ -65,6 +65,29 @@ internal u32 kind_add(Census *c, Kind made) {
     return c->kind_count++;
 }
 
+/* Do others inherit from a class, by its name? Then a pointer to it says how an object begins, and a chunk of ten times its
+ * size isn't ten of them, but one of those others */
+internal b32 is_base(Census *c, DwState *s, u32 file, String8 name) {
+    b32 found;
+    if (!c->bases[file].cap) {
+        DwFile *df = &s->files[file];
+        u32 count = 0, cap = 64;
+        for (u32 i = 0; i < df->count; i++)
+            count += df->dies[i].tag == T_inheritance;
+        while (cap < count * 2 + 16)
+            cap *= 2;
+        c->bases[file] = Rt_CacheMake(c->data, cap);
+        for (u32 i = 0; i < df->count; i++) {
+            i64 of =
+                df->dies[i].tag == T_inheritance && df->dies[i].type ? Dw_Strip(df, Dw_At(df, df->dies[i].type)) : -1;
+            if (of >= 0 && df->dies[of].name.size)
+                (void)Rt_CacheSlot(&c->bases[file], Str8Hash(df->dies[of].name) | 1, &found);
+        }
+    }
+    (void)Kept_Has(&c->bases[file], Str8Hash(name) | 1, &found);
+    return found;
+}
+
 /* the kind of a file's type; NO_KIND if it says nothing of memory */
 internal u32 kind_of(Census *c, DwState *s, u32 file, u32 type) {
     if (type == DW_NONE)
@@ -91,6 +114,7 @@ internal u32 kind_of(Census *c, DwState *s, u32 file, u32 type) {
     Kind made = { .file = file, .type = named->bare, .size = is->size, .kind = Type_Value };
     if (record) {
         made.open_end = has_open_end(all, is);
+        made.header = !die->c && is_base(c, s, file, name);
         made.key =
             Str8F(c->data, "%.*s/%llu/%08x", Str8Expand(name), (unsigned long long)is->size, (u32)shape_of(all, is));
     } else {
@@ -127,6 +151,14 @@ internal void ptrs_add(Census *c, DwState *s, u32 file, u32 type, u64 off, KindP
     DwType const *is = &c->types[file].types[c->types[file].types[type].bare];
     if (is->kind == DwType_Pointer) {
         out[(*count)++] = (KindPtr){ (u32)off, kind_of(c, s, file, is->element), maybe };
+    } else if (is->kind == DwType_Struct && Str8HasPrefix(is->name, Str8Lit("RawVec<")) &&
+               !Str8HasPrefix(is->name, Str8Lit("RawVec<u8,"))) {
+        /* (Rust's list of anything has its items as a pointer to letters) */
+        u32 before = *count;
+        for (u32 f = 0; f < is->field_count; f++)
+            ptrs_add(c, s, file, is->fields[f].type, off + is->fields[f].off, out, count, depth + 1, maybe);
+        for (u32 i = before; i < *count; i++)
+            out[i].to = NO_KIND;
     } else if (is->kind == DwType_Struct || is->kind == DwType_Union) {
         for (u32 f = 0; f < is->field_count; f++)
             if (!is->fields[f].bits)

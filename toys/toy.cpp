@@ -16,8 +16,19 @@ class Bank {
     Account *first = nullptr;
     long total = 0;
 };
+// a base class of 8 bytes, and one made of it that is a whole number of times as big: a pointer to a Runner leads to one object
+struct Runner {
+    virtual ~Runner() = default;
+};
+struct Relay : Runner {
+    Runner *next = nullptr;
+    long laps[38] = {};
+};
+Runner *runner;
 Bank *bank;
+__attribute__((noinline)) Runner *make_runner() { return new Relay(); }
 int main() {
+    runner = make_runner();
     bank = new Bank();
     for (long i = 0; i < 500; i++) {
         Account *a = new Account();

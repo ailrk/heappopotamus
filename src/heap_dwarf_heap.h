@@ -89,6 +89,7 @@ typedef struct {
     DwGlobals types[DW_FILES];
     u32 *kind_of[DW_FILES]; /* by a tree's type: its kind + 1 */
     u32 kind_cap[DW_FILES];
+    RtCache bases[DW_FILES]; /* names of the classes that others inherit from (is_base) */
     Kind *kinds;
     u32 kind_count, kinds_cap;
     RtCache by_key;

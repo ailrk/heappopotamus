@@ -392,6 +392,8 @@ if command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-c
     out=$(has_all "$t/cpp" 'Account\.owner = "owner-[0-9]+" \(char\[16\]\)' 'Account\.balance = [0-9.]+' \
         'Bank\.accounts\._M_impl\._M_start' 'Bank\.total = 500')
     check "c++: by its debug info, an object's class, its members, its bases' members ($out)" '[ -z "$out" ]'
+    out=$("$hp" index --after 1000 --types "$t/toy-cpp" 2>/dev/null | awk -F"$tab" '$1 == "type" && $9 ~ /Runner|Relay/ { print $4, $5, $9 }')
+    check "c++: a pointer to a base class leads to one object, not to so many of the base ($out)" '[ "$out" = "1 320 begins with Runner" ]'
 else
     skip "c++: no C++ compiler"
 fi
@@ -566,6 +568,16 @@ if command -v rustc > /dev/null; then
     rustc -o "$t/toy-rs" "$t/toy.rs" 2>/dev/null
     check "rust: a Rust program found to have Rust's allocator (its mangled names)" \
         '"$hp" allocators "$t/toy-rs" | grep -q ": rust"'
+    # a Vec has its items as a pointer to letters, and what the allocator returns is one, too: neither says what is there
+    printf 'use std::hint::black_box;\nfn main() { let v: Vec<Vec<u64>> = (0..100).map(|i| vec![i; 50]).collect(); let s = Box::new(String::from("a text"));\nloop { black_box((&v, &s)); std::thread::sleep(std::time::Duration::from_secs(1)); } }\n' > "$t/lists.rs"
+    out=
+    for o in 0 3; do
+        rustc -g -C opt-level=$o -o "$t/lists-rs" "$t/lists.rs" 2>/dev/null
+        "$hp" index --after 1000 --types "$t/lists-rs" 2>/dev/null > "$t/lists"
+        grep -q "^types of" "$t/lists" || out="$out no answer at $o;"
+        out="$out$(awk -F"$tab" '$1 == "type" && $9 == "u8[]" && $5 > 100 { print $5, "bytes of letters;" }' "$t/lists")"
+    done
+    check "rust: a list of numbers is no text ($out)" '[ -z "$out" ]'
 fi
 
 edges=$(field e | wc -l)

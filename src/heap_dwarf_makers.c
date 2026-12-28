@@ -65,7 +65,11 @@ internal void returned_by(Census *c, DwState *s, Maker *m) {
     u32 type = df->dies[m->fn].type;
     i64 is = type ? Dw_Strip(df, Dw_At(df, type)) : -1;
     m->hands_out = is >= 0 && df->dies[is].tag == T_pointer;
-    m->anything = m->hands_out && !df->dies[is].type;
+    /* (Rust's allocator returns a pointer to letters, `*mut u8`: its `void *`) */
+    i64 to = m->hands_out && df->dies[is].type ? Dw_Strip(df, Dw_At(df, df->dies[is].type)) : -1;
+    m->anything =
+        m->hands_out &&
+        (!df->dies[is].type || (to >= 0 && df->dies[to].tag == T_base && Str8Match(df->dies[to].name, Str8Lit("u8"))));
     m->returns =
         m->hands_out && !m->anything ? Kind_OfDie(c, s, (u32)(df - s->files), Dw_At(df, df->dies[is].type)) : NO_KIND;
 }
