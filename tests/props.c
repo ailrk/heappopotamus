@@ -1355,13 +1355,15 @@ internal b32 same_is_same(void) {
     Arena *arena = ArenaAlloc(GB(1));
     HeapObject *a = PushArray(arena, HeapObject, PEOPLE), *b = PushArray(arena, HeapObject, PEOPLE);
     enum {
-        CASES = 4
+        CASES = 6
     };
     char const *what[CASES] = {
         "all known again, moved, a value changed",
         "ten gone, ten come, each told, once the number is known to be fixed",
         "lookalikes: none claimed to be known, none new",
         "no collection between: by its place, whatever it says",
+        "nothing moves: ten freed and their places given to ten others, whose numbers are fixed",
+        "nothing moves: a place where another number stands now isn't claimed, before it is known to be fixed",
     };
     b32 ok = b_true;
     SameLearnt learnt = { 0 };
@@ -1369,7 +1371,15 @@ internal b32 same_is_same(void) {
         b32 numbers = c != 2;
         u32 come = c == 1 ? 10 : 0, wrong = 0, known = 0, fresh = 0, left = 0;
         people(arena, a, 0, 1, numbers);
-        people(arena, b, come, c == 3 ? 1 : 2, numbers);
+        people(arena, b, come, c >= 3 ? 1 : 2, numbers);
+        if (c >= 4) { /* ten places are others' */
+            come = 10, learnt = (SameLearnt){ .columns = 4, .kept = { c == 4 ? 1000 : 0 } };
+            for (u32 i = 0; i < PEOPLE; i++) {
+                a[i].when = b[i].when = 0;
+                if ((i * 7 + 13) % PEOPLE < 10)
+                    b[i].fields[0].says = Str8F(arena, "%u", 90000 + i), b[i].fields[1].says = Str8Lit("elsewhere");
+            }
+        }
         if (c == 1) { /* seen where none moved: the numbers stay */
             SameLook same = Same_Look(arena, a, PEOPLE);
             Same_Tell(arena, &same, &same, &learnt);
@@ -1379,7 +1389,9 @@ internal b32 same_is_same(void) {
         SameLook before = Same_Look(arena, a, PEOPLE), now = Same_Look(arena, b, PEOPLE);
         SameSaid said = Same_Tell(arena, &before, &now, &learnt);
         for (u32 i = 0; i < PEOPLE; i++) {
-            u32 who_now = come + (i * 7 + (c == 3 ? 1 : 2) * 13) % PEOPLE;
+            u32 who_now = (c == 1 ? come : 0) + (i * 7 + (c >= 3 ? 1 : 2) * 13) % PEOPLE;
+            if (c >= 4 && who_now < 10) /* (the other one there) */
+                who_now += PEOPLE;
             if (said.how[i] == Same_Known) {
                 known++;
                 wrong += ((u32)said.was[i] * 7 + 13) % PEOPLE != who_now;
@@ -1389,7 +1401,9 @@ internal b32 same_is_same(void) {
             left += said.left[i] == 1;
             wrong += said.left[i] == 1 && (i * 7 + 13) % PEOPLE >= come;
         }
-        b32 holds = !wrong && known == (c == 2 ? 0 : PEOPLE - come) && fresh == come && left == come;
+        u32 told = c == 5 ? 0 : come;
+        b32 holds = !wrong && known == (c == 2 ? 0 : PEOPLE - come) && fresh == told && left == told &&
+                    (c != 5 || said.unsure == come);
         if (!holds)
             printf("FAIL  same: %s (%u known, %u new, %u gone, %u wrong)\n", what[c], known, fresh, left, wrong);
         ok = ok && holds;

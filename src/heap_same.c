@@ -6,6 +6,8 @@
  *  2. by a value that tells: of a column nearly all of whose values are one object's own in both looks. It has to be the only one with
  *     that value, before and now; two such values that lead to different ones are no answer, and more than half of what else both
  *     say has to be the same.
+ * Where nothing is ever moved, one stays where it is, but its place may have been given to another since: there it is the same one
+ * if a value that tells is the same, and one at a place where there was none is new.
  * What says exactly the same as one before takes its place: which of them it is nobody can know, nor see.
  * One with a value that nobody had is new, and one whose value nobody has any more is gone; but not where the two say the same but for
  * that: then it may be one whose value was changed, and nobody can say.
@@ -141,6 +143,76 @@ internal void lead(i32 *to, i32 whom) {
     *to = *to == NOBODY || *to == whom ? whom : SEVERAL;
 }
 
+/* the one at the same place before, of each now, and of each before the one now; NOBODY: there is none */
+internal void by_place(Arena *arena, SameLook const *before, SameLook const *now, i32 *was, i32 *to) {
+    SameValue *at = PushArrayNoZero(arena, SameValue, before->count + 1);
+    for (u32 i = 0; i < before->count; i++)
+        at[i] = (SameValue){ before->addr[i], i }, to[i] = NOBODY;
+    Sort(at, before->count, sizeof(*at), value_cmp, 0);
+    for (u32 i = 0; i < now->count; i++) {
+        u32 k = SortedFrom(at, before->count, hash, now->addr[i]);
+        was[i] = k < before->count && at[k].hash == now->addr[i] ? (i32)at[k].at : NOBODY;
+        if (was[i] != NOBODY)
+            to[was[i]] = (i32)i;
+    }
+}
+
+/* Where nothing moves */
+internal void tell_unmoved(Arena *arena, SameLook const *before, SameLook const *now, SameLearnt *learnt, SameSaid *out,
+                           i32 *to) {
+    by_place(arena, before, now, out->was, to);
+    /* which columns tell who is who, in both looks */
+    u8 *tells = PushArray(arena, u8, now->columns + before->columns);
+    for (u32 c = 0; c < now->columns && before->columns == now->columns; c++) {
+        u32 n, m, own_n, own_m;
+        column_of(arena, before, c, &n, &own_n);
+        column_of(arena, now, c, &m, &own_m);
+        tells[c] = n && m && (u64)own_n * 100 >= (u64)n * TELLING && (u64)own_m * 100 >= (u64)m * TELLING;
+    }
+    for (u32 i = 0; i < now->count; i++) {
+        i32 w = out->was[i];
+        if (w == NOBODY) {
+            out->how[i] = Same_New;
+            continue;
+        }
+        u32 last = now->columns - 1, same = 0, other = 0;
+        b32 fixed = b_false;
+        for (u32 c = 0; c < last && before->columns == now->columns; c++) {
+            u64 a = before->said[(usize)w * before->columns + c], b = now->said[(usize)i * now->columns + c];
+            if (a < 2 || b < 2 || !tells[c])
+                continue;
+            *(a == b ? &same : &other) += 1;
+            fixed = fixed || (a != b && c < SAME_FIELDS && learnt->kept[c] >= FIXED && !learnt->changed[c]);
+        }
+        u64 a = before->said[(usize)w * before->columns + before->columns - 1],
+            b = now->said[(usize)i * now->columns + last];
+        if (same && !fixed)
+            out->how[i] = Same_Known;
+        else if (!other && a == b)
+            out->how[i] = Same_Alike;
+        else if (fixed)
+            out->how[i] = Same_New;
+        else
+            out->how[i] = Same_Unsure;
+        for (u32 c = 0; c < last && c < SAME_FIELDS && same > 1 && before->columns == now->columns; c++) {
+            u64 x = before->said[(usize)w * before->columns + c], y = now->said[(usize)i * now->columns + c];
+            if (x && y)
+                *(x == y ? &learnt->kept[c] : &learnt->changed[c]) += 1;
+        }
+    }
+    for (u32 i = 0; i < now->count; i++) {
+        i32 w = out->was[i];
+        if (w != NOBODY && out->how[i] != Same_Known && out->how[i] != Same_Alike) {
+            out->left[w] = out->how[i] == Same_New ? 1 : 2;
+            out->was[i] = NOBODY;
+            out->unsure += out->how[i] == Same_Unsure;
+        }
+    }
+    for (u32 i = 0; i < before->count; i++)
+        if (to[i] == NOBODY)
+            out->left[i] = 1;
+}
+
 SameSaid Same_Tell(Arena *arena, SameLook const *before, SameLook const *now, SameLearnt *learnt) {
     SameSaid out = { .was = PushArrayNoZero(arena, i32, now->count + 1),
                      .how = PushArray(arena, u8, now->count + 1),
@@ -160,23 +232,13 @@ SameSaid Same_Tell(Arena *arena, SameLook const *before, SameLook const *now, Sa
         *learnt = (SameLearnt){ .columns = now->columns };
 
     b32 still = before->when && before->when == now->when; /* no collection between: each is where it was */
+    if (!before->when && !now->when) {
+        tell_unmoved(t.arena, before, now, learnt, &out, to);
+        ScratchRelease(t);
+        return out;
+    }
     if (still) {
-        SameValue *was = PushArrayNoZero(t.arena, SameValue, before->count + 1);
-        for (u32 i = 0; i < before->count; i++)
-            was[i] = (SameValue){ before->addr[i], i };
-        Sort(was, before->count, sizeof(*was), value_cmp, 0);
-        for (u32 i = 0; i < now->count; i++) {
-            u32 lo = 0, hi = before->count;
-            while (lo < hi) {
-                u32 mid = (lo + hi) / 2;
-                if (was[mid].hash < now->addr[i])
-                    lo = mid + 1;
-                else
-                    hi = mid;
-            }
-            if (lo < before->count && was[lo].hash == now->addr[i])
-                out.was[i] = (i32)was[lo].at, to[was[lo].at] = (i32)i;
-        }
+        by_place(t.arena, before, now, out.was, to);
     } else if (before->columns == now->columns) {
         for (u32 c = 0; c < now->columns; c++) {
             u32 n, m, own_n, own_m, found = 0;
