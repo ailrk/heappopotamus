@@ -628,6 +628,8 @@ internal void pen_newline(Pen *pen) {
 /* a link to the chunk at index `to` of the look: to it (the page of it that v is in, if it is a big one), or
  * to its bucket while that shows a summary */
 internal void span_link(Build *b, Arena *arena, Span *span, i64 to, u64 v) {
+    if (!b->bucket_of)
+        return; /* by type: chunks have no boxes (chunk_link knows the way) */
     Chunk const *c = &b->look->chunks[to];
     BuiltBucket *bucket = &b->buckets[b->bucket_of[to]];
     if (!bucket->promoted) {

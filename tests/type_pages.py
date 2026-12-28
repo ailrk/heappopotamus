@@ -87,6 +87,11 @@ unknown = next((i for i in s.nodes if i.startswith("type/?/")), "")  # (by the f
 expect("a box of what isn't known has its bytes, too", (s.a.get((unknown, "tabs")) or "").startswith("bytes\t1\t"), (unknown, s.a.get((unknown, "tabs"))))
 text, _ = s.files(unknown, "1", "bytes", "panel", "")
 expect("and what holds one", "held by" in text and "g_blob" in text, text[-400:])
+# every box asked for in every way there is, also as an older window asks: an answer each time, and it goes on
+for box in list(s.nodes):
+    for asked in ("",), ("1",), ("1", "values"), ("1", "bytes"), ("1", "type"), ("1", "texts"), ("2", "values"), ("1", "values", "panel", "x"), ("1", "bytes", "panel", "+0@1"):
+        back = s.ask("files", T.join([box, *asked]))
+        expect(f"an answer to {box} {asked}", back.startswith("t" + T), back[:80])
 s.end()
 
 s = Session("site")

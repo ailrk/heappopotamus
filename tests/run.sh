@@ -764,6 +764,11 @@ if command -v python3 > /dev/null; then
         check "C by type ($compiler): how many of each, what points to what, single ones with their fields and who holds them ($out)" '[ -z "$out" ]'
         out=$(python3 tests/c_churn.py "$hp" toys "$compiler" "$t/panel" 2>/dev/null) || out="${out:-it ended with an error}"
         check "C by type ($compiler): of a program that makes and frees all the time ($out)" '[ -z "$out" ]'
+        # (random programs that write their own truth down; the same ones each time)
+        for flags in "-O2" "-O2 -flto"; do
+            out=$(python3 tests/c_random.py "$hp" "$t/random" 9300-9305 "$compiler" $flags 2>&1)
+            check "C by type ($compiler $flags): random programs, against what they say themselves ($out)" '[ -z "$out" ]'
+        done
     done
     # a type the reader picks for a chunk that nothing says the type of
     if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O0 -g -fno-omit-frame-pointer -o "$t/toy-pick" toys/pick.c 2> /dev/null &&
