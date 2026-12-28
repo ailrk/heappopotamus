@@ -1,0 +1,68 @@
+// Lists in Rust that aren't what they were made as: shorter, partly used up, moved to another. The program says itself, a line
+// each, what is left: TYPE, then the numbers; or `?` where its variables don't agree, and nothing but how much room there is
+// may be said (tests/rust_left.py). Each has a type of its own, so that the lines can't be mixed up.
+use std::hint::black_box;
+macro_rules! kinds { ($($name:ident)*) => { $(pub struct $name(pub i64);)* } }
+kinds! { Full Short Drained Emptied Eaten Last Boxed Unboxed Grown Moved Used Handed Queue }
+pub struct Words { pub word: String }
+pub struct Kept { pub grown: Vec<Grown>, pub handed: std::vec::IntoIter<Handed> }
+macro_rules! say { ($name:expr, $list:expr) => { println!("{}\t{}", $name, $list.iter().map(|x| x.0.to_string()).collect::<Vec<_>>().join(" ")) } }
+
+fn main() {
+    let full = vec![Full(1), Full(2), Full(3)];
+    say!("Full", full);
+    let mut short = vec![Short(11), Short(12), Short(13), Short(14)];
+    short.truncate(1);
+    say!("Short", short);
+    let mut drained = vec![Drained(21), Drained(22), Drained(23), Drained(24)];
+    drained.drain(1..3);
+    say!("Drained", drained);
+    let mut emptied = vec![Emptied(31), Emptied(32)];
+    emptied.clear();
+    println!("Emptied\t?");
+    // an iterator that has given two away already, and one that gave from both ends
+    let mut eaten = vec![Eaten(41), Eaten(42), Eaten(43), Eaten(44)].into_iter();
+    eaten.next();
+    eaten.next();
+    say!("Eaten", eaten.as_slice());
+    let mut last = vec![Last(51), Last(52), Last(53), Last(54)].into_iter();
+    last.next();
+    last.next_back();
+    say!("Last", last.as_slice());
+    let mut words = vec![Words { word: "eaten one".into() }, Words { word: "eaten two".into() }, Words { word: "left three".into() }].into_iter();
+    words.next();
+    words.next();
+    println!("Words\t{}", words.as_slice()[0].word);
+    // so many it always has; and the same made into a list
+    let boxed = Box::new([Boxed(61), Boxed(62), Boxed(63)]);
+    say!("Boxed", boxed);
+    let mut unboxed = Vec::from([Unboxed(71), Unboxed(72), Unboxed(73)]);
+    unboxed.pop();
+    say!("Unboxed", unboxed);
+    // moved into another object, and there it grew: the variable it was made in has its old bytes yet
+    let mut grown = Vec::with_capacity(8);
+    grown.push(Grown(81));
+    let handed = vec![Handed(91), Handed(92), Handed(93)];
+    let mut kept = Box::new(Kept { grown, handed: handed.into_iter() });
+    kept.grown.push(Grown(82));
+    kept.handed.next();
+    say!("Grown", kept.grown);
+    say!("Handed", kept.handed.as_slice());
+    // from one variable to another: either may be the one that has it
+    let moved = vec![Moved(101), Moved(102), Moved(103)];
+    let mut to = moved;
+    to.pop();
+    println!("Moved\t? {}", to.iter().map(|x| x.0.to_string()).collect::<Vec<_>>().join(" "));
+    let used = vec![Used(111), Used(112), Used(113)];
+    let mut using = used.into_iter();
+    using.next();
+    println!("Used\t? {}", using.as_slice().iter().map(|x| x.0.to_string()).collect::<Vec<_>>().join(" "));
+    let mut queue: std::collections::VecDeque<Queue> = vec![Queue(121), Queue(122), Queue(123), Queue(124)].into();
+    queue.pop_front();
+    say!("Queue", queue);
+    println!("there");
+    loop {
+        black_box((&full, &short, &drained, &emptied, &eaten, &last, &words, &boxed, &unboxed, &kept, &to, &using, &queue));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}

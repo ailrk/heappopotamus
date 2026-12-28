@@ -285,6 +285,26 @@ internal b32 list(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, 
     return b_true;
 }
 
+/* a list that is being used up: those that are left */
+internal b32 left_of(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, Short *out) {
+    DwFile *df = in->df;
+    u64 at = 0, end;
+    i64 item = Dw_TypeFor(df, core, Str8Lit("T")), first = member(df, core, "ptr", &at);
+    u64 each = item >= 0 ? Dw_Size(df, item) : 0;
+    if (!each || first < 0 || inner(df, first, 0, &at, 0) < 0 || at + 8 > size ||
+        member(df, core, "buf", &(u64){ 0 }) < 0 || !number(df, core, "end", b, size, &end))
+        return b_false;
+    u64 from = GetLE(b + at, 8), len = end >= from ? (end - from) / each : 0;
+    if (end < from || (end - from) % each)
+        return b_false;
+    out->ptr = (i64)at;
+    out->says = Short_List(in, item, from, len, deep);
+    if (!out->says.size)
+        out->says = Str8F(in->arena, "%llu of them", (unsigned long long)len);
+    out->full = len > SHORT_ITEMS ? len : 0;
+    return b_true;
+}
+
 /* The type behind a pointer to a trait: whose the vtable is that stands beside it, which the debug info says of each. -1: not
  * known */
 internal i64 behind(ShortIn const *in, u64 vtable) {
@@ -494,6 +514,8 @@ b32 Rust_Short(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, Sho
     }
     if (ONE_OF(name, lists))
         return list(in, core, b, size, deep, out);
+    if (Str8HasPrefix(name, Str8Lit("IntoIter<")) && left_of(in, core, b, size, deep, out))
+        return b_true;
     if (ONE_OF(name, maps)) {
         i64 table = inner(df, core, "RawTable<", &at, 0);
         Short its = { .ptr = -1 };

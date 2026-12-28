@@ -22,8 +22,9 @@ typedef struct {
     struct PtrIf const *when; /* it is one only then; 0: always */
     u32 len_at,
         head_at; /* to a list: where, in the same object, is how many are in it, and which is the first; + 1, 0: not said */
-    u32 cap_at; /* and for how many it has room, + 1: a queue may go round its end; 0: not said */
-    b32 by_end; /* and it isn't how many that is said at len_at, but where the last one ends */
+    u32 cap_at;    /* and for how many it has room, + 1: a queue may go round its end; 0: not said */
+    b32 by_end;    /* and it isn't how many that is said at len_at, but where the last one ends */
+    b32 by_places; /* and at head_at where the first is that is left, not which */
     b32 split; /* clang's library: its queue has the blocks' beginning, and which is the first, elsewhere (Libcxx_QueueMet) */
     u32 blocks; /* a queue's: it leads to a list of blocks, each with some of that kind, + 1; 0: it is none */
     b32 ring;   /* it stands where a list's last node leads back to, and that is no node */
@@ -92,6 +93,10 @@ typedef struct {
     u32 items, items_at; /* and from where in it, in bytes */
     u32 const *slots;    /* Known.slots */
     b32 marked;          /* Known.marked */
+    u64 owner;           /* where who said it is, */
+    u32 first;           /* and which was the first */
+    u8 by_variable;      /* that is a variable: it keeps its bytes when what it had is moved elsewhere */
+    u8 unsure;           /* others say otherwise: nobody knows how many */
 } Evidence;
 
 /* memory to go on from: a chunk's object, a variable, a place in a chunk */
@@ -177,7 +182,14 @@ b32 Census_Continue(Census *c, DwState *s, DwHeap const *heap, u64 ms, u32 *part
 /* A list's owner was read: how many are in it, from where. It is that owner's word that counts, too, if the room was made for
  * another type: Rust turns one list into another without asking for new memory. A queue may go round the end of its room (`cap`,
  * 0: not known): what doesn't fit behind the first is at the beginning. maybe: it may be an old one's word */
-void List_Met(Census *c, u64 v, u32 to, u64 items, u64 first, u64 cap, b32 maybe);
+typedef struct {
+    u64 items, first, cap;
+    b32 maybe;
+    /* where the owner is, if it leaves its bytes there when the list is moved to another; 0: it doesn't. And is that a variable? */
+    u64 owner;
+    b32 variable;
+} ListSays;
+void List_Met(Census *c, u64 v, u32 to, ListSays says);
 /* is a chunk still the one it was when the list was made? The program runs on: asked after something of it was read
  * (Model_CatchUp), and what was read of another is thrown away */
 b32 Known_Lives(Model *model, Known const *k);

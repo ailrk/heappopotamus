@@ -508,6 +508,15 @@ internal void made_since(Census *c, DwState *s, u64 v, u32 to) {
     }
 }
 
+/* Room for a list in Rust, and a pointer to such a one, a [T; N] that is as big as all of it: then it is that, and full */
+internal b32 is_all_of_it(Census *c, DwState *s, Known const *k, Evidence const *e, u32 row) {
+    if (!e->list || !c->kinds[e->made].rust || row == NO_KIND || row == e->made || !fits(k, c->kinds[row].size))
+        return b_false;
+    u32 file = c->kinds[row].file;
+    DwType const *is = &c->types[file].types[c->kinds[row].type];
+    return is->kind == DwType_Array && kind_of(c, s, file, is->element) == e->made;
+}
+
 /* a pointer to a `to` was read */
 internal void pointer_met(Census *c, DwState *s, u64 v, u32 to) {
     enum {
@@ -540,7 +549,8 @@ internal void pointer_met(Census *c, DwState *s, u64 v, u32 to) {
         return;
     if (c->kinds[to].row) {
         /* (letters are how anything is handed on: numbers and pointers say more) */
-        b32 better = e->row == NO_KIND || (c->kinds[e->row].kind == Type_Bytes && c->kinds[to].kind != Type_Bytes);
+        b32 better = e->row == NO_KIND || (c->kinds[e->row].kind == Type_Bytes && c->kinds[to].kind != Type_Bytes) ||
+                     (!off && is_all_of_it(c, s, k, e, to));
         if (off <= HEADER && better && Known_Lives(c->model, k)) {
             e->row = to;
             e->row_off = (u32)off;
@@ -817,7 +827,9 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
     Evidence const *e = &c->said[chunk];
     Verdict const none = { NO_KIND, 0, 0 };
     if (e->list) {
-        if (!e->counted || !e->items)
+        if (!e->counted && !e->row_off && is_all_of_it(c, s, k, e, e->row))
+            return (Verdict){ e->made, (u32)Min(k->size / c->kinds[e->made].size, (u64)0xffffffff), 0 };
+        if (!e->counted || !e->items || e->unsure)
             return (Verdict){ vacant_of(c, e->made), 1, 0 };
         return (Verdict){ e->made, e->items, e->items_at };
     }
@@ -882,6 +894,8 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
         return none;
     if (e->row != NO_KIND && e->into[0] == NO_KIND) {
         u64 each = c->kinds[e->row].size, room = k->size - e->row_off;
+        if (c->kinds[e->row].rust && room / each > 1)
+            return (Verdict){ vacant_of(c, e->row), 1, 0 };
         return (Verdict){ e->row, (u32)Min(room / each, (u64)0xffffffff), e->row_off };
     }
     if (c->weak_too && e->weak != NO_KIND && e->into[0] == NO_KIND) {
@@ -992,25 +1006,41 @@ internal void siblings_take(Census *c) {
 
 /* ---- going on ---- */
 
-void List_Met(Census *c, u64 v, u32 to, u64 items, u64 first, u64 cap, b32 maybe) {
+void List_Met(Census *c, u64 v, u32 to, ListSays says) {
     u32 chunk = to == NO_KIND ? NO_KIND : chunk_of(c, v);
     if (chunk == NO_KIND || c->all[chunk].addr != v || !Known_Lives(c->model, &c->all[chunk]))
         return;
     Evidence *e = &c->said[chunk];
-    u64 each = c->kinds[to].size, room = c->all[chunk].size / each;
+    u64 each = c->kinds[to].size, room = c->all[chunk].size / each, items = says.items, first = says.first,
+        cap = says.cap;
     if (e->chosen && !e->list)
         return;
-    /* (what may not have been written yet may be an old owner's: it counts until one is met that is there for certain) */
-    b32 known = e->counted == 2 || (e->counted && maybe), twice = first + items > (cap ? cap : room);
-    if (known || items > room || first > room || cap > room ||
+    b32 twice = first + items > (cap ? cap : room);
+    if (items > room || first > room || cap > room ||
         (twice && (!cap || first >= cap || items > cap || c->kinds[to].row)) || items > 0xffffffff ||
-        (maybe && !e->list))
+        (says.maybe && !e->list))
+        return;
+    /* (what may not have been written yet may be an old owner's: it counts until one is met that is there for certain) */
+    b32 known = e->counted == 2 || (e->counted && says.maybe);
+    if (e->counted == 2 && !says.maybe && says.owner && e->owner && says.owner != e->owner) {
+        /* Two have it, and one of them has it no more: `let w = v` leaves in v's place what was there. If one is in the heap, it is
+         * that one: a variable is what it was made in */
+        if (e->by_variable && !says.variable)
+            known = b_false;
+        else if (e->by_variable == !!says.variable && (e->made != to || e->items != items || e->first != first))
+            e->unsure = b_true;
+    }
+    if (known)
         return;
     e->made = to;
     e->chosen = e->list = 1;
-    e->counted = maybe ? 1 : 2;
+    e->counted = says.maybe ? 1 : 2;
     e->items = (u32)items;
     e->items_at = twice ? 0 : (u32)(first * each);
+    e->first = (u32)first;
+    e->owner = says.owner;
+    e->by_variable = says.variable != 0;
+    e->unsure = b_false;
     u32 *slots = twice ? PushArrayNoZero(c->data, u32, items) : 0;
     for (u64 i = 0; slots && i < items; i++)
         slots[i] = (u32)((first + i) % cap);
@@ -1126,12 +1156,24 @@ internal void read_all(Census *c, DwState *s, Proc *p, Follow const *items, u32 
                         continue;
                     filled = ptrs[q].by_end ? (filled - v) / each : filled;
                     u64 first = ptrs[q].head_at ? GetLE(dst[i] + head_at, 8) : 0;
+                    if (ptrs[q].by_places) {
+                        if (first < v || filled < first || (first - v) % each || (filled - first) % each)
+                            continue;
+                        filled = (filled - first) / each;
+                        first = (first - v) / each;
+                    }
                     u64 cap_at = e * size + ptrs[q].cap_at - 1;
                     u64 cap = ptrs[q].cap_at && cap_at + 8 <= got[i] ? GetLE(dst[i] + cap_at, 8) : 0;
                     if (ptrs[q].table)
                         table_met(c, p, v, ptrs[q].to, filled, first, ptrs[q].maybe);
                     else
-                        List_Met(c, v, ptrs[q].to, filled, first, cap, ptrs[q].maybe);
+                        List_Met(c, v, ptrs[q].to,
+                                 (ListSays){ .items = filled,
+                                             .first = first,
+                                             .cap = cap,
+                                             .maybe = ptrs[q].maybe,
+                                             .owner = k->rust ? items[i].addr + at : 0,
+                                             .variable = from && c->frames_in });
                     continue;
                 }
                 if (v && ptrs[q].len_at && !gone) { /* the owner of what is in it, if that is what was found there */

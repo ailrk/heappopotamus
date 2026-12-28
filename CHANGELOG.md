@@ -32,10 +32,11 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   those in a `Vec`, a `VecDeque` or a `HashMap`, and their values as Rust writes
   them: `Some("nick-4")`, `{"one": 1}`, and behind a `Box<dyn Animal>` the type
   it is, `Dog {"rex", 30}`. How many are in a list isn't known if nothing that
-  is found holds it, as one in use by a function that is at work, or if it is a
-  queue of plain numbers that goes round the end of its memory: then it says
-  `room for Job`. Not read either: what a union or a `MaybeUninit` holds, and
-  numbers of 16 bytes. The values are only to look at.
+  is found holds it, as one in use by a function that is at work, if two
+  variables contradict each other (`let w = v` leaves the old bytes in `v`), or
+  if it is a queue of plain numbers that goes round the end of its memory: then
+  it says `room for Job`. Not read either: what a union or a `MaybeUninit`
+  holds, and numbers of 16 bytes. The values are only to look at.
 - **A Python program's map opens by type** (3.12 to 3.14): your classes, how many
   there are of each, and what they hold: `Report  x20  4.8 KB, holds 130 MB`
   in a script with pandas. It needs no privileges and no PYTHONMALLOC: the

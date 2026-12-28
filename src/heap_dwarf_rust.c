@@ -86,8 +86,15 @@ u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *
         u32 deep = Makers_FunctionsAt(s, heap, frames.frames[up], &df, scopes, SCOPES);
         for (u32 i = 0; i < deep; i++) {
             i64 is = made_for(df, scopes[i], room);
-            if (is >= 0)
+            if (is >= 0) {
+                /* (`vec![a, b, c]` asks for its room as for one [T; 3]. It is a list from then on, and may get shorter) */
+                i64 row = *room == Rust_One ? Dw_Strip(df, is) : -1;
+                if (row >= 0 && df->dies[row].tag == T_array && df->dies[row].type) {
+                    is = Dw_At(df, df->dies[row].type);
+                    *room = Rust_List;
+                }
                 return Kind_OfDie(c, s, (u32)(df - s->files), is);
+            }
             if (!of_library(df, scopes[i]))
                 return NO_KIND;
         }
@@ -137,6 +144,18 @@ void Rust_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *
             out[i].len_at = (u32)(off + len->off) + 1;
             out[i].head_at = head ? (u32)(off + head->off) + 1 : 0;
             out[i].cap_at = has_cap ? (u32)(off + cap) + 1 : 0;
+        }
+    } else if (Str8HasPrefix(is.name, Str8Lit("IntoIter<")) && field_of(&is, "buf") && field_of(&is, "ptr") &&
+               field_of(&is, "end")) {
+        /* a list that is being used up: from `ptr` to `end` are those that are left */
+        for (u32 i = before; i < count; i++) {
+            if (out[i].off != off + field_of(&is, "buf")->off) {
+                out[i].to = NO_KIND;
+                continue;
+            }
+            out[i].by_places = b_true;
+            out[i].len_at = (u32)(off + field_of(&is, "end")->off) + 1;
+            out[i].head_at = (u32)(off + field_of(&is, "ptr")->off) + 1;
         }
     } else if (Str8HasPrefix(is.name, Str8Lit("RawTable<")) && field_of(&is, "table")) {
         /* a hash table: its pointer is to the marks of its places, and the items lie before those, the first last */

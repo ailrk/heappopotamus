@@ -694,6 +694,10 @@ EOF
         rustc -g --edition 2021 -C opt-level=$o --crate-name objects -o "$t/objects-rs" toys/objects.rs 2>/dev/null
         out=$(python3 tests/objects.py "$hp" "$t/objects-rs" "$t/objects.truth" 2>&1)
         check "rust: a type's box opens on its objects, as the program itself says them, and nothing is to be changed there (-O$o: $out)" '[ -z "$out" ]'
+        # what is left in a list that got shorter, was used up in part or moved to another, says who has it now, and nobody else
+        rustc -g --edition 2021 -C opt-level=$o -o "$t/left-rs" toys/left.rs 2>/dev/null
+        out=$(python3 tests/rust_left.py "$hp" $([ $o = 0 ] && echo all || echo true) "$t/left-rs" 2>&1)
+        check "rust: what is left in a list, and no more (-O$o: $out)" '[ -z "$out" ]'
     done
 fi
 

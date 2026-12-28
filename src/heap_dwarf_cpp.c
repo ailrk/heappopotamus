@@ -474,7 +474,7 @@ void Cpp_QueueMet(Census *c, Proc *p, u8 const *queue, u32 list, u32 kind, b32 m
     u64 count = (to_at - from_at) / 8 + 1, room = (from_end - from_begin) / each;
     if (count > BLOCKS)
         return;
-    List_Met(c, w[0], list, count, (from_at - w[0]) / 8, 0, maybe);
+    List_Met(c, w[0], list, (ListSays){ .items = count, .first = (from_at - w[0]) / 8, .maybe = maybe });
     ArenaTemp t = ScratchGet(&c->data, 1);
     u8 *blocks = Rt_ReadBytes(p, t.arena, from_at, (u32)count * 8);
     if (c->model)
@@ -482,7 +482,8 @@ void Cpp_QueueMet(Census *c, Proc *p, u8 const *queue, u32 list, u32 kind, b32 m
     for (u64 i = 0; blocks && i < count; i++) {
         u64 first = i ? 0 : (from - from_begin) / each, end = i + 1 < count ? room : (to - to_begin) / each;
         if (end >= first)
-            List_Met(c, GetLE(blocks + i * 8, 8), kind, end - first, first, 0, maybe);
+            List_Met(c, GetLE(blocks + i * 8, 8), kind,
+                     (ListSays){ .items = end - first, .first = first, .maybe = maybe });
     }
     ScratchRelease(t);
 }
