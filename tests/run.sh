@@ -1509,6 +1509,12 @@ if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -fPIC -shared -fvisibili
     ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc -DWITH_WALK -DWITH_PAGES tests/by_type_rt.c -o "$t/fake-pages.so" 2> "$t/fake-types.err"; then
     out=$(python3 tests/type_look.py "$hp" "$toy" "$t/fake-walks.so" "$t/fake-pages.so" 2>&1)
     check "types: a look with a runtime's pages for its objects shows the same map, and every other view the objects ($out)" '[ -z "$out" ]'
+    if ${CC:-cc} -std=gnu11 -O1 -g tests/type_pause.c -o "$t/type-pause" 2> "$t/fake-types.err"; then
+        out=$(python3 tests/type_pause.py "$hp" "$t/type-pause" "$t/fake-walks.so" "$t/fake-pages.so" 2>&1)
+        check "types: paused with a runtime's pages, another view is of a new moment, all of it, and says so ($out)" '[ -z "$out" ]'
+    else
+        skip "types: a new moment in a pause ($(head -1 "$t/fake-types.err"))"
+    fi
 else
     skip "types: a look with a runtime's pages (no python3, or no compiler: $(head -1 "$t/fake-types.err" 2>/dev/null))"
 fi
