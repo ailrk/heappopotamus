@@ -181,14 +181,14 @@ internal int beam_heap_cmp(void const *x, void const *y, void *ctx) {
 /* where the process table's slots are: the word before last before a power of two and its less one */
 internal b32 beam_table(Proc *p, Beam *b, Arena *arena) {
     u8 *pt = Rt_ReadBytes(p, arena, b->ptab, 512);
-    for (u32 off = 0; pt && off + 48 <= 512; off += 8) {
+    for (u32 off = 0; pt && off + 52 <= 512; off += 8) {
         u64 max = GetLE(pt + off + 16, 8);
         if (max < 1024 || max > (1u << 27) || (max & (max - 1)) || GetLE(pt + off + 24, 8) != max - 1)
             continue;
         /* then how a number is spread: its masks, its shifts */
         u32 cl_mask = (u32)GetLE(pt + off + 32, 8), cli_mask = (u32)GetLE(pt + off + 40, 8);
         u32 cl_shift = (u32)GetLE(pt + off + 48, 4);
-        if ((u64)(cl_mask + 1) * (cli_mask + 1) != max || cli_mask != (1u << cl_shift) - 1)
+        if ((u64)(cl_mask + 1) * (cli_mask + 1) != max || cl_shift > 31 || cli_mask != (1u << cl_shift) - 1)
             cl_mask = (u32)max - 1, cli_mask = 0, cl_shift = 0; /* not spread */
         b->tab_off = (i32)off;
         b->slot_bits = (u32)__builtin_ctzll(max);
