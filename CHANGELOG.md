@@ -127,10 +127,6 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   that the tap hadn't loaded. A spec can detect by a section's name.
 - By call site, by address and in `shape` strings of a Python program pointed to each other: their letters, hashes and what
   was left in their memory read like addresses. Only what an object refers to is a line now.
-- **Attaching to a program with many threads could bring the kernel down, on
-  Linux 7.3.** For now probes are put in only on 6.6, where they are known to
-  be safe; elsewhere heappopotamus says so. Programs it starts itself need no
-  probes.
 - A program that a script starts later in its place (a wrapper that gets
   things ready first) has the grain `type` too: it wasn't offered under `g`.
   If you chose no grain, the map goes to it by itself once the program runs. Also if the
