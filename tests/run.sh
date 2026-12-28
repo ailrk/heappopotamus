@@ -948,6 +948,13 @@ if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP
 else
     skip "ends: attached (the test did not build)"
 fi
+if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/zeroed.c $globals_srcs -rdynamic -ldl -lm \
+    -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/zeroed" 2> "$t/zeroed.log"; then
+    out=$("$t/zeroed" 2>&1)
+    check "zeroed data is its file's, also where the system calls it [heap]; the heap behind it is not ($out)" '[ -z "$out" ]'
+else
+    skip "zeroed data: the test did not build ($(grep error "$t/zeroed.log" | head -1))"
+fi
 if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/globals.c $globals_srcs -rdynamic -ldl -lm \
     -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/globals" 2> "$t/globals.log"; then
     ${CC:-cc} -g -O1 tests/globals/a.c tests/globals/b.c -o "$t/globals-c"

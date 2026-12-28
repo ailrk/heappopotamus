@@ -1141,13 +1141,21 @@ internal Sym *sym_holding(Sym *syms, u32 n, u64 vaddr, b32 sized_only) {
     return best;
 }
 
+/* the file's mapping that addr is in, or is right behind: zeroed data (.bss) past the file's is an anonymous one after its
+ * last. 0: none. (Whether it is the file's, its headers say.) Some Linux (6.6, not 7.2) calls that one [heap], too, where
+ * the heap begins right behind it: of a program whose addresses aren't randomised, as heappopotamus starts them */
+internal Mapping *mapping_of_file(Mappings maps, u64 addr) {
+    Mapping *m = Maps_Find(maps, addr);
+    while (m && (!m->path.size || Str8Match(m->path, Str8Lit("[heap]"))) && m > maps.maps && m[-1].hi == m->lo &&
+           m[-1].path.size)
+        m--;
+    return m && m->path.size && m->path.str[0] == '/' ? m : 0;
+}
+
 Symbol Proc_DataSymbol(Proc *p, Mappings maps, u64 addr, Arena *arena) {
     Symbol s = { 0 };
-    Mapping *m = Maps_Find(maps, addr);
-    /* zeroed data (.bss) past what the file holds: an anonymous mapping right after the file's last */
-    while (m && !m->path.size && m > maps.maps && m[-1].hi == m->lo && m[-1].path.size)
-        m--;
-    if (!m || !m->path.size || m->path.str[0] != '/')
+    Mapping *m = mapping_of_file(maps, addr);
+    if (!m)
         return s;
     Module *mod = module_of(p, m);
     u64 at = addr - m->lo + m->offset;
@@ -1163,15 +1171,6 @@ Symbol Proc_DataSymbol(Proc *p, Mappings maps, u64 addr, Arena *arena) {
         }
     }
     return s;
-}
-
-/* the file's mapping that addr is in, or is right behind: zeroed data past the file's is an anonymous one after its last.
- * 0: none. (Whether it is the file's, its headers say) */
-internal Mapping *mapping_of_file(Mappings maps, u64 addr) {
-    Mapping *m = Maps_Find(maps, addr);
-    while (m && !m->path.size && m > maps.maps && m[-1].hi == m->lo && m[-1].path.size)
-        m--;
-    return m && m->path.size && m->path.str[0] == '/' ? m : 0;
 }
 
 /* May addr, by the file's mapping m, be of its segment l? In m itself, yes. Behind it only if m is of l, too: segments lie
