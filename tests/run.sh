@@ -499,6 +499,10 @@ if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null
         node_right && break
     done
     check "node: V8's heap walked, objects named by their constructor ($(node_people) of 300, person-1: $(grep -c "${tab}\"person-1\"$" "$t/node"), $(grep -o 'V8 heap: [^,]*, [0-9]* chunks*' "$t/node" | sort | tr '\n' ';') $after ms)" node_right
+    check "node: a part of a longer string is told from its own letter on, not from its byte" \
+        'grep -q "${tab}\"そのうちの一部だけを、もう一つの文字列\"$" "$t/node" && grep -q "${tab}\"テキストです。そのうちの一部だけを、もう一つの文字列が使って\"$" "$t/node"'
+    check "node: no letter is cut in two, neither in a name nor in a text" \
+        '"$hp" index --after $after --texts "$(command -v "$node")" toys/node/toy.js 2> /dev/null | iconv -f utf-8 -t utf-8 > /dev/null'
     "$hp" index --after $after --fields Person --fields Object --fields 'FixedArray (' --fields '"person-' "$(command -v "$node")" toys/node/toy.js > "$t/node-fields" 2>/dev/null
     out=$(has_all "$t/node-fields" 'Person\.name = "person-[0-9]+"' 'Person\.age = [0-9]+' 'Person\.friends = Array\(1\)' \
         'Object\.key = [0-9]+' 'Object\.left = (Object|null)' '\[[0-9]+\] = Person' 'text "person-[0-9]+"')

@@ -572,8 +572,15 @@ internal u32 v8_type_of(V8Say *s, u64 tagged) {
     return info ? (u32)(info >> 16) : ~0u;
 }
 
-/* a string's text (a tagged pointer to it), at most max bytes */
-internal void v8_text(V8Say *s, Out *o, u64 str, u32 max, u32 depth, u32 *budget) {
+/* a string's length, in V8's letters: what UTF-16 has as one */
+internal u64 v8_letters(V8Say *s, u64 str) {
+    b32 ok;
+    return (v8_word(s->p, s->v, str - 1 + 8, &ok) >> ((s->v->s_len - 8) * 8)) & 0xffffffff;
+}
+
+/* a string's text (a tagged pointer to it) from its letter `skip` on, at most *budget letters: less by those said, and 0
+ * once some are left out */
+internal void v8_text(V8Say *s, Out *o, u64 str, u64 skip, u32 depth, u32 *budget) {
     V8 *v = s->v;
     u32 type = v8_type_of(s, str);
     if (type >= (u32)v->first_nonstring || depth > 16 || !*budget)
@@ -582,29 +589,28 @@ internal void v8_text(V8Say *s, Out *o, u64 str, u32 max, u32 depth, u32 *budget
     b32 ok;
     u32 rep = type & (u32)v->rep_mask;
     if (rep == (u32)v->cons_tag) {
-        v8_text(s, o, v8_word(s->p, v, at + v->cons_first, &ok), max, depth + 1, budget);
-        v8_text(s, o, v8_word(s->p, v, at + v->cons_second, &ok), max, depth + 1, budget);
+        u64 first = v8_word(s->p, v, at + v->cons_first, &ok);
+        u64 letters = ok && (first & 3) == 1 ? v8_letters(s, first) : 0;
+        if (skip < letters)
+            v8_text(s, o, first, skip, depth + 1, budget);
+        v8_text(s, o, v8_word(s->p, v, at + v->cons_second, &ok), skip > letters ? skip - letters : 0, depth + 1,
+                budget);
         return;
     }
     if (rep == (u32)v->thin_tag) {
-        v8_text(s, o, v8_word(s->p, v, at + v->thin_actual, &ok), max, depth + 1, budget);
+        v8_text(s, o, v8_word(s->p, v, at + v->thin_actual, &ok), skip, depth + 1, budget);
         return;
     }
     if (rep == (u32)v->sliced_tag) {
         /* a slice of its parent: the parent's text, from its offset */
-        Out whole = OutMake();
-        u32 big = 4096;
-        v8_text(s, &whole, v8_word(s->p, v, at + v->sliced_parent, &ok), 4096, depth + 1, &big);
         b32 isint;
         i64 off = v8_smi(v, v8_word(s->p, v, at + v->sliced_offset, &ok), &isint);
-        String8 t = OutString(&whole);
-        u64 len = (v8_word(s->p, v, at + 8, &ok) >> 32) & 0xffffffff;
-        if (isint && off >= 0 && (u64)off <= t.size) {
-            String8 part = Str8Prefix(Str8Skip(t, (u64)off), Min(Min(len, (u64)*budget), t.size - (u64)off));
-            OutStr(o, part);
-            *budget -= (u32)part.size;
-        }
-        OutRelease(&whole);
+        u64 len = v8_letters(s, str);
+        if (!isint || off < 0 || skip >= len)
+            return;
+        u32 its = (u32)Min(len - skip, (u64)*budget);
+        *budget = its < len - skip ? 0 : *budget - its;
+        v8_text(s, o, v8_word(s->p, v, at + v->sliced_parent, &ok), (u64)off + skip, depth + 1, &its);
         return;
     }
     if (rep != (u32)v->seq_tag) {
@@ -612,10 +618,11 @@ internal void v8_text(V8Say *s, Out *o, u64 str, u32 max, u32 depth, u32 *budget
         *budget = 0;
         return;
     }
-    u64 len = (v8_word(s->p, v, at + 8, &ok) >> ((v->s_len - 8) * 8)) & 0xffffffff;
+    u64 all = v8_letters(s, str), len = all - Min(skip, all);
     b32 one = (type & (u32)v->enc_mask) == (u32)v->one_byte_tag;
     u32 take = (u32)Min(len, (u64)*budget);
-    u8 *b = take ? Rt_ReadBytes(s->p, s->arena, at + (one ? v->seq1_chars : v->seq2_chars), take * (one ? 1 : 2)) : 0;
+    u64 from = at + (u64)(one ? v->seq1_chars + (i64)skip : v->seq2_chars + (i64)skip * 2);
+    u8 *b = take ? Rt_ReadBytes(s->p, s->arena, from, take * (one ? 1 : 2)) : 0;
     for (u32 i = 0; b && i < take; i++) {
         u32 c = one ? b[i] : (u32)GetLE(b + i * 2, 2);
         if (c >= 32 && c < 127 && c != '"') {
@@ -639,7 +646,7 @@ internal void v8_text(V8Say *s, Out *o, u64 str, u32 max, u32 depth, u32 *budget
 internal String8 v8_string(V8Say *s, u64 str, u32 max) {
     Out o = OutMake();
     u32 budget = max;
-    v8_text(s, &o, str, max, 0, &budget);
+    v8_text(s, &o, str, 0, 0, &budget);
     String8 t = Str8Copy(s->arena, OutString(&o));
     OutRelease(&o);
     return t;

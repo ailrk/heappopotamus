@@ -22,5 +22,7 @@ for (let i = 0; i < 200; i++) root = insert(root, (i * 7919) % 1000);
 const floats = Array.from({ length: 100 }, (_, i) => i / 7);
 const words = Array.from({ length: 100 }, (_, i) => "w".repeat((i % 5) + 1) + "-" + i);
 const unicode = ["héllo wörld", "naïve café", "日本語"];
+const line = "これは長い一行のテキストです。そのうちの一部だけを、もう一つの文字列が使っています"; // (and slices of it, and of two put together)
+const slices = [line.slice(15, 34), ("<" + "-".repeat(20) + ">" + line).slice(30, 60)];
 const config = { host: "localhost", port: 8080, debug: true, ratio: 0.75 };
-setInterval(() => [people, index, root, floats, words, unicode, config], 1000);
+setInterval(() => [people, index, root, floats, words, unicode, slices, config], 1000);

@@ -38,6 +38,7 @@ String8 Str8Range(u8 *first, u8 *opl);
 
 /* slicing */
 String8 Str8Prefix(String8 s, usize n);
+String8 Str8PrefixUtf8(String8 s, usize n); /* n bytes at most, and no letter cut in two */
 String8 Str8Suffix(String8 s, usize n);
 String8 Str8Skip(String8 s, usize n);
 String8 Str8Chop(String8 s, usize n);

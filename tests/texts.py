@@ -79,15 +79,17 @@ first, _ = files(".", "1", "texts", "panel", "")
 expect("beside no row: the page's first", first and "value" + NL in first, first[:200])
 expect("no such text, no such page", files(".", "1", "texts", "panel", "t1234.1")[0] == "" and files(".", "9999", "texts")[0] == "" and files("site-copy_new", "1", "texts")[0] == "", "")
 # one that is longer than a row
-found = ""
+found, narrow = "", []
 _, index = look()
 pages = int(next(f[3] for f in index if f[:3] == ["a", ".", "tabs"]).split(T)[1])
 for k in range(1, pages + 1):
     text, spans = files(".", str(k), "texts")
+    narrow += [r for r in text.split(NL) if r.count("\u00e9") > 20 and r.endswith(" 223")]
     for i, r in enumerate(text.split(NL)):
         if long[:40].split('"')[0] in r and "2,999" in r:
             found = files(".", str(k), "texts", "panel", next(x[4] for x in spans if len(x) > 4 and int(x[0]) == i + 1))[0]
 expect("a long one is cut in its row, with its length, and whole beside it", long in found, (pages, found[:200]))
+expect("a row ends behind a whole letter", len(narrow) == 1 and narrow[0].endswith('"' + "\u00e9" * 23 + "\u1e01" * 68 + '..." 223'), narrow)
 # after its end what was read stays, though it would be time to read anew
 pid = int(re.search(r"\(pid (\d+)\)", next(f[7] for f in index if f[:2] == ["n", "."]))[1])
 os.kill(pid, 9)

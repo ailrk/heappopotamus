@@ -1379,21 +1379,24 @@ internal Span *pen_field(Pen *pen, Map *map, Proc *p, Paged const *of, TypedFiel
 
 #define PANEL_FIELDS 1000 /* shown of an object; if it has more, those around the cursor */
 
-/* no more than so many places of a text, cut with dots */
-internal String8 cut_to(Arena *arena, String8 text, u32 places) {
-    if (cells(text) <= places)
-        return text;
+/* as many letters of a text as so many places have room for */
+internal String8 first_of(String8 text, u32 places) {
     usize end = 0;
     for (u32 have = 0; end < text.size;) {
         usize next = end + 1;
         while (next < text.size && (text.str[next] & 0xc0) == 0x80)
             next++;
         have += cells(Str8Skip(Str8Prefix(text, next), end));
-        if (have + 3 > places)
+        if (have > places)
             break;
         end = next;
     }
-    return Str8F(arena, "%.*s...", Str8Expand(Str8Prefix(text, end)));
+    return Str8Prefix(text, end);
+}
+
+/* no more than so many places of a text, cut with dots */
+internal String8 cut_to(Arena *arena, String8 text, u32 places) {
+    return cells(text) <= places ? text : Str8F(arena, "%.*s...", Str8Expand(first_of(text, Max(places, 3u) - 3)));
 }
 
 /* a row of the fields: one of the object, or, a level deeper, of what a pointer of it leads to */
@@ -2100,7 +2103,8 @@ internal void values_table(Pen *pen, Map *map, Proc *p, ValueRow *rows, u32 coun
             pen_to(pen, col);
             pen_put(pen, Map_SizeText(arena, c->size), Paint_Number)->key = row_key;
             pen_to(pen, col + 10);
-            pen_put(pen, where.size > 24 ? Str8F(arena, "%.*s...", 21, where.str) : where, 0)->key = row_key;
+            pen_put(pen, where.size > 24 ? Str8F(arena, "%.*s...", Str8Expand(Str8PrefixUtf8(where, 21))) : where, 0)
+                ->key = row_key;
             pen_to(pen, col + 10 + 26);
             pen_put(pen, row->says, Paint_Comment)->key = row_key;
         }
@@ -2554,10 +2558,7 @@ internal String8 value_short(Arena *arena, String8 says, u64 full, u32 places) {
         all += (body.str[i] & 0xc0) != 0x80;
     String8 tail = all ? Str8F(arena, " %.*s", Str8Expand(Types_Number(arena, all))) : Str8(0, 0);
     u32 taken = (u32)tail.size + 3 + (quoted ? 2 : 0), room = places > taken + 4 ? places - taken : 4;
-    if (cells(body) > room) { /* (cut_to puts its three dots there) */
-        body = cut_to(arena, body, room + 3);
-        body = Str8Prefix(body, body.size - 3);
-    }
+    body = first_of(body, room);
     char const *quote = quoted ? "\"" : "";
     return Str8F(arena, "%s%.*s...%s%.*s", quote, Str8Expand(body), quote, Str8Expand(tail));
 }

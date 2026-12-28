@@ -1,5 +1,5 @@
 /* a program whose texts are known (tests/texts.py): forty copies of one of 60 letters, seven of one in UTF-16, one of two lines
- * once, and one that is longer than is shown at once; after a line on its input it makes ten more of the first */
+ * once, one that is longer than is shown at once, and one of letters of two and three bytes; after a line on its input it makes ten more of the first */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,12 +29,18 @@ __attribute__((noinline)) static char *long_new(void) {
 }
 
 int main(void) {
-    static void *kept[8];
+    static void *volatile kept[9];
     for (int i = 0; i < 40; i++)
         copy_new(i);
     for (int i = 0; i < 7; i++)
         kept[i] = wide_new();
     kept[7] = long_new();
+    /* 223 letters: what of them is read to say them, 256 bytes, has a few letters more than a row has room for */
+    char *narrow = malloc(23 * 2 + 200 * 3 + 1);
+    narrow[0] = 0;
+    for (int k = 0; k < 223; k++)
+        strcat(narrow, k < 23 ? "\u00e9" : "\u1e01");
+    kept[8] = narrow;
     for (int i = 40;; i = 50) {
         sleep(3);
         while (i < 50)

@@ -1588,7 +1588,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
             String8 name = item->row >= 0 ? k->rows[item->row].is.name
                            : item->line   ? k->lines->rows[item->line - 1].is.name
                                           : item->name;
-            rg->short_name = Str8Copy(arena, name.size > 12 ? Str8Prefix(name, 12) : name);
+            rg->short_name = Str8Copy(arena, Str8PrefixUtf8(name, 12));
             rg->bytes = item->bytes;
             rg->chunks = item->row >= 0 ? (u32)Min(k->rows[item->row].is.count, (u64)~0u)
                          : item->line   ? (u32)Min(k->lines->rows[item->line - 1].is.count, (u64)~0u)

@@ -175,7 +175,7 @@ internal String8 region_key(Arena *arena, Mappings maps, Chunk const *c, String8
  * charts by it): "[heap]", "arena 7fffd0", "mmapped", "gen 0", "jemalloc"; a site's, cut */
 internal String8 region_short(Arena *arena, String8 key, String8 name, ViewKind view) {
     if (view == View_Site)
-        return name.size > 12 ? Str8Prefix(name, 12) : name;
+        return Str8PrefixUtf8(name, 12);
     if (Str8Match(key, Str8Lit("heap")))
         return Str8Lit("[heap]");
     if (Str8HasPrefix(key, Str8Lit("arena-")))
@@ -484,7 +484,7 @@ internal int ptr_cmp(void const *a, void const *b, void *ctx) {
 /* a chunk's first line, into t: where it was allocated, its size, when, where it is
  * (a summary of a bucket is these lines alone) */
 internal void head_line(Arena *arena, TextOut *t, Chunk const *c, String8 site) {
-    String8 site_shown = site.size > 28 ? Str8Prefix(site, 28) : site;
+    String8 site_shown = Str8PrefixUtf8(site, 28);
     String8 born =
         c->born_ns == BORN_BEFORE ? Str8Lit("born before") : Str8F(arena, "born %.3fs", (f64)c->born_ns / 1e9);
     String8 head = Str8F(arena, "%.*s  %.*s  %.*s  0x%llx", Str8Expand(site_shown),
@@ -514,7 +514,7 @@ internal void chunk_text(Arena *arena, TextOut *t, Chunk const *chunks, u32 n, C
     if (in->late)
         site = Str8F(tmp.arena, "%.*s (read in the pause)", Str8Expand(site));
     if (d->kind.size) {
-        String8 kind = d->kind.size > 40 ? Str8Prefix(d->kind, 40) : d->kind;
+        String8 kind = Str8PrefixUtf8(d->kind, 40);
         /* found by walking its runtime, no call site: what the runtime says it is, alone */
         b32 found = Look_Walked(site);
         String8 rest = found ? Str8Skip(site, Str8FindByte(site, ')') + 1) : site;
@@ -525,8 +525,7 @@ internal void chunk_text(Arena *arena, TextOut *t, Chunk const *chunks, u32 n, C
     }
     for (String8 rest = d->lines; rest.size;) {
         String8 line = Str8Eat(&rest, '\n');
-        if (line.size > CHUNK_COLS)
-            line = Str8Prefix(line, CHUNK_COLS);
+        line = Str8PrefixUtf8(line, CHUNK_COLS);
         t->line++;
         OutStr(&t->text, line);
         OutStr(&t->text, Str8Lit("\n"));

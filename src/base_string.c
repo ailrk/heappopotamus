@@ -23,6 +23,14 @@ String8 Str8Range(u8 *first, u8 *opl) {
 String8 Str8Prefix(String8 s, usize n) {
     return Str8(s.str, Min(n, s.size));
 }
+
+String8 Str8PrefixUtf8(String8 s, usize n) {
+    if (n >= s.size)
+        return s;
+    while (n && (s.str[n] & 0xc0) == 0x80)
+        n--;
+    return Str8Prefix(s, n);
+}
 String8 Str8Suffix(String8 s, usize n) {
     n = Min(n, s.size);
     return Str8(s.str + s.size - n, n);
