@@ -558,6 +558,20 @@ b32 Dwarf_HeapObjectAt(DwHeap const *heap, Arena *arena, u64 addr, HeapObject *o
     return b_true;
 }
 
+b32 Dwarf_HeapInUnion(DwHeap const *heap, Arena *arena, u64 addr, String8 *around) {
+    Census *c = heap_kept(heap->p)->done;
+    u32 at = c ? still_known(c, heap, addr) : NO_KIND;
+    *around = Str8(0, 0);
+    if (at == NO_KIND || c->all[at].kind == NO_KIND)
+        return b_false;
+    Known const *k = &c->all[at];
+    Kind const *kind = &c->kinds[k->kind];
+    if (kind->kind == Type_Bytes || kind->is_vacant || !kind->size || addr < k->addr + k->off)
+        return b_false;
+    return Dw_InUnion(&Dw_State(heap->p)->files[kind->file], arena, c->trees[kind->file].die_of[kind->type],
+                      (addr - k->addr - k->off) % kind->size, around);
+}
+
 b32 Dwarf_HeapValueAt(DwHeap const *heap, Arena *arena, String8 key, u64 addr, u64 mark, HeapObject *out) {
     Census *c = heap_kept(heap->p)->done;
     u32 kind = c ? kind_by_key(c, key) : NO_KIND;
