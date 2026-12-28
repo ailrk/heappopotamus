@@ -86,6 +86,12 @@ def looked_for(word):
     return page("1", "found")[0]
 
 
+# what lives is never called freed, though malloc's headers would do for it: only glibc's own mark, or both ends of a free one, say so
+for word in ("nobody-saw ", "right-behind "):
+    told = looked_for(word)
+    ends = [r.split("  ")[-1].strip() for r in told.split(NL) if re.match(rf"0x\S+  {word}\d", r)]
+    expect(f"{word.strip()}: living, and nobody knows whose", ends.count("not known") == 20 and "freed" not in ends, told[:600])
+
 # who holds something, by its address; and bytes, which may be meant as text
 marked = looked_for("".join(chr(ord("a") + (k * 7 + 1) % 26) for k in range(20)))
 where = re.search(r"^(0x\S+)  .* held_new, 80 B, \+0$", marked, re.M)
@@ -98,6 +104,11 @@ if where:
                and len(re.findall(rf"^0x\S+  {where[1]} .* hold_new, 32 B, \+8$", told, re.M)) == 5 and f"holder, in {os.path.basename(program)}'s data" in told, told)
 told = looked_for("46 51 42 4d 58 49 54 45")
 expect("bytes are told as bytes, and as text", told.split(NL)[0].endswith("  0 times as text, in capitals or not, 324 times as bytes") and "46 51 42 4d 58 49 54 45  50 41 4c 57 48 53 44 4f" in told, told[:600])
+
+# beside a text, asked for between another level and the next look: nothing, and nothing ends
+beside = next((x[4] for x in page("1", "texts")[1] if len(x) > 4 and x[4]), "")
+ask("grain", "address")
+expect("beside a text, before the next look: empty", beside and page("1", "texts", "panel", beside)[0] == "", beside)
 
 # by type: the field it is in, and who holds what it is in
 ask("open", program + T + "type")

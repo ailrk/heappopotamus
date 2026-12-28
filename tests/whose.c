@@ -24,7 +24,7 @@ __attribute__((noinline)) static void put(volatile char *to) {
 
 void *__libc_malloc(size_t size);
 
-static void *volatile kept[340];
+static void *volatile kept[380];
 static volatile char variable[3][AT];
 
 /* (behind its beginning, which free writes over) */
@@ -69,6 +69,29 @@ __attribute__((noinline)) static void *hold_new(void *what) {
     holds[1] = what;
     return holds;
 }
+/* living ones that nobody saw being got, alike where malloc's mark would be, behind what may be the end of its list */
+__attribute__((noinline)) static void unseen_alike(void *volatile *keep) {
+    for (int i = 0; i < 20; i++) {
+        char *lives = __libc_malloc(100);
+        memset(lives, 0, 100);
+        memcpy(lives + 8, "customer", 8);
+        snprintf(lives + 40, 40, "nobody-saw %d", i);
+        keep[i] = lives;
+        keep[20 + i] = malloc(60);
+    }
+}
+/* the program's own memory right behind malloc's, laid out so that it reads like malloc's headers */
+__attribute__((noinline)) static void own_behind(void) {
+    struct {
+        long length, room;
+        char text[48];
+    } *own = sbrk(4096);
+    for (int i = 0; i < 20; i++) {
+        own[i].length = 8;
+        own[i].room = 64;
+        snprintf(own[i].text, 48, "right-behind %d", i);
+    }
+}
 static void *stands(void *unused) {
     volatile char mine[AT];
     put(mine);
@@ -80,6 +103,7 @@ static void *stands(void *unused) {
 int main(void) {
     volatile char mine[AT];
     pthread_t thread;
+    unseen_alike(kept + 330); /* (first: later it would be given what was freed) */
     for (int i = 0; i < 290; i++)
         kept[i] = parse_row();
     void *gone[5];
@@ -115,6 +139,7 @@ int main(void) {
     holder = held;
     for (int i = 0; i < 6; i++)
         kept[323 + i] = hold_new(i < 5 ? held : held + 8);
+    own_behind();
     puts("there");
     fflush(stdout);
     for (;;)
