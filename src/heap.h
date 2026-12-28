@@ -314,8 +314,8 @@ typedef struct {
     u32 probe_count;
     /* what it gives out another one gave it, malloc or whichever the program chose: a chunk that both report is that one's */
     b32 over;
-    String8 *
-        on_malloc; /* with any of these functions in the program that other one is the C library's malloc: no need to probe it */
+    /* with any of these functions in the same file that other one is the C library's malloc: no need to probe it */
+    String8 *on_malloc;
     u32 on_malloc_count;
     String8 describe; /* a built-in describer: python, ghc, go */
     String8 *helper;  /* a program of the user's, and its arguments */

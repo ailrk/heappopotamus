@@ -480,5 +480,9 @@ u64 Alloc_ToProbe(String8 const *paths, u32 count) {
         String8 base = Str8PathBase(paths[f]);
         shared = Str8HasPrefix(base, Str8Lit("libc.so")) || Str8HasPrefix(base, Str8Lit("libc-"));
     }
-    return alloc_named(paths, count, b_false) & ~(shared ? alloc_named(paths, count, b_true) : 0);
+    /* file by file: a library may use malloc in a program that chose another, and each has the allocator in itself */
+    u64 found = 0;
+    for (u32 f = 0; f < count; f++)
+        found |= alloc_named(&paths[f], 1, b_false) & ~(shared ? alloc_named(&paths[f], 1, b_true) : 0);
+    return found;
 }
