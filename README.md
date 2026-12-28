@@ -384,8 +384,10 @@ in them the lines of the source that made what is there. A Haskell program knows
 them if it is built with `-finfo-table-map -fdistinct-constructor-tables`, a
 Python one if it is started with `PYTHONTRACEMALLOC=10`; without that a module
 has one box, which says so. Something stands in the module of its type, also if a
-line of another module made it: that is known of every program. What C code got
-from malloc is beside them, by the function that asked for it.
+line of another module made it: that is known of every program. A line opens on
+its objects, as bytes and as values, as a type does; its tab `made` counts
+what it made and shows the source around it. What C code got from malloc is beside
+them, by the function that asked for it.
 
 The counts are of what outlived a garbage collection. What was made since
 is said apart, as some of it nobody uses any more; the layer `growing`
