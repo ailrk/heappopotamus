@@ -1408,7 +1408,7 @@ internal u32 near_boxes(Build const *b, u8 const *said, Visible const *vis, u32 
         if (nd->kind != kind || nd->type < 0 || (said && !said[i]))
             continue;
         HeapType const *is = &k->rows[nd->type].is;
-        if (!is->count || is->chunks || is->kind == Type_Unknown || is->kind == Type_Thunk)
+        if (!is->count || is->kind == Type_Unknown || is->kind == Type_Thunk)
             continue;
         f64 size = sqrt(nd->w * nd->h) * vis->scale;
         b32 seen = nd->x < vis->x1 && nd->x + nd->w > vis->x0 && nd->y < vis->y1 && nd->y + nd->h > vis->y0;
