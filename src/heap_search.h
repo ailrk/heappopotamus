@@ -75,9 +75,11 @@ typedef struct {
 } SearchAsk;
 
 typedef struct {
-    u64 done, all;  /* how far it is, in bytes of addresses: most of them may be of nothing */
-    u64 read;       /* so many bytes were read */
-    u64 left_out;   /* files' pages as the file has them, shared memory, devices */
+    u64 done, all; /* how far it is, in bytes of addresses: most of them may be of nothing */
+    u64 read;      /* so many bytes were read */
+    u64 left_out;  /* files' pages as the file has them, shared memory, devices */
+    u64 swapped; /* of a program attached to: only in swap, and left there, as reading would bring it back into its memory */
+    b32 unseen; /* of a program attached to: which pages are there couldn't be seen, of all or of some, and those weren't read */
     u64 failed;     /* were to be read and couldn't be: gone since, or not to be read by anybody */
     u64 hits, kept; /* places found, and those of them Search_Hits can tell: the first ones */
     u64 texts;      /* Search_AllTexts: different ones it knows */
