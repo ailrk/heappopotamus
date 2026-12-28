@@ -355,8 +355,11 @@ internal MappingSeen *mappings_seen(Watch *w, Look *look, Arena *arena) {
         for (u32 k = 0; k < nmapped; k++) {
             if (mapped[k].addr < lo || mapped[k].addr >= hi)
                 continue;
-            if (!s->mmaps++)
-                s->mmap_site = site_of(w, maps, mapped[k].stack);
+            if (s->mmaps++)
+                continue;
+            s->mmap_site = site_of(w, maps, mapped[k].stack);
+            s->mmap_lo = mapped[k].addr;
+            s->mmap_hi = mapped[k].addr + mapped[k].size;
         }
         /* a thread's stack: a thread's stack pointer is in it (the main thread's is [stack]) */
         for (u32 k = 0; k < w->stacks_seen && !s->stack; k++)

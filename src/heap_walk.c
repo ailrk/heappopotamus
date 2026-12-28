@@ -276,6 +276,11 @@ internal int u64_cmp(void const *a, void const *b, void *ctx) {
     return x < y ? -1 : x > y;
 }
 
+b32 Heap_MayBeKey(Mappings maps, u64 word) {
+    u32 bits = (u32)__builtin_popcountll(word);
+    return bits >= 16 && bits <= 48 && !Maps_Find(maps, word);
+}
+
 /* The words of glibc's own variables, sorted: its data and the bss after it. Of a program with no libc of its own mapped
  * (linked statically), those of its files */
 internal u64 *libc_words(Proc *p, Mappings maps, Arena *arena, u32 *count) {
@@ -322,8 +327,7 @@ internal u32 take_out_keyed(Proc *p, Walk *w, Mappings maps) {
         if (!r->inuse || r->mmapped || r->csize < 32)
             continue;
         u64 v = word_at(w, r->addr + 24);
-        u32 bits = (u32)__builtin_popcountll(v);
-        if (bits < 16 || bits > 48 || Maps_Find(maps, v) || !links_on(w, maps, r))
+        if (!Heap_MayBeKey(maps, v) || !links_on(w, maps, r))
             continue;
         u32 lo = SortedFromKeys(own, words, v);
         if (lo < words && own[lo] == v)
@@ -354,6 +358,39 @@ internal u32 take_out_keyed(Proc *p, Walk *w, Mappings maps) {
         }
     }
     return taken;
+}
+
+/* the words at an address; false: not all of them are there */
+internal b32 words_read(Proc *p, u64 addr, u64 *words, u32 count) {
+    u8 *to = (u8 *)words;
+    u32 want = count * 8, got = 0;
+    Proc_ReadMany(p, &addr, &to, &want, &got, 1);
+    return got == want;
+}
+
+b32 Heap_PieceAt(Proc *p, u64 from, u64 addr, u64 end, HeapPiece *out) {
+    enum {
+        STEPS = 1024
+    };
+    u64 here[4], next[2]; /* the size of the one before, its own, and the first two words given out */
+    if (addr < from || addr >= end || !words_read(p, from, here, 4))
+        return b_false;
+    for (u32 i = 0; i < STEPS; i++) {
+        u64 size = here[1] & ~SIZE_BITS;
+        if (size < 32 || (size & 15) || (here[1] & IS_MMAPPED) || size > end - from)
+            return b_false;
+        b32 last = end - from - size < 32; /* the rest of the heap, never given out or given back */
+        if (addr < from + size) {
+            if (!last && !words_read(p, from + size, next, 2))
+                return b_false;
+            *out = (HeapPiece){ from, from + size, last || !(next[1] & PREV_INUSE), here[3] };
+            return b_true;
+        }
+        from += size;
+        if (last || !words_read(p, from, here, 4))
+            return b_false;
+    }
+    return b_false;
 }
 
 internal int raw_cmp(void const *a, void const *b, void *ctx) {

@@ -22,6 +22,8 @@
  *               pause, kept
  *   heap_search a search through all of its memory (heap_search.h): a text,
  *               a number, bytes, or every text there is; only reads
+ *   heap_whose  whose a place in its memory is (heap_whose.h): a call site's, a
+ *               stack's, a file's, or freed
  *   heap_map    the map of a look, as lopan's index format (nodes, boxes,
  *               edges, mentions), each bucket's text, colours and what
  *               changed in it since the look before
@@ -828,6 +830,18 @@ typedef struct {
  * for reuse. The program should be paused (Proc_Pause). Sorted by address. */
 Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *stats);
 
+/* One address in glibc's heap, and what its headers say of the piece it is in; the program runs on */
+typedef struct {
+    u64 lo, hi; /* the piece, from its header to the next one's */
+    b32 free;   /* it is in no use. Else it is, or malloc keeps it aside, and then `mark` is the program's tcache key */
+    u64 mark;   /* the second word of what it gave out */
+} HeapPiece;
+/* Header to header from the one at `from` (16 before what malloc gave out) to the piece with addr in it. end: of its mapping.
+ * false: the headers don't lead there */
+b32 Heap_PieceAt(Proc *p, u64 from, u64 addr, u64 end, HeapPiece *out);
+/* may a word be the tcache key? It is random, and no address */
+b32 Heap_MayBeKey(Mappings maps, u64 word);
+
 /* ---- events from eBPF (heap_bpf.c) ---- */
 
 typedef struct Bpf Bpf;
@@ -932,11 +946,20 @@ b32 Map_OfObjects(Map *map); /* are its boxes of objects, and not of chunks? */
 #define TAB_FOUND  "found"
 #define FOUND_ROWS 100
 typedef struct {
-    struct HeapSearch *text, *number;
+    struct HeapSearch *search; /* 0: it can't be looked for so */
+    /* once it is read to its end: its places' numbers (Search_Hits), what is somebody's first, then what is not known, then
+     * what is freed; as many as are ordered, those after them stand as they were found */
+    u32 *order;
+    u32 ordered;
+} FoundPart;
+typedef struct {
+    FoundPart text, number;
     String8 word;
     b32 any_case; /* it was looked for as if A were a */
+    struct Whose *whose;
 } FoundWord;
-void Map_SetFoundPages(Map *map, u32 pages); /* 0: there is no such tab */
+void Map_FoundOrder(FoundPart *part, struct Whose *whose); /* order is the caller's, to free() */
+void Map_SetFoundPages(Map *map, u32 pages);               /* 0: there is no such tab */
 u32 Map_FoundPages(Map const *map);
 u32 Map_FoundCount(FoundWord const *of); /* so many pages it takes now */
 b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, String8 *text, String8 *spans);
@@ -947,10 +970,11 @@ struct HeapSearch;
 struct SearchText;
 u32 Map_TextsPages(Map const *map); /* the tab has so many pages; 0: there is no such tab, as at first */
 void Map_SetTextsPages(Map *map, u32 pages);
-b32 Map_Texts(Map *map, struct HeapSearch *texts, Arena *arena, u64 k, String8 *text, String8 *spans);
+b32 Map_Texts(Map *map, struct HeapSearch *texts, struct Whose *whose, Arena *arena, u64 k, String8 *text,
+              String8 *spans);
 b32 Map_TextOf(struct HeapSearch *texts, Arena *arena, u64 k, String8 key, struct SearchText *of);
-b32 Map_TextPanel(Map *map, Proc *p, struct SearchText const *of, struct HeapSearch *places, Arena *arena,
-                  String8 *text, String8 *spans);
+b32 Map_TextPanel(Map *map, Proc *p, struct SearchText const *of, struct HeapSearch *places, struct Whose *whose,
+                  Arena *arena, String8 *text, String8 *spans);
 /* A type's objects as a table, a page of it; the bytes of the same ones; one of them, whole; and what stands beside a cell of the table. Read as the
  * program runs, and only read: its collector may move them (Runtime.values) */
 #define OBJECTS_ROWS 100

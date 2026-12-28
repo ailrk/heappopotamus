@@ -1461,6 +1461,8 @@ if command -v python3 > /dev/null && ${CC:-cc} -g -O1 -fno-omit-frame-pointer te
     check "texts: every text in the memory, its copies, its places, and one whole ($out)" '[ -z "$out" ]'
     out=$(python3 tests/found.py "$hp" "$t/texts" 2>&1)
     check "found: a word or a number looked for in all of the memory, and where it stands ($out)" '[ -z "$out" ]'
+    ${CC:-cc} -g -O1 -D_GNU_SOURCE -fno-omit-frame-pointer tests/whose.c -o "$t/whose" -pthread 2> "$t/whose.err" && out=$(python3 tests/whose.py "$hp" "$t/whose" 2>&1) || out="$out$(cat "$t/whose.err")"
+    check "found: whose each text and each place is: a call's, a stack's, a file's, freed, or not known ($out)" '[ -z "$out" ]'
 else
     skip "texts: (no python3, or no compiler: $(head -1 "$t/texts.err" 2> /dev/null))"
 fi

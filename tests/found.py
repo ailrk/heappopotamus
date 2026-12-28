@@ -79,7 +79,7 @@ expect("a word in capitals is meant so", "0 times as text" in text and "none" in
 _, text, _ = whole("AB")
 expect("in UTF-16, too", len(re.findall("text, UTF-16", text)) >= 7 and "ABCDEFGHIJKLMNOPQRST" in text, text[:900])
 _, text, _ = whole("424242424")
-expect("a number is looked for as one, and is there in four bytes", re.search(r"^0x\S+ +424242424 +number, 4 bytes +0x", text, re.M) and "as a number" in text, text[:600])
+expect("a number is looked for as one, and is there in four bytes", re.search(r"^0x\S+ +424242424 +number, 4 bytes +main, 4 B, \+0", text, re.M) and "as a number" in text, text[:600])
 _, text, _ = whole("no such text %s \\ there")
 expect("what isn't there", "0 times as text" in text and f"{NL}  none" in text, text)
 ask("find", "20" + T + "x")
