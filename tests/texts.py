@@ -78,6 +78,13 @@ expect("each a way there", len([x for x in spans if len(x) > 6 and x[6]]) == 40,
 first, _ = files(".", "1", "texts", "panel", "")
 expect("beside no row: the page's first", first and "value" + NL in first, first[:200])
 expect("no such text, no such page", files(".", "1", "texts", "panel", "t1234.1")[0] == "" and files(".", "9999", "texts")[0] == "" and files("site-copy_new", "1", "texts")[0] == "", "")
+# between another level and the next look there is no map: nothing is said, and nothing ends
+ask("grain", "address")
+expect("asked for before the next look: empty", (files(".", "1", "texts", "panel", key)[0], files(".", "1", "texts")[0]) == ("", ""), "")
+look()
+expect("and there again after it", files(".", "1", "texts", "panel", key)[0].startswith("40 times"), "")
+ask("grain", "site")
+look()
 # one that is longer than a row
 found, narrow = "", []
 _, index = look()

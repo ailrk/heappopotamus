@@ -547,7 +547,8 @@ internal HeapSearch *texts_shown(Session *s, String8 *wrong) {
 
 internal b32 texts_page(Session *s, Arena *arena, u64 k, b32 panel, String8 key, String8 *text, String8 *spans) {
     String8 wrong = Str8(0, 0);
-    HeapSearch *shown = Map_TextsPages(s->map) && s->look ? texts_shown(s, &wrong) : 0;
+    /* (between a new level and the next look there is no map to say of a place what is there) */
+    HeapSearch *shown = s->built && Map_TextsPages(s->map) && s->look ? texts_shown(s, &wrong) : 0;
     if (!shown) {
         *text = wrong;
         *spans = Str8(0, 0);
