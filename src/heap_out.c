@@ -9,16 +9,29 @@
 #include <stdarg.h>
 #include <stdio.h>
 
+/* Small ones are made for every value that is told, thousands at a look: what the last few had is kept, as asking the system for
+ * memory takes ten times as long as writing them. One that grew is given back */
+enum {
+    SPARE = 4
+};
+global __thread Arena *g_spare[SPARE];
+global __thread u32 g_spare_count;
+
 Out OutMake(void) {
     Out o;
-    o.arena = ArenaAlloc(GB(8));
+    o.arena = g_spare_count ? g_spare[--g_spare_count] : ArenaAlloc(GB(8));
     o.from = ArenaPos(o.arena);
     o.start = (u8 *)ArenaPushAligned(o.arena, 0, 1);
     return o;
 }
 
 void OutRelease(Out *o) {
-    ArenaRelease(o->arena);
+    if (g_spare_count < SPARE && !o->from && o->arena->peak <= KB(32)) {
+        ArenaPopTo(o->arena, 0);
+        g_spare[g_spare_count++] = o->arena;
+    } else {
+        ArenaRelease(o->arena);
+    }
     o->arena = 0;
 }
 
