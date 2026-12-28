@@ -46,7 +46,7 @@ class Session:
             time.sleep(0.25)
             self.look()
             held = re.search(r"holds ([0-9.]+) MB$", self.names.get(key, ""))
-            if held and float(held[1]) > 5:
+            if held and float(held[1]) >= 5.7: # (what is asked for below: 5.4 was seen on a slow arm64)
                 break
         time.sleep(1)
         self.look()
