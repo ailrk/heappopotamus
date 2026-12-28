@@ -696,6 +696,7 @@ typedef struct {
     u32 watchers;       /* of its own members, the one with its weak references; 0: none */
     u32 before;         /* so many bytes lie before an object: the collector's header, and a place for its dict */
     b32 inline_values;  /* its attributes are behind that, in the same block (3.13 on) */
+    b32 words; /* words are behind its members, as many as it says after its class: a tuple, a context's table */
 } PyForm;
 
 typedef struct {
@@ -967,7 +968,8 @@ internal u32 py_form_at(PyCensus *c, u64 addr) {
                         .basic = (u32)Min(GetLE(t + 32, 8), (u64)MB(1)),
                         .watchers = (u32)GetLE(t + PY_TYPE_WEAK, 8),
                         .before = (flags & PY_COLLECTED ? 16 : 0) + (flags & PY_PRE_HEADER ? 16 : 0),
-                        .inline_values = c->l.tp_flags && flags & PY_INLINE_VALUES };
+                        .inline_values = c->l.tp_flags && flags & PY_INLINE_VALUES,
+                        .words = GetLE(t + 40, 8) == 8 /* tp_itemsize */ };
         form.kind = py_kind(c, addr, flags, &form.members, &form.base);
         c->forms[c->form_count] = form;
         at = c->form_count++;
@@ -3253,7 +3255,7 @@ internal void py_refs_of(PyCensus *c, u32 form, u8 const *b, u32 off, u32 got, C
         REF(24);
         break; /* (what is called when it is gone) */
     default:
-        refs_range(out->bits, off, got, 16, f->basic);
+        refs_range(out->bits, off, got, 16, f->basic + (f->words ? Min(WORD(16), (u64)have) * 8 : 0));
         break;
     }
     if (f->kind == Py_Frame)
@@ -3266,7 +3268,7 @@ internal void py_refs_of(PyCensus *c, u32 form, u8 const *b, u32 off, u32 got, C
     if (f->inline_values && f->basic + 8 <= have)
         refs_range(out->bits, off, got, f->basic + 8, f->basic + 8 + (u64)o[f->basic] * 8);
     /* (a long tuple goes on, and what is in a generator) */
-    out->none_after = f->kind != Py_Tuple && f->kind != Py_Frame;
+    out->none_after = f->kind != Py_Tuple && f->kind != Py_Frame && !(f->kind == Py_Plain && f->words);
 #undef WORD
 #undef REF
 #undef REFS

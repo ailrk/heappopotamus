@@ -5,7 +5,7 @@ Prints what is wrong; exits 1 if anything is."""
 import os, shutil, subprocess, sys, tempfile
 
 PROGRAM = r'''
-import collections, gc, os, struct, sys, time, weakref
+import collections, contextvars, gc, os, struct, sys, time, weakref
 class Node:
     def __init__(self, i): self.label = "node %d" % i; self.next = None
 class Slots: __slots__ = ("a", "b")
@@ -26,8 +26,13 @@ watched = [weakref.ref(n) for n in nodes[:30]]
 gone = [("left behind %d" % i, nodes[i]) for i in range(300)]; del gone
 fresh = [str(i) * 3 for i in range(1000, 1600)]
 queue = collections.deque(nodes[:100])
+names = [contextvars.ContextVar("name %d" % i) for i in range(12)]
+def context(k):
+    for i, v in enumerate(names): v.set(nodes[k + i])
+contexts = [contextvars.Context() for k in range(20)]
+for k, c in enumerate(contexts): c.run(context, k)
 gc.collect(); gc.disable()
-seen, order, todo = {}, [], [nodes, table, mixed, some, pairs, texts, raw, long, slots, watched, fresh, queue]
+seen, order, todo = {}, [], [nodes, table, mixed, some, pairs, texts, raw, long, slots, watched, fresh, queue, contexts]
 while todo:
     o = todo.pop()
     if id(o) in seen or isinstance(o, (type, type(sys), type(PROGRAM_FUNCTION := (lambda: 0)))): continue
@@ -80,16 +85,19 @@ for a, to in said.items():
     kind, refs = objects[a]
     for b in (b for b in to if b > 0):
         count[kind] = count.get(kind, 0) + 1
-        if b not in refs:
+        if b not in refs and kind != "ContextVar":  # (it keeps the value it had last, and gc isn't told)
             false.setdefault(kind, []).append((hex(a), hex(b), objects[b][0]))
 expect("no line that isn't a reference", not false, {k: (len(v), v[:2]) for k, v in false.items()})
 expect("letters and bytes point to nothing", not count.get("str") and not count.get("bytes"), count)
+OWN = "Node", "tuple", "Slots", "hamt_bitmap_node"
 # and those that are references are there: an object's own, or in a table it points to (before 3.13 an instance's values)
 found = {a: {b for b in to if b > 0} | {c for b in to if b < 0 for c in tables.get(-b, ())} for a, to in said.items()}
-lost = [(hex(a), kind) for a, (kind, refs) in objects.items() if kind in ("Node", "tuple", "Slots")
+lost = [(hex(a), kind) for a, (kind, refs) in objects.items() if kind in OWN
         for r in refs if r in objects and objects[r][0] in ("Node", "str") and r not in found.get(a, ())]
-total = sum(1 for kind, refs in objects.values() if kind in ("Node", "tuple", "Slots") for r in refs if r in objects and objects[r][0] in ("Node", "str"))
+total = sum(1 for kind, refs in objects.values() if kind in OWN for r in refs if r in objects and objects[r][0] in ("Node", "str"))
 expect("each reference of an object's own is there", total > 800 and len(lost) <= total // 50, [len(lost), total, lost[:5]])
+held = [r in found.get(a, ()) for a, (kind, refs) in objects.items() if kind == "hamt_bitmap_node" for r in refs if r in objects]
+expect("what a context's variables are is there", len(held) > 200 and all(held), [len(held), held.count(False)])
 shutil.rmtree(state, ignore_errors=True)
 print("; ".join(wrong)[:4000], end="")
 sys.exit(1 if wrong else 0)
