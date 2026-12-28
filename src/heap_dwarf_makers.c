@@ -191,14 +191,15 @@ void Makers_Ask(Census *c, DwState *s, DwHeap const *heap) {
         slot = slot ? slot : &unkept;
         if (!found) {
             u32 kind = Rust_MadeAt(c, s, heap, i, &room);
-            if (kind == NO_KIND) {
+            if (kind == NO_KIND && room != Rust_Several) {
                 b32 list = b_false;
                 kind = Cpp_MadeAt(c, s, heap, i, &list);
                 room = list ? Rust_List : Rust_One;
             }
-            *slot = kind == NO_KIND ? 0 : ((u64)kind + 1) << 2 | room;
+            *slot = room == Rust_Several ? Rust_Several : kind == NO_KIND ? 0 : ((u64)kind + 1) << 2 | room;
         }
-        if (!*slot)
+        c->said[i].several = *slot == Rust_Several;
+        if (!*slot || c->said[i].several)
             continue;
         Chunk const *of = &heap->chunks[i];
         u32 kind = (u32)(*slot >> 2) - 1;
@@ -240,7 +241,7 @@ void Makers_Ask(Census *c, DwState *s, DwHeap const *heap) {
         Chain const *chain = chain_of(&makers, c, s, heap, i);
         Evidence *e = &c->said[i];
         u64 size = heap->chunks[i].size;
-        if (!chain->count || !size || e->chosen)
+        if (!chain->count || !size || e->chosen || e->several)
             continue;
         for (u32 k = 0; k < chain->count && e->made == NO_KIND; k++) {
             u32 several, made = made_of(&makers, c, s, chain->maker[k], size, &several);
@@ -258,7 +259,7 @@ void Makers_Ask(Census *c, DwState *s, DwHeap const *heap) {
         Chain const *chain = chain_of(&makers, c, s, heap, i);
         Evidence *e = &c->said[i];
         u64 size = heap->chunks[i].size;
-        if (!chain->count || !size || e->made != NO_KIND)
+        if (!chain->count || !size || e->made != NO_KIND || e->several)
             continue;
         u32 maker = chain->maker[0], several;
         Maker const *m = &makers.items[maker];

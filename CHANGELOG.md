@@ -20,6 +20,13 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - By call site, pick a block or a chunk, and a line from who holds it ends at that
   very one, not at its site.
 
+### Fixed
+
+- In an optimized Rust program two lists or two channels whose items look the same in memory could be told as one type,
+  as the compiler makes one function of several that are the same to the byte: which type it was called for is read from who
+  called it now. Where that can't be told, it stands under `type not known`; only of two functions written out for two types
+  of the same size, `fn a() -> Box<A>` and `fn b() -> Box<B>`, one may still be told as the other.
+
 ## Unreleased
 
 ## 0.5.1

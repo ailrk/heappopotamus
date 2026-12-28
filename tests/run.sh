@@ -839,6 +839,18 @@ EOF
         rustc -g --edition 2021 -C opt-level=$o -o "$t/left-rs" toys/left.rs 2>/dev/null
         out=$(python3 tests/rust_left.py "$hp" $([ $o = 0 ] && echo all || echo true) "$t/left-rs" 2>&1)
         check "rust: what is left in a list, and no more (-O$o: $out)" '[ -z "$out" ]'
+        # one function for two types of the same size: whose the memory is, who called it says
+        for units in 1 16; do
+            rustc -g --edition 2021 -C opt-level=$o -C codegen-units=$units -o "$t/twins-rs" toys/twins.rs 2>/dev/null
+            "$hp" index --after 1000 --types "$t/twins-rs" 2>/dev/null | awk -F"$tab" '$1 == "type" { sub(/^Rc(Box|Inner)</, "Rc<", $9); gsub(/[a-z_]+::/, "", $9); print $4 " " $9 }' > "$t/twins"
+            out=$(for which in A B; do
+                for want in "1 Block<Msg$which>" "1 Box$which" "1 Counter<Channel<Sync$which>>" "1 Counter<Channel<Msg$which>>" "1 Rc<Rc$which>" \
+                    "1 ArcInner<Arc$which>" "5 Slot<Sync$which>" "1 room for Deque$which" "1 room for Grow$which" "1 room for Room$which"; do
+                    grep -qxF "$want" "$t/twins" || echo "no $want;"
+                done
+            done)
+            check "rust: of two types that share a function each has its own (-O$o, $units units: $out)" '[ -z "$out" ]'
+        done
         # whose a type is goes by its crate, and that by where the crate lies: cargo keeps what it fetched in a place of its own. As
         # `cargo build` does it, too (incrementally: the units don't name the crate). Of a crate of types alone it may not be known
         mkdir -p "$t/registry/src/far-1.0.0" "$t/near"

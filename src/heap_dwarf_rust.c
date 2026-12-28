@@ -226,6 +226,246 @@ String8 Rust_Told(Census *c, Arena *arena) {
     return told;
 }
 
+/* ---- one function for several types ----
+ *
+ * Whose a function of generic code really is, in an optimized Rust program. `RawVec<Sent>::grow_one` and
+ * `RawVec<Cut>::grow_one` are the same to the byte if a Sent is as big as a Cut: then the compiler keeps one of the two,
+ * and the debug info has the name of that one only. Who asked for memory through it may have asked for the other.
+ *
+ * Who called it knows: code that isn't made for that type has no such twin, and what was put into it from generic code stands
+ * there under its own type. So the stack is gone up to the first such code; each on the way that says a type of the same size
+ * in that one's place is believed over what lies further in. If nobody says anything, and the program has another type that
+ * might be meant, nobody knows.
+ *
+ * Not seen: two functions that are written out, each for its type, and still come out the same, `fn a() -> Box<A>` and
+ * `fn b() -> Box<B>`. Nothing in the program tells of the one that is gone.
+ */
+
+enum {
+    PARAMS = 12
+};
+
+/* a type with its path; of a row, what it is a row of */
+internal String8 path_of(Arena *arena, DwFile *df, i64 *type) {
+    *type = Dw_Strip(df, *type);
+    for (u32 guard = 0; *type >= 0 && df->dies[*type].tag == T_array && df->dies[*type].type && guard < 8; guard++)
+        *type = Dw_Strip(df, Dw_At(df, df->dies[*type].type));
+    return *type < 0 ? Str8(0, 0) : Dw_FullName(arena, df, *type, b_false);
+}
+
+/* what a function is made for: its own parameters, and those of the type it is written in */
+typedef struct {
+    i64 type[PARAMS];
+    String8 path[PARAMS];
+    b32 is_t[PARAMS]; /* it is called T */
+    u32 count;
+} Params;
+
+internal void params_add(Params *out, Arena *arena, DwFile *df, i64 of) {
+    for (u32 k = (u32)of + 1; of >= 0 && k < df->count && df->dies[k].depth > df->dies[of].depth; k++) {
+        Die const *d = &df->dies[k];
+        if (d->tag != T_type_param || d->depth != df->dies[of].depth + 1 || !d->type || out->count == PARAMS)
+            continue;
+        i64 type = Dw_At(df, d->type);
+        String8 path = path_of(arena, df, &type);
+        if (!path.size)
+            continue;
+        out->type[out->count] = type;
+        out->path[out->count] = path;
+        out->is_t[out->count++] = Str8Match(d->name, Str8Lit("T"));
+    }
+}
+
+internal Params params_of(Arena *arena, DwFile *df, i64 fn) {
+    Params out = { .count = 0 };
+    params_add(&out, arena, df, fn);
+    for (i64 in = Dw_Parent(df, fn); in >= 0 && df->dies[in].tag != T_compile_unit; in = Dw_Parent(df, in))
+        if (df->dies[in].tag != T_namespace)
+            params_add(&out, arena, df, in); /* (a closure's is the function it is written in) */
+    return out;
+}
+
+/* is a name in another one, whole: `a::Item` in `Vec<a::Item, Global>`, and not in `Vec<a::Items>`? */
+internal b32 has_word(String8 all, String8 word) {
+    for (usize from = 0; word.size && from + word.size <= all.size;) {
+        usize at = Str8FindSubstr(Str8Skip(all, from), word);
+        if (at == STR8_NOT_FOUND)
+            return b_false;
+        at += from;
+        u8 before = at ? all.str[at - 1] : ' ', after = at + word.size < all.size ? all.str[at + word.size] : ' ';
+        b32 inside = before == ':' || before == '_' || (before >= '0' && before <= '9') ||
+                     ((before | 32) >= 'a' && (before | 32) <= 'z') || after == ':' || after == '_' || after == '<' ||
+                     (after >= '0' && after <= '9') || ((after | 32) >= 'a' && (after | 32) <= 'z');
+        if (!inside)
+            return b_true;
+        from = at + 1;
+    }
+    return b_false;
+}
+
+/* Does a function made for these say a type: is it one of them or in one, or is all that it is made for? Counter<Channel<Sent>>
+ * is said by who is made for Sent */
+internal b32 is_said(String8 type, Params const *by, u32 depth) {
+    for (u32 i = 0; i < by->count; i++)
+        if (has_word(by->path[i], type))
+            return b_true;
+    usize open = Str8FindByte(type, '<');
+    if (open == STR8_NOT_FOUND || depth > 8)
+        return b_false;
+    b32 any = b_false;
+    i32 deep = 0;
+    for (usize i = open + 1, from = i; i < type.size; i++) {
+        u8 ch = type.str[i];
+        b32 ends = !deep && (ch == ',' || ch == '>');
+        if (ends) {
+            String8 its = Str8Trim(Str8Substr(type, from, i));
+            /* (who makes its room, and hashes, goes without saying) */
+            if (!Str8HasPrefix(its, Str8Lit("alloc::alloc::")) && !Str8HasPrefix(its, Str8Lit("std::hash::"))) {
+                if (!is_said(its, by, depth + 1))
+                    return b_false;
+                any = b_true;
+            }
+            from = i + 1;
+        }
+        if (ch == '>' && type.str[i - 1] != '-' && deep-- == 0)
+            break;
+        deep += ch == '<' || ch == '(' || ch == '[';
+        deep -= ch == ')' || ch == ']';
+    }
+    return any;
+}
+
+/* another type of the same generic one, as big: the one that `by` says, or (0) any; -1: none */
+internal i64 rival_of(Arena *arena, DwFile *df, i64 type, Params const *by) {
+    Die const *is = &df->dies[type];
+    usize open = Str8FindByte(is->name, '<');
+    if (open == STR8_NOT_FOUND || is->tag != T_struct)
+        return -1;
+    String8 begins = Str8Prefix(is->name, open + 1);
+    for (u32 i = 0; i < df->count; i++) {
+        Die const *d = &df->dies[i];
+        if (d->tag == T_struct && d->size == is->size && !d->decl && Str8HasPrefix(d->name, begins) &&
+            !Str8Match(d->name, is->name) && (!by || is_said(Dw_FullName(arena, df, i, b_false), by, 0)))
+            return i;
+    }
+    return -1;
+}
+
+/* has the program lists of another type that is as big? */
+internal b32 has_rival_list(DwFile *df, i64 type) {
+    u64 size = Dw_Size(df, type);
+    for (u32 i = 0; i < df->count; i++) {
+        if (df->dies[i].tag != T_struct || !Str8HasPrefix(df->dies[i].name, Str8Lit("RawVec<")))
+            continue;
+        i64 of = Dw_Strip(df, Dw_TypeFor(df, i, Str8Lit("T")));
+        if (of >= 0 && of != type && Dw_Size(df, of) == size && !Str8Match(df->dies[of].name, df->dies[type].name))
+            return b_true;
+    }
+    return b_false;
+}
+
+/* Is a function's unit optimized? If not, each parameter has a place on the stack that it keeps, and nothing was merged */
+internal b32 is_optimized(Census *c, DwState *s, DwFile *df, i64 fn) {
+    i64 unit = fn;
+    while (unit >= 0 && df->dies[unit].tag != T_compile_unit)
+        unit = Dw_Parent(df, unit);
+    if (unit < 0)
+        return b_false;
+    if (!c->optimized.cap)
+        c->optimized = Rt_CacheMake(c->data, 1 << 12);
+    b32 found;
+    u64 unkept, *slot = Rt_CacheSlot(&c->optimized, ((u64)(df - s->files) + 1) << 40 | (u64)unit, &found);
+    if (found)
+        return (b32)*slot;
+    u32 kept = 0, all = 0, in = 0; /* (in: the function with code that this is in; 0: none) */
+    for (u32 i = (u32)unit + 1; i < df->count && df->dies[i].depth > df->dies[unit].depth; i++) {
+        Die const *d = &df->dies[i];
+        if (in && d->depth <= df->dies[in].depth)
+            in = 0;
+        if (d->tag == T_subprogram)
+            in = d->high > d->low ? i : 0;
+        if (!in || d->tag != T_param || d->depth != df->dies[in].depth + 1)
+            continue;
+        all++;
+        kept += d->loc != L_none;
+    }
+    slot = slot ? slot : &unkept;
+    *slot = all && kept * 2 < all;
+    return (b32)*slot;
+}
+
+/* where the question stands, going up the stack */
+typedef struct {
+    i64 is; /* the type, as far as is known */
+    String8 path;
+    b32 told; /* it is sure: what says it stands in code that is made for no type, or not for this one */
+    b32 lost; /* somebody who isn't made for it called, and says nothing */
+} Asked;
+
+/* The functions of one frame, from `from` out. In it `said`: it was already named further in, in the same code */
+internal void ask_frame(Arena *arena, DwFile *df, Asked *ask, i64 const *scopes, u32 from, u32 deep, b32 said) {
+    for (u32 i = from; i < deep && !ask->told && !ask->lost; i++) {
+        Params by = params_of(arena, df, scopes[i]);
+        b32 library = Rust_IsLibrary(df, scopes[i]);
+        if (by.count && is_said(ask->path, &by, 0)) {
+            said = b_true;
+            continue;
+        }
+        if (!by.count || !library) {
+            ask->told = said;
+            ask->lost = !said;
+            continue;
+        }
+        if (said)
+            continue; /* (`collect<Map<..>>`, around what makes the list) */
+        i64 other = -1;
+        for (u32 k = 0; k < by.count && other < 0; k++)
+            if (by.is_t[k] && Dw_Size(df, by.type[k]) == Dw_Size(df, ask->is))
+                other = by.type[k];
+        other = other < 0 ? rival_of(arena, df, ask->is, &by) : other;
+        if (other < 0)
+            continue;
+        ask->is = other;
+        ask->path = path_of(arena, df, &ask->is);
+        said = b_true;
+    }
+}
+
+/* The type that memory was asked for, where a function of frame `at` says `made`. list: it is room for some. -1: nobody knows */
+internal i64 meant_by(Census *c, DwState *s, DwHeap const *heap, Stack const *frames, u32 at, i64 made, b32 list) {
+    enum {
+        FRAMES = 24,
+        SCOPES = 64
+    };
+    DwFile *df, *in;
+    i64 scopes[SCOPES];
+    u32 deep = Makers_FunctionsAt(s, heap, frames->frames[at], &df, scopes, SCOPES), named = 0;
+    if (!deep || made < 0)
+        return made;
+    ArenaTemp t = ScratchGet(&c->data, 1);
+    Asked ask = { .is = made };
+    ask.path = path_of(t.arena, df, &ask.is);
+    i64 const was = ask.is;
+    for (Params by; ask.is >= 0 && named < deep; named++) {
+        by = params_of(t.arena, df, scopes[named]);
+        if (is_said(ask.path, &by, 0))
+            break;
+    }
+    if (ask.is >= 0 && is_optimized(c, s, df, scopes[deep - 1])) {
+        ask_frame(t.arena, df, &ask, scopes, named, deep, b_true);
+        for (u32 up = at + 1; !ask.told && !ask.lost && up < Min(frames->nframes, (u32)FRAMES); up++) {
+            deep = Makers_FunctionsAt(s, heap, frames->frames[up], &in, scopes, SCOPES);
+            if (in == df) /* (Rust's library may have no debug info) */
+                ask_frame(t.arena, df, &ask, scopes, 0, deep, b_false);
+        }
+        if (!ask.told && (list ? has_rival_list(df, ask.is) : rival_of(t.arena, df, ask.is, 0) >= 0))
+            ask.is = made = -1;
+    }
+    i64 out = ask.is == was ? made : ask.is;
+    ScratchRelease(t);
+    return out;
+}
+
 u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *room) {
     enum {
         FRAMES = 16,
@@ -247,6 +487,9 @@ u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *
                     is = Dw_At(df, df->dies[row].type);
                     *room = Rust_List;
                 }
+                is = meant_by(c, s, heap, &frames, up, is, *room != Rust_One);
+                if (is < 0)
+                    *room = Rust_Several;
                 return Kind_OfDie(c, s, (u32)(df - s->files), is);
             }
             if (!of_library(df, scopes[i]))
