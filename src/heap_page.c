@@ -4022,8 +4022,7 @@ internal String8 place_in(Places const *of, Arena *arena, u64 addr) {
     if (at >= 0 && !Str8HasPrefix(look->sites[look->site[at]].name, Str8Lit(SITE_STACKS))) {
         Chunk const *c = &look->chunks[at];
         HeapObject it;
-        String8 thing =
-            Look_Walked(look->sites[look->site[at]].name) ? chunk_kind(of, arena, c) : thing_at(of, arena, addr, &it);
+        String8 thing = c->allocator ? chunk_kind(of, arena, c) : thing_at(of, arena, addr, &it);
         if (thing.size)
             name = cut_to(arena, one_line(arena, thing), PLACE_IN);
         return Str8F(arena, "%.*s, %.*s, +%llu", Str8Expand(name), Str8Expand(Map_SizeText(arena, c->size)),
