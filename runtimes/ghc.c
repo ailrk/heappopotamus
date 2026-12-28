@@ -1425,6 +1425,21 @@ internal b32 still_there(Chunk const *c, u8 const *before, u8 const *now, b32 yo
            GetLE(now + 40, 4) == GetLE(before + 40, 4) && !emptied;
 }
 
+/* how many collections there were, by GHC's own count (rts/Stats.c), and one more; 0: a program without its symbols. big: those of
+ * them that were of all generations */
+internal u64 ghc_collections_of(Proc *p, u64 *big) {
+    u64 stats = Proc_SymbolAddress(p, Str8Lit("stats"));
+    b32 ok = b_false;
+    u64 both = stats ? Rt_ReadWord(p, stats, &ok) : 0, all = both & 0xffffffff, major = both >> 32;
+    *big = major;
+    return ok && major <= all ? all + 1 : 0;
+}
+
+internal u64 ghc_collections(Proc *p) {
+    u64 big;
+    return ghc_collections_of(p, &big);
+}
+
 /* A heap being read: its block groups, a batch at a time, each checked to be the one the walk found when its bytes had
  * been read */
 typedef struct {
@@ -1433,10 +1448,13 @@ typedef struct {
     u32 n;
     u8 *before; /* the descriptors */
     u8 *young;
+    u8 *passing; /* of the old: what isn't in the oldest generation yet, and is moved on by a small collection, too */
     u32 *want;
     u64 *src;
+    u64 when, big; /* the collections there had been as it began (ghc_collections_of) */
     u64 total;     /* bytes to read */
-    u64 old, lost; /* of the old: read so far, and of those collected meanwhile */
+    /* of the old, read so far, and of those collected meanwhile: of what is kept, and of what is passing */
+    u64 old, lost, old_passing, lost_passing;
 } GhcReading;
 
 internal GhcReading reading_begin(Proc *p, Arena *arena, Chunk const *chunks, u32 n) {
@@ -1448,6 +1466,8 @@ internal GhcReading reading_begin(Proc *p, Arena *arena, Chunk const *chunks, u3
     r.want = PushArray(arena, u32, n);
     r.src = PushArrayNoZero(arena, u64, n);
     r.young = PushArray(arena, u8, n);
+    r.passing = PushArray(arena, u8, n);
+    r.when = ghc_collections_of(p, &r.big);
     /* What is new: a block of the nursery, or a big object since the last collection. Both say in their descriptor (gen_no
      * at 40, dest_no at 42) that they are of generation 0 and go to generation 0 next; what a collection has kept goes on
      * to 1, though it be in 0 for one more */
@@ -1459,12 +1479,15 @@ internal GhcReading reading_begin(Proc *p, Arena *arena, Chunk const *chunks, u3
         r.total += r.want[i];
         r.young[i] = GetLE(desc, 8) == chunks[i].addr && GetLE(desc + 40, 4) == 0 &&
                      !(GetLE(desc + 46, 2) & GHC_BF_EVACUATED); /* (with one generation all that is old is so, too) */
+        r.passing[i] = !r.young[i] && GetLE(desc + 40, 2) != GetLE(desc + 42, 2);
     }
     return r;
 }
 
 typedef enum {
     Read_Old,
+    Read_Passing, /* of the old, those; and the others */
+    Read_Kept,
     Read_Young,
     Read_Both,
 } GhcWhich;
@@ -1481,6 +1504,8 @@ internal u32 reading_batch(GhcReading *r, Arena *data, u32 first, GhcWhich which
     u8 *bytes[BATCH];
     for (; to < r->n && count < BATCH && (!count || batch + r->want[to] <= MB(16)); to++) {
         if (which != Read_Both && r->young[to] != (which == Read_Young))
+            continue;
+        if ((which == Read_Passing && !r->passing[to]) || (which == Read_Kept && r->passing[to]))
             continue;
         at[count] = to;
         groups[count] = read->chunks[to];
@@ -1501,20 +1526,40 @@ internal u32 reading_batch(GhcReading *r, Arena *data, u32 first, GhcWhich which
         if (!still_there(c, was, was, r->young[i]) ||
             !still_there(c, was, after + (usize)k * GHC_BDESCR, r->young[i])) {
             read->got[i] = 0; /* collected meanwhile */
-            r->lost += r->young[i] ? 0 : c->used;
+            *(r->passing[i] ? &r->lost_passing : &r->lost) += r->young[i] ? 0 : c->used;
         }
-        r->old += r->young[i] ? 0 : c->used;
+        *(r->passing[i] ? &r->old_passing : &r->old) += r->young[i] ? 0 : c->used;
     }
     ArenaTempEnd(now);
     return to;
 }
 
+/* What was read of the old, is it to be shown? Not where much of what is kept is gone from where it was. What is passing goes with
+ * every collection, hundreds a second in a program that makes much (GHC's nursery is 4 MB): strict wants that, too; else it may
+ * be missing, said as not read, while it is the lesser part */
+internal b32 reading_holds(GhcReading const *r, b32 strict) {
+    if (strict)
+        return r->lost + r->lost_passing <= (r->old + r->old_passing) / 50;
+    return r->lost <= r->old / 50 && r->lost_passing <= r->old / 2;
+}
+
+/* what is read of these is not to be said */
+internal void reading_drop(GhcReading *r, u8 const *those) {
+    for (u32 i = 0; i < r->n; i++)
+        r->read.got[i] = those[i] ? 0 : r->read.got[i];
+}
+
 /* The old first: a collection moves that, and there is often little of it beside what is new, which may be 64 MB and more for
- * each processor (+RTS -A). false: a collection came before it was read */
-internal b32 reading_old(GhcReading *r, Arena *data) {
+ * each processor (+RTS -A). What is passing before all else, and only what was read of it before the next collection came */
+internal void reading_old(GhcReading *r, Arena *data) {
     for (u32 to = 0; to < r->n;)
-        to = reading_batch(r, data, to, Read_Old);
-    return r->lost <= r->old / 50;
+        to = reading_batch(r, data, to, Read_Passing);
+    if (ghc_collections(r->p) != r->when) {
+        reading_drop(r, r->passing);
+        r->lost_passing = r->old_passing;
+    }
+    for (u32 to = 0; to < r->n;)
+        to = reading_batch(r, data, to, Read_Kept);
 }
 
 internal void reading_young(GhcReading *r, Arena *data) {
@@ -1530,8 +1575,8 @@ internal void reading_index(GhcReading *r, Arena *arena) {
             r->read.group[(r->read.chunks[i].addr + at - r->read.lo) / GHC_BLOCK] = i + 1;
 }
 
-/* one count of these block groups; false: a collection came between */
-internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
+/* one count of these block groups; false: a collection came between (strict: reading_holds) */
+internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, b32 strict, Arena *arena, HeapTypes *out) {
     enum {
         LINKS = 1 << 16
     };
@@ -1554,7 +1599,9 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
     u64 room_young = 0, room_old = 0, room_slots = 0, sizes = 0;
     Arena *data = ArenaAlloc((linked ? reading.total + (u64)n * 24 : (u64)MB(64)) + GB(5));
     /* (all of it read before any is counted, where it is all held: the less time between, the less moves) */
-    b32 read_all = !linked || reading_old(&reading, data);
+    if (linked)
+        reading_old(&reading, data);
+    b32 read_all = !linked || reading_holds(&reading, strict);
     if (linked && read_all)
         reading_young(&reading, data);
     for (u32 from = 0; read_all && from < n;) {
@@ -1597,7 +1644,7 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
 
     /* Read across a collection of the old, most of it is gone from where it was: no count at all is better than one of
      * what was left. (One of the young moves little) */
-    if (reading.lost > reading.old / 50) {
+    if (!reading_holds(&reading, strict)) {
         ArenaRelease(data);
         ScratchRelease(t);
         return b_false;
@@ -1658,13 +1705,14 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
 
 internal b32 ghc_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
     enum {
-        TIMES = 4
+        TIMES = 8,
+        STRICT = 4
     };
     if (!n)
         return b_false;
     u32 allocator = chunks[0].allocator;
     for (u32 i = 0; i < TIMES; i++) {
-        if (ghc_count(p, chunks, n, arena, out))
+        if (ghc_count(p, chunks, n, i < STRICT, arena, out))
             return b_true;
         chunks = ghc_walk(p, Proc_Maps(p, arena), allocator, arena, &n);
     }
@@ -1690,26 +1738,21 @@ typedef struct {
 
 #define GHC_CONSTANT 256 /* bytes of a constant of the program read */
 
-/* how many collections there were, by GHC's own count (rts/Stats.c), and one more; 0: a program without its symbols */
-internal u64 ghc_collections(Proc *p) {
-    u64 stats = Proc_SymbolAddress(p, Str8Lit("stats"));
-    b32 ok = b_false;
-    u64 both = stats ? Rt_ReadWord(p, stats, &ok) : 0, all = both & 0xffffffff, major = both >> 32;
-    return ok && major <= all ? all + 1 : 0;
-}
-
 internal void moment_end(GhcMoment *m) {
     if (m->data)
         ArenaRelease(m->data);
     ScratchRelease(m->t);
 }
 
-/* false: it is too big to be held, or collected all the time */
+/* The heap at one moment: no collection came while it was read. If they come too often for that, only what is kept: that stays where
+ * it is till a big one, so what it says of others that are kept is so; all that moves at every collection is then not
+ * known. false: it is too big to be held, or collected all the time */
 internal b32 moment_begin(GhcMoment *m, Proc *p, Chunk const *chunks, u32 n, Arena *arena) {
     /* (a busy program collects many times a second: tried for as long as one hardly notices) */
     enum {
         TIMES = 200,
-        MS = 250
+        MS = 250,
+        STRICT_MS = 100
     };
     u64 begun = OS_NowMs();
     *m = (GhcMoment){ .p = p, .arena = arena };
@@ -1722,22 +1765,29 @@ internal b32 moment_begin(GhcMoment *m, Proc *p, Chunk const *chunks, u32 n, Are
     u32 allocator = chunks[0].allocator;
     for (u32 time = 0; time < TIMES && n && (time < 4 || OS_NowMs() - begun < MS); time++) {
         m->t = ScratchGet(&arena, 1);
-        m->when = ghc_collections(p);
         if (time)
             chunks = ghc_walk(p, Proc_Maps(p, m->t.arena), allocator, m->t.arena, &n);
         if (n) {
             m->c = ghc_census(p, m->t.arena);
             m->constants = Rt_CacheMake(m->t.arena, 1 << 13);
             m->reading = reading_begin(p, m->t.arena, chunks, n);
+            m->when = m->reading.when;
             if (m->reading.total <= MB(512) && m->reading.read.blocks <= (1u << 24)) {
                 m->data = ArenaAlloc(m->reading.total + (u64)n * 24 + GB(1));
-                b32 whole = reading_old(&m->reading, m->data) && ghc_collections(p) == m->when;
+                reading_old(&m->reading, m->data);
+                u64 big, now = ghc_collections_of(p, &big);
+                b32 whole = reading_holds(&m->reading, b_true) && now == m->when;
+                if (!whole && OS_NowMs() - begun >= STRICT_MS && now && m->when && big == m->reading.big &&
+                    reading_holds(&m->reading, b_false) && !has_segments(chunks, n)) {
+                    reading_drop(&m->reading, m->reading.passing);
+                    reading_index(&m->reading, m->t.arena);
+                    return b_true; /* (of what is new nothing was read: got is 0) */
+                }
                 if (whole) {
                     /* (what is new after them; if a collection comes now, other objects may be in its place: none of it then) */
                     reading_young(&m->reading, m->data);
-                    b32 moved = ghc_collections(p) != m->when;
-                    for (u32 i = 0; moved && i < n; i++)
-                        m->reading.read.got[i] = m->reading.young[i] ? 0 : m->reading.read.got[i];
+                    if (ghc_collections(p) != m->when)
+                        reading_drop(&m->reading, m->reading.young);
                     reading_index(&m->reading, m->t.arena);
                     return b_true;
                 }
@@ -2909,7 +2959,8 @@ internal int place_order(void const *a, void const *b, void *ctx) {
 
 /* one reading, counted by what made each (of what outlived a collection, as the types are); false: a collection came
  * between */
-internal b32 ghc_made_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, GhcCensus *c, GhcMades *made) {
+internal b32 ghc_made_count(Proc *p, Chunk const *chunks, u32 n, b32 strict, Arena *arena, GhcCensus *c,
+                            GhcMades *made) {
     GhcReading reading = reading_begin(p, arena, chunks, n);
     GhcRead *read = &reading.read;
     Arena *data = ArenaAlloc(GB(5));
@@ -2928,13 +2979,14 @@ internal b32 ghc_made_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, G
         from = to;
     }
     ArenaRelease(data);
-    return reading.lost <= reading.old / 50;
+    return reading_holds(&reading, strict);
 }
 
 internal u32 ghc_places(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u32 max, HeapPlace *out,
                         String8 *told) {
     enum {
-        TIMES = 4
+        TIMES = 8,
+        STRICT = 4
     };
     *told = Str8(0, 0);
     if (!n)
@@ -2948,7 +3000,7 @@ internal u32 ghc_places(Proc *p, Chunk const *chunks, u32 n, Arena *arena, Strin
         if (i)
             chunks = ghc_walk(p, Proc_Maps(p, t.arena), allocator, t.arena, &n);
         made = (GhcMades){ 0 };
-        whole = n && ghc_made_count(p, chunks, n, t.arena, c, &made);
+        whole = n && ghc_made_count(p, chunks, n, i < STRICT, t.arena, c, &made);
     }
     if (!whole) {
         ScratchRelease(t);

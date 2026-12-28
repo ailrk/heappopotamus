@@ -52,6 +52,9 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   program's memory is made of. Each type says how much it holds of
   the libraries' types, about, and `growing` goes by that: it leads to the
   `Session` and not to its strings. The other grains are under `g`, as before.
+  In a program that collects hundreds of times a second what has just outlived
+  its first collection may be gone before it is read: its size then stands in
+  `in use, not read`.
 - **A .NET program's map opens by type** (.NET 8, 9 and 10): its own classes,
   how many of each and how many bytes, with their names as C# writes them;
   what its packages and the framework have, apart; what holds what, as the
