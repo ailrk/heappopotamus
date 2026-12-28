@@ -54,7 +54,7 @@
   </figure>
   <figure class="shot">
     <img src="img/editor.png" width="1400" height="860" alt="The heap of a small bank program. Beside the map, the bytes of its accounts, each field in a colour; under them the fields of one account with their values, its last payment opened" loading="lazy">
-    <figcaption>What's in the memory: a bank's accounts as bytes, each field in its colour, and one account's values. A pointer opens to show what it leads to. Press e to change a value. This needs the program's debug info, and a lopan newer than 0.9.0 and the newest source of heappopotamus: neither is in a download yet.</figcaption>
+    <figcaption>What's in the memory: a bank's accounts as bytes, each field in its colour, and one account's values. A pointer opens to show what it leads to. Press e to change a value. This needs the program's debug info, lopan 0.10.0 or newer, and the newest source of heappopotamus, which is not in a download yet.</figcaption>
   </figure>
   <figure class="shot">
     <img src="img/c-chunk.png" width="1400" height="860" alt="Chunks of a linked list, each with its call site, size, first bytes, and a pointer line that links to the next chunk" loading="lazy">
@@ -88,7 +88,7 @@
     code you zoom through: lopan draws, heappopotamus tells it what is in the heap.</p>
   <p>Download the archive for your system from the
     <a href="https://github.com/ailrk/heappopotamus/releases/latest">newest release</a> and unpack it.
-    It needs lopan 0.9.0, glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13) and nothing else;
+    It needs lopan 0.9.0 or newer, glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13) and nothing else;
     the program in it is <code>bin/heappopotamus</code>.</p>
   <p><strong>In 0.4.1 and older, change a value only in what <code>malloc</code> gave out in a C, C++ or
     Rust program, or in a global variable.</strong> Anywhere else (the heap of Haskell, Java, Python or

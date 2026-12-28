@@ -31,8 +31,8 @@ draws the map, heappopotamus tells it what to draw.
 
 ![the heap of a small bank program: a box for each function that allocated, lines between them; beside the map the bytes of its accounts, coloured by field, and the values of one account](docs/img/editor.png)
 
-The editor beside the map ([below](#the-editor)) needs a lopan newer than
-0.9.0, which isn't out yet. The map itself works with 0.9.0.
+The editor beside the map ([below](#the-editor)) needs lopan 0.10.0 or
+newer. The map itself works with 0.9.0.
 
 ## Try it
 
@@ -509,8 +509,8 @@ moves them. `g` goes to the other grains and back.
 ### The editor
 
 Select a box and press `o`: its bytes open beside the map, a page at a
-time, and the line at the foot says what is under the cursor. lopan 0.9.0
-shows these pages in a window over the map; what follows needs a newer one.
+time, and the line at the foot says what is under the cursor. What follows
+needs lopan 0.10.0 or newer.
 
 A panel stands beside the bytes. Its parts are tabs, and speak of the byte
 the cursor is on:
