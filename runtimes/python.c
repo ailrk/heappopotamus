@@ -722,8 +722,9 @@ typedef struct {
     RtCache type_at; /* a type object's address -> its form's place + 1; 0: it is none */
     RtCache by_key;
     PyCtx names;
-    b32 padded;          /* PYTHONMALLOC=debug, or developer mode: bytes before what a block is asked for (py_pad) */
-    String8 program;     /* the installed package that is the program (py_installed); empty: none */
+    b32 padded;      /* PYTHONMALLOC=debug, or developer mode: bytes before what a block is asked for (py_pad) */
+    String8 program; /* the installed package that is the program (py_installed); empty: none */
+    b32 live; /* asked again some time after it was read: what is shown of malloc's blocks is read once more (py_block_live) */
     struct PyMade *made; /* which line made each block (py_made); 0: not asked yet */
 } PyCensus;
 
@@ -793,14 +794,25 @@ internal u8 const *py_block_bytes(PyCensus *c, u32 block, u64 *size, u32 *got) {
     return bytes + pad;
 }
 
+/* A block of malloc's can be changed on its page (those of Python's own pools can't), and what was changed has to be seen at
+ * once: with `live` these bytes of it are as they are now */
+internal void py_block_live(PyCensus *c, u32 block, u64 addr, u8 const *bytes, u32 n) {
+    u8 *to = (u8 *)bytes;
+    u32 got = 0;
+    if (c->live && block >= c->big_first && n)
+        Proc_ReadMany(c->p, &addr, &to, &n, &got, 1);
+}
+
 /* bytes of the program: from what was read already, if they are there */
 internal u8 const *py_bytes(PyCensus *c, u64 addr, u32 n) {
     u64 start = 0, size;
     u32 got, block = py_block_at(c, addr, &start);
     if (block != PY_NONE) {
         u8 const *bytes = py_block_bytes(c, block, &size, &got);
-        if (addr + n <= start + got)
+        if (addr + n <= start + got) {
+            py_block_live(c, block, addr, bytes + (addr - start), n);
             return bytes + (addr - start);
+        }
     }
     return Rt_ReadBytes(c->p, c->arena, addr, n);
 }
@@ -1624,8 +1636,10 @@ internal PyCensus *py_moment(Proc *p, Chunk const *chunks, u32 n) {
     PyMoment *m = &Py_Moment;
     u64 now = OS_NowMs();
     if (m->arena && m->p == p && now - m->used_ms < MOMENT_MS &&
-        now - m->at_ms < Max((u64)MOMENT_MS, m->took_ms * TIMES))
+        now - m->at_ms < Max((u64)MOMENT_MS, m->took_ms * TIMES)) {
+        m->c.live = b_true;
         return m->whole ? &m->c : 0;
+    }
     py_moment_end();
     m->p = p;
     m->arena = ArenaAlloc(GB(64));
@@ -1769,6 +1783,7 @@ internal String8 py_says(PyCensus *c, Arena *arena, u64 addr) {
     if (at != PY_NONE) {
         o = py_block_bytes(c, at, &size, &got) + c->blocks[at].off;
         have = got - Min(got, (u32)c->blocks[at].off);
+        py_block_live(c, at, addr, o, Min(have, 1024u)); /* (it shows the beginning only) */
     } else {
         /* (None, True, the small numbers: in the interpreter's file) */
         have = 64;
@@ -2041,7 +2056,9 @@ internal HeapObject py_object(PyCensus *c, Arena *arena, u32 block, u64 only, u3
     u32 got;
     u8 const *b = py_block_bytes(c, block, &size, &got), *o = b + self->off;
     u32 have = got > self->off ? got - self->off : 0;
-    u64 addr = py_addr(c, block), type = have >= 16 ? GetLE(o + 8, 8) : 0;
+    u64 addr = py_addr(c, block);
+    py_block_live(c, block, addr, o, Min(have, (u32)KB(64)));
+    u64 type = have >= 16 ? GetLE(o + 8, 8) : 0;
     HeapObject out = { .addr = addr,
                        .size = (u32)Min(size - self->off, 0xffffffffull),
                        .key = Str8Copy(arena, c->types[self->type].is.key) };
@@ -2714,12 +2731,15 @@ typedef struct PyMade {
 internal PyMade *py_made(PyCensus *c) {
     if (c->made)
         return c->made;
+    b32 live = c->live; /* (it goes through all there is, and shows nothing of it) */
+    c->live = b_false;
     PyMade *made = PushStruct(c->arena, PyMade);
     made->codes = py_codes(c);
     made->own = py_files_own(&made->codes);
     made->sites = PushArray(c->arena, PySite, c->block_count + 1);
     made->ids = Rt_CacheMake(c->arena, 1 << 16);
     made->traced = py_traced(c, &made->own, made->sites);
+    c->live = live;
     return c->made = made;
 }
 
@@ -3122,6 +3142,8 @@ internal u32 py_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 a
     PyCensus *c = py_moment(p, chunks, n);
     if (!c)
         return 0;
+    b32 live = c->live; /* (first all there is is gone through) */
+    c->live = b_false;
     u32 count = 0, kept = 0;
     u32 target = PY_NONE;
     if (c) {
@@ -3178,6 +3200,7 @@ internal u32 py_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 a
             holder[k] = i;
         }
     }
+    c->live = live;
     for (u32 k = 0; k < kept; k++) {
         out[k].fields = 0;
         out[k].field_count = 0;
