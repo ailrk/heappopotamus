@@ -167,6 +167,12 @@ internal u32 vm_read_table(Proc *p, Arena *a, u64 table, u64 stride, u64 name_of
     VmEntry *e = PushArrayNoZero(a, VmEntry, cap);
     if (!table || !stride || stride > 256)
         return 0;
+    /* (each part within its entry: the program may be writing there, or ending) */
+    u64 parts[] = { name_off, name2_off == ~0ull ? 0 : name2_off, static_off == ~0ull ? 0 : static_off, value_off,
+                    address_off };
+    for (u32 i = 0; i < ArrayCount(parts); i++)
+        if (parts[i] > stride - Min(stride, 8ull))
+            return 0;
     for (u64 at = table;; at += 64 * stride) {
         u8 *batch = Rt_ReadBytes(p, a, at, (u32)(64 * stride));
         if (!batch)
