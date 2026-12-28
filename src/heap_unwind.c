@@ -90,6 +90,7 @@ typedef struct {
     i64 data_step;
     u32 encoding;  /* of addresses */
     b32 augmented; /* its functions' entries have more, with its length before it */
+    u32 returns;   /* the register whose place is the return address's */
 } Cie;
 
 /* the entry at `at`: a reader of it alone, past its length; *next where the one after it begins */
@@ -124,9 +125,9 @@ internal b32 cie_read(String8 section, u64 at, Cie *cie) {
     cie->code_step = rd_leb(&r, b_false);
     cie->data_step = (i64)rd_leb(&r, b_true);
     if (version == 1)
-        rd_fixed(&r, 1); /* the return address's register */
+        cie->returns = (u32)rd_fixed(&r, 1);
     else
-        rd_leb(&r, b_false);
+        cie->returns = (u32)rd_leb(&r, b_false);
     if (says[0] == 'z') {
         cie->augmented = b_true;
         u64 more = rd_leb(&r, b_false), begins = r.at;
@@ -196,13 +197,21 @@ typedef struct {
     i64 offset;
 } Rule;
 
+/* how the canonical address is found: a register and so much more */
+typedef struct {
+    b32 known;
+    u32 reg;
+    i64 offset;
+} Canonical;
+
 /* runs instructions up to pc, from address *at on; `first`: the rule they all begin with (what "restore" means) */
-internal b32 rules_run(Reader *r, Cie const *cie, u64 section_address, u64 pc, u32 reg, u64 *at, Rule first,
-                       Rule *rule) {
+internal b32 rules_run(Reader *r, Cie const *cie, u64 section_address, u64 pc, u32 reg, u64 *at, Rule first, Rule *rule,
+                       Canonical *cfa) {
     enum {
         DEEPEST = 16
     };
     Rule kept[DEEPEST];
+    Canonical kept_cfa[DEEPEST], next = *cfa;
     u32 depth = 0;
     while (r->at < r->s.size && !r->bad) {
         u32 op = (u32)rd_fixed(r, 1), low = op & 0x3f;
@@ -268,26 +277,37 @@ internal b32 rules_run(Reader *r, Cie const *cie, u64 section_address, u64 pc, u
             case 0x0a: /* remember_state */
                 if (depth == DEEPEST)
                     return b_false;
+                kept_cfa[depth] = *cfa;
                 kept[depth++] = *rule;
                 break;
             case 0x0b: /* restore_state */
                 if (!depth)
                     return b_false;
                 *rule = kept[--depth];
+                next = kept_cfa[depth];
                 break;
-            case 0x0c: /* def_cfa, def_cfa_sf: how the canonical address is found, which is not asked here */
-            case 0x12:
-                rd_leb(r, b_false);
-                rd_leb(r, b_false);
+            case 0x0c: /* def_cfa, def_cfa_sf: how the canonical address is found */
+            case 0x12: {
+                u32 from = (u32)rd_leb(r, b_false);
+                i64 more = op == 0x0c ? (i64)rd_leb(r, b_false) : (i64)rd_leb(r, b_true) * cie->data_step;
+                next = (Canonical){ b_true, from, more };
                 break;
-            case 0x0d: /* def_cfa_register, def_cfa_offset, def_cfa_offset_sf, GNU_args_size */
-            case 0x0e:
+            }
+            case 0x0d: /* def_cfa_register */
+                next.reg = (u32)rd_leb(r, b_false);
+                break;
+            case 0x0e: /* def_cfa_offset, def_cfa_offset_sf */
+                next.offset = (i64)rd_leb(r, b_false);
+                break;
             case 0x13:
-            case 0x2e:
+                next.offset = (i64)rd_leb(r, b_true) * cie->data_step;
+                break;
+            case 0x2e: /* GNU_args_size */
                 rd_leb(r, b_false);
                 break;
-            case 0x0f: /* def_cfa_expression */
+            case 0x0f: /* def_cfa_expression: not worked out */
                 rd_skip(r, rd_leb(r, b_false));
+                next.known = b_false;
                 break;
             default:
                 return b_false;
@@ -296,6 +316,7 @@ internal b32 rules_run(Reader *r, Cie const *cie, u64 section_address, u64 pc, u
         if (to > pc)
             return !r->bad; /* what comes now is of later on */
         *at = to;
+        *cfa = next;
         if (which == reg)
             *rule = now;
     }
@@ -321,7 +342,8 @@ b32 Unwind_Function(UnwindTables const *t, u64 pc, u64 *from) {
     return in != 0;
 }
 
-b32 Unwind_Saved(UnwindTables const *t, u64 pc, u32 reg, i64 *offset) {
+/* the rules for one register at pc, and how the canonical address is found there. reg ~0: the return address's */
+internal b32 rules_at(UnwindTables const *t, u64 pc, u32 reg, Rule *rule, Canonical *cfa) {
     UnwindRange const *in = range_at(t, pc);
     if (!in)
         return b_false;
@@ -330,13 +352,36 @@ b32 Unwind_Saved(UnwindTables const *t, u64 pc, u32 reg, i64 *offset) {
     u64 from, to, next;
     if (!fde_read(t, in->at, &cie, &code, &from, &to, &next))
         return b_false;
+    if (reg == ~0u)
+        reg = cie.returns;
     Rule first = { 0 };
+    *cfa = (Canonical){ 0 };
     u64 at = from;
-    if (!rules_run(&cie.code, &cie, t->address, pc, reg, &at, first, &first))
+    if (!rules_run(&cie.code, &cie, t->address, pc, reg, &at, first, &first, cfa))
         return b_false;
-    Rule rule = first;
-    if (!rules_run(&code, &cie, t->address, pc, reg, &at, first, &rule) || !rule.saved)
+    *rule = first;
+    return rules_run(&code, &cie, t->address, pc, reg, &at, first, rule, cfa);
+}
+
+b32 Unwind_Saved(UnwindTables const *t, u64 pc, u32 reg, i64 *offset) {
+    Rule rule;
+    Canonical cfa;
+    if (!rules_at(t, pc, reg, &rule, &cfa) || !rule.saved)
         return b_false;
     *offset = rule.offset;
+    return b_true;
+}
+
+b32 Unwind_Returns(UnwindTables const *t, u64 pc, i64 *offset) {
+    return Unwind_Saved(t, pc, ~0u, offset);
+}
+
+b32 Unwind_Canonical(UnwindTables const *t, u64 pc, u32 *reg, i64 *offset) {
+    Rule rule;
+    Canonical cfa;
+    if (!rules_at(t, pc, ~0u, &rule, &cfa) || !cfa.known)
+        return b_false;
+    *reg = cfa.reg;
+    *offset = cfa.offset;
     return b_true;
 }

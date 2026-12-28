@@ -540,6 +540,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                         if (v.kind == 3 && v.block_len == 1)
                             d.loc = v.block[0] == 0x9c                           ? L_cfa
                                     : Arch_IsFpRegister(Arch_Here(), v.block[0]) ? L_fp
+                                    : v.block[0] == 0x50 + Arch_Here()->dwarf_sp ? L_sp
                                                                                  : L_none;
                         break;
                     case 0x02: /* location: a global's, DW_OP_addr or DW_OP_addrx alone; a local's, from its

@@ -1189,7 +1189,7 @@ internal b32 stop_is_kept(void) {
 
 /* What each machine answers (src/arch.h), all of them asked on whichever this is */
 internal b32 machines_answer(void) {
-    u64 cfa = 0, mmapped_x86 = 0x7ffff7e00000, mmapped_arm = 0xfffff7e00000;
+    u64 cfa = 0, to, held, below, mmapped_x86 = 0x7ffff7e00000, mmapped_arm = 0xfffff7e00000;
     struct {
         char const *what;
         b32 holds;
@@ -1200,6 +1200,26 @@ internal b32 machines_answer(void) {
         { "arm64: the kernel's is none", !Arch_IsAddress(&Arch_Arm64, 0xffff000000000000) },
         { "x86-64: the canonical address, past the record",
           Arch_FrameBase(&Arch_X86_64, 0x1000, &cfa) && cfa == 0x1010 },
+        { "x86-64: a call says where it leads",
+          Arch_Calls(&Arch_X86_64, (u8 const[8]){ 0x90, 0x90, 0x90, 0xe8, 0xf0, 0xff, 0xff, 0xff }, 0x2000, &to,
+                     &held) &&
+              to == 0x1ff0 && !held },
+        { "x86-64: or by which word it does",
+          Arch_Calls(&Arch_X86_64, (u8 const[8]){ 0x90, 0x90, 0xff, 0x15, 0x10, 0, 0, 0 }, 0x2000, &to, &held) && !to &&
+              held == 0x2010 },
+        { "x86-64: a call by a register is one",
+          Arch_Calls(&Arch_X86_64, (u8 const[8]){ 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xff, 0xd3 }, 0x2000, &to,
+                     &held) &&
+              !to && !held },
+        { "x86-64: a jump isn't",
+          !Arch_Calls(&Arch_X86_64, (u8 const[8]){ 0x90, 0x90, 0x90, 0xe9, 1, 0, 0, 0 }, 0x2000, &to, &held) },
+        { "x86-64: how far a function moves its stack pointer: three pushes and sub $0x20",
+          Arch_StackBelow(&Arch_X86_64,
+                          (u8 const[]){ 0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x20 },
+                          13, &below) &&
+              below == 0x38 },
+        { "x86-64: none without a frame pointer",
+          !Arch_StackBelow(&Arch_X86_64, (u8 const[]){ 0x41, 0x57, 0x48, 0x83, 0xec, 0x20 }, 6, &below) },
         { "arm64: the canonical address is not fixed", !Arch_FrameBase(&Arch_Arm64, 0x1000, &cfa) },
         { "x86-64: rbp is the frame pointer, x29's number is not",
           Arch_IsFpRegister(&Arch_X86_64, 0x56) && !Arch_IsFpRegister(&Arch_X86_64, 0x6d) },

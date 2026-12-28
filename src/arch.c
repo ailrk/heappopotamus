@@ -11,7 +11,7 @@ Arch const *Arch_Here(void) {
     return &Arch_Arm64;
 #else
     /* none that is known: its frames are not followed, and any address of 48 bits is taken for one */
-    static Arch const unknown = ARCH("this machine", 48, 0, 0, 0, 0, b_false);
+    static Arch const unknown = ARCH("this machine", 48, 0, 0, 0, 0, b_false, 0, 0);
     return &unknown;
 #endif
 }
@@ -29,6 +29,16 @@ b32 Arch_FrameBase(Arch const *a, u64 fp, u64 *cfa) {
 
 b32 Arch_IsFpRegister(Arch const *a, u8 dwarf_op) {
     return a->frame_record && dwarf_op == 0x50 + a->dwarf_fp; /* DW_OP_reg0 and its number */
+}
+
+b32 Arch_Calls(Arch const *a, u8 const *code, u64 end, u64 *to, u64 *held) {
+    *to = *held = 0;
+    return a->calls && a->calls(code + ARCH_CALL_MOST, end, to, held);
+}
+
+b32 Arch_StackBelow(Arch const *a, u8 const *code, u32 len, u64 *below) {
+    *below = 0;
+    return a->stack_below && a->stack_below(code, len, below);
 }
 
 u64 Arch_ReturnAddress(Arch const *a, u64 saved) {

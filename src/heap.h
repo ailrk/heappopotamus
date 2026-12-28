@@ -679,6 +679,12 @@ b32 Dwarf_Line(Proc *p, Mappings maps, u64 pc, Arena *arena, String8 *file, u32 
  * machine, or by its file's unwind tables. pc: where the function is, in the call it waits for. false: not said */
 b32 Dwarf_FrameBase(Proc *p, Mappings maps, u64 pc, u64 fp, u64 *base);
 
+/* The frames of a thread that waits at pc, by the unwind tables, from its stack pointer up, whether or not its functions keep a
+ * frame pointer; `stack`: the `len` bytes there are at sp. Adds them to `out`. True: to the outermost one. Else it ends where the
+ * tables say nothing, or want a register that only the thread itself has */
+struct RtFrames;
+b32 Dwarf_Frames(Proc *p, Mappings maps, u64 pc, u64 sp, u8 const *stack, u64 len, struct RtFrames *out);
+
 /* the variables of a function's frame on a thread's stack, by its debug info: pc an address in the
  * function (where it is, in that frame), fp its frame pointer (the address of its saved one), frame the
  * address the page's offsets are from. Those whose place is said from the frame's base are given (a

@@ -30,16 +30,25 @@ typedef struct {
     /* A return address saved on a stack may be signed (arm64's pointer authentication: a signature in the bits
      * over an address's): b_true, those bits are not the address's */
     b32 signed_returns;
+    /* the call that ends just before `last` (a pointer behind it), at the address `end`: where it leads, or, if it says
+     * that by a word in memory, where that word is (`held`); neither: by a register. false: it is no call. 0: not
+     * read on this machine */
+    b32 (*calls)(u8 const *last, u64 end, u64 *to, u64 *held);
+    /* how far under its frame pointer a function puts its stack pointer, by the instructions that it begins with.
+     * false: they are others than usual, or it keeps no frame pointer. 0: not read on this machine */
+    b32 (*stack_below)(u8 const *code, u32 len, u64 *below);
 } Arch;
 
-#define ARCH(name_, addr_bits_, frame_record_, dwarf_fp_, dwarf_sp_, cfa_from_fp_, signed_returns_)                    \
+#define ARCH(name_, addr_bits_, frame_record_, dwarf_fp_, dwarf_sp_, cfa_from_fp_, signed_returns_, calls_, below_)    \
     { .name = (name_),                                                                                                 \
       .addr_bits = (addr_bits_),                                                                                       \
       .frame_record = (frame_record_),                                                                                 \
       .dwarf_fp = (dwarf_fp_),                                                                                         \
       .dwarf_sp = (dwarf_sp_),                                                                                         \
       .cfa_from_fp = (cfa_from_fp_),                                                                                   \
-      .signed_returns = (signed_returns_) }
+      .signed_returns = (signed_returns_),                                                                             \
+      .calls = (calls_),                                                                                               \
+      .stack_below = (below_) }
 
 extern Arch const Arch_X86_64, Arch_Arm64;
 
@@ -54,6 +63,13 @@ b32 Arch_FrameBase(Arch const *a, u64 fp, u64 *cfa);
 b32 Arch_IsFpRegister(Arch const *a, u8 dwarf_op);
 /* a return address as it was saved on a stack, without its signature if the machine may put one in */
 u64 Arch_ReturnAddress(Arch const *a, u64 saved);
+/* Does the code before a return address call something, and what? `code`: the ARCH_CALL_MOST bytes that end at the address `end`;
+ * *to and *held as in Arch.calls, else 0 */
+#define ARCH_CALL_MOST 8
+b32 Arch_Calls(Arch const *a, u8 const *code, u64 end, u64 *to, u64 *held);
+/* Arch.stack_below, of the code that a function begins with: at most so many bytes are looked at */
+#define ARCH_BEGINNING_MOST 48
+b32 Arch_StackBelow(Arch const *a, u8 const *code, u32 len, u64 *below);
 /* the bytes of a page of memory here, asked of the system: 4 KB, on arm64 16 or 64 KB too. (Not a runtime's own
  * pages, nor the map's: those are what they are) */
 u64 Arch_PageSize(void);

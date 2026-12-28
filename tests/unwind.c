@@ -1,5 +1,6 @@
 /* unwind EH_FRAME ADDRESS REGISTER [BROKEN]: heap_unwind.c by itself. The addresses on stdin (hex, one a line), each
- * with where the register is saved there, from the canonical frame address, or `-`: as readelf says it. With
+ * with where the register is saved there, from the canonical frame address, or `-`: as readelf says it; REGISTER
+ * `canonical`: from which register that address is found, and how far above it, `7+16`. With
  * BROKEN, that many times the section with some bytes changed or its end cut off, and nothing said: it is only not
  * to crash, nor to go on for ever */
 #include "heap_unwind.h"
@@ -15,7 +16,8 @@ int main(int argc, char **argv) {
     Arena *arena = ArenaAlloc(GB(1));
     String8 section = OS_FileRead(arena, Str8C(argv[1]));
     u64 address = strtoull(argv[2], 0, 16);
-    u32 reg = (u32)atoi(argv[3]);
+    b32 canonical = Str8Match(Str8C(argv[3]), Str8Lit("canonical"));
+    u32 reg = (u32)atoi(argv[3]), from;
     UnwindTables t = Unwind_Read(arena, section, address);
     i64 offset;
 
@@ -37,6 +39,8 @@ int main(int argc, char **argv) {
         UnwindTables broken = Unwind_Read(temp.arena, Str8(bytes, size), address);
         for (u32 i = 0; i < broken.count; i++)
             Unwind_Saved(&broken, broken.ranges[i].to - 1, reg, &offset);
+        for (u32 i = 0; i < broken.count; i++)
+            Unwind_Canonical(&broken, broken.ranges[i].to - 1, &from, &offset);
         free(bytes);
         ScratchRelease(temp);
     }
@@ -44,7 +48,9 @@ int main(int argc, char **argv) {
 
     char asked[64];
     while (fgets(asked, sizeof(asked), stdin)) {
-        if (Unwind_Saved(&t, strtoull(asked, 0, 16), reg, &offset))
+        if (canonical && Unwind_Canonical(&t, strtoull(asked, 0, 16), &from, &offset))
+            printf("%u%+lld\n", from, (long long)offset);
+        else if (!canonical && Unwind_Saved(&t, strtoull(asked, 0, 16), reg, &offset))
             printf("%lld\n", (long long)offset);
         else
             printf("-\n");

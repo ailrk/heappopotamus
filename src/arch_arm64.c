@@ -6,4 +6,4 @@
  */
 #include "arch.h"
 
-Arch const Arch_Arm64 = ARCH("arm64", 48, 16, 29, 31, 0, b_true);
+Arch const Arch_Arm64 = ARCH("arm64", 48, 16, 29, 31, 0, b_true, 0, 0);

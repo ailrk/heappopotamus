@@ -664,7 +664,8 @@ internal void frames_in(Census *c, DwState *s, Proc *p, Mappings maps) {
         u64 vaddr, base;
         DwFile *df = Proc_FileAddress(p, maps, frames->pc[f], &path, &vaddr) ? Dw_File(p, s, path) : 0;
         i64 fn = df ? Dw_Function(df, vaddr) : -1;
-        if (fn < 0 || !Dw_FrameBase(p, maps, df, fn, frames->pc[f], frames->fp[f], &base))
+        if (fn < 0 ||
+            !Dw_FrameBase(p, maps, df, fn, frames->pc[f], frames->fp[f], frames->sp[f], frames->base[f], &base))
             continue;
         for (u32 i = (u32)fn + 1; i < df->count && df->dies[i].depth > df->dies[fn].depth; i++) {
             Die *v = &df->dies[i];

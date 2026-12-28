@@ -145,6 +145,11 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
         if (!b)
             continue;
         u16 cls = (u16)(slot + 1);
+        /* By the unwind tables, for debug info alone (a program without frame pointers has its frames there); what they
+         * don't reach is taken from the frame pointers, below */
+        u32 const by_tables = roots->count;
+        b32 whole = th->sp && th->pc && !(th->sp & 7) && Dwarf_Frames(p, maps, th->pc, sp, b, len, roots);
+        u32 const tables_end = roots->count;
 #define ST_ADD(lo_, hi_, kind_, pc_, fp_)                                                                              \
     do {                                                                                                               \
         if ((hi_) > (lo_) && nf < cap) {                                                                               \
@@ -179,9 +184,14 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
             u64 end = st_frame_end(p, maps, ret - 1, caller, up, sp + len);
             ST_ADD(from, end, ST_FRAME, ret - 1, caller);
             from = end;
-            if (roots->count < ArrayCount(roots->pc)) {
+            b32 known = whole;
+            for (u32 k = by_tables; k < tables_end && !known; k++)
+                known = roots->pc[k] == ret - 1 && roots->base[k] == end;
+            if (!known && roots->count < ArrayCount(roots->pc)) {
                 roots->pc[roots->count] = ret - 1;
-                roots->fp[roots->count++] = caller;
+                roots->fp[roots->count] = caller;
+                roots->sp[roots->count] = roots->base[roots->count] = 0;
+                roots->count++;
             }
             at = caller - sp;
         }

@@ -341,7 +341,77 @@ b32 Dwarf_FrameBase(Proc *p, Mappings maps, u64 pc, u64 fp, u64 *base) {
     return b_true;
 }
 
-b32 Dw_FrameBase(Proc *p, Mappings maps, DwFile *df, i64 fn, u64 pc, u64 fp, u64 *base) {
+/* The frame pointer of the innermost function that keeps one, if those further in left it alone: then it is in the thread's
+ * register, and that isn't read without stopping it. But the function's first instructions say how far under it they put the
+ * stack pointer; and there has to be an address that it returns to, behind a call, of this function if the call says whose.
+ * 0: not found so */
+internal u64 fp_found(Proc *p, Mappings maps, UnwindTables const *t, u64 vaddr, u64 pc, u64 sp, u64 above,
+                      u8 const *stack, u64 len, u64 low) {
+    i64 back;
+    u64 start, below, fp = 0;
+    if (!Unwind_Returns(t, vaddr, &back) || !Unwind_Function(t, vaddr, &start))
+        return 0;
+    u64 const entry = pc - (vaddr - start);
+    ArenaTemp temp = ScratchGet(0, 0);
+    u32 most = (u32)Min(vaddr - start, (u64)ARCH_BEGINNING_MOST);
+    u8 *code = most ? Rt_ReadBytes(p, temp.arena, entry, most) : 0;
+    if (code && Arch_StackBelow(Arch_Here(), code, most, &below)) {
+        u64 at = sp + below + above + (u64)back - low, to = 0, held = 0;
+        u64 ret = at < len && at + 8 <= len ? Arch_ReturnAddress(Arch_Here(), GetLE(stack + at, 8)) : 0;
+        Mapping *m = ret > 4096 ? Maps_Find(maps, ret) : 0;
+        u8 *call = m && m->executable ? Rt_ReadBytes(p, temp.arena, ret - ARCH_CALL_MOST, ARCH_CALL_MOST) : 0;
+        b32 calls = call && Arch_Calls(Arch_Here(), call, ret, &to, &held);
+        u8 *said = held ? Rt_ReadBytes(p, temp.arena, held, 8) : 0;
+        to = said ? GetLE(said, 8) : to;
+        if (calls && (!to || to == entry))
+            fp = sp + below;
+    }
+    ScratchRelease(temp);
+    return fp;
+}
+
+b32 Dwarf_Frames(Proc *p, Mappings maps, u64 pc, u64 sp, u8 const *stack, u64 len, RtFrames *out) {
+    u64 const low = sp;
+    u64 fp = 0;
+    while (out->count < ArrayCount(out->pc)) {
+        u64 vaddr;
+        u32 reg;
+        i64 above, back, saved;
+        UnwindTables const *t = Proc_Unwind(p, maps, pc, &vaddr);
+        if (!t || !Unwind_Canonical(t, vaddr, &reg, &above))
+            return b_false;
+        if (reg == Arch_Here()->dwarf_fp && !fp)
+            fp = fp_found(p, maps, t, vaddr, pc, sp, (u64)above, stack, len, low);
+        u64 cfa = reg == Arch_Here()->dwarf_sp         ? sp + (u64)above
+                  : reg == Arch_Here()->dwarf_fp && fp ? fp + (u64)above
+                                                       : 0;
+        if (cfa <= sp || cfa & 7 || cfa - low > len)
+            return b_false;
+        u32 n = out->count++;
+        out->pc[n] = pc;
+        out->fp[n] = reg == Arch_Here()->dwarf_fp ? fp : 0;
+        out->sp[n] = sp;
+        out->base[n] = cfa;
+        if (!Unwind_Returns(t, vaddr, &back))
+            return b_true; /* (the outermost says that it returns to nowhere) */
+        u64 at = cfa + (u64)back - low;
+        if (at + 8 > len)
+            return b_false;
+        u64 ret = Arch_ReturnAddress(Arch_Here(), GetLE(stack + at, 8));
+        Mapping *m = ret > 4096 ? Maps_Find(maps, ret) : 0;
+        if (!ret)
+            return b_true;
+        if (!m || !m->executable)
+            return b_false;
+        if (Unwind_Saved(t, vaddr, Arch_Here()->dwarf_fp, &saved) && cfa + (u64)saved - low + 8 <= len)
+            fp = GetLE(stack + (cfa + (u64)saved - low), 8);
+        sp = cfa;
+        pc = ret - 1; /* (in the call it is back from) */
+    }
+    return b_false;
+}
+
+b32 Dw_FrameBase(Proc *p, Mappings maps, DwFile *df, i64 fn, u64 pc, u64 fp, u64 sp, u64 cfa, u64 *base) {
     u8 loc = df->dies[fn].loc;
     if (!loc && df->dies[fn].origin) {
         i64 o = Dw_At(df, df->dies[fn].origin);
@@ -349,9 +419,13 @@ b32 Dw_FrameBase(Proc *p, Mappings maps, DwFile *df, i64 fn, u64 pc, u64 fp, u64
     }
     if (loc == L_fp) {
         *base = fp;
-        return b_true;
+        return fp != 0;
     }
-    return loc == L_cfa && Dwarf_FrameBase(p, maps, pc, fp, base);
+    if (loc == L_sp || (loc == L_cfa && cfa)) {
+        *base = loc == L_sp ? sp : cfa;
+        return *base != 0;
+    }
+    return loc == L_cfa && fp && Dwarf_FrameBase(p, maps, pc, fp, base);
 }
 
 i64 Dw_VarType(DwFile *df, Die *v) {
@@ -377,7 +451,7 @@ u32 Dwarf_FrameFields(Proc *p, Mappings maps, u64 pc, u64 fp, u64 frame, PageVie
     u64 vaddr, base;
     DwFile *df = Proc_FileAddress(p, maps, pc, &path, &vaddr) ? Dw_File(p, s, path) : 0;
     i64 fn = df ? Dw_Function(df, vaddr) : -1;
-    if (fn < 0 || !Dw_FrameBase(p, maps, df, fn, pc, fp, &base))
+    if (fn < 0 || !Dw_FrameBase(p, maps, df, fn, pc, fp, 0, 0, &base))
         return 0;
     Emit e = { .p = p, .df = df, .arena = arena, .pg = page };
     for (u32 k = (u32)fn + 1; k < df->count && df->dies[k].depth > df->dies[fn].depth; k++) {

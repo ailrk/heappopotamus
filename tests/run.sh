@@ -604,8 +604,9 @@ if command -v rustc > /dev/null; then
     for o in 0 3; do
         rustc -g --edition 2021 -C opt-level=$o -o "$t/shop-rs" toys/shop.rs 2>/dev/null
         out=$("$hp" index --after 1500 --types "$t/shop-rs" 2>/dev/null | awk -F"$tab" '$1 == "type" { print $4 " " $9 }' > "$t/shop"
-            for want in '1 Kept' '70 Shape' '500 Pair' '25 Job' '20 Ware' '465 Expr' '100 Dog' '50 Bird' '80 ArcInner<shop::Account>' '60 RcInner<shop::Dog>' \
-                '42 LeafNode<u64, alloc::string::String>' '1 room for Shape' '300 (alloc::string::String, shop::Person)' '50 (u32, shop::Tool)' '50 Label' '40 Turn' '40 Label2' '5000 Row'; do grep -qxF "$want" "$t/shop" || echo "no $want;"; done
+            for want in '1 Kept' '470 Shape' '150 alloc::boxed::Box<dyn shop::Animal, alloc::alloc::Global>' '80 Arc<shop::Account, alloc::alloc::Global>' '60 Rc<shop::Dog, alloc::alloc::Global>' '90 (u32, alloc::string::String)' '500 Pair' '25 Job' '20 Ware' '465 Expr' '100 Dog' '50 Bird' '80 ArcInner<shop::Account>' '60 RcInner<shop::Dog>' \
+                '42 LeafNode<u64, alloc::string::String>' '300 (alloc::string::String, shop::Person)' '50 (u32, shop::Tool)' '50 Label' '40 Turn' '40 Label2' '5000 Row'; do grep -qxF "$want" "$t/shop" || echo "no $want;"; done
+            grep "room for" "$t/shop"
             "$hp" index --after 1500 --values Job "$t/shop-rs" 2>/dev/null | grep -m 1 "^field${tab}at$tab" | grep -v "at${tab}15$tab"
             "$hp" index --after 1500 --values '(alloc::string::String, shop::Person)' "$t/shop-rs" 2>/dev/null | grep -q "^held-by${tab}the variable .*SHOP" || echo "a map's item without its map;"
             "$hp" index --after 1500 --values Turn "$t/shop-rs" 2>/dev/null | awk -F"$tab" '$1 == "field" && $2 == "number" && $3 != 40 + n++ { bad = 1 } END { if (bad || n != 20) print "a queue round its end is not in its order;" }'
@@ -976,6 +977,16 @@ if [ -n "$fp" ] && command -v readelf > /dev/null && command -v objcopy > /dev/n
         cut -d' ' -f1 "$t/saved" | "$t/unwind" "$t/eh_frame" "$at" "${fp% *}" 100 > "$t/ours" 2> "$t/unwind.err"
         check "unwind: where $(basename "$program")'s functions save the frame pointer, as readelf says ($(diff "$t/ours" "$t/theirs" | grep -c '^<') of $(wc -l < "$t/theirs") differ, $(grep -vc '^-$' "$t/theirs") saved; $(head -c 200 "$t/unwind.err"))" \
             '[ "$(grep -vc "^-$" "$t/theirs")" -gt 5 ] && cmp -s "$t/ours" "$t/theirs"'
+        # and where the caller's frame begins: so much above the stack pointer, or the frame pointer
+        readelf --debug-dump=frames-interp -W "$program" 2> /dev/null | awk '
+            / FDE / { fde = 1 } / CIE / { fde = 0 }
+            fde && NF >= 2 && $1 ~ /^[0-9a-f]+$/ && length($1) == 16 && $2 !~ /^[0-9a-f]+$/ {
+                print $1, ($2 ~ /^(rsp|rbp|sp|x29)[-+]/ ? $2 : $2 ~ /^exp$/ ? "-" : "?") }' |
+            sed "s/ rsp/ 7/; s/ rbp/ 6/; s/ sp/ 31/; s/ x29/ 29/" | grep -v '?' > "$t/canonical"
+        cut -d' ' -f2 "$t/canonical" > "$t/theirs"
+        cut -d' ' -f1 "$t/canonical" | "$t/unwind" "$t/eh_frame" "$at" canonical > "$t/ours" 2> "$t/unwind.err"
+        check "unwind: where $(basename "$program")'s frames end, as readelf says ($(diff "$t/ours" "$t/theirs" | grep -c '^<') of $(wc -l < "$t/theirs") differ)" \
+            '[ "$(wc -l < "$t/theirs")" -gt 20 ] && cmp -s "$t/ours" "$t/theirs"'
     done
 else
     skip "unwind: no readelf and objcopy, no compiler with the sanitizers, or another machine"

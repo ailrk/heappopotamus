@@ -152,7 +152,8 @@ internal void dw_by_pointers(Proc *p, Mappings maps, DwState *s, u32 fi, DwFile 
                 if (!Proc_FileAddress(p, maps, frames->pc[f], &path, &vaddr) || !Str8Match(path, df->path))
                     continue;
                 i64 fn = Dw_Function(df, vaddr);
-                if (fn < 0 || !Dw_FrameBase(p, maps, df, fn, frames->pc[f], frames->fp[f], &base))
+                if (fn < 0 ||
+                    !Dw_FrameBase(p, maps, df, fn, frames->pc[f], frames->fp[f], frames->sp[f], frames->base[f], &base))
                     continue;
                 for (u32 k = (u32)fn + 1; k < df->count && df->dies[k].depth > df->dies[fn].depth && tail < cap; k++) {
                     Die *v = &df->dies[k];
