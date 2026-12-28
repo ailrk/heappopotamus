@@ -3516,8 +3516,8 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
                       : Str8Lit("where this one is now can't be told: the heap was collected since, and nothing in it "
                                 "tells it from others"));
     } else {
-        String8 besides = object_bytes(&it) > it.size ? Str8F(arena, ", %llu with what belongs to it alone",
-                                                              (unsigned long long)object_bytes(&it))
+        String8 besides = object_bytes(&it) > it.size ? Str8F(arena, ", %.*s with what belongs to it alone",
+                                                              Str8Expand(Types_Number(arena, object_bytes(&it))))
                                                       : Str8(0, 0);
         String8 where = Str8F(arena, "%u bytes%.*s%s%s", it.size, Str8Expand(besides),
                               from.moves ? ", only to look at: the collector moves it" : "",
