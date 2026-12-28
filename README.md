@@ -413,8 +413,8 @@ compilers were tried and what isn't read.
 
 In a language with a runtime, who allocated says little: it is always the
 runtime. Where the runtime can say what its heap is made of (Haskell,
-Python 3.12 to 3.14, Java, .NET 8 to 10, Go from 1.22, and Erlang and
-Elixir on OTP 27 and 28), the map opens by type:
+Python 3.12 to 3.14, Java, .NET 8 to 10, Go from 1.22, Node.js 22 and 24,
+and Erlang and Elixir on OTP 27 and 28), the map opens by type:
 
 ![a Haskell program by type: its module Main with Node, Account and Lazy, how many of each and how big; beside it what is not computed yet, the libraries' own, Haskell's own](docs/img/hs-types.png)
 
@@ -469,6 +469,17 @@ why. A heap over 512 MB is counted without its
 lines, its values and what is new but in use. What only native code holds
 counts as just made.
 
+**Node.js**: the program's own are the classes and functions from files
+outside of `node_modules`, or, of a tool started from there, its package's. A
+plain object has no name and is called by its fields: `{what, n}`. It is the
+program's if such a one is written in its files. Functions stand together
+for each file, but for those the program has made ten or more of, such as a
+callback for each request: they have a box of their own, and beside one stand the variables it
+keeps. What an object keeps apart, such as an array's items, is counted with
+it. Old objects that nothing leads to any more, such as what a cache has thrown
+out, are told apart with what was just made, where there are twenty or more of
+a type.
+
 **Go near a type, and each of its objects has a box of its own**, with what it
 says of itself. An object keeps its box and its place for as long as it is
 there, also where a collector moves it in memory; when it doesn't, stands below.
@@ -492,8 +503,8 @@ chooses one: its page has its fields and who holds it.
   1,000, and a group into its objects. Where a collector moves objects, a group
   is only the first thousand in memory, the second, and so on: after a collection
   others are in it.
-- C, C++, Rust, Python, Haskell, Java, .NET, Go and Erlang have them. OCaml, PHP
-  and Node.js have no map by type yet, so no boxes; nor has the map by call site.
+- C, C++, Rust, Python, Haskell, Java, .NET, Go, Erlang and Node.js have
+  them. OCaml and PHP have no map by type yet, so no boxes; nor has the map by call site.
 
 `o` on a type opens the bytes of its objects, a hundred on a page: over each
 its name, its address, its size and what it says of itself, and each field on
