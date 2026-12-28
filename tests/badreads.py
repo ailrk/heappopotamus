@@ -3,8 +3,9 @@
 read now and then, or is written over while it is read (PLUGIN: tests/badreads.c, built). Whatever is read, heappopotamus comes
 to its end by itself: no crash, no report of the sanitizers, no look that never ends. What it says of such a program isn't asked.
 
-First what once went wrong, each on purpose (python, jvm, node and dotnet, if they are there), then reads drawn by numbered
-seeds, one runtime after another, for so many SECONDS. Prints the first look that went wrong, and how to see it again:
+First what once went wrong, each on purpose (python, jvm, node and dotnet, if they are there), and c with many bad reads from
+the first on, then reads drawn by numbered seeds, one runtime after another, for so many SECONDS. Prints the first look that
+went wrong, and how to see it again:
 
     BAD="fail 20 7 0" badreads.py HEAPPOPOTAMUS PLUGIN 0 NAME PROGRAM...      that look alone
 
@@ -71,6 +72,10 @@ def all_looks():
     for name, program in programs:
         if name in ONCE:
             yield name, program, ONCE[name], ways(name)[name == "python"]
+        # (the map of a small C program takes 4 reads, by type 9: what comes late or seldom never comes there)
+        for seed in range(8 if name == "c" else 0):
+            bad = f"{('change', 'fail')[seed % 2]} {(2, 3)[seed // 4]} {seed + 1} 0"
+            yield name, program, bad, ways(name)[seed // 2 % 2]
     until, turn = time.time() + seconds, 0
     while time.time() < until:
         # each runtime in turn; when all have had theirs, the next seed, the other way of asking, other reads
