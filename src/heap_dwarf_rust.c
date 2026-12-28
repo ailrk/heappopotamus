@@ -72,33 +72,101 @@ b32 Rust_IsLibrary(DwFile const *df, i64 i) {
     return b_false;
 }
 
-/* The program's own crates. A unit is called `src/main.rs/@/shop.1b2c-cgu.0`: the crate's first file, and its name. Cargo builds
- * what is the user's by a path from the workspace, or where it lies on their disk, and what it fetched from its own places. (One
- * without a unit has no code, or no debug info, as many have it for what they fetch: it isn't taken for the program's) */
-internal void crates_read(Census *c, DwState *s) {
-    static char const *const fetched[] = { "/registry/src/", "/git/checkouts/", "vendor/", "/cargo-vendor-dir/",
-                                           "/rustc/",        "/nix/store/",     "/usr/" };
-    c->crates = Rt_CacheMake(c->data, 1 << 12);
-    for (u32 f = 0; f < s->file_count; f++)
-        for (u32 i = 0; i < s->files[f].count; i++) {
-            Die const *d = &s->files[f].dies[i];
-            usize at = d->rust && d->tag == T_compile_unit ? Str8FindSubstr(d->name, Str8Lit("/@/")) : STR8_NOT_FOUND;
-            if (at == STR8_NOT_FOUND)
-                continue;
-            String8 path = Str8Prefix(d->name, at), crate = Str8Skip(d->name, at + 3);
-            usize end = Str8FindSubstr(crate, Str8Lit("."));
-            b32 own = end != STR8_NOT_FOUND, found;
-            for (u32 k = 0; k < ArrayCount(fetched); k++)
-                own = own && Str8FindSubstr(path, Str8C(fetched[k])) == STR8_NOT_FOUND;
-            c->has_crates = c->has_crates || own;
-            if (own)
-                (void)Rt_CacheSlot(&c->crates, Str8Hash(Str8Prefix(crate, end)) | 1, &found);
-        }
+/* Whose a crate is, by where it lies on the disk: cargo keeps what it fetched in places of its own. Two things say it:
+ *   a function under the crate's name: the file it is written in. All builds have it, but a crate of types alone has none;
+ *   a unit, `src/main.rs/@/shop.1b2c-cgu.0`: the crate's first file, and its name. `cargo build` leaves the name out
+ *   (it builds incrementally), and a crate whose functions were all put into others has no unit.
+ * One place that is the user's is enough: nobody writes into a crate that was fetched */
+enum {
+    Crate_Own = 1,
+    Crate_Fetched = 2,
+};
+
+/* a crate's or a folder's name as both have it: `md-5` is md5 */
+internal String8 bare_name(Arena *arena, String8 name) {
+    String8 out = { PushArrayNoZero(arena, u8, name.size + 1), 0 };
+    for (usize i = 0; i < name.size; i++)
+        if (name.str[i] != '-' && name.str[i] != '_')
+            out.str[out.size++] = name.str[i];
+    return out;
 }
 
-u8 Rust_Whose(Census *c, DwState *s, u32 file, i64 die, Arena *arena, String8 *module) {
+/* What a file says of the crate that a function in it stands under; 0: nothing. A macro of another crate writes functions, too,
+ * and those lie in that one's file: so a fetched file has to be in a folder of the crate's name */
+internal u64 place_says(String8 path, String8 crate, b32 by_function) {
+    static char const *const fetched[] = { "/registry/src/", "/git/checkouts/",    "vendor/",
+                                           "/rustlib/src/",  "/cargo-vendor-dir/", "/rustc/",
+                                           "/rust/deps/",    "/nix/store/",        "/usr/" };
+    usize built = Str8FindSubstr(path, Str8Lit("/build/"));
+    if (!path.size ||
+        (built != STR8_NOT_FOUND && Str8FindSubstr(Str8Skip(path, built), Str8Lit("/out/")) != STR8_NOT_FOUND))
+        return 0; /* (a build script wrote it, into the workspace, whosever it is) */
+    for (u32 k = 0; k < ArrayCount(fetched); k++) {
+        usize at = Str8FindSubstr(path, Str8C(fetched[k]));
+        if (at == STR8_NOT_FOUND)
+            continue;
+        ArenaTemp t = ScratchGet(0, 0);
+        b32 its = !by_function || Str8FindSubstr(bare_name(t.arena, Str8Skip(path, at + Str8C(fetched[k]).size)),
+                                                 bare_name(t.arena, crate)) != STR8_NOT_FOUND;
+        ScratchRelease(t);
+        return its ? Crate_Fetched : 0;
+    }
+    return Crate_Own;
+}
+
+internal void crates_read(Census *c, DwState *s) {
+    ArenaTemp t = ScratchGet(0, 0);
+    c->crates = Rt_CacheMake(c->data, 1 << 12);
+    RtCache asked = Rt_CacheMake(t.arena, 1 << 17); /* a crate, and a file: many functions are in one */
+    for (u32 f = 0; f < s->file_count; f++) {
+        DwFile *df = &s->files[f];
+        String8 crate = { 0 };
+        u32 unit = 0;
+        for (u32 i = 0; i < df->count; i++) {
+            Die const *d = &df->dies[i];
+            b32 found, known;
+            if (!d->rust)
+                continue;
+            if (d->tag == T_compile_unit) {
+                unit = i;
+                usize at = Str8FindSubstr(d->name, Str8Lit("/@/"));
+                String8 its = at == STR8_NOT_FOUND ? Str8(0, 0) : Str8Skip(d->name, at + 3);
+                usize end = Str8FindSubstr(its, Str8Lit("."));
+                u64 *slot =
+                    end == STR8_NOT_FOUND ? 0 : Rt_CacheSlot(&c->crates, Str8Hash(Str8Prefix(its, end)) | 1, &found);
+                if (slot)
+                    *slot |= place_says(Str8Prefix(d->name, at), Str8Prefix(its, end), b_false);
+            }
+            if (d->depth <= 1)
+                crate = d->tag == T_namespace ? d->name : Str8(0, 0);
+            if (d->tag != T_subprogram || !d->decl_line || !crate.size)
+                continue;
+            u64 *slot = Rt_CacheSlot(&c->crates, Str8Hash(crate) | 1, &found);
+            if (!slot || *slot & Crate_Own)
+                continue;
+            u64 file = (Str8Hash(crate) ^ ((u64)unit << 32 | d->decl_file)) * 0x9e3779b97f4a7c15ull + f;
+            if (Rt_CacheSlot(&asked, file | 1, &known) && known)
+                continue;
+            ArenaTemp of = ScratchGet(&t.arena, 1);
+            *slot |= place_says(Dw_DeclaredIn(c->p, df, i, of.arena), crate, b_true);
+            ScratchRelease(of);
+        }
+    }
+    ScratchRelease(t);
+}
+
+/* the crate a module is in, and whose that is (Crate_); 0: the debug info doesn't say */
+internal u64 crate_of(Census *c, String8 module, String8 *crate) {
+    usize end = Str8FindSubstr(module, Str8Lit("::"));
+    *crate = end == STR8_NOT_FOUND ? module : Str8Prefix(module, end);
+    b32 found;
+    u64 *says = Kept_Has(&c->crates, Str8Hash(*crate) | 1, &found);
+    return found ? *says : 0;
+}
+
+void Rust_Whose(Census *c, DwState *s, u32 file, i64 die, Kind *kind) {
     DwFile const *df = &s->files[file];
-    ArenaTemp t = ScratchGet(&arena, 1);
+    ArenaTemp t = ScratchGet(&c->data, 1);
     String8 full = Dw_FullName(t.arena, df, die, b_false), name = df->dies[die].name;
     usize own = name.size;
     /* (of a `Box<dyn T>` the path stands in its name) */
@@ -111,16 +179,51 @@ u8 Rust_Whose(Census *c, DwState *s, u32 file, i64 die, Arena *arena, String8 *m
     if (!c->crates.cap)
         crates_read(c, s);
     /* (numbers and tuples are the language's: they are written nowhere) */
-    b32 found = b_false;
-    *module = Str8Lit("core");
+    kind->whose = Whose_Library;
+    kind->module = Str8Lit("core");
     if (full.size > own + 2) {
-        *module = Str8Copy(arena, Str8Prefix(full, full.size - own - 2));
-        usize end = Str8FindSubstr(*module, Str8Lit("::"));
-        (void)Kept_Has(&c->crates, Str8Hash(end == STR8_NOT_FOUND ? *module : Str8Prefix(*module, end)) | 1, &found);
-        found = found || (!c->has_crates && !Rust_IsLibrary(df, die));
+        kind->module = Str8Copy(c->data, Str8Prefix(full, full.size - own - 2));
+        /* (one that nobody tells of is taken for the program's: one's own types are missed sooner than a library's. Rust_Told) */
+        String8 crate;
+        u64 says = crate_of(c, kind->module, &crate);
+        if (!Rust_IsLibrary(df, die) && (says & Crate_Own || !says)) {
+            kind->whose = Whose_Own;
+            kind->whose_unsaid = !says;
+        }
     }
     ScratchRelease(t);
-    return found ? Whose_Own : Whose_Library;
+}
+
+String8 Rust_Told(Census *c, Arena *arena) {
+    enum {
+        NAMED = 5
+    };
+    String8 names[NAMED], crate;
+    u32 count = 0;
+    ArenaTemp t = ScratchGet(&arena, 1);
+    String8 all = { 0 };
+    for (u32 k = 0; k < c->kind_count; k++) {
+        Kind const *is = &c->kinds[k];
+        if (!is->whose_unsaid || !is->count)
+            continue;
+        crate_of(c, is->module, &crate);
+        b32 had = b_false;
+        for (u32 i = 0; i < Min(count, (u32)NAMED); i++)
+            had = had || Str8Match(names[i], crate);
+        if (had)
+            continue;
+        if (count < NAMED) {
+            names[count] = crate;
+            all = Str8F(t.arena, "%.*s%s%.*s", Str8Expand(all), count ? ", " : "", Str8Expand(crate));
+        } else if (count == NAMED)
+            all = Str8F(t.arena, "%.*s and others", Str8Expand(all));
+        count++;
+    }
+    String8 told =
+        Str8F(arena, "the program's own are the crates that lie elsewhere than where cargo keeps what it fetched%s%.*s",
+              count ? ". Where these lie the debug info doesn't say, they may be a library's: " : "", Str8Expand(all));
+    ScratchRelease(t);
+    return told;
 }
 
 u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *room) {

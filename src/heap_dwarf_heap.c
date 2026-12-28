@@ -100,6 +100,7 @@ internal void census_told(Census *c, DwState *s, Proc *p, Arena *arena, HeapType
                                      .name = Str8Copy(arena, is->name),
                                      .module = module,
                                      .whose = whose,
+                                     .whose_unsaid = is->whose_unsaid,
                                      .kind = is->kind,
                                      .count = is->count,
                                      .bytes = is->bytes,
@@ -143,7 +144,7 @@ internal void census_told(Census *c, DwState *s, Proc *p, Arena *arena, HeapType
     ScratchRelease(t);
     out->by_file = b_true;
     out->counted = b_true; /* (what was not freed is there, whether anybody uses it or not) */
-    out->told = Str8Lit("what is declared under /usr, /nix/store, /opt or /lib came with the system or a library");
+    out->told = Census_WhoseTold(c, arena);
 }
 
 internal HeapKept *heap_kept(Proc *p) {

@@ -161,7 +161,7 @@ internal u32 kind_of(Census *c, DwState *s, u32 file, u32 type) {
     if (!die->c && !made.node && !Str8HasPrefix(name, Str8Lit("_")))
         made.name = told_apart(c, &s->files[file], c->trees[file].die_of[bare], name);
     if (die->rust && !made.row)
-        made.whose = Rust_Whose(c, s, file, c->trees[file].die_of[bare], c->data, &made.module);
+        Rust_Whose(c, s, file, c->trees[file].die_of[bare], &made);
     u32 kind = kind_add(c, made);
     if (kind != NO_KIND)
         c->kind_of[file][type] = kind + 1;
@@ -693,9 +693,16 @@ internal u32 place_of(DwHeap const *heap, u32 chunk) {
     return (u32)(h * 0x9e3779b97f4a7c15ull >> 32);
 }
 
+String8 Census_WhoseTold(Census *c, Arena *arena) {
+    if (c->crates.cap)
+        return Rust_Told(c, arena);
+    return Str8Lit("what is declared under /usr, /nix/store, /opt or /lib came with the system or a library");
+}
+
 void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, Tally *proven) {
     MemZero(c, sizeof(*c));
     c->proven = proven;
+    c->p = p;
     c->model = heap->model;
     c->data = ArenaAlloc(GB(8)); /* reserved, not used */
     c->queue = ArenaAlloc(GB(8));

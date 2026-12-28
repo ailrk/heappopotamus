@@ -24,7 +24,8 @@ typedef struct {
     u32 size; /* HEAP_RUNTIME_SIZES as it was built */
     Runtime const *runtime;
 } RuntimePlugin;
-/* of the structs that a runtime fills in or reads: one that was built with others is not loaded */
+/* of the structs that a runtime fills in or reads: one that was built with others is not loaded. (A field that finds room
+ * between two others leaves the size as it was: a new one goes to the end, and look that the sum has changed) */
 #define HEAP_RUNTIME_SIZES                                                                                             \
     (u32)(sizeof(Runtime) + sizeof(HeapObject) + sizeof(ObjectField) + sizeof(HeapPlace) + sizeof(HeapType) +          \
           sizeof(HeapTypes) + sizeof(Chunk) + sizeof(ChunkField) + sizeof(PageView) + sizeof(RtFrames))

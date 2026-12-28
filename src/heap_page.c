@@ -2451,7 +2451,8 @@ b32 Map_TypePage(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *te
         return b_false;
     HeapType const *t = &about.type;
     Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
-    char const *whose = t->whose == Whose_Own       ? "the program's own"
+    char const *whose = t->whose_unsaid             ? "whose isn't known: the program's own or a library's"
+                        : t->whose == Whose_Own     ? "the program's own"
                         : t->whose == Whose_Library ? "a library's"
                                                     : "the runtime's own";
     char const *kind = t->kind == Type_Thunk      ? "not computed yet"

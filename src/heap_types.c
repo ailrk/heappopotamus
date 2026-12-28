@@ -273,6 +273,7 @@ internal void rows_take(Map *map, TypesKept *k, Arena *arena) {
         keep_text(map->keep, &row->is.name, t->name);
         keep_text(map->keep, &row->is.made, t->made);
         row->is.whose = t->whose;
+        row->is.whose_unsaid = t->whose_unsaid;
         row->is.kind = t->kind;
         row->is.count += t->count; /* (added: two of one key are one type) */
         row->is.bytes += t->bytes;

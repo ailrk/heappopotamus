@@ -57,8 +57,8 @@ internal b32 types_whole(TypeSource const *source, Arena *arena, HeapTypes *heap
     return b_false;
 }
 
-/* `--types`: a runtime's heap by type, a line each: `type WHOSE KIND COUNT BYTES YOUNG BYTES KEY MADE`, then its
- * links and rooms */
+/* `--types`: a runtime's heap by type, a line each: `type WHOSE KIND COUNT BYTES YOUNG BYTES KEY MADE` (`own?`: nothing says
+ * whose), then its links and rooms */
 internal void index_types(Look *look, Proc *p, Arena *arena) {
     static char const *const whose[] = { "own", "library", "runtime" };
     static char const *const kinds[] = { "value", "thunk", "function", "array", "other", "bytes", "unknown" };
@@ -83,10 +83,11 @@ internal void index_types(Look *look, Proc *p, Arena *arena) {
         if (!t->count && !t->young_count)
             continue;
         OS_WriteAll(OS_STDOUT,
-                    Str8F(arena, "type\t%s\t%s\t%llu\t%llu\t%llu\t%llu\t%.*s\t%.*s\t%.*s\t%.*s\n", whose[t->whose],
-                          kinds[t->kind], (unsigned long long)t->count, (unsigned long long)t->bytes,
-                          (unsigned long long)t->young_count, (unsigned long long)t->young_bytes, Str8Expand(t->module),
-                          Str8Expand(t->name), Str8Expand(t->made), Str8Expand(t->key)));
+                    Str8F(arena, "type\t%s%s\t%s\t%llu\t%llu\t%llu\t%llu\t%.*s\t%.*s\t%.*s\t%.*s\n", whose[t->whose],
+                          t->whose_unsaid ? "?" : "", kinds[t->kind], (unsigned long long)t->count,
+                          (unsigned long long)t->bytes, (unsigned long long)t->young_count,
+                          (unsigned long long)t->young_bytes, Str8Expand(t->module), Str8Expand(t->name),
+                          Str8Expand(t->made), Str8Expand(t->key)));
     }
     for (u32 i = 0; i < heap.link_count; i++)
         OS_WriteAll(OS_STDOUT, Str8F(arena, "holds\t%llu\t%.*s\t%.*s\n", (unsigned long long)heap.links[i].count,

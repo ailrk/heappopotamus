@@ -711,17 +711,28 @@ EOF
         rustc -g --edition 2021 -C opt-level=$o -o "$t/left-rs" toys/left.rs 2>/dev/null
         out=$(python3 tests/rust_left.py "$hp" $([ $o = 0 ] && echo all || echo true) "$t/left-rs" 2>&1)
         check "rust: what is left in a list, and no more (-O$o: $out)" '[ -z "$out" ]'
-        # whose a type is goes by its crate, and that by where the crate's file lies: cargo keeps what it fetched in a place of its own
+        # whose a type is goes by its crate, and that by where the crate lies: cargo keeps what it fetched in a place of its own. As
+        # `cargo build` does it, too (incrementally: the units don't name the crate). Of a crate of types alone it may not be known
         mkdir -p "$t/registry/src/far-1.0.0" "$t/near"
         cp toys/whose_crate.rs "$t/registry/src/far-1.0.0/lib.rs" && cp toys/whose_crate.rs "$t/near/lib.rs"
-        rustc -g --edition 2021 -C opt-level=$o --crate-type rlib --crate-name far -o "$t/libfar.rlib" "$t/registry/src/far-1.0.0/lib.rs" 2>/dev/null
-        rustc -g --edition 2021 -C opt-level=$o --crate-type rlib --crate-name near -o "$t/libnear.rlib" "$t/near/lib.rs" 2>/dev/null
-        rustc -g --edition 2021 -C opt-level=$o --extern far="$t/libfar.rlib" --extern near="$t/libnear.rlib" -o "$t/whose-rs" toys/whose.rs 2>/dev/null
-        "$hp" index --after 1000 --types "$t/whose-rs" 2>/dev/null | awk -F"$tab" '$1 == "type" { print $2 " " $8 " " $9 }' > "$t/whose"
-        out=$(for want in 'own whose Shop' 'own whose::stock Item' 'own near::inner inner::Thing' 'library far::inner inner::Thing' \
-            'library alloc::string String' 'library core (u8, whose::Shop)' 'library alloc::boxed alloc::boxed::Box<dyn whose::Buy, alloc::alloc::Global>'; do
-            grep -qxF "$want" "$t/whose" || echo "no $want;"; done)
-        check "rust: whose a type is, by its crate, and the module that it is written in (-O$o: $out)" '[ -z "$out" ]'
+        for cargo in "" "-C incremental=$t/incremental$o"; do
+            crate() { # NAME FILE FLAGS...
+                name=$1 file=$2 && shift 2
+                rustc -g --edition 2021 -C opt-level=$o --crate-type rlib --crate-name "$name" "$@" -o "$t/lib$name.rlib" "$file" 2>/dev/null
+            }
+            crate far "$t/registry/src/far-1.0.0/lib.rs"
+            crate near "$t/near/lib.rs" $cargo
+            crate plain toys/whose_types.rs $cargo
+            crate macros toys/whose_types.rs $cargo --cfg written --extern far="$t/libfar.rlib"
+            rustc -g --edition 2021 -C opt-level=$o $cargo --extern far="$t/libfar.rlib" --extern near="$t/libnear.rlib" \
+                --extern plain="$t/libplain.rlib" --extern macros="$t/libmacros.rlib" -o "$t/whose-rs" toys/whose.rs 2>/dev/null
+            "$hp" index --after 1000 --types "$t/whose-rs" 2>/dev/null | awk -F"$tab" '$1 == "type" { print $2 " " $8 " " $9 }' > "$t/whose"
+            out=$(for want in 'own whose Shop' 'own whose::stock Item' 'own near::inner inner::Thing' 'library far::inner inner::Thing' \
+                'own?* plain Plain' 'own?* macros Plain' \
+                'library alloc::string String' 'library core (u8, whose::Shop)' 'library alloc::boxed alloc::boxed::Box<dyn whose::Buy, alloc::alloc::Global>'; do
+                grep -qx "$(printf '%s' "$want" | sed 's/[.[]/\\&/g')" "$t/whose" || echo "no $want;"; done)
+            check "rust: whose a type is, by its crate, and the module that it is written in (-O$o${cargo:+, as cargo build does}: $out)" '[ -z "$out" ]'
+        done
         out="it does not build"
         rustc -g --edition 2021 -C opt-level=$o -o "$t/spaces-rs" toys/spaces.rs 2>/dev/null && out=$(python3 tests/spaces.py "$hp" "$t/spaces-rs" 2>&1)
         check "rust: types of one name in several modules and functions, each by its own fields (-O$o: $out)" '[ -z "$out" ]'

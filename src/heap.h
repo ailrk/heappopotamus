@@ -384,6 +384,7 @@ typedef struct {
     u64 holds, held; /* HeapTypes.holds_known: of the program's own, the others' bytes that are there through it; of the
                       * others, those of its bytes that are so */
     u64 chunks;      /* debug info's: they lie in so many chunks of malloc's, and are shown and changed as those are */
+    b32 whose_unsaid; /* nothing says whose it is: `whose` is then the smaller mistake, and its page says that it isn't known */
 } HeapType;
 /* so many pointers in objects of one type (its index) to objects of another */
 typedef struct {

@@ -47,19 +47,20 @@ typedef struct {
     /* where the language says it by a type's path, not by a file: that, and whose it is (TypeWhose); empty: by the file */
     String8 module;
     u8 whose;
-    String8 plain;   /* its name as a pointer to it has it: `Item`, where `name` is `a::Item` as there is another */
-    u32 file, type;  /* one of those: DwState.files, and its place in that file's tree */
-    u64 size;        /* of one of them (of a row's elements) */
-    u8 kind;         /* TypeKind */
-    b32 row;         /* an object is as many as there are in a chunk: letters, numbers, pointers */
-    b32 open_end;    /* its last member is an array without a length: a chunk has one, however big */
-    b32 begins;      /* no type of the program's: a chunk that begins with one, and what follows is not known */
-    u32 tail;        /* that kind of this one, + 1; 0: not made yet */
-    u32 vacant;      /* and that of room for some, + 1 */
-    b32 node;        /* what one of a library's containers has for each that is in it: always a chunk of its own */
-    b32 rust;        /* in Rust a pointer to one says nothing of more behind it: a list's owner does */
-    b32 is_vacant;   /* it is that: a list's room, and nobody knows how many are in it */
-    u32 whole, part; /* chunks that begin with it, by pointers: a whole number of it; and others */
+    b32 whose_unsaid; /* nothing says it (HeapType) */
+    String8 plain;    /* its name as a pointer to it has it: `Item`, where `name` is `a::Item` as there is another */
+    u32 file, type;   /* one of those: DwState.files, and its place in that file's tree */
+    u64 size;         /* of one of them (of a row's elements) */
+    u8 kind;          /* TypeKind */
+    b32 row;          /* an object is as many as there are in a chunk: letters, numbers, pointers */
+    b32 open_end;     /* its last member is an array without a length: a chunk has one, however big */
+    b32 begins;       /* no type of the program's: a chunk that begins with one, and what follows is not known */
+    u32 tail;         /* that kind of this one, + 1; 0: not made yet */
+    u32 vacant;       /* and that of room for some, + 1 */
+    b32 node;         /* what one of a library's containers has for each that is in it: always a chunk of its own */
+    b32 rust;         /* in Rust a pointer to one says nothing of more behind it: a list's owner does */
+    b32 is_vacant;    /* it is that: a list's room, and nobody knows how many are in it */
+    u32 whole, part;  /* chunks that begin with it, by pointers: a whole number of it; and others */
     b32 header; /* chunks were met that begin with it and are no whole number of it: it is what others begin with */
     b32 looked; /* its pointers are known */
     KindPtr *ptrs;
@@ -127,6 +128,7 @@ typedef struct {
 } Tally;
 
 typedef struct {
+    Proc *p;
     Model *model; /* what the program's chunks are at this moment; 0: not known */
     Arena *data, *queue, *edges,
         *heard; /* queue and edges: for one growing array each; heard: let go when all is judged */
@@ -139,8 +141,7 @@ typedef struct {
     i64 *nodes[DW_FILES]; /* the entries of the nodes of C++'s containers, each name once */
     u32 node_count[DW_FILES];
     b32 nodes_read[DW_FILES];
-    RtCache crates; /* of a Rust program: its own, by their names, hashed (Rust_Whose); no room: not looked for yet */
-    b32 has_crates;
+    RtCache crates; /* of a Rust program, by their names, hashed: whose (Rust_Whose); no room: not looked for yet */
     RtCache bases[DW_FILES]; /* names of the classes that others inherit from (is_base) */
     Kind *kinds;
     u32 kind_count, kinds_cap;
@@ -181,6 +182,8 @@ internal inline u64 *Kept_Has(RtCache const *c, u64 key, b32 *found) {
 /* ---- going through the heap (heap_dwarf_census.c) ---- */
 
 Tally Tally_Make(Arena *arena, u32 cap);
+/* by what a type is taken for the program's own, in a sentence (HeapTypes.told) */
+String8 Census_WhoseTold(Census *c, Arena *arena);
 /* proven: what the chunks made at one place and of one size were, in all looks so far, as far as a pointer to one that
  * lived said so; the caller keeps it from one census to the next */
 void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, Tally *proven);
@@ -232,8 +235,10 @@ typedef enum {
 } RustRoom;
 /* the kind a chunk is one of, or has room for (*room); NO_KIND: it isn't Rust's, or nobody knows */
 u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *room);
-/* the program's own or a library's, and *module the path it is written in, `shop::stock` */
-u8 Rust_Whose(Census *c, DwState *s, u32 file, i64 die, Arena *arena, String8 *module);
+/* the program's own or a library's, and the module it is written in, `shop::stock`, into the kind */
+void Rust_Whose(Census *c, DwState *s, u32 file, i64 die, Kind *kind);
+/* by what that is said, in a sentence, and of which crates there are types of it isn't known */
+String8 Rust_Told(Census *c, Arena *arena);
 /* The pointers out[before..count) are those of a struct (a type of a file's): what they lead to, and where it says how many, if it
  * is one of the library's own. It has a list's items as a pointer to letters, whatever they are, and its owner says how many */
 void Rust_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *out, u32 before, u32 count);
