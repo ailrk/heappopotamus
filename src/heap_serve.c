@@ -32,6 +32,7 @@
 #include "heap_look.h"
 #include "heap_memory.h"
 #include "heap_search.h"
+#include "heap_whose.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -243,10 +244,11 @@ typedef struct {
         u8 typed[256], word[256];
         u32 typed_len, len;
         u64 typed_ms, begun_ms, ended_ms, asked_ms;
-        HeapSearch *text, *number;
+        FoundPart text, number;
         b32 any_case;
     } found;
-    struct { /* what was selected when another grain was chosen, and its chunks then: stands until the next is */
+    Whose *whose; /* whose the texts and the places are that were found; 0: nothing was looked for yet */
+    struct {      /* what was selected when another grain was chosen, and its chunks then: stands until the next is */
         u8 id[1024];
         u32 id_len;
         MapLit is;
@@ -548,8 +550,19 @@ internal void texts_drop(Session *s) {
     MemZero(&s->texts, sizeof(s->texts));
 }
 
+/* whose a place is, by the look there is now */
+internal Whose *whose_now(Session *s) {
+    if (!s->whose)
+        s->whose = Whose_Make();
+    /* (of a program attached to, what malloc had given out before is in no chunk either; nor is what it gave out unseen, which
+     * shows when that is freed) */
+    Whose_Look(s->whose, s->look, s->proc, !s->bpf && !s->look->stats.unknown_frees);
+    return s->whose;
+}
+
 /* reads on, if there is something to read. True: there is more to say than before */
 internal b32 texts_step(Session *s) {
+    whose_now(s);
     if (s->texts.places && !Search_Now(s->texts.places).ended) {
         Search_Step(s->texts.places, TEXTS_STEP);
         return b_true;
@@ -584,7 +597,9 @@ internal HeapSearch *texts_shown(Session *s, String8 *wrong) {
     u64 stands = Max((u64)TEXTS_FRESH, TEXTS_TIMES * (s->texts.ended_ms - s->texts.begun_ms));
     if (!s->texts.at_work && (!s->texts.done || (s->look->alive && now - s->texts.ended_ms > stands))) {
         s->texts.begun_ms = now;
-        s->texts.at_work = Search_Begin(s->live, s->look->maps, (SearchAsk){ .kind = Search_AllTexts }, wrong);
+        s->texts.at_work =
+            Search_Begin(s->live, s->look->maps,
+                         (SearchAsk){ .kind = Search_AllTexts, .whose = Whose_At, .whose_of = whose_now(s) }, wrong);
     }
     s->texts.asked_ms = now;
     if (!s->texts.done)
@@ -602,7 +617,7 @@ internal b32 texts_page(Session *s, Arena *arena, u64 k, b32 panel, String8 key,
         return wrong.size != 0;
     }
     if (!panel)
-        return Map_Texts(s->map, shown, arena, k, text, spans);
+        return Map_Texts(s->map, shown, whose_now(s), arena, k, text, spans);
     SearchText of;
     if (!Map_TextOf(shown, arena, k, key, &of))
         return b_false;
@@ -615,7 +630,7 @@ internal b32 texts_page(Session *s, Arena *arena, u64 k, b32 panel, String8 key,
         if (s->texts.places)
             texts_step(s);
     }
-    return Map_TextPanel(s->map, s->proc, &of, s->texts.places, arena, text, spans);
+    return Map_TextPanel(s->map, s->proc, &of, s->texts.places, whose_now(s), arena, text, spans);
 }
 
 /* ---- a word in its memory ---- */
@@ -623,11 +638,13 @@ internal b32 texts_page(Session *s, Arena *arena, u64 k, b32 panel, String8 key,
 #define FOUND_QUIET 700 /* ms: who still types isn't asking yet */
 
 internal void found_release(Session *s) {
-    if (s->found.text)
-        Search_Release(s->found.text);
-    if (s->found.number)
-        Search_Release(s->found.number);
-    s->found.text = s->found.number = 0;
+    FoundPart *parts[] = { &s->found.text, &s->found.number };
+    for (u32 i = 0; i < ArrayCount(parts); i++) {
+        if (parts[i]->search)
+            Search_Release(parts[i]->search);
+        free(parts[i]->order);
+        *parts[i] = (FoundPart){ 0 };
+    }
 }
 
 internal void found_drop(Session *s) {
@@ -636,7 +653,8 @@ internal void found_drop(Session *s) {
 }
 
 internal FoundWord found_word(Session *s) {
-    return (FoundWord){ s->found.text, s->found.number, Str8(s->found.word, s->found.len), s->found.any_case };
+    return (FoundWord){ s->found.text, s->found.number, Str8(s->found.word, s->found.len), s->found.any_case,
+                        whose_now(s) };
 }
 
 internal void found_pages(Session *s) {
@@ -651,12 +669,14 @@ internal void found_pages(Session *s) {
 
 /* reads on. True: there is more to say than before */
 internal b32 found_step(Session *s) {
-    HeapSearch *of = s->found.number && !Search_Now(s->found.number).ended ? s->found.number
-                     : s->found.text && !Search_Now(s->found.text).ended   ? s->found.text
-                                                                           : 0;
+    FoundPart *of = s->found.number.search && !Search_Now(s->found.number.search).ended ? &s->found.number
+                    : s->found.text.search && !Search_Now(s->found.text.search).ended   ? &s->found.text
+                                                                                        : 0;
     if (!of)
         return b_false;
-    Search_Step(of, TEXTS_STEP);
+    /* (by address while it is read, so that a row stays where it is; once in order when it is through) */
+    if (Search_Step(of->search, TEXTS_STEP))
+        Map_FoundOrder(of, whose_now(s));
     s->found.ended_ms = OS_NowMs();
     found_pages(s);
     return b_true;
@@ -670,8 +690,8 @@ internal b32 found_page(Session *s, Arena *arena, u64 k, b32 panel, String8 key,
     String8 typed = Str8(s->found.typed, s->found.typed_len);
     b32 other = !Str8Match(typed, Str8(s->found.word, s->found.len)) &&
                 (!s->found.len || now - s->found.typed_ms > FOUND_QUIET);
-    b32 ended =
-        (!s->found.text || Search_Now(s->found.text).ended) && (!s->found.number || Search_Now(s->found.number).ended);
+    b32 ended = (!s->found.text.search || Search_Now(s->found.text.search).ended) &&
+                (!s->found.number.search || Search_Now(s->found.number.search).ended);
     u64 stands = Max((u64)TEXTS_FRESH, TEXTS_TIMES * (s->found.ended_ms - Min(s->found.ended_ms, s->found.begun_ms)));
     /* (read anew now and then, as the program goes on; not under who stands on a place of it) */
     if (other || (ended && !panel && s->look->alive && now - s->found.ended_ms > stands)) {
@@ -688,11 +708,11 @@ internal b32 found_page(Session *s, Arena *arena, u64 k, b32 panel, String8 key,
             letters = letters || (word.str[i] >= 'a' && word.str[i] <= 'z') || word.str[i] >= 0x80;
         }
         s->found.any_case = s->found.any_case && letters;
-        s->found.text =
+        s->found.text.search =
             Search_Begin(s->live, s->look->maps,
                          (SearchAsk){ .kind = Search_Text, .what = word, .any_case = s->found.any_case }, &none);
-        s->found.number = Search_Begin(s->live, s->look->maps,
-                                       (SearchAsk){ .kind = Search_Number, .what = word, .widths = 4 | 8 }, &none);
+        s->found.number.search = Search_Begin(
+            s->live, s->look->maps, (SearchAsk){ .kind = Search_Number, .what = word, .widths = 4 | 8 }, &none);
         s->found.begun_ms = s->found.ended_ms = now;
         found_step(s);
     }
@@ -748,6 +768,9 @@ internal void session_close(Session *s) {
     s->another_at = 0;
     texts_drop(s);
     found_drop(s);
+    if (s->whose)
+        Whose_Release(s->whose);
+    s->whose = 0;
     free(s->lit.is.addrs);
     MemZero(&s->lit, sizeof(s->lit));
     free(s->shape_addrs); /* the chunks a shape was chosen of: the last choice's, kept until the next */

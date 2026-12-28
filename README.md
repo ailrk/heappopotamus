@@ -367,8 +367,11 @@ the tap was loaded.
 ### All texts
 
 `o` on the program's own box shows every text of 8 letters or more in its
-memory: how often it stands there, and what the copies take, the most first.
-Beside one are its places, each with the chunk it is in, and all of the text.
+memory: how often it stands there, what the copies take, the most first, and from
+whom the first one is: the function that got the chunk, a stack, a library's data
+(`others`: not all copies are of the same). Beside one is how many are whose, its
+places, each with what it is in, and all of the text. `freed` is said only where
+malloc's own headers say it, too; what can't be told is `not known`.
 That is what is in memory, so also what was let go and not written over yet,
 and passwords and keys if the program has some: mind who sees your window.
 Nothing of it is kept or written anywhere. It is read when you open the tab,
@@ -380,7 +383,8 @@ on meanwhile. Not for a program you attached to.
 
 Type a word or a number in the search (`/`): the last row, `"word" in all of its
 memory`, leads to the program's own box, and `o` there opens the tab `found`: a row
-for each place, with what stands around it and the chunk it is in; beside it the
+for each place, with what stands around it and what it is in, the freed ones
+last once all is read; above them how many are whose; beside a place the
 whole text and the way to the chunk. `Order` finds just that, `order` also
 `ORDER`. A whole number is looked for as an integer and as a float, in 4 and in 8
 bytes. It is read as the texts above are, and what you typed is in no file and in
