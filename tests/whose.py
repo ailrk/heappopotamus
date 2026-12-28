@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""whose.py HEAPPOPOTAMUS PROGRAM: whose each text and each place is, where it is known (tests/whose.c, built). Prints what is wrong; exits 1
+if anything is."""
+import os, re, subprocess, sys, tempfile, time
+
+hp, program = sys.argv[1:3]
+T, NL = "\t", "\n"
+wrong = []
+text = "".join(chr(ord("A") + (k * 11 + 5) % 26) for k in range(24))
+OWN = {"parse_row": 293, "keep_name": 20, os.path.basename(program) + "'s data": 3, "the main thread's stack": 1, "a thread's stack": 1, "mapped by main": 1, "not known": 2, "freed": 3}
+
+
+def expect(what, true, shown=""):
+    if not true:
+        wrong.append(f"{what}: {str(shown)[:700]!r}")
+
+
+def unescape(t):
+    return re.sub(r"\\(.)", lambda m: {"t": "\t", "n": "\n"}.get(m[1], m[1]), t)
+
+
+state = tempfile.TemporaryDirectory()
+p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=dict(os.environ, XDG_STATE_HOME=state.name, XDG_CONFIG_HOME=state.name))
+
+
+def ask(word, body=""):
+    b = body.encode()
+    p.stdin.write(f"{word}\t{len(b)}\n".encode() + b)
+    p.stdin.flush()
+    return p.stdout.read(int(p.stdout.readline().decode().rstrip(NL).split(T)[1])).decode()
+
+
+def page(*what):
+    """once all is read"""
+    for _ in range(100):
+        back = ask("files", T.join([".", *what])).rstrip(NL).split(T)
+        if "still reading" not in back[2]:
+            break
+        ask("refresh", "")
+        time.sleep(0.02)
+    return unescape(back[2]), [[unescape(f) for f in x.split(T)] for x in unescape(back[3]).split(NL) if x]
+
+
+def counted(line):
+    return {m[1]: int(m[2].replace(",", "")) for m in re.finditer(r"(\S.*?) ([\d,]+)(?:   |$)", line)}
+
+
+ask("open", program + T + "site")
+time.sleep(1)
+for _ in range(2):
+    ask("refresh", NL + T.join(["0", "0", "3000", "3000", ".1", "", "150"]))
+    ask("index-delta", "0")
+told, spans = page("1", "texts")
+rows = told.split(NL)
+row = next((i for i, r in enumerate(rows) if f'"{text}"' in r), -1)
+expect("a text of many: its first owner, and that there are others", row >= 0 and re.match(r"324 +7\.\d KB +24 B +\S.*, others +\"", rows[row]), rows[row] if row >= 0 else told[:500])
+if row >= 0:
+    side, _ = page("1", "texts", "panel", next(x[4] for x in spans if len(x) > 4 and int(x[0]) == row + 1))
+    line = side.split(f"{NL}from{NL}")[-1].split(NL)[0].strip()
+    expect("beside it: how many are whose, all of them, what is freed at the end", counted(line) == OWN and line.startswith("parse_row 293 ") and line.endswith("not known 2   freed 3"), line)
+ask("find", "20" + T + text)
+time.sleep(0.8)
+page("1", "found")
+one, _ = page("1", "found")
+expect("what was looked for: the same", counted(one.split(NL)[2].removeprefix("in  ")) == OWN, one.split(NL)[:4])
+all_rows = []
+for k in range(1, 5):
+    told, _ = page(str(k), "found")
+    here = [r for r in told.split(NL) if r.startswith("0x")]
+    all_rows += here
+    ask("refresh", "")
+    ask("index-delta", "0")
+at = [int(r.split()[0], 16) for r in all_rows]
+expect("each place once", len(at) == 324 == len(set(at)), len(at))
+tail = [r.split("  ")[-1].strip() for r in all_rows[-5:]]
+expect("what is somebody's first, what is freed last, each by address", tail == ["not known"] * 2 + ["freed"] * 3 and at[:319] == sorted(at[:319]) and at[319:321] == sorted(at[319:321]) and at[321:] == sorted(at[321:]), tail)
+where = [r[17 + 50 + 17 - 1:] for r in all_rows]
+expect("each says what it is in", sum(w == "parse_row, 160 B, +64" for w in where) == 293 and sum(w.startswith("variable, in ") for w in where) == 3 and sum(w == "keep_name, 48 B, +0" for w in where) == 20, where[-12:])
+p.stdin.write(b"quit\t0\n")
+p.stdin.close()
+expect("it ends as it should", p.wait(20) == 0)
+print("; ".join(wrong), end="")
+sys.exit(1 if wrong else 0)

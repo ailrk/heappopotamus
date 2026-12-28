@@ -56,6 +56,8 @@ typedef struct SearchText {
     u64 addr;  /* the first of them */
     u64 hash;
     SearchAs as;
+    u32 whose;  /* SearchAsk.whose's answer for the first of them */
+    b32 others; /* and for some it was another */
 } SearchText;
 
 typedef struct {
@@ -65,6 +67,10 @@ typedef struct {
     u32 widths; /* Search_Number: in how many bytes, 1 | 2 | 4 | 8; 0: all. A small number in one byte is everywhere */
     u32 min_letters; /* Search_AllTexts; 0: 8. Never less than 4 */
     SearchText same; /* Search_SameText: from Search_Texts */
+    /* Search_AllTexts: whose is the text at an address (a number below SEARCH_WHOSE)? Asked of each as it is found, mostly by
+     * address; 0: nobody is asked */
+    u32 (*whose)(void *whose_of, u64 addr);
+    void *whose_of;
     u64 most_memory; /* 0: a quarter of what the machine has free, at most 256 MB */
 } SearchAsk;
 
@@ -80,6 +86,8 @@ typedef struct {
     b32 ended; /* all is read, or the program is gone */
     b32 gone;
 } SearchState;
+
+#define SEARCH_WHOSE 0x8000u
 
 /* 0: `wrong` says why, without saying what was asked. The mappings needn't outlive the call, `mem` must */
 HeapSearch *Search_Begin(Memory *mem, Mappings maps, SearchAsk ask, String8 *wrong);
