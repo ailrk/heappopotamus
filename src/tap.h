@@ -23,9 +23,8 @@
  * allocation after it came out, so an address is always freed in the ring
  * before it is given out again, whichever threads did it.
  *
- * $HEAPPOPOTAMUS_FD is the ring's descriptor; from a tap to the next, behind
- * an exec, it is `FD,HOLD,FRAMES`, what the first was told by variables that
- * whoever starts the next may have cleared.
+ * $HEAPPOPOTAMUS_FD is the ring's descriptor, and what else the tap is told
+ * (tap.c); it takes the variable out before the program begins.
  */
 
 #include "base_types.h"

@@ -75,6 +75,7 @@ ways = {
     "with threads that allocate": [toy, "threads", *LAST],
     "a cleared environment": [toy, "clean", *LAST],
     "after children by vfork, fork and posix_spawn": [toy, "children", *LAST],
+    "a small stack and many variables": [toy, "small", *LAST],
     "env -i": ["/usr/bin/env" if os.path.exists("/usr/bin/env") else "env", "-i", *LAST],
 }
 for shell in shells:
@@ -122,6 +123,7 @@ for grain in ("site", "type", "address"):
 # not followed, and that is said; the program runs as it would, and was given nothing of ours
 for name, argv in {"one linked statically": [toy, "v", static, "last", said_by_it],
                    "a setuid one": [toy, "v", raised, "last", said_by_it],
+                   "arguments nearly too long": [toy, "much", *LAST],
                    "the ring closed before": [toy, "closed", *LAST]}.items():
     if static in argv and not os.path.exists(static):
         continue

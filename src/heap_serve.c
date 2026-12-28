@@ -736,12 +736,14 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
  * moment. If it has, only whoever had begun with the map of the one before need know: for others a wrapper has done its work */
 internal void another_say(Session *s) {
     enum {
-        LOADED = 500 /* ms */
+        LOADED = 500, /* ms, until the tap's file is there */
+        BEGUN = 30000 /* and until it has begun: a library's own beginning may take long */
     };
     if (!s->another_at)
         return;
-    b32 along = Proc_Tapped(s->proc);
-    if (!along && Proc_Alive(s->proc) && OS_NowMs() - s->another_at < LOADED)
+    TapState tap = Proc_Tapped(s->proc);
+    b32 along = tap == Tap_There;
+    if (!along && Proc_Alive(s->proc) && OS_NowMs() - s->another_at < (tap == Tap_Coming ? BEGUN : LOADED))
         return;
     s->another_at = 0;
     if (along && s->another_chosen)

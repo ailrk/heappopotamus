@@ -175,7 +175,7 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   Of nix's Python with packages, a wrapper that starts the real one, lists and all that is bigger
   than 512 bytes were missing, by type as well. So it is with a script that ends in `exec`. Not into
   a program that heappopotamus isn't sure to get into unharmed (linked statically, setuid, not glibc's): then it is said.
-- A `bash` you open no longer hands heappopotamus's variables on to what it runs.
+- A program you open has no variable of heappopotamus's: a `bash` handed them on to what it ran.
 - Attached to a program, no living block is missing from the map any more. Many alike,
   with the same text in each, were taken for freed ones that malloc keeps.
 - Attached to a program that makes and frees all the time, a block that had

@@ -16,10 +16,10 @@
  * tap goes along, see "another in its place". What it merely runs has none.
  *
  * The environment:
- *   HEAPPOPOTAMUS_FD      the ring (a memfd heappopotamus made); without it the tap does nothing
+ *   HEAPPOPOTAMUS_FD      `FD,HOLD`: the ring (a memfd heappopotamus made); without it the tap does nothing. HOLD 1: when the
+ *                         program ends, wait there to be looked at, until killed. From a tap to the next `FD,HOLD,FRAMES`
  *   HEAPPOPOTAMUS_FRAMES  return addresses kept per call: 0 to 8 (default 8). 0: only the caller's,
  *                         which costs next to nothing; more walk the stack (backtrace), about a microsecond
- *   HEAPPOPOTAMUS_HOLD    1: when the program ends, wait there to be looked at, until killed
  */
 
 #define _GNU_SOURCE
@@ -200,16 +200,11 @@ __attribute__((constructor)) internal void tap_start(void) {
     if (!said)
         return;
     int fd = number(said);
-    char const *hold = env_of("HEAPPOPOTAMUS_HOLD"), *frames = env_of("HEAPPOPOTAMUS_FRAMES");
-    char const *comma = strchr(said, ',');
-    if (comma) { /* handed on */
-        hold = comma + 1;
-        comma = strchr(hold, ',');
-        frames = comma ? comma + 1 : 0;
-    }
+    char const *hold = strchr(said, ','), *handed = hold ? strchr(hold + 1, ',') : 0;
+    char const *frames = handed ? handed + 1 : env_of("HEAPPOPOTAMUS_FRAMES");
     if (frames)
         g_frames = (u32)Clamp(0, number(frames), TAP_FRAMES);
-    g_hold = hold && hold[0] == '1';
+    g_hold = hold && hold[1] == '1';
     /* programs this one runs are not ours to watch: they would write into the same ring */
     env_drop("HEAPPOPOTAMUS_FD");
     preload_mine();
@@ -477,30 +472,36 @@ internal b32 tap_at_hand(void) {
            is.st_dev == g_was.st_dev && is.st_ino == g_was.st_ino;
 }
 
-/* The start of another program, `path` as it was found; by_name: what execvp was asked for, which looks for it itself. It has the
- * variables that it is given and two of ours, which the tap takes out again there */
+/* `path` as it was found; by_name: what execvp was asked for, which looks for it itself */
+internal int start(char const *path, char const *by_name, char *const argv[], char *const envp[]) {
+    return by_name ? execvpe(by_name, argv, envp) : (int)syscall(SYS_execve, path, argv, envp);
+}
+
+/* The start of another program, with the variables that it is given and two of ours, which the tap takes out again there. If it
+ * fails so, it is tried as it was asked for: what comes with ours may have been too much for the system */
 internal int start_another(char const *path, char const *by_name, char *const argv[], char *const envp[]) {
-    enum {
-        MOST = 16384
-    };
     u32 n = 0;
     char const *theirs = "";
-    for (; envp && envp[n] && n < MOST; n++)
+    for (; envp && envp[n]; n++)
         if (!strncmp(envp[n], "LD_PRELOAD=", 11))
             theirs = envp[n] + 11;
-    b32 hands_on = path && n < MOST && tap_at_hand() && takes_tap(path);
-    usize mine = strlen(g_tap), more = strlen(theirs);
-    char *env[hands_on ? n + 3 : 1], preload[hands_on ? 11 + mine + 1 + more + 1 : 1], ring[64];
-    if (!hands_on)
-        return by_name ? execvpe(by_name, argv, envp) : (int)syscall(SYS_execve, path, argv, envp);
+    /* (its file still there by that name: a chroot may have come between) */
+    if (!path || !tap_at_hand() || access(g_tap, R_OK) != 0 || !takes_tap(path))
+        return start(path, by_name, argv, envp);
+    usize mine = strlen(g_tap), more = strlen(theirs), room = (n + 3) * sizeof(char *) + 11 + mine + 1 + more + 1;
+    /* (not on the stack: a thread's may be small, and an environment big) */
+    char **env = (char **)syscall(SYS_mmap, 0, room, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (env == MAP_FAILED)
+        return start(path, by_name, argv, envp);
+    char *preload = (char *)(env + n + 3), ring[64], digits[12], *to = ring;
     memcpy(preload, "LD_PRELOAD=", 11);
     memcpy(preload + 11, g_tap, mine);
-    preload[11 + mine] = more ? ':' : 0;
-    memcpy(preload + 11 + mine + 1, theirs, more + !!more);
-    char *to = ring;
+    if (more) {
+        preload[11 + mine] = ':';
+        memcpy(preload + 11 + mine + 1, theirs, more);
+    }
     memcpy(to, "HEAPPOPOTAMUS_FD=", 17);
     to += 17;
-    char digits[12];
     u32 k = 0;
     for (int left = g_fd; left || !k; left /= 10)
         digits[k++] = (char)('0' + left % 10);
@@ -517,13 +518,12 @@ internal int start_another(char const *path, char const *by_name, char *const ar
             env[count++] = envp[i];
     env[count++] = preload;
     env[count++] = ring;
-    env[count] = 0;
     fcntl(g_fd, F_SETFD, 0);
-    int is = by_name ? execvpe(by_name, argv, env) : (int)syscall(SYS_execve, path, argv, env);
-    int why = errno; /* it failed: this one goes on, and is seen as before */
+    start(path, by_name, argv, env);
+    /* it failed */
     fcntl(g_fd, F_SETFD, FD_CLOEXEC);
-    errno = why;
-    return is;
+    syscall(SYS_munmap, env, room);
+    return start(path, by_name, argv, envp); /* (if that fails too, this program goes on, and is seen as before) */
 }
 
 EXPORT int execve(char const *path, char *const argv[], char *const envp[]) {

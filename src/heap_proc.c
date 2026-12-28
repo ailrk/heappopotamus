@@ -261,7 +261,9 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
     String8 old_preload = OS_Env("LD_PRELOAD");
     char *preload = Str8CStr(
         t.arena, old_preload.size ? Str8F(t.arena, "%.*s:%.*s", Str8Expand(tap), Str8Expand(old_preload)) : tap);
-    char *fd_text = Str8CStr(t.arena, Str8F(t.arena, "%d", fd));
+    /* (and whether it waits at its end to be looked at: said with the ring, so that the program has no variable of ours) */
+    String8 hold = OS_Env("HEAPPOPOTAMUS_HOLD");
+    char *fd_text = Str8CStr(t.arena, Str8F(t.arena, "%d,%d", fd, !hold.size || hold.str[0] == '1'));
     String8 aslr_env = OS_Env("HEAPPOPOTAMUS_ASLR");
     b32 aslr = aslr_env.size && aslr_env.str[0] == '1';
     char *log_c = log.size ? Str8CStr(t.arena, log) : "/dev/null";
@@ -316,7 +318,6 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
         if (!probed) {
             setenv("LD_PRELOAD", preload, 1);
             setenv("HEAPPOPOTAMUS_FD", fd_text, 1);
-            setenv("HEAPPOPOTAMUS_HOLD", "1", 0);
         }
         /* the same addresses every run, as gdb does it: a chunk keeps its id (pins, the place on the map) */
         if (!aslr)
@@ -869,14 +870,17 @@ internal u32 proc_execs(Proc *p) {
     return p->execs;
 }
 
-b32 Proc_Tapped(Proc *p) {
+TapState Proc_Tapped(Proc *p) {
     if (!p->ring || p->dead)
-        return b_false;
+        return Tap_Absent;
     ArenaTemp t = ScratchGet(0, 0);
     String8 maps = proc_file(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid));
-    b32 there = Str8FindSubstr(maps, Str8Lit("memfd:heappopotamus")) != STR8_NOT_FOUND;
+    /* (its loader maps the tap's file, then all libraries are made ready, one after another, then the tap maps the ring) */
+    TapState is = Str8FindSubstr(maps, Str8Lit("memfd:heappopotamus")) != STR8_NOT_FOUND ? Tap_There
+                  : Str8FindSubstr(maps, Str8Lit("/libheappopotamus")) != STR8_NOT_FOUND ? Tap_Coming
+                                                                                         : Tap_Absent;
     ScratchRelease(t);
-    return there;
+    return is;
 }
 
 u32 Proc_Execs(Proc *p) {

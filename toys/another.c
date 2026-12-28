@@ -4,6 +4,8 @@
  *   clean       execve with an environment of one variable, OWN=1, and an LD_PRELOAD of its own that isn't there
  *   threads     while eight threads allocate and free
  *   closed      after it closed every file above the first three
+ *   much        with as many bytes of arguments as the system takes from it, but for a few
+ *   small       in a thread with a small stack, with 3000 variables
  *   fails       one that isn't there; then it goes on, has 200 blocks of 3000 more, by after_it, and waits
  *   children    first, by vfork, fork and posix_spawn, three `child`ren that have 700 blocks each
  *   last, child  see above */
@@ -14,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 extern char **environ;
@@ -41,6 +44,35 @@ static void *busy(void *arg) {
     }
     return arg;
 }
+static char **g_next;
+static void *with_many(void *arg) {
+    static char text[3000][16], *env[3001];
+    for (int i = 0; i < 3000; i++) {
+        snprintf(text[i], sizeof(text[i]), "V%d=1", i);
+        env[i] = text[i];
+    }
+    execve(g_next[0], g_next, env);
+    return arg;
+}
+/* an argument of that many letters */
+static char *filled(int len) {
+    static char text[140000];
+    memset(text, 'a', sizeof(text));
+    text[len] = 0;
+    return strdup(text);
+}
+/* does the system take so many arguments, with nothing in the environment? Tried in a child, by its own call: nobody helps */
+static int taken(char **args) {
+    int is = 0;
+    pid_t p = fork();
+    if (!p) {
+        args[1] = "child";
+        syscall(SYS_execve, args[0], args, (char *[]){ 0 });
+        _exit(9);
+    }
+    waitpid(p, &is, 0);
+    return WIFEXITED(is) && !WEXITSTATUS(is);
+}
 static void waits(void) {
     for (;;)
         pause();
@@ -50,6 +82,8 @@ int main(int argc, char **argv) {
     if (!strcmp(how, "last")) {
         /* what it was given, for the test to see: the variables that have to do with us, and the files open */
         char const *own = getenv("OWN"), *preload = getenv("LD_PRELOAD"), *ring = getenv("HEAPPOPOTAMUS_FD");
+        for (char **e = environ; *e && !ring; e++)
+            ring = !strncmp(*e, "HEAPPOPOTAMUS_FD", 16) || !strncmp(*e, "HEAPPOPOTAMUS_HOLD", 18) ? *e : 0;
         FILE *said = argc > 2 ? fopen(argv[2], "w") : 0;
         if (said) {
             fprintf(said, "own=%s preload=%s ring=%s", own ? own : "-", preload ? preload : "-", ring ? ring : "-");
@@ -102,6 +136,31 @@ int main(int argc, char **argv) {
             return 1;
         after_it();
         waits();
+    }
+    if (!strcmp(how, "small")) {
+        pthread_attr_t with;
+        pthread_t t;
+        g_next = next;
+        if (!pthread_attr_init(&with) && !pthread_attr_setstacksize(&with, 32768) &&
+            !pthread_create(&t, &with, with_many, 0))
+            pthread_join(t, 0);
+        return 1;
+    }
+    if (!strcmp(how, "much")) {
+        static char *many[64];
+        int n = 0;
+        while (next[n] && n < 8)
+            many[n] = next[n], n++;
+        while (n < 60 && taken(many)) /* whole ones, until it is too much */
+            many[n++] = filled(130999);
+        int least = 0, most = 130999; /* then the last as long as it can be */
+        while (most - least > 1) {
+            many[n - 1] = filled((least + most) / 2);
+            *(taken(many) ? &least : &most) = (least + most) / 2;
+        }
+        many[n - 1] = filled(least);
+        execve(many[0], many, (char *[]){ 0 });
+        return 1;
     }
     if (!strcmp(how, "vp"))
         execvp(next[0], next);
