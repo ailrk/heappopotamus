@@ -276,11 +276,6 @@ internal int u64_cmp(void const *a, void const *b, void *ctx) {
     return x < y ? -1 : x > y;
 }
 
-b32 Heap_MayBeKey(Mappings maps, u64 word) {
-    u32 bits = (u32)__builtin_popcountll(word);
-    return bits >= 16 && bits <= 48 && !Maps_Find(maps, word);
-}
-
 /* The words of glibc's own variables, sorted: its data and the bss after it. Of a program with no libc of its own mapped
  * (linked statically), those of its files */
 internal u64 *libc_words(Proc *p, Mappings maps, Arena *arena, u32 *count) {
@@ -304,34 +299,32 @@ internal u64 *libc_words(Proc *p, Mappings maps, Arena *arena, u32 *count) {
     return words;
 }
 
-/* may what is in a chunk be a tcache's link: the end of its list, or a chunk's address? */
-internal b32 links_on(Walk *w, Mappings maps, Raw const *r) {
-    u64 next = reveal(word_at(w, r->addr + 16), r->addr + 16);
+/* may a chunk's first word be a tcache's link: the end of its list, or a chunk's address? */
+internal b32 links_on(Mappings maps, HeapAside const *c) {
+    u64 next = reveal(c->first, c->at);
     Mapping *m = next && !(next & 15) ? Maps_Find(maps, next) : 0;
     return !next || (m && m->writable);
 }
 
-/* Chunks in a tcache, by their key: glibc (2.34 and later) writes a random number of its own, the same for the whole
- * process, in the second word of every chunk it puts in a tcache (to catch a double free). Wherever the tcache's heads
- * are (glibc 2.44 has them outside the heap), its chunks say where they are. The key: the value most often found there that
- * is one of glibc's own variables, too, in chunks whose first word is a link. (That many have it is no proof: the living
- * ones of a type may all have the same text there, and were left out) */
-internal u32 take_out_keyed(Proc *p, Walk *w, Mappings maps) {
-    ArenaTemp t = ScratchGet(&w->arena, 1);
-    u32 words = 0;
-    u64 *own = libc_words(p, maps, t.arena, &words);
-    u64 *seen = PushArrayNoZero(t.arena, u64, w->raw_count + 1);
-    u32 n = 0;
-    for (u32 i = 0; i < w->raw_count; i++) {
-        Raw *r = &w->raw[i];
-        if (!r->inuse || r->mmapped || r->csize < 32)
-            continue;
-        u64 v = word_at(w, r->addr + 24);
-        if (!Heap_MayBeKey(maps, v) || !links_on(w, maps, r))
-            continue;
-        u32 lo = SortedFromKeys(own, words, v);
-        if (lo < words && own[lo] == v)
-            seen[n++] = v;
+b32 Heap_IsAside(Mappings maps, u64 key, HeapAside const *c) {
+    return key && c->mark == key && links_on(maps, c);
+}
+
+b32 Heap_MayBeAside(Mappings maps, HeapAside const *c) {
+    u32 bits = (u32)__builtin_popcountll(c->mark);
+    return bits >= 16 && bits <= 48 && !Maps_Find(maps, c->mark) && links_on(maps, c);
+}
+
+u64 Heap_KeyOf(Proc *p, Mappings maps, HeapAside const *chunks, u32 count) {
+    if (!count)
+        return 0;
+    ArenaTemp t = ScratchGet(0, 0);
+    u32 words = 0, n = 0;
+    u64 *own = libc_words(p, maps, t.arena, &words), *seen = PushArrayNoZero(t.arena, u64, count);
+    for (u32 i = 0; i < count; i++) {
+        u32 at = SortedFromKeys(own, words, chunks[i].mark);
+        if (at < words && own[at] == chunks[i].mark && Heap_MayBeAside(maps, &chunks[i]))
+            seen[n++] = chunks[i].mark;
     }
     Sort(seen, n, sizeof(u64), u64_cmp, 0);
     u64 key = 0;
@@ -347,12 +340,30 @@ internal u32 take_out_keyed(Proc *p, Walk *w, Mappings maps) {
         i = j;
     }
     ScratchRelease(t);
-    if (!best)
-        return 0;
-    u32 taken = 0;
+    return key;
+}
+
+internal HeapAside aside_at(Walk *w, Raw const *r) {
+    return (HeapAside){ r->addr + 16, word_at(w, r->addr + 16), word_at(w, r->addr + 24) };
+}
+
+/* the chunks in a tcache, wherever its heads are (glibc 2.44 has them outside the heap) */
+internal u32 take_out_keyed(Proc *p, Walk *w, Mappings maps) {
+    ArenaTemp t = ScratchGet(&w->arena, 1);
+    HeapAside *may = PushArrayNoZero(t.arena, HeapAside, w->raw_count + 1);
+    u32 n = 0, taken = 0;
     for (u32 i = 0; i < w->raw_count; i++) {
+        Raw const *r = &w->raw[i];
+        HeapAside is = aside_at(w, r);
+        if (r->inuse && !r->mmapped && r->csize >= 32 && Heap_MayBeAside(maps, &is))
+            may[n++] = is;
+    }
+    u64 key = Heap_KeyOf(p, maps, may, n);
+    ScratchRelease(t);
+    for (u32 i = 0; key && i < w->raw_count; i++) {
         Raw *r = &w->raw[i];
-        if (r->inuse && !r->mmapped && r->csize >= 32 && word_at(w, r->addr + 24) == key && links_on(w, maps, r)) {
+        HeapAside is = aside_at(w, r);
+        if (r->inuse && !r->mmapped && r->csize >= 32 && Heap_IsAside(maps, key, &is)) {
             r->inuse = b_false;
             taken++;
         }
@@ -360,34 +371,55 @@ internal u32 take_out_keyed(Proc *p, Walk *w, Mappings maps) {
     return taken;
 }
 
+/* the program's memory from an address on, some of it at once: who goes on a little is mostly answered by what is here */
+typedef struct {
+    u64 at, words[2048];
+    u32 got;
+} Ahead;
+
 /* the words at an address; false: not all of them are there */
-internal b32 words_read(Proc *p, u64 addr, u64 *words, u32 count) {
-    u8 *to = (u8 *)words;
-    u32 want = count * 8, got = 0;
-    Proc_ReadMany(p, &addr, &to, &want, &got, 1);
-    return got == want;
+internal b32 words_read(Proc *p, Ahead *ahead, u64 addr, u64 *words, u32 count) {
+    if (addr < ahead->at || addr + count * 8 > ahead->at + ahead->got) {
+        u8 *to = (u8 *)ahead->words;
+        u32 want = ahead->got ? sizeof(ahead->words) : 256; /* (most who ask want the next one only) */
+        ahead->at = addr;
+        ahead->got = 0;
+        Proc_ReadMany(p, &addr, &to, &want, &ahead->got, 1);
+    }
+    if (addr + count * 8 > ahead->at + ahead->got)
+        return b_false;
+    MemCopy(words, (u8 *)ahead->words + (addr - ahead->at), count * 8);
+    return b_true;
 }
 
 b32 Heap_PieceAt(Proc *p, u64 from, u64 addr, u64 end, HeapPiece *out) {
     enum {
-        STEPS = 1024
+        STEPS = 1 << 20 /* (32 MB of the smallest: some 10 ms) */
     };
     u64 here[4], next[2]; /* the size of the one before, its own, and the first two words given out */
-    if (addr < from || addr >= end || !words_read(p, from, here, 4))
+    Ahead ahead;
+    ahead.at = ahead.got = 0;
+    *out = (HeapPiece){ .lo = from };
+    if (addr < from || addr >= end || !words_read(p, &ahead, from, here, 4))
         return b_false;
     for (u32 i = 0; i < STEPS; i++) {
         u64 size = here[1] & ~SIZE_BITS;
         if (size < 32 || (size & 15) || (here[1] & IS_MMAPPED) || size > end - from)
             return b_false;
         b32 last = end - from - size < 32; /* the rest of the heap, never given out or given back */
+        if (!last && !words_read(p, &ahead, from + size, next, 2))
+            return b_false;
+        /* (malloc writes the size of a free one at its end, too: where it doesn't stand, this is somebody else's memory) */
+        b32 is_free = last || !(next[1] & PREV_INUSE);
+        if (is_free && !last && next[0] != size)
+            return b_false;
         if (addr < from + size) {
-            if (!last && !words_read(p, from + size, next, 2))
-                return b_false;
-            *out = (HeapPiece){ from, from + size, last || !(next[1] & PREV_INUSE), here[3] };
+            *out = (HeapPiece){ from, from + size, is_free, { from + 16, here[2], here[3] } };
             return b_true;
         }
         from += size;
-        if (last || !words_read(p, from, here, 4))
+        out->lo = from;
+        if (last || !words_read(p, &ahead, from, here, 4))
             return b_false;
     }
     return b_false;

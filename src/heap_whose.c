@@ -96,24 +96,23 @@ internal b32 piece_of(Whose *w, Mapping const *m, u64 addr, HeapPiece *out) {
     /* (from where it got to the last time, if that is nearer: a program that let go of much has long rows of them) */
     if (w->piece > from && w->piece <= addr && w->piece_serial == look->serial)
         from = w->piece;
-    if (!Heap_PieceAt(w->p, from, addr, m->hi, out))
-        return b_false;
+    b32 found = Heap_PieceAt(w->p, from, addr, m->hi, out);
     w->piece = out->lo;
     w->piece_serial = look->serial;
-    return out->lo > look->chunks[before - 1].addr; /* (the end of a chunk that is in use is nobody's we know) */
+    return found &&
+           out->lo > look->chunks[before - 1].addr; /* (the end of a chunk that is in use is nobody's we know) */
 }
 
-/* The program's tcache key: malloc writes it into each piece it keeps aside to give it out again, and those still look in use.
- * It is random, so a word that looks so and stands in several pieces nobody has is that */
+/* the program's tcache key, by pieces that are in no chunk */
 internal void key_look(Whose *w) {
     enum {
-        TRIED = 4096,
-        SAME = 3
+        TRIED = 4096
     };
     Look const *look = w->look;
-    u64 seen[64];
-    u32 count[64], n = 0, tried = 0;
-    for (u32 i = 0; i + 1 < look->count && tried < TRIED && !w->key; i++) {
+    ArenaTemp t = ScratchGet(&w->arena, 1);
+    HeapAside *may = PushArrayNoZero(t.arena, HeapAside, TRIED);
+    u32 n = 0, tried = 0;
+    for (u32 i = 0; i + 1 < look->count && tried < TRIED; i++) {
         Chunk const *c = &look->chunks[i], *after = c + 1;
         if (c->allocator || after->allocator || after->addr - c->addr - c->size < 48)
             continue;
@@ -122,20 +121,11 @@ internal void key_look(Whose *w) {
         if (!m || !of_malloc(m))
             continue;
         tried++;
-        if (!piece_of(w, m, after->addr - 17, &is) || is.free || !Heap_MayBeKey(look->maps, is.mark))
-            continue;
-        u32 k = 0;
-        while (k < n && seen[k] != is.mark)
-            k++;
-        if (k == n) {
-            if (n == ArrayCount(seen))
-                continue;
-            seen[n] = is.mark;
-            count[n++] = 0;
-        }
-        if (++count[k] == SAME)
-            w->key = is.mark;
+        if (piece_of(w, m, after->addr - 17, &is) && !is.free && Heap_MayBeAside(look->maps, &is.aside))
+            may[n++] = is.aside;
     }
+    w->key = Heap_KeyOf(w->p, look->maps, may, n);
+    ScratchRelease(t);
 }
 
 void Whose_Look(Whose *w, Look const *look, Proc *p, b32 all_seen) {
@@ -190,7 +180,7 @@ internal u32 of_mapping(Whose *w, u64 addr) {
         HeapPiece is;
         if (piece_of(w, m, addr, &is)) {
             w->hi = Min(w->hi, is.hi);
-            whose = is.free || (w->key && is.mark == w->key) ? WHOSE_FREED : WHOSE_UNKNOWN;
+            whose = is.free || Heap_IsAside(look->maps, w->key, &is.aside) ? WHOSE_FREED : WHOSE_UNKNOWN;
         }
     }
     ScratchRelease(t);
