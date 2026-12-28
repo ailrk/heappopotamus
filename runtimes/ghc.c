@@ -1453,26 +1453,43 @@ internal GhcReading reading_begin(Proc *p, Arena *arena, Chunk const *chunks, u3
     return r;
 }
 
-/* reads from `first` on, into data; returns up to which */
-internal u32 reading_batch(GhcReading *r, Arena *data, u32 first) {
+typedef enum {
+    Read_Old,
+    Read_Young,
+    Read_Both,
+} GhcWhich;
+
+/* reads those of a kind from `first` on, into data; returns up to which */
+internal u32 reading_batch(GhcReading *r, Arena *data, u32 first, GhcWhich which) {
     enum {
         BATCH = 1024
     };
     GhcRead *read = &r->read;
-    u32 to = first;
-    u64 batch = 0;
-    while (to < r->n && to - first < BATCH && (to == first || batch + r->want[to] <= MB(16))) {
-        read->bytes[to] = PushArrayNoZero(data, u8, r->want[to] + 8);
-        batch += r->want[to++];
+    Chunk groups[BATCH];
+    u64 src[BATCH], batch = 0;
+    u32 at[BATCH], want[BATCH], got[BATCH] = { 0 }, count = 0, to = first;
+    u8 *bytes[BATCH];
+    for (; to < r->n && count < BATCH && (!count || batch + r->want[to] <= MB(16)); to++) {
+        if (which != Read_Both && r->young[to] != (which == Read_Young))
+            continue;
+        at[count] = to;
+        groups[count] = read->chunks[to];
+        src[count] = r->src[to];
+        want[count] = r->want[to];
+        bytes[count] = read->bytes[to] = PushArrayNoZero(data, u8, r->want[to] + 8);
+        batch += r->want[to];
+        count++;
     }
-    Proc_ReadMany(r->p, r->src + first, read->bytes + first, r->want + first, read->got + first, to - first);
+    Proc_ReadMany(r->p, src, bytes, want, got, count);
     ArenaTemp now = ArenaTempBegin(data);
-    u8 *after = descriptors(r->p, data, read->chunks + first, to - first);
-    for (u32 i = first; i < to; i++) {
-        Chunk const *c = &read->chunks[i];
+    u8 *after = descriptors(r->p, data, groups, count);
+    for (u32 k = 0; k < count; k++) {
+        u32 i = at[k];
+        Chunk const *c = &groups[k];
         u8 const *was = r->before + (usize)i * GHC_BDESCR;
+        read->got[i] = got[k];
         if (!still_there(c, was, was, r->young[i]) ||
-            !still_there(c, was, after + (usize)(i - first) * GHC_BDESCR, r->young[i])) {
+            !still_there(c, was, after + (usize)k * GHC_BDESCR, r->young[i])) {
             read->got[i] = 0; /* collected meanwhile */
             r->lost += r->young[i] ? 0 : c->used;
         }
@@ -1480,6 +1497,19 @@ internal u32 reading_batch(GhcReading *r, Arena *data, u32 first) {
     }
     ArenaTempEnd(now);
     return to;
+}
+
+/* The old first: a collection moves that, and there is often little of it beside what is new, which may be 64 MB and more for
+ * each processor (+RTS -A). false: a collection came before it was read */
+internal b32 reading_old(GhcReading *r, Arena *data) {
+    for (u32 to = 0; to < r->n;)
+        to = reading_batch(r, data, to, Read_Old);
+    return r->lost <= r->old / 50;
+}
+
+internal void reading_young(GhcReading *r, Arena *data) {
+    for (u32 to = 0; to < r->n;)
+        to = reading_batch(r, data, to, Read_Young);
 }
 
 /* so that read_at finds a block group by an address in it */
@@ -1514,15 +1544,15 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
     u64 room_young = 0, room_old = 0, room_slots = 0, sizes = 0;
     Arena *data = ArenaAlloc((linked ? reading.total + (u64)n * 24 : (u64)MB(64)) + GB(5));
     /* (all of it read before any is counted, where it is all held: the less time between, the less moves) */
-    for (u32 from = 0; from < n;) {
-        u32 to = from;
-        do {
-            if (!linked)
-                ArenaClear(data);
-            to = reading_batch(&reading, data, to);
-        } while (linked && to < n);
-        if (linked && reading.lost > reading.old / 50)
-            break;
+    b32 read_all = !linked || reading_old(&reading, data);
+    if (linked && read_all)
+        reading_young(&reading, data);
+    for (u32 from = 0; read_all && from < n;) {
+        u32 to = n;
+        if (!linked) {
+            ArenaClear(data);
+            to = reading_batch(&reading, data, from, Read_Both);
+        }
         for (u32 i = from; i < to; i++) {
             Chunk const *b = &chunks[i];
             sizes += b->size;
@@ -1684,11 +1714,16 @@ internal b32 moment_begin(GhcMoment *m, Proc *p, Chunk const *chunks, u32 n, Are
             m->reading = reading_begin(p, m->t.arena, chunks, n);
             if (m->reading.total <= MB(512) && m->reading.read.blocks <= (1u << 24)) {
                 m->data = ArenaAlloc(m->reading.total + (u64)n * 24 + GB(1));
-                for (u32 to = 0; to < n;)
-                    to = reading_batch(&m->reading, m->data, to);
-                reading_index(&m->reading, m->t.arena);
-                if (m->reading.lost <= m->reading.old / 50 && ghc_collections(p) == m->when)
+                b32 whole = reading_old(&m->reading, m->data) && ghc_collections(p) == m->when;
+                if (whole) {
+                    /* (what is new after them; if a collection comes now, other objects may be in its place: none of it then) */
+                    reading_young(&m->reading, m->data);
+                    b32 moved = ghc_collections(p) != m->when;
+                    for (u32 i = 0; moved && i < n; i++)
+                        m->reading.read.got[i] = m->reading.young[i] ? 0 : m->reading.read.got[i];
+                    reading_index(&m->reading, m->t.arena);
                     return b_true;
+                }
             }
         }
         moment_end(m);
@@ -2817,10 +2852,10 @@ internal b32 ghc_made_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, G
     made->by_info = Rt_CacheMake(arena, 1 << 18);
     for (u32 from = 0; from < n;) {
         ArenaClear(data);
-        u32 to = reading_batch(&reading, data, from);
+        u32 to = reading_batch(&reading, data, from, Read_Old);
         for (u32 i = from; i < to; i++) {
             if (reading.young[i] || chunks[i].cls == GHC_COMPACT)
-                continue;
+                continue; /* (what is new wasn't read) */
             GhcWalker w =
                 ghc_walker(&c->g, &chunks[i], reading.before + (usize)i * GHC_BDESCR, read->bytes[i], read->got[i]);
             while (ghc_next(&w))

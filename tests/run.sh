@@ -284,6 +284,13 @@ if [ -x dist/toy-hs ]; then
         out=$(python3 tests/fields.py "$hp" "$t/toy-hs-ipe" 'info: Main.Node, 2 pointers 1 word, type Tree, made in insert at [a-z/]*Toy.hs:[0-9]+' 2>&1)
         check "ghc: with the info table map, each closure's type, the binding that made it, where ($out)" '[ -z "$out" ]'
     fi
+    # one that collects all the time, with much more that is new than what stays: what stays is read between two collections
+    if command -v ghc > /dev/null && ghc -O -threaded -rtsopts -outputdir "$t/hs-threads" -o "$t/toy-hs-threads" toys/hs/Threads.hs > "$t/hs-threads.log" 2>&1; then
+        out=$(for _ in 1 2 3 4 5; do
+            "$hp" index --after 1500 --types "$t/toy-hs-threads" +RTS -N2 -A32m 2>/dev/null | awk -F"$tab" '$1 == "type" && $9 == "Person" { print $4 }'
+        done | sort | uniq -c | awk '{ print $2 " (" $1 " of 5 times)" }' | tr '\n' ' ')
+        check "ghc: by type, of a program with a big nursery and threads that come and go ($out)" 'echo "$out" | grep -qE "^3000 [(][2-5] of 5 times[)] $"'
+    fi
     # its heap by type: so many of each, as many as there are known to be
     if [ -x dist/toy-hs-types-map ] && command -v python3 > /dev/null; then
         out=$(python3 tests/types.py "$hp" dist/toy-hs-types dist/toy-hs-types-map 2>&1)
