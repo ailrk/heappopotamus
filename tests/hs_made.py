@@ -61,7 +61,7 @@ def asked(program):
     p.wait(10)
     expect("what each line made, object by object", not told_wrong, told_wrong)
     expect("nothing was moved meanwhile, and there was much to compare", seen and seen[4] == 0 and seen[0] > 10 and seen[2] > 20000 and seen[3] > 5, seen)
-    expect("lines", bool(seen and seen[1] > 10) == (program == mapped), seen)
+    expect("lines with a count, with the table only", bool(seen and seen[1] > 3) == (program == mapped), seen)
     return types, places, said, made
 
 
