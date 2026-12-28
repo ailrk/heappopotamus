@@ -155,6 +155,11 @@ b32 Source_ObjectAt(TypeSource const *s, Arena *arena, u64 addr, HeapObject *out
     return !s->rt && Dwarf_HeapObjectAt(&s->debug, arena, addr, out);
 }
 
+b32 Source_InUnion(TypeSource const *s, Arena *arena, u64 addr, String8 *around) {
+    *around = Str8(0, 0);
+    return !s->rt && Dwarf_HeapInUnion(&s->debug, arena, addr, around);
+}
+
 u32 Source_Places(TypeSource const *s, Arena *arena, String8 key, u32 max, HeapPlace *out, String8 *told) {
     *told = Str8(0, 0);
     return s->places ? s->rt->places(s->p, s->chunks, s->count, arena, key, max, out, told) : 0;

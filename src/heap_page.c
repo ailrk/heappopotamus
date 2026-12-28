@@ -3986,6 +3986,10 @@ internal String8 thing_at(Places const *of, Arena *arena, u64 addr, HeapObject *
             field = it->fields[i].name;
     if (field.size && field.str[0] == '[' && field.str[field.size - 1] == ']')
         return name; /* (one of a row, `u8[]`: which one, how far in it is says) */
+    /* (of a union the fields have the first member only: another may be there) */
+    String8 around;
+    if (Source_InUnion(&of->from, arena, addr, &around))
+        field = around;
     field = field_told(arena, field);
     if (name.size + field.size >= PLACE_IN)
         name = without_arguments(arena, name);
