@@ -759,8 +759,8 @@ internal void found_begin(Session *s, FoundPart *parts) {
 }
 
 internal b32 found_page(Session *s, Arena *arena, u64 k, b32 panel, String8 key, String8 *text, String8 *spans) {
-    if (!Map_FoundPages(s->map) || !s->look)
-        return b_false;
+    if (!s->built || !Map_FoundPages(s->map) || !s->look)
+        return b_false; /* (between a new level and the next look there is no map to say of a place what is there) */
     u64 now = OS_NowMs();
     s->found.asked_ms = now;
     String8 typed = Str8(s->found.typed, s->found.typed_len);
