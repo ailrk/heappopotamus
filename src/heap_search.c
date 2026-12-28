@@ -72,6 +72,9 @@ struct HeapSearch {
     u64 at; /* read next */
     /* which pages are there (/proc/PID/pagemap); fd < 0: not known */
     i32 pages_fd;
+    /* A program somebody else started stays as it is: a page it never touched, read, takes a page table of it, and one in swap
+     * comes back into its memory, which may be at its limit. So only what is known to be there is read */
+    b32 careful;
     u64 page, pages_from;
     u32 pages_n;
     u64 *pages;
@@ -608,24 +611,38 @@ internal void look(HeapSearch *s, b32 last) {
 typedef enum {
     Page_Read,
     Page_Nothing,
-    Page_LeftOut
+    Page_LeftOut,
+    Page_Swapped,
+    Page_Unseen
 } PageIs;
+
+/* what is taken for a page of which it isn't known whether it is there */
+internal PageIs page_unknown(HeapSearch *s, Region const *r) {
+    return s->careful ? Page_Unseen : r->ours ? Page_Read : Page_LeftOut;
+}
 
 internal PageIs page_is(HeapSearch *s, Region const *r, u64 addr) {
     if (s->pages_fd < 0)
-        return r->ours ? Page_Read : Page_LeftOut;
+        return page_unknown(s, r);
     if (addr < s->pages_from || addr >= s->pages_from + s->pages_n * s->page) {
         u64 n = Min((r->hi - addr + s->page - 1) / s->page, (u64)PAGES);
         isize got = pread(s->pages_fd, s->pages, n * 8, (off_t)(addr / s->page * 8));
         s->pages_from = addr;
         s->pages_n = got > 0 ? (u32)(got / 8) : 0;
-        if (!s->pages_n)
-            return r->ours ? Page_Read : Page_LeftOut;
+        if (!s->pages_n) {
+            if (s->careful) { /* (nor will the rest be seen: not asked again page by page) */
+                close(s->pages_fd);
+                s->pages_fd = -1;
+            }
+            return page_unknown(s, r);
+        }
     }
     u64 page = s->pages[(addr - s->pages_from) / s->page];
     if (!(page >> 62)) /* neither there nor swapped out */
         return r->file ? Page_LeftOut : Page_Nothing;
-    return page >> 61 & 1 ? Page_LeftOut : Page_Read; /* a file's page as it is in the file, or one that is shared */
+    if (page >> 61 & 1)
+        return Page_LeftOut; /* a file's page as it is in the file, or one that is shared */
+    return s->careful && !(page >> 63) ? Page_Swapped : Page_Read;
 }
 
 b32 Search_Step(HeapSearch *s, u32 ms) {
@@ -650,6 +667,8 @@ b32 Search_Step(HeapSearch *s, u32 ms) {
             to = Min(r->hi, is != Page_Read && s->pages_fd < 0 ? r->hi : to + s->page);
         if (is != Page_Read) {
             st->left_out += is == Page_LeftOut ? to - s->at : 0;
+            st->swapped += is == Page_Swapped ? to - s->at : 0;
+            st->unseen |= is == Page_Unseen;
             s->at = to;
         } else {
             if (s->base + s->have != s->at) {
@@ -821,6 +840,7 @@ HeapSearch *Search_Begin(Memory *mem, Mappings maps, SearchAsk ask, String8 *wro
     s->whose = ask.whose;
     s->whose_of = ask.whose_of;
     s->pages_fd = -1;
+    s->careful = mem->live && Proc_Attached(mem->live);
     String8 no = { 0 };
     switch (ask.kind) {
     case Search_Text:
