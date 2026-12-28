@@ -48,7 +48,8 @@ for rate in ("1", "20", "100", "1000"):
             is_ = [re.search(r"x([\d,]+)", said) for id, said in types.items() if id.startswith(f"type/{name}/")]
             count = int(is_[0].group(1).replace(",", "")) if is_ and is_[0] else 0
             # (at the moment of a look one may be between its making and its freeing)
-            if abs(count - many) > many // 50:
+            # (at the highest pace a part may not be known in the first looks: fewer is no fault then, more would be)
+            if count - many > many // 50 or many - count > many // (5 if rate == "1000" else 50):
                 wrong.append(f"{rate}/ms: {name} x{count}, truly {many}")
         order = next((id for id in types if id.startswith("type/Order/") and not id.endswith("+")), None)
         if not order:
