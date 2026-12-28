@@ -935,8 +935,11 @@ if command -v python3 > /dev/null; then
         done
         check "C by type ($compiler): what a thread's variable leads to, though another thread is deep in a recursion ($out)" '[ -z "$out" ]'
         # threads whose stacks lie side by side in one mapping, with pages between them that can't be read
-        "$compiler" -g -O2 -o "$t/guarded" toys/guarded.c -lpthread && { timeout 1 "$t/guarded"; guards=$?; }
-        if [ "$guards" = 3 ]; then
+        guards=
+        "$compiler" -g -O2 -o "$t/guarded" toys/guarded.c -lpthread 2> /dev/null && { timeout 1 "$t/guarded"; guards=$?; }
+        if [ -z "$guards" ]; then
+            skip "stacks side by side ($compiler): toys/guarded.c does not build here"
+        elif [ "$guards" = 3 ]; then
             skip "stacks side by side ($compiler): this kernel has no pages of this kind (from Linux 6.13 on)"
         else
             "$hp" index --after 800 --types "$t/guarded" > "$t/guarded.types" 2> /dev/null
