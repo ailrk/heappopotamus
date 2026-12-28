@@ -302,7 +302,7 @@ internal b32 rules_run(Reader *r, Cie const *cie, u64 section_address, u64 pc, u
     return !r->bad;
 }
 
-b32 Unwind_Saved(UnwindTables const *t, u64 pc, u32 reg, i64 *offset) {
+internal UnwindRange const *range_at(UnwindTables const *t, u64 pc) {
     u32 after = 0; /* how many begin at pc or before */
     for (u32 end = t->count; after < end;) {
         u32 mid = after + (end - after) / 2;
@@ -311,12 +311,24 @@ b32 Unwind_Saved(UnwindTables const *t, u64 pc, u32 reg, i64 *offset) {
         else
             end = mid;
     }
-    if (!after || pc >= t->ranges[after - 1].to)
+    return after && pc < t->ranges[after - 1].to ? &t->ranges[after - 1] : 0;
+}
+
+b32 Unwind_Function(UnwindTables const *t, u64 pc, u64 *from) {
+    UnwindRange const *in = range_at(t, pc);
+    if (in)
+        *from = in->from;
+    return in != 0;
+}
+
+b32 Unwind_Saved(UnwindTables const *t, u64 pc, u32 reg, i64 *offset) {
+    UnwindRange const *in = range_at(t, pc);
+    if (!in)
         return b_false;
     Cie cie;
     Reader code;
     u64 from, to, next;
-    if (!fde_read(t, t->ranges[after - 1].at, &cie, &code, &from, &to, &next))
+    if (!fde_read(t, in->at, &cie, &code, &from, &to, &next))
         return b_false;
     Rule first = { 0 };
     u64 at = from;

@@ -148,7 +148,10 @@ internal Resident resident_read(i32 pid, Look const *look, u32 allocator, u64 he
             String8 name = Str8Trim(Str8C(line + at));
             u32 c = SortedFrom(look->chunks, look->count, addr, lo);
             b32 holds = c < look->count && look->chunks[c].addr < hi;
-            if (Str8FindSubstr(name, Str8Lit("heappopotamus")) != STR8_NOT_FOUND)
+            /* (the file's own name: a program may lie in a folder that is called so) */
+            usize slash = Str8FindByteRev(name, '/');
+            String8 file = slash == STR8_NOT_FOUND ? name : Str8Skip(name, slash + 1);
+            if (Str8FindSubstr(file, Str8Lit("heappopotamus")) != STR8_NOT_FOUND)
                 whose = &r.watching;
             else if (Str8HasPrefix(name, Str8Lit("/")))
                 whose = &r.files;

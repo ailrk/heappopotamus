@@ -35,7 +35,7 @@ internal String8 word_says(Map *map, Proc *p, Arena *arena, u64 v) {
     if (to >= 0) {
         Chunk *c = &b->look->chunks[to];
         String8 site = b->look->sites[b->look->site[to]].name;
-        if (Str8Match(site, Str8Lit("(found)"))) {
+        if (Look_Walked(site)) {
             /* no call site (found walking a runtime's heap): where it is, as its runtime names its regions */
             Runtime const *rt = c->allocator ? Look_RuntimeOf(b->look, c->allocator) : 0;
             site = Str8Lit("walked");
@@ -661,7 +661,7 @@ internal b32 paged_find(Build *b, String8 id, Paged *out) {
             return b_false;
         size = b->look->chunks[ci].size;
         where = b->look->sites[b->look->site[ci]].name;
-        if (Str8Match(where, Str8Lit("(found)")))
+        if (Look_Walked(where))
             where = Str8Lit("walked"); /* no call site: found walking a runtime's heap */
     } else if (Str8HasPrefix(id, Str8Lit("map-"))) {
         /* a mapping without chunks (a library, a stack, Go's heap): its bytes as they are */
@@ -1015,7 +1015,7 @@ internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id,
         u32 at = block.chunks[first + i];
         Chunk const *c = &look->chunks[at];
         Site const *site = &look->sites[look->site[at]];
-        String8 where = Str8Match(site->name, Str8Lit("(found)")) ? Str8Lit("walked") : site->name;
+        String8 where = Look_Walked(site->name) ? Str8Lit("walked") : site->name;
         if (first + i && block.chunks[first + i - 1] + 1 == at && !offs[i]) {
             Chunk const *before = &look->chunks[at - 1];
             u64 gap = c->addr - Min(before->addr + before->size, c->addr);
@@ -2071,7 +2071,7 @@ internal void values_table(Pen *pen, Map *map, Proc *p, ValueRow *rows, u32 coun
             continue;
         Chunk const *c = &look->chunks[row->chunk];
         Site const *site = &look->sites[look->site[row->chunk]];
-        String8 where = Str8Match(site->name, Str8Lit("(found)")) ? Str8Lit("walked") : site->name;
+        String8 where = Look_Walked(site->name) ? Str8Lit("walked") : site->name;
         Paged of = { row->chunk, c->addr, c->size, where };
         String8 whose = edit_whose(b, p, arena, row->chunk);
 

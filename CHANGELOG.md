@@ -35,6 +35,11 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   of it was one box before, `not seen being allocated`. Where the program doesn't
   say its lines, the same modules stand there with the same sizes, and what
   would tell the lines: the switches above.
+- By call site the frames of the threads' stacks have a box of their own, and are
+  no longer `not seen being allocated`. What Go made is called that; and Java's
+  map says that its objects are told by type.
+- A stripped program has a box for each function, as one with symbols does, called
+  by where the function begins: `bank+1370`. It had one for each call of malloc.
 - **A C program's map by type**, if it is built with debug info (`cc -g`): so
   many of each struct, in the file that declares it, what points to what, and
   each one's fields and who holds it. It is read from the program as it is:

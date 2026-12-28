@@ -981,6 +981,26 @@ else
     skip "texts: (no python3, or no compiler: $(head -1 "$t/texts.err" 2> /dev/null))"
 fi
 
+# without symbols a function has no name, but it is one all the same: two calls of malloc in it are one call site
+if command -v strip > /dev/null; then
+    cat > "$t/two.c" << 'END'
+#include <stdlib.h>
+#include <unistd.h>
+void *volatile kept[60];
+__attribute__((noinline)) void fill(int from) { for (int i = from; i < from + 20; i += 2) kept[i] = malloc(24), kept[i + 1] = malloc(40); }
+__attribute__((noinline)) void other(int from) { for (int i = from; i < from + 20; i++) kept[i] = malloc(56); }
+int main(void) { fill(0); fill(20); other(40); pause(); return 0; }
+END
+    ${CC:-cc} -O2 "$t/two.c" -o "$t/two" && strip -o "$t/two-stripped" "$t/two"
+    for of in two two-stripped; do
+        "$hp" index --site --after 700 "$t/$of" 2> /dev/null | grep "^n${tab}site-[a-z][^/${tab}]*${tab}[.]${tab}" | sed 's/.*  \([0-9]* B, [0-9]* chunks\).*/\1/' | sort > "$t/$of.sites"
+    done
+    check "by call site: a stripped program has the same boxes, by function ($(tr '\n' ';' < "$t/two-stripped.sites"))" \
+        '[ "$(wc -l < "$t/two.sites")" = 2 ] && cmp -s "$t/two.sites" "$t/two-stripped.sites"'
+    check "by call site: the threads' stacks are no allocations nobody saw" \
+        '"$hp" index --site --after 700 "$t/two" 2> /dev/null > "$t/two.index"; grep -q "^n${tab}site-(stacks)${tab}" "$t/two.index" && ! grep -q "^n${tab}site-(found)${tab}" "$t/two.index"'
+fi
+
 # which lines made a Haskell program's values, by GHC's table of places if it has one (`just toy-hs`)
 if [ -x "$dist/toy-hs-types-map" ] && command -v python3 > /dev/null &&
     ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc tests/ghc_rt.c -o "$t/ghc-told.so" 2> "$t/ghc-told.err"; then

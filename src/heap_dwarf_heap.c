@@ -101,8 +101,9 @@ internal void census_told(Census *c, DwState *s, Proc *p, Arena *arena, HeapType
         HeapType *u = &types[count++];
         *u = unknown[i];
         u->kind = Type_Unknown;
-        u->name = Str8Copy(arena, c->names[i]);
-        u->key = Str8F(arena, "?/%.*s", Str8Expand(u->name));
+        u->name = Str8Match(c->names[i], Str8Lit("(found)")) ? Str8Lit("not seen being allocated")
+                                                             : Str8Copy(arena, c->names[i]);
+        u->key = Str8F(arena, "?/%.*s", Str8Expand(c->names[i]));
     }
     out->types = types;
     out->count = count;

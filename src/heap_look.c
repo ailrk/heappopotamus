@@ -465,8 +465,12 @@ Look *Look_Take(Watch *w) {
     look->runtimes = w->runtimes;
 
     look->site = PushArrayNoZero(arena, u32, n + 1);
-    for (u32 i = 0; i < n; i++)
-        look->site[i] = site_of(w, maps, chunks[i].stack);
+    for (u32 i = 0; i < n; i++) {
+        /* (a stack's runtime is the one that is shown before all others) */
+        Runtime const *rt = chunks[i].allocator ? Runtime_Of(chunks[i].allocator) : 0;
+        look->site[i] =
+            rt && rt->regions_first ? site_named(w, Str8Lit(SITE_STACKS)) : site_of(w, maps, chunks[i].stack);
+    }
     look->seen = mappings_seen(w, look, arena);
     if (stats.brks)
         look->brk_site = site_of(w, maps, stats.brk_stack);
@@ -521,10 +525,16 @@ internal Runtime const *types_of(u64 runtimes, u32 *allocator) {
     return 0;
 }
 
+b32 Look_Walked(String8 site) {
+    return Str8HasPrefix(site, Str8Lit(SITE_FOUND)) || Str8HasPrefix(site, Str8Lit(SITE_STACKS));
+}
+
 String8 Look_Unnamed(Proc *p, Mappings maps, Arena *arena, String8 module, u64 pc) {
     String8 path;
     u64 in_file;
-    if (!Proc_FileAddress(p, maps, pc, &path, &in_file))
+    /* (by its function, as one with symbols: two calls in one function are one call site there, too. pc is where the call
+     * returns to, which may be behind the function's end) */
+    if (!Dwarf_FunctionStart(p, maps, pc - 1, &in_file) && !Proc_FileAddress(p, maps, pc, &path, &in_file))
         in_file = pc;
     return Str8F(arena, "%.*s+%llx", Str8Expand(module), (unsigned long long)in_file);
 }

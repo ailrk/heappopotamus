@@ -776,7 +776,7 @@ internal b32 session_refresh(Session *s) {
     if (s->view_unsaid && s->look->count) {
         u32 found = 0;
         for (u32 i = 0; i < s->look->count; i++)
-            found += Str8Match(s->look->sites[s->look->site[i]].name, Str8Lit("(found)"));
+            found += Look_Walked(s->look->sites[s->look->site[i]].name);
         s->view_unsaid = b_false;
         if ((u64)found * 2 > s->look->count) {
             s->view = View_Address;

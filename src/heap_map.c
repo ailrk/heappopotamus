@@ -515,8 +515,8 @@ internal void chunk_text(Arena *arena, TextOut *t, Chunk const *chunks, u32 n, C
     if (d->kind.size) {
         String8 kind = d->kind.size > 40 ? Str8Prefix(d->kind, 40) : d->kind;
         /* found by walking its runtime, no call site: what the runtime says it is, alone */
-        b32 found = Str8HasPrefix(site, Str8Lit("(found)"));
-        String8 rest = found ? Str8Skip(site, 7) : site;
+        b32 found = Look_Walked(site);
+        String8 rest = found ? Str8Skip(site, Str8FindByte(site, ')') + 1) : site;
         String8 both = Str8F(tmp.arena, "%.*s%s%.*s", Str8Expand(kind), found ? "" : "  ", Str8Expand(rest));
         head_line(tmp.arena, t, c, both);
     } else {
@@ -1444,6 +1444,8 @@ internal String8 what_it_is(TNode const *nd) {
     case N_Root:
         return Str8Lit("program");
     case N_Group:
+        if (Str8Match(nd->id, Str8Lit("site-" SITE_STACKS)))
+            return Str8Lit("stacks");
         if (Str8Match(nd->id, Str8Lit("site-(found)")))
             return Str8Lit("chunks"); /* who allocated them is not known */
         return Str8HasPrefix(nd->id, Str8Lit("site-")) ? Str8Lit("call site") : Str8Lit("region");
@@ -2111,6 +2113,15 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         nodes[0].name =
             Str8F(arena, "%.*s (pid %d%.*s)  %.*s, %u %s", Str8Expand(look->name), look->pid, Str8Expand(how),
                   Str8Expand(Map_SizeText(arena, stats.live_bytes)), n, n == 1 ? "chunk" : "chunks");
+        /* (a language whose objects are no chunks here: it isn't that there are none) */
+        u32 allocator = 0;
+        Runtime const *types = view == View_Site ? Look_TypesOf(look, &allocator) : 0;
+        b32 walked = !types || types->also_malloc;
+        for (u32 i = 0; i < n && !walked; i++)
+            walked = chunks[i].allocator == allocator;
+        if (!walked && types->language)
+            nodes[0].name = Str8F(arena, "%.*s of C code; what %s made is told by type (g)", Str8Expand(nodes[0].name),
+                                  types->language);
         if (look->note.size)
             nodes[0].name = Str8F(arena, "%.*s  %.*s", Str8Expand(nodes[0].name), Str8Expand(look->note));
     }
@@ -2139,10 +2150,25 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
             gn->name = Str8F(arena, "%.*s  %.*s", Str8Expand(gn->name), Str8Expand(look->site_note[gr->site]));
         /* the chunks no call site is known of: said what they are, the half that matters first (a small
          * box cuts its name at the end) */
-        if (view == View_Site && !gr->mapping && Str8Match(gr->key, Str8Lit("(found)")))
-            gn->name = Str8F(arena,
-                             "not seen being allocated  %.*s, there before heappopotamus looked, or a "
-                             "runtime's own",
+        if (view == View_Site && !gr->mapping && Str8Match(gr->key, Str8Lit(SITE_FOUND))) {
+            /* (all of it a language's: then that is what it is, and where it is told apart) */
+            Runtime const *its = gr->n ? Look_RuntimeOf(look, chunks[gr->chunks[0]].allocator) : 0;
+            for (u32 k = 0; k < gr->n && its; k++)
+                if (chunks[gr->chunks[k]].allocator != chunks[gr->chunks[0]].allocator ||
+                    !chunks[gr->chunks[k]].allocator)
+                    its = 0;
+            String8 rest = Str8Trim(Str8Skip(gn->name, gr->name.size));
+            gn->name =
+                its && its->types && its->language
+                    ? Str8F(arena, "what %s made  %.*s, by which calls is not known; by type (g) says what it is",
+                            its->language, Str8Expand(rest))
+                    : Str8F(arena,
+                            "not seen being allocated  %.*s, there before heappopotamus looked, or a "
+                            "runtime's own",
+                            Str8Expand(rest));
+        }
+        if (view == View_Site && !gr->mapping && Str8Match(gr->key, Str8Lit(SITE_STACKS)))
+            gn->name = Str8F(arena, "the threads' stacks  %.*s, a frame each",
                              Str8Expand(Str8Trim(Str8Skip(gn->name, gr->name.size))));
         /* What nothing was found to point to, of the site's chunks (the sites of its name together): said
          * shortly, as a small box cuts its name. Not "leaked": a pointer is a guess, a register is not
@@ -2215,7 +2241,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                     break;
             }
             String8 most = look->sites[best].name;
-            if (Str8Match(most, Str8Lit("(found)")) && splits[g].n[k]) {
+            if (Look_Walked(most) && splits[g].n[k]) {
                 /* found by walking (no call site): named by what they are, their region's few letters */
                 Chunk const *c0 = &chunks[gr->chunks[splits[g].first[k]]];
                 String8 rname;

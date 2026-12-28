@@ -646,6 +646,8 @@ b32 Dwarf_Line(Proc *p, Mappings maps, u64 pc, Arena *arena, String8 *file, u32 
 /* a frame's canonical address, where it ends (its caller's begins there), from its frame pointer: fixed by the
  * machine, or by its file's unwind tables. pc: where the function is, in the call it waits for. false: not said */
 b32 Dwarf_FrameBase(Proc *p, Mappings maps, u64 pc, u64 fp, u64 *base);
+/* where the function around pc begins, as its file has it, by the file's unwind tables: also of a stripped one. false: not said */
+b32 Dwarf_FunctionStart(Proc *p, Mappings maps, u64 pc, u64 *in_file);
 
 /* the variables of a function's frame on a thread's stack, by its debug info: pc an address in the
  * function (where it is, in that frame), fp its frame pointer (the address of its saved one), frame the

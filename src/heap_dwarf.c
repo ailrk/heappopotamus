@@ -347,6 +347,13 @@ internal UnwindTables const *dw_unwind(Proc *p, String8 path) {
     return t;
 }
 
+b32 Dwarf_FunctionStart(Proc *p, Mappings maps, u64 pc, u64 *in_file) {
+    String8 path;
+    u64 vaddr;
+    UnwindTables const *t = Proc_FileAddress(p, maps, pc, &path, &vaddr) ? dw_unwind(p, path) : 0;
+    return t && Unwind_Function(t, vaddr, in_file);
+}
+
 b32 Dwarf_FrameBase(Proc *p, Mappings maps, u64 pc, u64 fp, u64 *base) {
     if (Arch_FrameBase(Arch_Here(), fp, base))
         return b_true;
