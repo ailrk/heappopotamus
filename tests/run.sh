@@ -1461,6 +1461,8 @@ fi
 if command -v python3 > /dev/null && ${CC:-cc} -g -O1 -fno-omit-frame-pointer tests/texts.c -o "$t/texts" 2> "$t/texts.err"; then
     out=$(python3 tests/texts.py "$hp" "$t/texts" 2>&1)
     check "texts: every text in the memory, its copies, its places, and one whole ($out)" '[ -z "$out" ]'
+    out=$(python3 tests/found.py "$hp" "$t/texts" 2>&1)
+    check "found: a word or a number looked for in all of the memory, and where it stands ($out)" '[ -z "$out" ]'
 else
     skip "texts: (no python3, or no compiler: $(head -1 "$t/texts.err" 2> /dev/null))"
 fi
