@@ -64,6 +64,15 @@ b32 Source_Has(Look const *look, Proc *p) {
     return look && p && (Look_TypesOf(look, 0) || Dwarf_Has(p, look->maps));
 }
 
+Runtime const *Source_Untyped(Look const *look) {
+    for (u32 id = 1; id < Alloc_Count() && id < 64; id++) {
+        Runtime const *rt = look->runtimes >> id & 1 ? Runtime_Of(id) : 0;
+        if (rt && rt->language && !rt->types && !rt->regions_first) /* (a stack's frames are no language's) */
+            return rt;
+    }
+    return 0;
+}
+
 b32 Source_Debug(Proc *p, Mappings maps) {
     return Dwarf_Has(p, maps);
 }

@@ -762,7 +762,7 @@ internal b32 session_refresh(Session *s) {
      * (the JVM's library does), as long as nobody has begun with the map as it is */
     s->settled = s->settled || (s->vis.sel.size && !Str8Match(s->vis.sel, Str8Lit(".")));
     b32 late = s->unchosen && !s->view_unsaid && !s->settled && s->view != View_Type;
-    b32 by_debug = s->view_unsaid && s->look->count && Source_Debug(s->proc, s->look->maps);
+    b32 by_debug = s->view_unsaid && s->look->count && !Source_Untyped(s->look) && Source_Debug(s->proc, s->look->maps);
     if (((s->view_unsaid || late) && Look_TypesOf(s->look, 0)) || by_debug) {
         /* a runtime allocates for the whole program: which types there are says more */
         if (late)

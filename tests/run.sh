@@ -298,6 +298,16 @@ if [ -x dist/toy-ml ]; then
         'grep -q "^n${tab}alloc-ocaml-minor${tab}.${tab}dir${tab}.*OCaml minor heap (young)" "$t/ml"'
     check "ocaml: blocks by kind: records by tag, strings with their text, closures by their code" \
         'grep -q "tag 0, 3 fields x" "$t/ml" && grep -qF "$person" "$t/ml" && grep -q "Closure camlToy" "$t/ml"'
+    # its debug info is that of the C code in its runtime, which says nothing of the program: it doesn't open by that
+    {
+        msg open "$(realpath dist/toy-ml)${tab}"
+        sleep 1.2
+        msg refresh ""
+        msg index-delta "0"
+        msg quit ""
+    } | "$hp" serve > "$t/mlopen" 2>/dev/null
+    check "ocaml: opens by call site or by address, not by the types of its runtime's C code" \
+        'grep -aq "^n${tab}\(site-\|alloc-ocaml\)" "$t/mlopen" && ! grep -aq "^n${tab}typeless" "$t/mlopen"'
     # the young keep their pieces from one look to the next (on fixed windows): little changes
     {
         msg open "$(realpath dist/toy-ml)${tab}address"

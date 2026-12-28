@@ -170,6 +170,9 @@ typedef struct {
 b32 Source_Of(Look const *look, Proc *p, Arena *arena, TypeSource *out);
 /* is there anybody? Without a list of the chunks: asked at each look */
 b32 Source_Has(Look const *look, Proc *p);
+/* A language the program is in whose runtime can't say its types (OCaml, PHP); 0: none. Its debug info is that of the
+ * runtime's C code then, and says next to nothing of the program */
+Runtime const *Source_Untyped(Look const *look);
 /* has the program debug info that could say it? Before there is a look */
 b32 Source_Debug(Proc *p, Mappings maps);
 /* as Runtime.types and what stands under it (heap.h) */

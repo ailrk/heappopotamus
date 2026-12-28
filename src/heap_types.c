@@ -1410,6 +1410,12 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
         if (parts.size)
             tree.items[0].label = Str8F(aside.arena, "%.*s. The number after an x is how many of it there are. %.*s",
                                         Str8Expand(parts), Str8Expand(by_site ? k->all_made.told : k->said.told));
+        Runtime const *untyped = k->of_malloc ? Source_Untyped(look) : 0;
+        if (untyped)
+            tree.items[0].label = Str8F(aside.arena,
+                                        "Only what C code got from malloc: %s's own heap can't be told by type (by "
+                                        "address, g, it is there). %.*s",
+                                        untyped->language, Str8Expand(tree.items[0].label));
     }
 
     /* its nodes: each one's children side by side, in their order */

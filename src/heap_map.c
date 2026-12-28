@@ -2158,14 +2158,14 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                     !chunks[gr->chunks[k]].allocator)
                     its = 0;
             String8 rest = Str8Trim(Str8Skip(gn->name, gr->name.size));
-            gn->name =
-                its && its->types && its->language
-                    ? Str8F(arena, "what %s made  %.*s, by which calls is not known; by type (g) says what it is",
-                            its->language, Str8Expand(rest))
-                    : Str8F(arena,
-                            "not seen being allocated  %.*s, there before heappopotamus looked, or a "
-                            "runtime's own",
-                            Str8Expand(rest));
+            gn->name = its && its->language
+                           ? Str8F(arena, "what %s made  %.*s, by which calls is not known; %s", its->language,
+                                   Str8Expand(rest),
+                                   its->types ? "by type (g) says what it is" : "by address (g) tells it apart")
+                           : Str8F(arena,
+                                   "not seen being allocated  %.*s, there before heappopotamus looked, or a "
+                                   "runtime's own",
+                                   Str8Expand(rest));
         }
         if (view == View_Site && !gr->mapping && Str8Match(gr->key, Str8Lit(SITE_STACKS)))
             gn->name = Str8F(arena, "the threads' stacks  %.*s, a frame each",
