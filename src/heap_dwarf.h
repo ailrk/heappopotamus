@@ -241,6 +241,14 @@ i64 Dw_VarType(DwFile *df, Die *v);
 
 /* the chunk an address is in, if one holds it: its index */
 i64 Dw_ChunkHolding(Chunk const *chunks, u32 n, u64 addr);
+/* what the map by type has of a chunk, if there is one and the chunk is still the one it was (heap_dwarf_heap.c) */
+typedef enum {
+    HeapSays_Nothing, /* it wasn't asked, or the chunk came later */
+    HeapSays_Unknown, /* nobody knows its type, or of C's, it doesn't begin with it */
+    HeapSays_Room,    /* room for some, and nobody knows which are there; or a table's or a queue's places */
+    HeapSays_Type,    /* *many of *type, from its beginning on */
+} HeapSays;
+HeapSays Dw_HeapSays(Proc *p, Chunk const *chunk, DwFile **file, i64 *type, u64 *many);
 /* a chunk's type, and in which file's debug info; that many of it, one after another; -1 if not known */
 i64 Dw_ChunkType(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, Arena *arena,
                  DwFile **file, u64 *how_many, b32 *chosen);

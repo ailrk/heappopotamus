@@ -26,7 +26,7 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   `std::variant` and a `std::optional` say what is in them, and values read in
   one line: `{"key-1": 1, "key-10": 10, ...}`. Where only a function's own
   variables hold a list it may say `room for Seat`, as nobody knows how many are
-  in it.
+  in it. The values are only to look at, and what a union holds isn't read.
 - **And a Rust program's**, if it has debug info (a release build with `debug =
   true`; tried with Rust 1.83, 1.92 and 1.100): how many of each type, also
   those in a `Vec`, a `VecDeque` or a `HashMap`, and their values as Rust writes
@@ -35,7 +35,7 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   is found holds it, as one in use by a function that is at work, or if it is a
   queue of plain numbers that goes round the end of its memory: then it says
   `room for Job`. Not read either: what a union or a `MaybeUninit` holds, and
-  numbers of 16 bytes.
+  numbers of 16 bytes. The values are only to look at.
 - **A Python program's map opens by type** (3.12 to 3.14): your classes, how many
   there are of each, and what they hold: `Report  x20  4.8 KB, holds 130 MB`
   in a script with pandas. It needs no privileges and no PYTHONMALLOC: the

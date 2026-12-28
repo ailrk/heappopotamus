@@ -393,6 +393,10 @@ internal u32 node_of(Census *c, DwState *s, u32 file, i64 container, String8 par
     return NO_KIND;
 }
 
+b32 Cpp_IsOwn(String8 name) {
+    return Str8HasPrefix(name, Str8Lit("_M_")) || Str8HasPrefix(name, Str8Lit("__"));
+}
+
 b32 Cpp_IsNodeBase(Kind const *is) {
     return !is->row && Str8HasPrefix(is->name, Str8Lit("_")) &&
            (ends_with(is->name, Str8Lit("_node_base")) || Libcxx_IsNodeBase(is->name));

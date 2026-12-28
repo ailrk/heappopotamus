@@ -231,6 +231,8 @@ void Cpp_QueueMet(Census *c, Proc *p, u8 const *queue, u32 list, u32 kind, b32 m
 String8 Cpp_NodeName(Arena *arena, DwFile *df, i64 i);
 /* is a struct of that name a container's node (Kind.node)? */
 b32 Cpp_IsNode(String8 name);
+/* is a member called as the library calls its own? */
+b32 Cpp_IsOwn(String8 name);
 /* is it what the library's nodes begin with, and no more? A pointer to one says nothing: any small struct is as big */
 b32 Cpp_IsNodeBase(Kind const *is);
 /* The pointers out[before..count) are those of a struct (an entry of a file's): what they lead to if it is one of the library's

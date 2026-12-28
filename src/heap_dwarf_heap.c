@@ -57,6 +57,12 @@ internal u8 kind_whose(Census const *c, DwState *s, Proc *p, Kind const *k, Aren
     return whose;
 }
 
+/* Is a kind C's? Its objects are shown and changed as chunks are, by the bytes. What C++'s and Rust's libraries put into a chunk
+ * reads as nobody wrote it there: those are shown as objects, with their values as the language has them */
+internal b32 is_c(Census const *c, DwState const *s, Kind const *kind) {
+    return s->files[kind->file].dies[c->trees[kind->file].die_of[kind->type]].c;
+}
+
 internal void census_told(Census *c, DwState *s, Proc *p, Arena *arena, HeapTypes *out) {
     HeapType *types = PushArray(arena, HeapType, c->kind_count + c->name_count + 1);
     u32 *of_kind = PushArrayNoZero(arena, u32, c->kind_count + 1), count = 0;
@@ -93,7 +99,7 @@ internal void census_told(Census *c, DwState *s, Proc *p, Arena *arena, HeapType
                                      .kind = is->kind,
                                      .count = is->count,
                                      .bytes = is->bytes,
-                                     .chunks = is->chunks };
+                                     .chunks = is_c(c, s, is) ? is->chunks : 0 };
     }
     for (u32 i = 0; i < c->name_count; i++) {
         if (!unknown[i].count)
@@ -371,7 +377,11 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
         *f = (ObjectField){
             .name = part->path, .off = (u32)part->off, .len = part->len, .says = part->value, .full = part->full
         };
-        plain[f - out->fields] = part->kind != Value_Pointer;
+        /* what a container's node has for the container, its neighbours and its colour, is told beside the row */
+        b32 own = kind->node && Cpp_IsOwn(f->name);
+        if (own)
+            f->name = Str8F(arena, "(%.*s)", Str8Expand(f->name));
+        plain[f - out->fields] = part->kind != Value_Pointer && !own;
         if (part->kind != Value_Pointer)
             continue;
         u64 to = part->bytes ? GetLE(part->bytes, 8) : 0;
@@ -421,11 +431,33 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
     else if (!df->dies[Dw_Strip(df, die)].c && Dw_Short(&in, die, bytes, len, 0, &whole)) {
         out->says = Short_Cut(arena, whole.says, TEXT);
         out->full = whole.full;
+        if (!out->field_count) /* (`None`: it has nothing in it, and says so) */
+            out->fields[out->field_count++] =
+                (ObjectField){ .name = Str8Lit("value"), .len = len, .says = out->says, .full = out->full };
     }
     /* (what it points to was read after it, and is its own only if it is there still) */
     if (heap->model)
         Model_CatchUp(heap->model);
     return Known_Lives(heap->model, k);
+}
+
+HeapSays Dw_HeapSays(Proc *p, Chunk const *chunk, DwFile **file, i64 *type, u64 *many) {
+    Census *c = heap_kept(p)->done;
+    DwState *s = Dw_State(p);
+    u32 at = c ? SortedAfter(c->all, c->count, addr, chunk->addr) : 0;
+    Known const *k = at ? &c->all[at - 1] : 0;
+    if (!k || k->addr != chunk->addr || k->size != chunk->size || k->born != chunk->born_ns)
+        return HeapSays_Nothing;
+    if (k->kind == NO_KIND)
+        return HeapSays_Unknown;
+    Kind const *kind = &c->kinds[k->kind];
+    if (kind->is_vacant || k->off || k->slots || k->marked)
+        return is_c(c, s, kind) ? HeapSays_Unknown
+                                : HeapSays_Room; /* (not one behind the other from its beginning on) */
+    *file = &s->files[kind->file];
+    *type = c->trees[kind->file].die_of[kind->type];
+    *many = Max(k->many, 1u);
+    return HeapSays_Type;
 }
 
 u32 Dwarf_HeapValues(DwHeap const *heap, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out) {
@@ -460,7 +492,7 @@ u32 Dwarf_HeapChunks(DwHeap const *heap, Arena *arena, String8 key, u32 **out) {
             if (Str8Match(c->names[i], Str8Skip(key, maker.size)))
                 name = i;
     *out = PushArrayNoZero(arena, u32, heap->count + 1);
-    if (kind == NO_KIND && name == NO_KIND)
+    if ((kind == NO_KIND && name == NO_KIND) || (kind != NO_KIND && !is_c(c, Dw_State(heap->p), &c->kinds[kind])))
         return 0;
     /* (both by address: once through) */
     for (u32 i = 0, at = 0; i < c->count; i++) {

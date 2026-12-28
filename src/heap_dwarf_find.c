@@ -215,17 +215,10 @@ internal void dw_by_pointers(Proc *p, Mappings maps, DwState *s, u32 fi, DwFile 
     }
 }
 
-i64 Dw_ChunkType(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, Arena *arena,
-                 DwFile **file, u64 *how_many, b32 *chosen) {
+/* a chunk's type by what is known of it alone: a pointer that led to it, or the line that allocated it */
+internal i64 found_type(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks,
+                        Arena *arena, DwFile **file, u64 *how_many) {
     DwState *s = Dw_State(p);
-    /* the reader's word goes before what is found */
-    Choice *choice = Dw_ChoiceOf(s, c, site_pc);
-    *chosen = choice != 0;
-    if (choice) {
-        *file = &s->files[choice->file];
-        *how_many = Dw_ChoiceCount(c->size, Dw_Size(*file, choice->type));
-        return choice->type;
-    }
     /* typed before (by pointers): if still the chunk it was */
     b32 found;
     u64 *slot = Rt_CacheSlot(&s->typed, c->addr, &found);
@@ -268,4 +261,37 @@ i64 Dw_ChunkType(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk cons
     *file = df;
     *how_many = count;
     return df ? type : -1;
+}
+
+i64 Dw_ChunkType(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, Arena *arena,
+                 DwFile **file, u64 *how_many, b32 *chosen) {
+    DwState *s = Dw_State(p);
+    /* the reader's word goes before what is found */
+    Choice *choice = Dw_ChoiceOf(s, c, site_pc);
+    *chosen = choice != 0;
+    if (choice) {
+        *file = &s->files[choice->file];
+        *how_many = Dw_ChoiceCount(c->size, Dw_Size(*file, choice->type));
+        return choice->type;
+    }
+    /* What its box on the map by type says goes before what is found here, from this chunk alone */
+    DwFile *said;
+    i64 its;
+    u64 many;
+    HeapSays const says = Dw_HeapSays(p, c, &said, &its, &many);
+    b32 of_c = says == HeapSays_Nothing || says == HeapSays_Unknown || (says == HeapSays_Type && said->dies[its].c);
+    i64 type = of_c ? found_type(p, maps, c, site_pc, chunks, nchunks, arena, file, how_many) : -1;
+    if (says == HeapSays_Type) {
+        /* (the same by another name is the name that the line writes: a typedef's) */
+        if (type < 0 || *file != said || Dw_Strip(said, type) != Dw_Strip(said, its) || *how_many != many) {
+            type = its;
+            *file = said;
+            *how_many = many;
+        }
+    } else if (says == HeapSays_Unknown && type >= 0 && !(*file)->dies[type].c) {
+        /* where all pointers of the program together didn't say it, a line of C++ or Rust or one pointer doesn't: their
+         * libraries make memory for others */
+        type = -1;
+    }
+    return type;
 }

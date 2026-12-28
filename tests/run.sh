@@ -416,10 +416,15 @@ if command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-c
     c++ -g -O0 -std=c++17 -w -o "$t/values-cpp" toys/values.cpp 2>> "$t/cpp.log"
     out=$(python3 tests/cpp_values.py "$hp" "$t/values-cpp" 2>&1)
     check "c++: each kind of value of its library in one line ($out)" '[ -z "$out" ]'
+    c++ -g -O0 -std=c++17 -w -o "$t/objects-cpp" toys/objects.cpp 2>> "$t/cpp.log"
+    out=$(python3 tests/objects.py "$hp" "$t/objects-cpp" "$t/objects.truth" 2>&1)
+    check "c++: a type's box opens on its objects, as the program itself says them, and nothing is to be changed there ($out)" '[ -z "$out" ]'
     # the same with clang's own library, if it is here (LIBCXX: what the compiler wants to find it)
     if clang++ -g -O0 -std=c++17 -w -stdlib=libc++ ${LIBCXX:-} -o "$t/values-clang" toys/values.cpp 2>> "$t/cpp.log"; then
         clang++ -g -O0 -std=c++17 -w -stdlib=libc++ ${LIBCXX:-} -o "$t/shop-clang" toys/shop.cpp 2>> "$t/cpp.log"
-        out=$(python3 tests/cpp_types.py "$hp" "$t/shop-clang" 2>&1; python3 tests/cpp_values.py "$hp" "$t/values-clang" 2>&1)
+        clang++ -g -O0 -std=c++17 -w -stdlib=libc++ ${LIBCXX:-} -o "$t/objects-clang" toys/objects.cpp 2>> "$t/cpp.log"
+        out=$(python3 tests/cpp_types.py "$hp" "$t/shop-clang" 2>&1; python3 tests/cpp_values.py "$hp" "$t/values-clang" 2>&1
+            python3 tests/objects.py "$hp" "$t/objects-clang" "$t/objects.truth" 2>&1)
         check "c++: clang's library: the same types, numbers and values ($out)" '[ -z "$(echo $out)" ]'
     else
         skip "c++: no clang++ with its own library"
@@ -686,6 +691,9 @@ EOF
         check "rust: a value of each kind says itself as Rust writes it (-O$o: $out)" '[ -z "$out" ]'
         out=$("$hp" index --after 1500 --values All "$t/values-rs" 2>/dev/null | awk -F"$tab" '$1 == "field" && ($2 == "map" || $2 == "set") { print $2 "=" $5 }')
         check "rust: a map's field leads to its first item (-O$o: $out)" 'echo "$out" | grep -q "^map=(alloc::string::String, u32)" && echo "$out" | grep -q "^set=(u32, ())"'
+        rustc -g --edition 2021 -C opt-level=$o --crate-name objects -o "$t/objects-rs" toys/objects.rs 2>/dev/null
+        out=$(python3 tests/objects.py "$hp" "$t/objects-rs" "$t/objects.truth" 2>&1)
+        check "rust: a type's box opens on its objects, as the program itself says them, and nothing is to be changed there (-O$o: $out)" '[ -z "$out" ]'
     done
 fi
 

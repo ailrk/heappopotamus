@@ -560,7 +560,7 @@ internal String8 without_own(String8 path) {
 internal b32 emit_whole(Emit *e, i64 t, i64 core, u64 off, String8 path, u32 depth) {
     u64 size = Dw_Size(e->df, t);
     b32 cpp = !e->df->dies[core].rust && Cpp_IsWhole(e->df, core);
-    if (!e->typed || !e->alone || !(path.size || cpp) || !size || !emit_in(e, off, size))
+    if (!e->typed || !e->alone || !(cpp || e->df->dies[core].rust) || !size || !emit_in(e, off, size))
         return b_false;
     path = cpp ? without_own(path) : path;
     u64 at;
@@ -569,6 +569,7 @@ internal b32 emit_whole(Emit *e, i64 t, i64 core, u64 off, String8 path, u32 dep
         Dw_EmitType(e, in_it, off + at, path, depth + 1);
         return b_true;
     }
+    path = path.size ? path : Str8Lit("value");
     ShortIn in = short_in(e);
     Short s = { .ptr = -1 };
     u8 const *b = Rt_PageAt(e->pg, off);
@@ -637,6 +638,15 @@ internal b32 emit_one_of(Emit *e, i64 core, u64 off, String8 path, u32 depth) {
     return b_true;
 }
 
+/* how many members a union has that take room, if they are several: which of them is there nobody says */
+internal u32 one_of_members(DwFile *df, i64 core) {
+    u32 count = 0;
+    for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > df->dies[core].depth; k++)
+        count += df->dies[k].tag == T_member && df->dies[k].depth == df->dies[core].depth + 1 && df->dies[k].type &&
+                 Dw_Size(df, Dw_At(df, df->dies[k].type)) > 0;
+    return count > 1 ? count : 0;
+}
+
 void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
     DwFile *df = e->df;
     i64 core = Dw_Strip(df, t);
@@ -658,6 +668,8 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
         if (emit_one_of(e, core, off, path, depth))
             break;
         u32 variants = d->tag == T_union && (!e->typed || e->alone) ? Dw_VariantsOf(df, core, 0, 0) : 0;
+        if (!variants && e->typed && e->alone && !d->c && d->tag == T_union)
+            variants = one_of_members(df, core);
         if (variants) { /* (its first is all that would be shown, whatever is there) */
             if (emit_skips(e, off, size))
                 break;
