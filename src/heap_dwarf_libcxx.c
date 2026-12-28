@@ -320,6 +320,8 @@ u32 Libcxx_Pointers(Census *c, DwState *s, u32 file, i64 die, u64 off, KindPtr *
         is.to = node;
         break;
     case Line_Hash:
+        if (count < before + 2)
+            return count; /* (an object with more pointers than are followed was cut off here) */
         /* its places, and how many; then its first node */
         out[before] = (KindPtr){
             .off = (u32)off, .to = first.to, .len_at = (u32)off + 8 + 1, .maybe = is.maybe, .when = is.when
