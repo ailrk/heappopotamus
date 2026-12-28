@@ -963,6 +963,11 @@ tools/embed.c          a file as a C array (the probes, into the binary)
 - The tap can't load into a program that has capabilities or is setuid
   (the loader ignores `LD_PRELOAD` there), nor into a static one; the map
   says so, and such a program can be attached to instead (unless static).
+- A program that another starts in its place (`exec`: nix's Python with
+  packages, a script) is followed if it is started by `execve`, `execv` or
+  `execvp`, as shells and wrappers do. One started by `execl`, `execvpe`,
+  `fexecve` or a system call of the program's own isn't, nor one the tap can't
+  load into: the map says so. Attach to it while it runs.
 - A chunk allocated before attaching has no call site, and on a
   glibc older than 2.43 without its main arena found, its fastbins'
   chunks would count as live.
