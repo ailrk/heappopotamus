@@ -48,7 +48,27 @@ NI static void *behind(size_t n) {
     *p = n;
     return p + 2;
 }
+/* in a union: nine small ones in a row are just as big as one of the other */
+typedef struct Small {
+    long id, of;
+} Small; /* 16 */
+typedef struct Big {
+    long id, z[17];
+} Big; /* 144 */
+struct {
+    union {
+        Small *l;
+        Big *r;
+    } u;
+} rows[4];
+NI static void rows_fill(void) {
+    for (int i = 0; i < 4; i++) {
+        void *row = xmalloc(9 * sizeof(Small));
+        rows[i].u.l = row;
+    }
+}
 int main(void) {
+    rows_fill();
     for (int i = 0; i < 5; i++)
         has[i].u.r = open_new();
     {
