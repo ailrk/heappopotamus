@@ -129,9 +129,8 @@ internal b32 oc_young(Proc *p, u64 *lo, u64 *hi) {
  * the windows on fixed addresses (32 KB aligned). Blocks don't move while they are young and new ones
  * come below (the heap fills downward), so a piece keeps its address from one look to the next but
  * the lowest, the one being filled */
-internal void oc_minor(Proc *p, u32 allocator, Arena *arena, RtChunks *out) {
-    u64 lo, hi;
-    if (!oc_young(p, &lo, &hi) || hi <= lo)
+internal void oc_minor(Proc *p, u32 allocator, Arena *arena, u64 lo, u64 hi, RtChunks *out) {
+    if (hi <= lo)
         return;
     u32 len = (u32)Min(hi - lo, (u64)(64 << 20));
     u8 *b = Rt_ReadBytes(p, arena, lo, len);
@@ -182,6 +181,8 @@ internal b32 oc_slots_fit(Proc *p, OcSizes const *sizes, Arena *arena, u64 base,
 /* pools of the last walk that a domain says are its own, and that don't fit the sizes known: they are there, and
  * not on the map, which has to say so (a 5.0 or 5.1 program without its symbols: OcSizes) */
 static u32 oc_unread;
+/* the last walk could not find the young blocks (none being there is not that) */
+static b32 oc_young_lost;
 
 internal Chunk *ocaml_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
     u64 young_lo = oc_read_global(p, "caml_minor_heaps_start", 0);
@@ -190,7 +191,10 @@ internal Chunk *ocaml_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, 
     u64 known = 0; /* a domain's state, seen to be one */
     OcSizes const *sizes = oc_sizes(p);
     oc_unread = 0;
-    oc_minor(p, allocator, arena, &out);
+    u64 young, young_end;
+    b32 found = oc_young(p, &young, &young_end);
+    if (found)
+        oc_minor(p, allocator, arena, young, young_end, &out);
     enum {
         BATCH = 512
     };
@@ -269,6 +273,12 @@ internal Chunk *ocaml_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, 
             page = next;
         }
     }
+    /* without the program's symbols nobody says where all_domains is; but a pool says whose it is, by the state */
+    if (!found && known && oc_state(p, known, young_lo, young_hi, &young, &young_end)) {
+        oc_minor(p, allocator, arena, young, young_end, &out);
+        found = b_true;
+    }
+    oc_young_lost = !found;
     *count = out.count;
     return out.items;
 }
@@ -688,8 +698,9 @@ internal String8 ocaml_region(u32 cls, Arena *arena, String8 *name) {
         *name = Str8Lit("OCaml minor heap (young)");
         return Str8Lit("minor");
     }
-    *name = !oc_unread ? Str8Lit("OCaml major heap (pools)")
-                       : Str8F(arena, "OCaml major heap (part of it: %u pools could not be read)", oc_unread);
+    char const *lost = oc_young_lost ? "; the young blocks could not be found, and are not on the map" : "";
+    *name = !oc_unread ? Str8F(arena, "OCaml major heap (pools%s)", lost)
+                       : Str8F(arena, "OCaml major heap (part of it: %u pools could not be read%s)", oc_unread, lost);
     return Str8Lit("major");
 }
 

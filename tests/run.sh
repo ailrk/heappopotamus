@@ -324,6 +324,9 @@ if [ -x dist/toy-ml ]; then
     check "ocaml: a page says what each word is: headers, fields by tag (ints, strings, floats), pools ($out)" '[ -z "$out" ]'
     out=$(python3 tests/moves.py "$hp" "^OCaml (minor|major) heap" "$PWD/dist/toy-ml" 2>&1)
     check "ocaml: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
+    # its symbols stripped: the young are found by whose the pools are
+    strip -o "$t/ml-bare" dist/toy-ml 2> /dev/null && "$hp" index --after 1500 "$t/ml-bare" > "$t/ml-bare-idx" 2> /dev/null
+    check "ocaml: stripped, the young blocks are on the map all the same" 'grep -q "OCaml minor heap (young)" "$t/ml-bare-idx"'
     # all of the major heap: as many live blocks in its pools as OCaml's own collector counts
     if [ -x dist/toy-ml-old ]; then
         timeout 2 dist/toy-ml-old 2> "$t/ml-counted" > /dev/null
@@ -338,7 +341,9 @@ if [ -x dist/toy-ml ]; then
             "$hp" index --after 1500 --texts "$t/ml-stripped" 2> /dev/null | sed 's/\\n/\n/g' > "$t/ml-part"
             live=$(awk '/^a pool of [0-9]*-word blocks: [0-9]* live/ && !told[at]++ { n += $6 } { at = $NF } END { print n + 0 }' "$t/ml-part")
             check "ocaml: stripped, it is whole or said to be a part ($live of $(cat "$t/ml-counted") blocks)" \
-                '[ "$live" = "$(cat "$t/ml-counted")" ] || grep -q "OCaml major heap (part of it: [0-9]* pools could not be read)" "$t/ml-part"'
+                '[ "$live" = "$(cat "$t/ml-counted")" ] || grep -q "OCaml major heap (part of it: [0-9]* pools could not be read" "$t/ml-part"'
+            check "ocaml: stripped, its young blocks are on the map, or it says that they are not" \
+                'grep -q "OCaml minor heap (young)\|; the young blocks could not be found" "$t/ml-part"'
         fi
     else
         skip "ocaml, the major heap whole: build dist/toy-ml-old first (just toy-ml)"

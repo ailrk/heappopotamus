@@ -134,6 +134,7 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   on Linux 7.2 and 7.3**, with every version up to 0.4.1. A fault of newer
   kernels, set off by how much stack our probes used: they use little now,
   and keep nothing where another thread could write over it.
+- An OCaml program without its symbols has its young heap on the map, too.
 - A Go program without its symbols (`-ldflags=-s`, or stripped, as docker's
   are) is known as one, and why its heap can't be read is said: it was said
   that the tap hadn't loaded. A spec can detect by a section's name.
