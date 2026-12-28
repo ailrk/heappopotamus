@@ -669,9 +669,10 @@ internal void frames_in(Census *c, DwState *s, Proc *p, Mappings maps) {
                     i++;
                 continue;
             }
-            u32 kind = v->loc == L_frame ? Kind_OfDie(c, s, (u32)(df - s->files), Dw_VarType(df, v)) : NO_KIND;
+            u64 at = Dw_VarAt(v, base, frames->fp[f], frames->sp[f]);
+            u32 kind = at ? Kind_OfDie(c, s, (u32)(df - s->files), Dw_VarType(df, v)) : NO_KIND;
             if (kind != NO_KIND && Kind_WithPtrs(c, s, kind)->ptr_count)
-                follow_add(c, s, base + (u64)v->value, kind, 1,
+                follow_add(c, s, at, kind, 1,
                            root_add(c, Str8F(c->data, "%.*s in %.*s", Str8Expand(name_of(df, v)),
                                              Str8Expand(df->dies[fn].name))));
         }

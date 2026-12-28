@@ -1223,27 +1223,59 @@ internal b32 machines_answer(void) {
         { "x86-64: a function that begins with something else is none",
           !Arch_Jumps(&Arch_X86_64, (u8 const[16]){ 0x55, 0x48, 0x89, 0xe5 }, 0x2000, &held) },
         { "x86-64: how far a function moves its stack pointer: three pushes and sub $0x20",
-          Arch_StackBelow(&Arch_X86_64, (u8 const[]){ 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x20 }, 9,
+          Arch_StackBelow(&Arch_X86_64, (u8 const[]){ 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x20 }, 0, 9,
                           &below) &&
               below == 0x38 },
         { "x86-64: with other work between them",
-          Arch_StackBelow(&Arch_X86_64, (u8 const[]){ 0x41, 0x55, 0x48, 0x63, 0xff, 0x48, 0x83, 0xec, 0x10 }, 9,
+          Arch_StackBelow(&Arch_X86_64, (u8 const[]){ 0x41, 0x55, 0x48, 0x63, 0xff, 0x48, 0x83, 0xec, 0x10 }, 0, 9,
                           &below) &&
               below == 0x18 },
         { "x86-64: up to a system call of its own, past a number of 16 bits",
-          Arch_StackBelow(&Arch_X86_64, (u8 const[]){ 0x53, 0x66, 0xb8, 0x68, 0x50, 0x0f, 0x05, 0x90 }, 8, &below) &&
+          Arch_StackBelow(&Arch_X86_64, (u8 const[]){ 0x53, 0x66, 0xb8, 0x68, 0x50, 0x0f, 0x05, 0x90 }, 0, 8, &below) &&
               below == 8 },
         { "x86-64: with nothing on the stack, as in glibc's nanosleep",
-          Arch_StackBelow(&Arch_X86_64, (u8 const[]){ 0x31, 0xff, 0xe8, 0, 0, 0, 0 }, 7, &below) && !below },
+          Arch_StackBelow(&Arch_X86_64, (u8 const[]){ 0x31, 0xff, 0xe8, 0, 0, 0, 0 }, 0, 7, &below) && !below },
         { "x86-64: behind a nop of ten bytes, and one of 16 bytes moved to the stack",
           Arch_StackBelow(&Arch_X86_64, (u8 const[]){ 0x90, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0,    0,    0,    0,
                                                       0,    0x53, 0xf3, 0x0f, 0x6f, 0x07, 0x48, 0x83, 0xec, 0x10 },
-                          20, &below) &&
+                          0, 20, &below) &&
               below == 0x18 },
         { "x86-64: a stack pointer that is rounded isn't followed",
-          !Arch_StackBelow(&Arch_X86_64, (u8 const[]){ 0x48, 0x83, 0xe4, 0xc0, 0x48, 0x83, 0xec, 0x40 }, 8, &below) },
-        { "arm64: how far is not read",
-          !Arch_StackBelow(&Arch_Arm64, (u8 const[]){ 0xfd, 0x7b, 0xbf, 0xa9 }, 4, &below) },
+          !Arch_StackBelow(&Arch_X86_64, (u8 const[]){ 0x48, 0x83, 0xe4, 0xc0, 0x48, 0x83, 0xec, 0x40 }, 0, 8,
+                           &below) },
+        { "arm64: a call says what it calls, forward and back",
+          Arch_Calls(&Arch_Arm64, (u8 const[8]){ 0x84, 0, 0x80, 0xd2, 0x56, 0, 0, 0x94 }, 0x86c, &to, &held) &&
+              to == 0x9c0 && !held &&
+              Arch_Calls(&Arch_Arm64, (u8 const[8]){ 0x1f, 0x20, 0x03, 0xd5, 0x74, 0xff, 0xff, 0x97 }, 0x9e4, &to,
+                         &held) &&
+              to == 0x7b0 },
+        { "arm64: a call by a register is one, and doesn't say of what",
+          Arch_Calls(&Arch_Arm64, (u8 const[8]){ 0, 0, 0, 0, 0x60, 0x02, 0x3f, 0xd6 }, 0x2000, &to, &held) && !to &&
+              !held },
+        { "arm64: a jump is no call",
+          !Arch_Calls(&Arch_Arm64, (u8 const[8]){ 0, 0, 0, 0, 0xff, 0xff, 0xff, 0x17 }, 0x2000, &to, &held) &&
+              !Arch_Calls(&Arch_Arm64, (u8 const[8]){ 0, 0, 0, 0, 0xc0, 0x03, 0x5f, 0xd6 }, 0x2000, &to, &held) },
+        { "arm64: the linker's jump, by the word that it loads, and behind bti",
+          Arch_Jumps(&Arch_Arm64,
+                     (u8 const[16]){ 0x10, 0x01, 0, 0x90, 0x11, 0x0e, 0x40, 0xf9, 0x10, 0x62, 0, 0x91, 0x20, 0x02, 0x1f,
+                                     0xd6 },
+                     0x2010, &held) &&
+              held == 0x22018 &&
+              Arch_Jumps(&Arch_Arm64,
+                         (u8 const[16]){ 0x5f, 0x24, 0x03, 0xd5, 0x10, 0x01, 0, 0x90, 0x11, 0x0e, 0x40, 0xf9, 0x10,
+                                         0x62, 0, 0x91 },
+                         0x2010, &held) &&
+              held == 0x22018 },
+        { "arm64: how far a function moves its stack pointer: mov x29, sp and sub 0x20; add x29, sp, 0x10 and no more",
+          Arch_StackBelow(&Arch_Arm64, (u8 const[]){ 0xfd, 0x03, 0, 0x91, 0xff, 0x83, 0, 0xd1, 0x56, 0, 0, 0x94 }, 4,
+                          12, &below) &&
+              below == 0x20 &&
+              Arch_StackBelow(&Arch_Arm64, (u8 const[]){ 0xfd, 0x43, 0, 0x91, 0xf3, 0x03, 0, 0x2a, 0x56, 0, 0, 0x94 },
+                              4, 12, &below) &&
+              below == 0x10 },
+        { "arm64: a stack pointer that is rounded isn't followed, nor one without the frame pointer's beginning",
+          !Arch_StackBelow(&Arch_Arm64, (u8 const[]){ 0xfd, 0x03, 0, 0x91, 0x3f, 0xe5, 0x7a, 0x92 }, 4, 8, &below) &&
+              !Arch_StackBelow(&Arch_Arm64, (u8 const[]){ 0xfd, 0x7b, 0xbf, 0xa9 }, 4, 4, &below) },
         { "arm64: the canonical address is not fixed", !Arch_FrameBase(&Arch_Arm64, 0x1000, &cfa) },
         { "x86-64: rbp is the frame pointer, x29's number is not",
           Arch_IsFpRegister(&Arch_X86_64, 0x56) && !Arch_IsFpRegister(&Arch_X86_64, 0x6d) },

@@ -77,6 +77,8 @@ enum {
     L_fp,      /* ... the frame pointer (clang's) */
     L_sp,      /* ... the stack pointer, as the function has it after its beginning (Rust's) */
     L_frame,   /* a variable at the frame base and an offset (DW_OP_fbreg), the offset in value */
+    L_by_fp,   /* ... at the frame pointer and an offset, whatever the frame base is (clang's on arm64) */
+    L_by_sp,   /* ... at the stack pointer, the same */
     L_closure, /* one that a Go closure holds (DW_AT_go_closure_offset), its offset in value */
 };
 
@@ -241,6 +243,8 @@ String8 Dw_DeclaredIn(Proc *p, DwFile *df, i64 i, Arena *arena);
 /* what the places of a function's variables count from, in the frame with this frame pointer, at pc; sp, cfa: its stack pointer
  * and its canonical address, if they are known, else 0 */
 b32 Dw_FrameBase(Proc *p, Mappings maps, DwFile *df, i64 fn, u64 pc, u64 fp, u64 sp, u64 cfa, u64 *base);
+/* where a function's variable is, in a frame of which these are known (0: not); base: Dw_FrameBase's. 0: not known */
+u64 Dw_VarAt(Die const *v, u64 base, u64 fp, u64 sp);
 /* a variable's type: its own, or that of what it is an instance of (inlined) */
 i64 Dw_VarType(DwFile *df, Die *v);
 

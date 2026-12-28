@@ -162,10 +162,11 @@ internal void dw_by_pointers(Proc *p, Mappings maps, DwState *s, u32 fi, DwFile 
                             k++;
                         continue;
                     }
-                    i64 t = v->loc == L_frame ? Dw_VarType(df, v) : -1;
+                    u64 at = Dw_VarAt(v, base, frames->fp[f], frames->sp[f]);
+                    i64 t = at ? Dw_VarType(df, v) : -1;
                     u64 size = t >= 0 ? Dw_Size(df, t) : 0;
                     if (size && size <= 65536 && dw_has_pointers(df, t, 0))
-                        q[tail++] = (Item){ base + (u64)v->value, size, t };
+                        q[tail++] = (Item){ at, size, t };
                 }
             }
         }

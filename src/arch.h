@@ -37,14 +37,18 @@ typedef struct {
     /* where the jump at `code` (ARCH_JUMP_MOST bytes, at the address `at`) leads, by the word at *held: the linker's
      * tables have one for each function of another file. false: it is none. 0: not read on this machine */
     b32 (*jumps)(u8 const *code, u64 at, u64 *held);
-    /* how far under its frame pointer a function puts its stack pointer, by the instructions behind the one that set the
-     * frame pointer; what it pushes for a call comes to that. false: they are others than usual. 0: not read on this
-     * machine */
-    b32 (*stack_below)(u8 const *code, u32 len, u64 *below);
+    /* how far under its frame pointer a function puts its stack pointer, by its instructions: code[set] is behind the one that
+     * set the frame pointer; what it pushes for a call comes to that. false: they are others than usual. 0: not read on
+     * this machine */
+    b32 (*stack_below)(u8 const *code, u32 set, u32 len, u64 *below);
+    /* A call puts the return address into a register, and not on the stack: a function that calls no other may keep it there,
+     * and then the stack doesn't say who called it. So long is an instruction, by which its callers are looked for; 0: a call
+     * puts it on the stack */
+    u32 link_step;
 } Arch;
 
 #define ARCH(name_, addr_bits_, frame_record_, dwarf_fp_, dwarf_sp_, cfa_from_fp_, signed_returns_, calls_, jumps_,    \
-             below_)                                                                                                   \
+             below_, link_step_)                                                                                       \
     { .name = (name_),                                                                                                 \
       .addr_bits = (addr_bits_),                                                                                       \
       .frame_record = (frame_record_),                                                                                 \
@@ -54,7 +58,8 @@ typedef struct {
       .signed_returns = (signed_returns_),                                                                             \
       .calls = (calls_),                                                                                               \
       .jumps = (jumps_),                                                                                               \
-      .stack_below = (below_) }
+      .stack_below = (below_),                                                                                         \
+      .link_step = (link_step_) }
 
 extern Arch const Arch_X86_64, Arch_Arm64;
 
@@ -76,9 +81,10 @@ b32 Arch_Calls(Arch const *a, u8 const *code, u64 end, u64 *to, u64 *held);
 /* Arch.jumps */
 #define ARCH_JUMP_MOST 16
 b32 Arch_Jumps(Arch const *a, u8 const *code, u64 at, u64 *held);
-/* Arch.stack_below: at most so many bytes are looked at */
+/* Arch.stack_below: at most so many bytes are looked at, behind the ARCH_SET_MOST that set the frame pointer */
 #define ARCH_BEGINNING_MOST 96
-b32 Arch_StackBelow(Arch const *a, u8 const *code, u32 len, u64 *below);
+#define ARCH_SET_MOST       4
+b32 Arch_StackBelow(Arch const *a, u8 const *code, u32 set, u32 len, u64 *below);
 /* the bytes of a page of memory here, asked of the system: 4 KB, on arm64 16 or 64 KB too. (Not a runtime's own
  * pages, nor the map's: those are what they are) */
 u64 Arch_PageSize(void);

@@ -11,7 +11,7 @@ Arch const *Arch_Here(void) {
     return &Arch_Arm64;
 #else
     /* none that is known: its frames are not followed, and any address of 48 bits is taken for one */
-    static Arch const unknown = ARCH("this machine", 48, 0, 0, 0, 0, b_false, 0, 0);
+    static Arch const unknown = ARCH("this machine", 48, 0, 0, 0, 0, b_false, 0, 0, 0, 0);
     return &unknown;
 #endif
 }
@@ -40,9 +40,9 @@ b32 Arch_Jumps(Arch const *a, u8 const *code, u64 at, u64 *held) {
     *held = 0;
     return a->jumps && a->jumps(code, at, held);
 }
-b32 Arch_StackBelow(Arch const *a, u8 const *code, u32 len, u64 *below) {
+b32 Arch_StackBelow(Arch const *a, u8 const *code, u32 set, u32 len, u64 *below) {
     *below = 0;
-    return a->stack_below && a->stack_below(code, len, below);
+    return a->stack_below && a->stack_below(code, set, len, below);
 }
 
 u64 Arch_ReturnAddress(Arch const *a, u64 saved) {

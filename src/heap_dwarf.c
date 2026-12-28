@@ -374,11 +374,11 @@ internal u64 fp_found(Proc *p, Mappings maps, UnwindTables const *t, u64 vaddr, 
         since <= start || since > vaddr)
         return 0;
     ArenaTemp temp = ScratchGet(0, 0);
-    u32 most = (u32)Min(vaddr - since, (u64)ARCH_BEGINNING_MOST);
-    u8 *code = most ? Rt_ReadBytes(p, temp.arena, pc - (vaddr - since), most) : 0;
+    u32 set = (u32)Min(since - start, (u64)ARCH_SET_MOST), most = (u32)Min(vaddr - since, (u64)ARCH_BEGINNING_MOST);
+    u8 *code = most ? Rt_ReadBytes(p, temp.arena, pc - (vaddr - since) - set, set + most) : 0;
     u32 found[Return_Its + 1] = { 0 };
     u64 at[Return_Its + 1] = { 0 };
-    if (code && Arch_StackBelow(Arch_Here(), code, most, &below))
+    if (code && Arch_StackBelow(Arch_Here(), code, set, set + most, &below))
         for (u32 i = 0; i < PUSHED; i++) {
             u64 its = sp + below + i * 8;
             Return is = Unwind_Word(stack, len, low, its + above + (u64)back, &ret)
@@ -392,6 +392,117 @@ internal u64 fp_found(Proc *p, Mappings maps, UnwindTables const *t, u64 vaddr, 
     return found[best] == 1 ? at[best] : 0; /* (one of two is of a call before) */
 }
 
+/* Where a function is called: the addresses it would return to. Looked for once in all the code that the program has from files,
+ * and again when it has more */
+typedef struct {
+    u64 entry, of; /* `of`: where the code was, hashed */
+    u64 *to;
+    u32 count;
+} CallSites;
+
+internal CallSites const *call_sites(Proc *p, Mappings maps, u64 entry) {
+    enum {
+        KEPT = 32,
+        SITES = 1024,
+        JUMPS = 64,
+        CODE_MOST = MB(128),
+        PART = MB(1),
+        OVER = ARCH_JUMP_MOST + ARCH_CALL_MOST, /* so much of the part before is read again */
+    };
+    Arch const *arch = Arch_Here();
+    b32 fresh;
+    struct Kept {
+        CallSites items[KEPT];
+        u32 next;
+    } *kept = Rt_Kept(p, "calls", sizeof(*kept), &fresh);
+    u64 of = 1, size = 0;
+    for (u32 i = 0; i < maps.count; i++)
+        if (maps.maps[i].executable && !maps.maps[i].anonymous) {
+            of = (of ^ maps.maps[i].lo) * 0x9e3779b97f4a7c15ull;
+            size += maps.maps[i].hi - maps.maps[i].lo;
+        }
+    CallSites *its = 0;
+    for (u32 i = 0; i < KEPT && !its; i++)
+        if (kept->items[i].entry == entry)
+            its = &kept->items[i];
+    if (its && its->of == of)
+        return its;
+    if (!its)
+        its = &kept->items[kept->next++ % KEPT];
+    if (!its->to)
+        its->to = PushArrayNoZero(Rt_KeptArena(p), u64, SITES);
+    its->entry = entry, its->of = of, its->count = 0;
+    if (size > CODE_MOST)
+        return its;
+    ArenaTemp temp = ScratchGet(0, 0);
+    for (u32 i = 0; i < maps.count; i++) {
+        Mapping const *m = &maps.maps[i];
+        if (!m->executable || m->anonymous)
+            continue;
+        /* first the linker's jumps in this file that lead there, then the calls of it or of one of those */
+        u64 by[JUMPS + 1] = { entry };
+        u32 ways = 1;
+        for (u32 turn = 0; turn < 2; turn++)
+            for (u64 lo = m->lo; lo < m->hi; lo += PART - OVER) {
+                ArenaTemp part = ScratchGet(&temp.arena, 1);
+                u32 n = (u32)Min(m->hi - lo, (u64)PART);
+                u8 *code = Rt_ReadBytes(p, part.arena, lo, n);
+                for (u32 at = 0; code && at + ARCH_JUMP_MOST <= n; at += arch->link_step) {
+                    u64 to, held;
+                    if (turn) {
+                        u64 end = lo + at + ARCH_CALL_MOST;
+                        if (!Arch_Calls(arch, code + at, end, &to, &held) || !to || its->count == SITES)
+                            continue;
+                        for (u32 k = 0; k < ways; k++)
+                            if (to == by[k]) {
+                                its->to[its->count++] = end;
+                                break;
+                            }
+                    } else if (Arch_Jumps(arch, code + at, lo + at, &held) && ways <= JUMPS) {
+                        b32 ok;
+                        if (Rt_ReadWord(p, held, &ok) == entry)
+                            by[ways++] = lo + at;
+                    }
+                }
+                ScratchRelease(part);
+            }
+    }
+    ScratchRelease(temp);
+    return its;
+}
+
+/* Who called the innermost function, if that has its return address in a register alone: one of those that call it, and what is on
+ * the stack from `sp` on is that one's. Its frame has to lead back to a call of itself: where only one does, it is that. The
+ * address it goes on at; 0: not found so */
+internal u64 caller_found(Proc *p, Mappings maps, u64 entry, u64 sp, u8 const *stack, u64 len, u64 low) {
+    CallSites const *sites = call_sites(p, maps, entry);
+    u64 at[Return_Its + 1] = { 0 }, starts[Return_Its + 1] = { 0 };
+    u32 found[Return_Its + 1] = { 0 };
+    for (u32 i = 0; i < sites->count; i++) {
+        u64 pc = sites->to[i] - 1, vaddr, start, ret;
+        u32 reg;
+        i64 above, back;
+        UnwindTables const *t = Proc_Unwind(p, maps, pc, &vaddr);
+        if (!t || !Unwind_Canonical(t, vaddr, &reg, &above) || !Unwind_Returns(t, vaddr, &back) ||
+            !Unwind_Function(t, vaddr, &start))
+            continue;
+        u64 from = reg == Arch_Here()->dwarf_sp   ? sp
+                   : reg == Arch_Here()->dwarf_fp ? fp_found(p, maps, t, vaddr, pc, sp, (u64)above, stack, len, low)
+                                                  : 0;
+        if (!from || !Unwind_Word(stack, len, low, from + (u64)above + (u64)back, &ret))
+            continue;
+        start = pc - (vaddr - start);
+        Return is = returns_from(p, maps, Arch_ReturnAddress(Arch_Here(), ret), start);
+        if (found[is] && starts[is] == start)
+            continue; /* (it calls it in several places: its frame is the same) */
+        found[is]++;
+        starts[is] = start;
+        at[is] = sites->to[i];
+    }
+    Return best = found[Return_Its] ? Return_Its : Return_Maybe;
+    return found[best] == 1 ? at[best] : 0;
+}
+
 b32 Dwarf_Frames(Proc *p, Mappings maps, u64 pc, u64 sp, u8 const *stack, u64 len, u32 most, RtFrames *out) {
     u64 const low = sp;
     u64 fp = 0;
@@ -399,22 +510,34 @@ b32 Dwarf_Frames(Proc *p, Mappings maps, u64 pc, u64 sp, u8 const *stack, u64 le
         u64 vaddr;
         u32 reg;
         i64 above, back, saved;
+        u64 start;
         UnwindTables const *t = Proc_Unwind(p, maps, pc, &vaddr);
         if (!t || !Unwind_Canonical(t, vaddr, &reg, &above))
             return b_false;
+        b32 stacked = Unwind_Returns(t, vaddr, &back), in_register = !i && !stacked && Arch_Here()->link_step;
         if (reg == Arch_Here()->dwarf_fp && !fp)
             fp = fp_found(p, maps, t, vaddr, pc, sp, (u64)above, stack, len, low);
         u64 cfa = reg == Arch_Here()->dwarf_sp         ? sp + (u64)above
                   : reg == Arch_Here()->dwarf_fp && fp ? fp + (u64)above
                                                        : 0;
-        if (cfa <= sp || cfa & 7 || cfa - low > len)
+        if (cfa < sp || (cfa == sp && !in_register) || cfa & 7 || cfa - low > len)
             return b_false;
         u32 n = out->count++;
         out->pc[n] = pc;
         out->fp[n] = reg == Arch_Here()->dwarf_fp ? fp : 0;
         out->sp[n] = sp;
         out->base[n] = cfa;
-        if (!Unwind_Returns(t, vaddr, &back))
+        if (in_register) {
+            u64 on = Unwind_Function(t, vaddr, &start)
+                         ? caller_found(p, maps, pc - (vaddr - start), cfa, stack, len, low)
+                         : 0;
+            if (!on)
+                return b_false;
+            sp = cfa;
+            pc = on - 1;
+            continue;
+        }
+        if (!stacked)
             return b_true; /* (the outermost says that it returns to nowhere) */
         u64 ret;
         if (!Unwind_Word(stack, len, low, cfa + (u64)back, &ret))
@@ -456,6 +579,11 @@ b32 Dw_FrameBase(Proc *p, Mappings maps, DwFile *df, i64 fn, u64 pc, u64 fp, u64
     return b_true;
 }
 
+u64 Dw_VarAt(Die const *v, u64 base, u64 fp, u64 sp) {
+    u64 from = v->loc == L_frame ? base : v->loc == L_by_fp ? fp : v->loc == L_by_sp ? sp : 0;
+    return from ? from + (u64)v->value : 0;
+}
+
 i64 Dw_VarType(DwFile *df, Die *v) {
     u32 type = v->type;
     if (!type && v->origin) {
@@ -484,8 +612,8 @@ u32 Dwarf_FrameFields(Proc *p, Mappings maps, u64 pc, u64 fp, u64 frame, PageVie
     Emit e = { .p = p, .df = df, .arena = arena, .pg = page };
     for (u32 k = (u32)fn + 1; k < df->count && df->dies[k].depth > df->dies[fn].depth; k++) {
         Die *v = &df->dies[k];
-        i64 t = v->loc == L_frame ? Dw_VarType(df, v) : -1;
-        u64 at = base + (u64)v->value;
+        u64 at = Dw_VarAt(v, base, fp, 0);
+        i64 t = at ? Dw_VarType(df, v) : -1;
         String8 name = dw_var_name(df, v);
         if (t < 0 || at < frame || !name.size)
             continue;

@@ -50,8 +50,8 @@ internal b32 jumps(u8 const *code, u64 at, u64 *held) {
 /* Behind mov %rsp,%rbp: pushes, then sub $N,%rsp. Between them the compiler puts what the function begins its work with: moves,
  * sums, comparisons, which are stepped over up to the first jump or call. Whatever else changes the stack pointer, or isn't
  * known here, ends it with false */
-internal b32 stack_below(u8 const *code, u32 len, u64 *below) {
-    u32 at = 0;
+internal b32 stack_below(u8 const *code, u32 set, u32 len, u64 *below) {
+    u32 at = set;
     *below = 0;
     while (at < len) {
         u32 rex = 0;
@@ -119,4 +119,4 @@ internal b32 stack_below(u8 const *code, u32 len, u64 *below) {
     return b_false;
 }
 
-Arch const Arch_X86_64 = ARCH("x86-64", 47, 16, 6, 7, 16, b_false, calls, jumps, stack_below);
+Arch const Arch_X86_64 = ARCH("x86-64", 47, 16, 6, 7, 16, b_false, calls, jumps, stack_below, 0);

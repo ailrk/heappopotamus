@@ -565,6 +565,17 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                             }
                             break;
                         }
+                        if (v.kind == 3 && v.block_len >= 2 &&
+                            (v.block[0] == 0x70 + Arch_Here()->dwarf_fp ||
+                             v.block[0] == 0x70 + Arch_Here()->dwarf_sp)) { /* DW_OP_bregN, and nothing after */
+                            u64 z = 1;
+                            i64 off = sleb(v.block, v.block_len, &z);
+                            if (z == v.block_len) {
+                                d.value = off;
+                                d.loc = v.block[0] == 0x70 + Arch_Here()->dwarf_fp ? L_by_fp : L_by_sp;
+                            }
+                            break;
+                        }
                         if (v.kind == 3 && v.block_len == 1u + addr_size && v.block[0] == 0x03)
                             d.addr = GetLE(v.block + 1, addr_size);
                         else if (v.kind == 3 && v.block_len >= 2 && v.block[0] == 0xa1) {
