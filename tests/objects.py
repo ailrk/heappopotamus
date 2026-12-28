@@ -63,6 +63,8 @@ for name, objects in truth.items():
     panel, _ = files(box, "1", "values", "panel")
     if not any(all(v in panel for v in values) for _, values in objects):
         wrong.append(f"{name}: the panel has none of them: {panel[:200]!r}")
+    if re.search(r"^ *header ", panel, re.M):
+        wrong.append(f"{name}: the panel says a header, which only a language's runtime puts before an object's fields")
 p.stdin.close()
 p.wait(20)
 print("; ".join(wrong[:8]), end="")

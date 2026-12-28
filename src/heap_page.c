@@ -2717,7 +2717,9 @@ internal b32 objects_head(Pen *pen, ObjectsPage const *page, b32 paused) {
 }
 
 /* how many bytes at an object's beginning are the runtime's: before its first field. 0: not known */
-internal u32 object_header(HeapObject const *of) {
+internal u32 object_header(TypeSource const *from, HeapObject const *of) {
+    if (!from->rt)
+        return 0; /* (what no field is at there is room, or a part of one) */
     u32 first = ~0u;
     for (u32 i = 0; i < of->field_count; i++)
         if (of->fields[i].len)
@@ -2755,8 +2757,9 @@ internal ObjectBytes *objects_bytes(Proc *p, Arena *arena, HeapObject const *row
 
 /* An object's bytes in rows, as C's are: its header and its fields with the keys they have in the table and in the panel; then
  * its content, if that lies elsewhere, and only that (alone) of one that is nothing but its bytes */
-internal void object_rows(Pen *pen, Map *map, Proc *p, HeapObject const *of, ObjectBytes const *read, String8 tail,
-                          int digits, b32 alone) {
+internal void object_rows(Pen *pen, Map *map, TypeSource const *from, HeapObject const *of, ObjectBytes const *read,
+                          String8 tail, int digits, b32 alone) {
+    Proc *p = from->p;
     Arena *arena = pen->arena;
     String8 rest = Str8F(arena, "o%.*s", Str8Expand(tail));
     String8 *keys = PushArray(arena, String8, of->field_count + 2);
@@ -2764,7 +2767,7 @@ internal void object_rows(Pen *pen, Map *map, Proc *p, HeapObject const *of, Obj
     PageFields said = { .items = PushArray(arena, ChunkField, of->field_count + 2) };
     Paged in = { -1, of->addr, of->size, Str8(0, 0) };
     if (!(alone && read->data_len)) {
-        u32 header = object_header(of);
+        u32 header = object_header(from, of);
         if (header) {
             keys[said.count] = Str8F(arena, "fh%.*s", Str8Expand(tail));
             said.items[said.count++] = (ChunkField){ .off = 0, .len = header, .note = Str8Lit("header") };
@@ -2886,7 +2889,7 @@ b32 Map_ObjectsBytes(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u6
                 pen_put(&pen, value_short(arena, says, of->full, OBJECT_WIDEST), says.str[0] == '"' ? Paint_String : 0);
             }
             pen_newline(&pen);
-            object_rows(&pen, map, p, of, &read[i], page.tails[i], digits, page.about.type.kind == Type_Bytes);
+            object_rows(&pen, map, &page.from, of, &read[i], page.tails[i], digits, page.about.type.kind == Type_Bytes);
         }
         Types_PageKeep(map, id, k, page.kept, page.count);
     }
@@ -3532,7 +3535,7 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
         }
 
         object_part(&pen, panel, "fields");
-        u32 wide = 5, count = 0, header = object_header(&it);
+        u32 wide = 5, count = 0, header = object_header(&from, &it);
         FieldRow *fields = PushArray(arena, FieldRow, it.field_count + 2 + UNFOLDED_ROWS);
         if (header) {
             TypedField *shown = PushStruct(arena, TypedField);
@@ -3599,7 +3602,7 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
             if (same && read->got) {
                 int digits = offset_digits(Max(it.size, it.data_len));
                 page_ruler(&pen, digits);
-                object_rows(&pen, map, p, &it, read, tail, digits, b_false);
+                object_rows(&pen, map, &from, &it, read, tail, digits, b_false);
             } else {
                 pen_line(&pen, Str8Lit("(moved as it was read)"), Paint_Comment);
             }
