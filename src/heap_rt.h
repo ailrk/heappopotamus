@@ -98,6 +98,15 @@ typedef struct {
 } RtChunks;
 void Rt_ChunkAdd(RtChunks *chunks, Arena *arena, Chunk chunk);
 
+/* a place's id (HeapPlace.id, HeapObject.place), of what `places` says of it: whoever says it of an object has to say the
+ * very same, and where a function or a module isn't known, leave it empty in both. Never 0 */
+static inline u64 Rt_PlaceId(String8 module, String8 in, String8 file, u32 line) {
+    u64 h = Str8Hash(file) ^ (u64)line * 0x9e3779b97f4a7c15ull;
+    h = (h ^ h >> 32) * 0xff51afd7ed558ccdull ^ Str8Hash(in);
+    h = (h ^ h >> 32) * 0xc4ceb9fe1a85ec53ull ^ Str8Hash(module);
+    return (h ^ h >> 32) | 1;
+}
+
 /* of n keys in order, the first not less than key (n if none) */
 u32 Rt_LowerBound(u64 const *keys, u32 n, u64 key);
 

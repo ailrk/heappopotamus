@@ -390,7 +390,9 @@ typedef struct {
     u8 whose; /* TypeWhose: Whose_Own, the program's code; else a library's, of which nothing of the program's was found */
     u64 count,
         bytes; /* of those there are now, how many it made; 0: not known, only that the code there makes such ones */
-    u64 id; /* the place's own (file, line, function, module), whatever it makes: the same at every look. 0: it isn't known */
+    /* The place's own, whatever it makes: Rt_PlaceId of what stands above, the same at every look. 0: the line isn't known,
+     * and what is counted here can't be asked for by itself (Runtime.values_made: 0 is all of no known line together) */
+    u64 id;
 } HeapPlace;
 /* a single object of a runtime's heap, as a row of its type's table */
 typedef struct {
