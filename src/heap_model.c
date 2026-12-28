@@ -51,6 +51,7 @@ struct Model {
     Arena *mapped_arena; /* the program's own mappings, one after another: addr, size, born, stack */
     Chunk *mapped;
     u32 mapped_count;
+    u64 over;   /* bit i: allocator i only passes on what another gives out (Allocator.over) */
     u32 others; /* how many times the ring said that the program is another now */
     ModelStats stats;
 };
@@ -259,6 +260,14 @@ internal void model_take(Model *m, TapEvent *e) {
         }
         return;
     }
+    /* An allocator over another: the one below reports the same chunk, given out before it returns and back after it is called.
+     * That one's word is taken, as for a program whose upper one isn't watched */
+    u32 by = TAP_ALLOCATOR(e->kind);
+    if ((kind == Tap_Alloc || kind == Tap_Free) && by < 64 && m->over >> by & 1) {
+        Chunk const *there = chunks_slot(&m->chunks, e->addr);
+        if (there->addr == e->addr && there->allocator != by && (kind == Tap_Free || there->size >= e->size))
+            return;
+    }
     if (kind == Tap_Alloc) {
         Stack s = { 0 };
         s.nframes = Min(e->nframes, (u32)TAP_FRAMES);
@@ -345,6 +354,8 @@ Model *Model_Start(Proc *p) {
 Model *Model_Make(u64 start_ns) {
     Model *m = model_make();
     m->start_ns = start_ns;
+    for (u32 id = 1; id < Alloc_Count() && id < 64; id++)
+        m->over |= (u64)(Alloc_Get(id)->over != 0) << id;
     return m;
 }
 

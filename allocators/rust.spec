@@ -8,6 +8,7 @@
 allocator rust
 title Rust allocations
 detect *___rust_alloc __rust_alloc
+over another
 runtime function *___rust_alloc *___rust_dealloc *___rust_realloc *___rust_alloc_zeroed *___rdl_alloc *___rdl_dealloc *___rdl_realloc *___rdl_alloc_zeroed __rust_alloc __rust_dealloc __rust_realloc __rust_alloc_zeroed __rdl_alloc __rdl_dealloc __rdl_realloc __rdl_alloc_zeroed _ZN5alloc* _RN*5alloc* alloc::*
 
 # __rust_alloc(size, align), __rust_dealloc(ptr, size, align), __rust_realloc(ptr, old_size, align, new_size)

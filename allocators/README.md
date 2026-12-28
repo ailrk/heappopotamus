@@ -18,6 +18,9 @@ runtime module GLOB...    frames in these files are the allocator's, not the
                           call site (`*` matches any run of characters)
 runtime function GLOB...  so are frames in functions with these names, as
                           written or as read (`_ZN2os6malloc*`, `alloc::*`)
+over another              what it gives out another allocator gave it (malloc, or
+                          whichever the program chose): a chunk that both
+                          report is that one's, and is on the map once
 describe NAME             a runtime's plugin (NAME.so, or a path): what each chunk is,
                           what each field (python, ghc, ocaml, go, jvm,
                           dotnet, node, beam, php), for some what was there

@@ -1060,6 +1060,36 @@ internal void golden(void) {
     free(w);
 }
 
+/* An allocator over another (Rust's over malloc, a spec's `over another`): both report a chunk, it is there once, as the lower
+ * one's, and gone once. One whose lower one nobody reports is there as its own. As others are, one not over another takes a
+ * chunk of the one below for its own (a runtime's, of memory from malloc) */
+internal b32 over_another(void) {
+    u32 rust = 0, glib = 0;
+    for (u32 i = 1; i < Alloc_Count(); i++) {
+        if (Str8Match(Alloc_Get(i)->name, Str8Lit("rust")))
+            rust = i;
+        if (Str8Match(Alloc_Get(i)->name, Str8Lit("glib")))
+            glib = i;
+    }
+    Model *m = Model_Make(0);
+#define EVENT(kind_, by_, addr_, size_) { .kind = (kind_) | (by_) << 8, .addr = (addr_), .size = (size_), .time_ns = 5 }
+    TapEvent both[] = { EVENT(Tap_Alloc, 0, 0x1000, 64),    EVENT(Tap_Alloc, rust, 0x1000, 60),
+                        EVENT(Tap_Alloc, 0, 0x2000, 32),    EVENT(Tap_Alloc, rust, 0x2000, 32),
+                        EVENT(Tap_Free, rust, 0x2000, 0),   EVENT(Tap_Free, 0, 0x2000, 0),
+                        EVENT(Tap_Alloc, rust, 0x3000, 16), EVENT(Tap_Alloc, 0, 0x4000, 100),
+                        EVENT(Tap_Alloc, glib, 0x4000, 50) };
+#undef EVENT
+    Model_Feed(m, both, ArrayCount(both));
+    ModelStats st = Model_Stats(m);
+    Chunk one = Model_At(m, 0x1000), gone = Model_At(m, 0x2000), own = Model_At(m, 0x3000), taken = Model_At(m, 0x4000);
+    b32 ok = rust && glib && st.live == 3 && !st.unknown_frees && one.size == 64 && !one.allocator && !gone.size &&
+             own.allocator == rust && taken.allocator == glib;
+    printf("%s  over: a chunk that an allocator and the one below it report is there once, as the lower one's\n",
+           ok ? "ok" : "FAILED");
+    Model_Stop(m);
+    return ok;
+}
+
 /* A signal that ends heappopotamus while a program stands still for it (a write, the walk at attach):
  * the program runs again. Here: a child that sleeps; another that stops it as heappopotamus does and
  * is then ended by SIGTERM, before it has started it again */
@@ -1316,6 +1346,8 @@ int main(int argc, char **argv) {
     if ((!getenv("PROP_ONLY") || strstr("linear", getenv("PROP_ONLY"))) && !shape_is_linear())
         g_props_failed = 1;
     if ((!getenv("PROP_ONLY") || strstr("machines", getenv("PROP_ONLY"))) && !machines_answer())
+        g_props_failed = 1;
+    if ((!getenv("PROP_ONLY") || strstr("over", getenv("PROP_ONLY"))) && !over_another())
         g_props_failed = 1;
     if ((!getenv("PROP_ONLY") || strstr("letgo", getenv("PROP_ONLY"))) && !let_go_on_term())
         g_props_failed = 1;

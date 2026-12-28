@@ -312,6 +312,8 @@ typedef struct {
     u32 rt_module_count, rt_function_count;
     AllocProbe *probes;
     u32 probe_count;
+    /* what it gives out another one gave it, malloc or whichever the program chose: a chunk that both report is that one's */
+    b32 over;
     String8 describe; /* a built-in describer: python, ghc, go */
     String8 *helper;  /* a program of the user's, and its arguments */
     u32 helper_argc;

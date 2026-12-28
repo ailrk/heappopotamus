@@ -189,6 +189,8 @@ internal void specs_read(String8 text, String8 source) {
         } else if (Str8Match(word, Str8Lit("detect"))) {
             a->detect = copy_words(w + 1, n - 1);
             a->detect_count = n - 1;
+        } else if (Str8Match(word, Str8Lit("over")) && n == 2 && Str8Match(w[1], Str8Lit("another"))) {
+            a->over = b_true;
         } else if (Str8Match(word, Str8Lit("abi")) && n == 2) {
             /* (a spec from before said it; there is no other any more) */
             if (!Str8Match(w[1], Str8Lit("sysv")))
