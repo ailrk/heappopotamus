@@ -222,6 +222,8 @@ u32 Cpp_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, b32 *list);
 /* A queue's owner was read, from its pointer to the list of its blocks on (`queue`, QUEUE_BYTES): how many are in each */
 #define QUEUE_BYTES 80
 void Cpp_QueueMet(Census *c, Proc *p, u8 const *queue, u32 list, u32 kind, b32 maybe);
+/* how a node reads by what is in it, `long in a list`; empty: it is none */
+String8 Cpp_NodeName(Arena *arena, DwFile *df, i64 i);
 /* is a struct of that name a container's node (Kind.node)? */
 b32 Cpp_IsNode(String8 name);
 /* is it what the library's nodes begin with, and no more? A pointer to one says nothing: any small struct is as big */

@@ -24,7 +24,10 @@ u8 *Short_Read(ShortIn const *in, u64 at, u64 room, u64 len) {
 
 /* (a type where there is no value: what is known of it) */
 internal String8 short_name(ShortIn const *in, i64 t) {
+    i64 core = Dw_Strip(in->df, t);
     String8 name = Dw_Name(in->arena, in->df, t);
+    if (core >= 0 && !in->df->dies[core].c && !in->df->dies[core].rust)
+        name = Cpp_ShortName(in->arena, name);
     return name.size ? Short_Cut(in->arena, name, SHORT_NAME) : Str8Lit("...");
 }
 
@@ -69,7 +72,18 @@ String8 Short_Members(ShortIn const *in, i64 core, u8 const *b, u64 len, u32 dee
         i64 t = Dw_At(df, m->type);
         u64 size = Dw_Size(df, t);
         if (!size || (u64)m->value + size > len)
-            continue; /* (Rust's marks have no size, and nothing in them) */
+            continue;                  /* (Rust's marks have no size, and nothing in them) */
+        if (m->tag == T_inheritance) { /* (a base class' members are its own) */
+            u32 more;
+            String8 its =
+                *count < SHORT_ITEMS ? Short_Members(in, Dw_Strip(df, t), b + m->value, size, deep, &more) : Str8(0, 0);
+            if (its.size)
+                says = Str8F(in->arena, "%.*s%s%.*s", Str8Expand(says), says.size ? ", " : "", Str8Expand(its));
+            *count += its.size ? more : 0;
+            continue;
+        }
+        if (Str8HasPrefix(m->name, Str8Lit("_vptr")))
+            continue; /* (its class' functions) */
         if (++*count > SHORT_ITEMS)
             continue;
         says = Str8F(in->arena, "%.*s%s%.*s", Str8Expand(says), *count > 1 ? ", " : "",
@@ -133,7 +147,7 @@ b32 Dw_Short(ShortIn const *in, i64 t, u8 const *b, u64 len, u32 deep, Short *ou
     }
     case T_struct:
     case T_class: {
-        if (d->rust && Rust_Short(in, core, b, size, deep, out))
+        if (d->rust ? Rust_Short(in, core, b, size, deep, out) : Cpp_Short(in, core, b, size, deep, out))
             break;
         if (deep >= SHORT_DEEP)
             break;

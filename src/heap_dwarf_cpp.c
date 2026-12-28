@@ -267,12 +267,29 @@ static struct {
     b32 flag; /* a yes or no is said behind that */
 } const node_types[] = { { "_Rb_tree_node<", "_Val", b_false },
                          { "_List_node<", "_Tp", b_false },
-                         { "_Hash_node<", "_Value", b_true } };
+                         { "_Hash_node<", "_Value", b_true },
+                         { "_Sp_counted_ptr_inplace<", "_Tp",
+                           b_false } }; /* (what a shared_ptr leads to, and its counts) */
 enum {
     Node_Tree,
     Node_List,
     Node_Hash,
 };
+
+String8 Cpp_NodeName(Arena *arena, DwFile *df, i64 i) {
+    String8 name = df->dies[i].name;
+    static char const *const in[] = { "a set", "a list", "a hash set", "a shared_ptr" };
+    for (u32 k = 0; k < ArrayCount(node_types); k++) {
+        i64 of = Str8HasPrefix(name, Str8C(node_types[k].name)) ? Dw_TypeFor(df, i, Str8C(node_types[k].param)) : -1;
+        if (of < 0)
+            continue;
+        String8 entry = k == Node_Tree || k == Node_Hash ? Cpp_Entry(arena, df, of) : Str8(0, 0);
+        if (entry.size)
+            return Str8F(arena, "%.*s in a %smap", Str8Expand(entry), k == Node_Hash ? "hash " : "");
+        return Str8F(arena, "%.*s in %s", Str8Expand(Cpp_ShortName(arena, Dw_Name(arena, df, of))), in[k]);
+    }
+    return Str8(0, 0);
+}
 
 b32 Cpp_IsNode(String8 name) {
     for (u32 i = 0; i < ArrayCount(node_types); i++)
@@ -483,8 +500,7 @@ u32 Cpp_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, b32 *list) 
                             Str8HasPrefix(df->dies[in].name, Str8Lit("new_allocator<")))) {
                 i64 is = Dw_TypeFor(df, in, Str8Lit("_Tp"));
                 u32 kind = Kind_OfDie(c, s, (u32)(df - s->files), is);
-                *list = kind != NO_KIND && !c->kinds[kind].node && c->kinds[kind].kind != Type_Bytes &&
-                        !Str8HasPrefix(c->kinds[kind].name, Str8Lit("_Sp_counted_ptr_inplace<"));
+                *list = kind != NO_KIND && !c->kinds[kind].node && c->kinds[kind].kind != Type_Bytes;
                 return kind;
             }
             /* (a text's own functions ask for nothing else, though the one that does may be the library's, not to be seen here) */
@@ -501,82 +517,4 @@ u32 Cpp_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, b32 *list) 
             return NO_KIND;
     }
     return NO_KIND;
-}
-
-/* ---- one of several ---- */
-
-/* the type of a member; -1: there is none */
-internal i64 member_type(DwFile *df, i64 i, char const *name) {
-    i64 member = i >= 0 ? Dw_Member(df, i, name) : -1;
-    return member >= 0 && df->dies[member].type ? Dw_At(df, df->dies[member].type) : -1;
-}
-
-/* what one of a variant's is wrapped in, taken off */
-internal i64 unwrapped(DwFile *df, i64 type) {
-    i64 core = type >= 0 ? Dw_Strip(df, type) : -1;
-    if (core < 0)
-        return type;
-    String8 name = df->dies[core].name;
-    i64 in = Str8HasPrefix(name, Str8Lit("_Uninitialized<")) ? member_type(df, core, "_M_storage")
-             : Str8HasPrefix(name, Str8Lit("__alt<"))        ? member_type(df, core, "__value")
-                                                             : -1;
-    i64 room = in >= 0 ? Dw_Strip(df, in) : -1;
-    room = room >= 0 ? Dw_RoomFor(df, room) : -1;
-    return room >= 0 ? room : in >= 0 ? in : type;
-}
-
-u32 Dw_VariantsOf(DwFile *df, i64 i, i64 *types, u32 most) {
-    enum {
-        MOST = 256
-    };
-    /* (one in another: the first, and a union of the rest. GCC's names, and clang's library's) */
-    static struct {
-        char const *name, *first, *rest;
-    } const known[] = { { "_Variadic_union<", "_M_first", "_M_rest" }, { "__union<", "__head", "__tail" } };
-    for (u32 k = 0; k < ArrayCount(known); k++) {
-        u32 count = 0;
-        for (i64 in = i; in >= 0 && df->dies[in].tag == T_union && count < MOST; count++) {
-            i64 first =
-                Str8HasPrefix(df->dies[in].name, Str8C(known[k].name)) ? member_type(df, in, known[k].first) : -1;
-            if (first < 0)
-                break;
-            if (count < most)
-                types[count] = unwrapped(df, first);
-            i64 rest = member_type(df, in, known[k].rest);
-            in = rest >= 0 ? Dw_Strip(df, rest) : -1;
-        }
-        if (count)
-            return count;
-    }
-    return 0;
-}
-
-b32 Dw_OneOf(DwFile *df, i64 i, OneOf *out) {
-    Die const *d = &df->dies[i];
-    if (d->c || d->rust || (d->tag != T_struct && d->tag != T_class))
-        return b_false;
-    b32 maybe = Str8HasPrefix(d->name, Str8Lit("_Optional_payload_base<"));
-    b32 gcc = Str8HasPrefix(d->name, Str8Lit("_Variant_storage<")), clang = Str8HasPrefix(d->name, Str8Lit("__base<"));
-    if (!maybe && !gcc && !clang)
-        return b_false;
-    i64 them = Dw_Member(df, i, maybe ? "_M_payload" : gcc ? "_M_u" : "__data");
-    i64 which = Dw_Member(df, i, maybe ? "_M_engaged" : gcc ? "_M_index" : "__index");
-    if (them < 0 || which < 0 || df->dies[them].value < 0 || df->dies[which].value < 0 || !df->dies[them].type ||
-        !df->dies[which].type)
-        return b_false;
-    i64 in = Dw_Strip(df, Dw_At(df, df->dies[them].type));
-    *out = (OneOf){ .off = (u64)df->dies[them].value,
-                    .at = (u64)df->dies[which].value,
-                    .at_size = (u32)Dw_Size(df, Dw_At(df, df->dies[which].type)) };
-    if (maybe) {
-        out->type[0] = unwrapped(df, member_type(df, in, "_M_value"));
-        out->first = 1;
-        out->count = 1;
-    } else {
-        out->count = Dw_VariantsOf(df, in, out->type, ArrayCount(out->type));
-    }
-    for (u32 k = 0; k < Min(out->count, (u32)ArrayCount(out->type)); k++)
-        if (out->type[k] < 0)
-            return b_false;
-    return out->count && out->count <= ArrayCount(out->type) && out->at_size && out->at_size <= 8;
 }

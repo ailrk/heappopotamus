@@ -387,6 +387,15 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
             f->to = there ? c->all[in].addr + first : 0;
             f->to_mark = there ? mark_of(&c->all[in], first) : 0;
             f->to_key = there ? Str8Copy(arena, its->key) : Str8(0, 0);
+            /* (C++'s pointer to a base class, or to what a container's nodes begin with: what is really there says more) */
+            i64 real = c->trees[its->file].die_of[its->type];
+            if (there && part->one && !its->row && !its->begins && !its->is_vacant &&
+                !s->files[its->file].dies[real].c) {
+                ShortIn at_it = { .p = heap->p, .df = &s->files[its->file], .arena = arena };
+                at_it.chunks = heap->chunks;
+                at_it.chunk_count = heap->count;
+                f->says = Short_Leads(&at_it, real, f->to, 0);
+            }
             if (!there && !part->said)
                 f->says = Str8(0, 0); /* (what was taken out of a table) */
             else if (there && !its->row && f->says.size && !part->said)
@@ -409,7 +418,7 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
     Short whole;
     if (kind->row)
         out->says = Str8F(arena, "%u of them", k->many);
-    else if (df->dies[Dw_Strip(df, die)].rust && Dw_Short(&in, die, bytes, len, 0, &whole)) {
+    else if (!df->dies[Dw_Strip(df, die)].c && Dw_Short(&in, die, bytes, len, 0, &whole)) {
         out->says = Short_Cut(arena, whole.says, TEXT);
         out->full = whole.full;
     }

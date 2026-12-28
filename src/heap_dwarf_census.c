@@ -134,6 +134,13 @@ internal u32 kind_of(Census *c, DwState *s, u32 file, u32 type) {
         if (other)
             made.key = Str8F(c->data, "%.*s/%08x", Str8Expand(made.key), other);
     }
+    if (!die->c && !die->rust) {
+        String8 node =
+            made.node ? Cpp_NodeName(c->data, &s->files[file], c->trees[file].die_of[named->bare]) : Str8(0, 0);
+        name = node.size ? node : Cpp_ShortName(c->data, name);
+        if (record && !die->name.size && Str8Match(name, Str8Lit("struct"))) /* (a lambda, mostly) */
+            name = Str8F(c->data, "unnamed, line %u", die->decl_line);
+    }
     made.name = name;
     u32 kind = kind_add(c, made);
     if (kind != NO_KIND)

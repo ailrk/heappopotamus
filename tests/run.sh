@@ -408,7 +408,11 @@ if command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-c
     out=$("$hp" index --after 1000 --values Ticket "$t/toy-cpp" 2>/dev/null | awk -F"$tab" '$1 == "value" || $1 == "field" { printf "%s=%s ", $2, $3 }')
     list=$("$hp" index --after 1000 --types "$t/toy-cpp" 2>/dev/null | awk -F"$tab" '$1 == "type" && $9 ~ /Seat/ { printf "%s %s;", $4, $9 }')
     check "c++: a class of its own called Vec isn't taken for Rust's ($list)" '[ "$list" = "6 Seat;1 Vec<Seat>;" ] || [ "$list" = "1 Vec<Seat>;6 Seat;" ]'
-    check "c++: a std::variant isn't said to hold the first of what it may ($out)" 'case $out in "{77, one of 3, not read"*"number=77 what._M_u=one of 3, not read what._M_index=1 "*) ;; *) false ;; esac'
+    check "c++: of a std::variant that is said which is in it, and not the first of what it may be ($out)" '[ "$out" = "{77, \"a seat\"}=48 number=77 what=\"a seat\" " ]'
+    c++ -g -O0 -std=c++17 -w -o "$t/shop-cpp" toys/shop.cpp 2>> "$t/cpp.log"
+    c++ -g -O2 -std=c++17 -w -fno-omit-frame-pointer -o "$t/shop-cpp-O" toys/shop.cpp 2>> "$t/cpp.log"
+    out=$(python3 tests/cpp_types.py "$hp" "$t/shop-cpp" "$t/shop-cpp-O" 2>&1)
+    check "c++: by type: a class by its own word, a container's nodes by what is in them, how many are in a list, what a variant and an optional have ($out)" '[ -z "$out" ]'
 else
     skip "c++: no C++ compiler"
 fi

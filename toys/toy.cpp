@@ -19,7 +19,7 @@ class Bank {
 };
 // a base class of 8 bytes, and one made of it that is a whole number of times as big: a pointer to a Runner leads to one object
 struct Runner {
-    virtual ~Runner() = default;
+    long number = 7;
 };
 struct Relay : Runner {
     Runner *next = nullptr;

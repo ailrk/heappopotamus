@@ -622,6 +622,7 @@ typedef struct {
     String8 value, type;
     String8 names;   /* an enum's, "NAME:VALUE,NAME:VALUE"; empty if too many */
     String8 leads;   /* a pointer's: what it leads to, said short; empty if not known */
+    b32 one;         /* a pointer to one object, of which that may say more itself than the pointer's type does */
     b32 said;        /* the value, or what it leads to, is written as its language does, and wants no braces */
     u64 full;        /* and is only the beginning of so many: ObjectField.full */
     u32 decl_line;   /* where the struct's member it is in is declared; 0 if not said */

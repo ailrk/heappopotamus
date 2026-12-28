@@ -166,7 +166,7 @@ u64 Dw_VariantValue(DwFile *df, i64 which, i64 variant);
 /* a member of a struct by name: its entry; -1: none */
 i64 Dw_Member(DwFile *df, i64 t, char const *name);
 /* One of several types is in a struct, and a number in it says which, as C++'s library declares what may be this or that, or
- * nothing (heap_dwarf_cpp.c) */
+ * nothing (heap_dwarf_cpp_short.c) */
 typedef struct {
     i64 type[64];
     u32 count;
@@ -339,6 +339,7 @@ typedef struct {
 typedef struct {
     String8 says;
     u64 full; /* it is only the beginning of so many: items, or a text's bytes; 0: it is all, or not known */
+    b32 one;  /* and that is one object, of which its own type may say more than the pointer's */
     i64 ptr;  /* where in the value the pointer is that leads to what it says; -1: none */
 } Short;
 /* the value of type t in the bytes b; false: there is none to say */
@@ -355,6 +356,17 @@ String8 Short_Members(ShortIn const *in, i64 core, u8 const *b, u64 len, u32 dee
 u8 *Short_Read(ShortIn const *in, u64 at, u64 room, u64 len);
 /* at most so many bytes, then "..." */
 String8 Short_Cut(Arena *arena, String8 said, usize most);
+
+/* ---- C++'s library, as one reads it (heap_dwarf_cpp_short.c) ---- */
+
+/* a type's name without what goes without saying: `std::vector<std::string>`, whatever makes its room and its letters */
+String8 Cpp_ShortName(Arena *arena, String8 name);
+/* a map's entry, `long -> Person`; empty: it is no pair of a key and a value */
+String8 Cpp_Entry(Arena *arena, DwFile *df, i64 pair);
+/* false: it is none of the library's, or can't be said */
+b32 Cpp_Short(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, Short *out);
+/* is it one of the library's that reads as one value? */
+b32 Cpp_IsWhole(DwFile *df, i64 core);
 
 /* ---- Rust's own (heap_dwarf_rust.c, heap_dwarf_rust_short.c) ---- */
 
