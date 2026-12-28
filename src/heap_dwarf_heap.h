@@ -113,6 +113,7 @@ typedef struct {
     u64 owner;           /* where who said it is, */
     u32 first;           /* and which was the first */
     u8 by_variable;      /* that is a variable: it keeps its bytes when what it had is moved elsewhere */
+    u8 several;          /* who made it may have made it for one of several types: only a pointer can say which */
     u8 unsure;           /* others say otherwise: nobody knows how many */
 } Evidence;
 
@@ -152,7 +153,8 @@ typedef struct {
     i64 *nodes[DW_FILES]; /* the entries of the nodes of C++'s containers, each name once */
     u32 node_count[DW_FILES];
     b32 nodes_read[DW_FILES];
-    RtCache crates; /* of a Rust program, by their names, hashed: whose (Rust_Whose); no room: not looked for yet */
+    RtCache crates;    /* of a Rust program, by their names, hashed: whose (Rust_Whose); no room: not looked for yet */
+    RtCache optimized; /* a file's unit: is it? (heap_dwarf_rust.c) */
     RtCache bases[DW_FILES]; /* names of the classes that others inherit from (is_base) */
     Kind *kinds;
     u32 kind_count, kinds_cap;
@@ -244,7 +246,8 @@ u32 Makers_FunctionsAt(DwState *s, DwHeap const *heap, u64 pc, DwFile **df, i64 
 typedef enum {
     Rust_One,
     Rust_List,
-    Rust_Table, /* a hash table's: some of its places are empty, and marks stand behind them */
+    Rust_Table,   /* a hash table's: some of its places are empty, and marks stand behind them */
+    Rust_Several, /* it is Rust's, and for which of several types nobody knows */
 } RustRoom;
 /* the kind a chunk is one of, or has room for (*room); NO_KIND: it isn't Rust's, or nobody knows */
 u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *room);

@@ -984,7 +984,7 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
      * may be one, too, handed on as letters */
     b32 known = b_false;
     u64 structs = e->made != NO_KIND ? *Kept_Has(&c->borne_out, maker_word(k, e), &known) : 0;
-    if (e->row != NO_KIND && e->into[0] == NO_KIND && known && structs)
+    if (e->several || (e->row != NO_KIND && e->into[0] == NO_KIND && known && structs))
         return none;
     if (e->row != NO_KIND && e->into[0] == NO_KIND) {
         u64 each = c->kinds[e->row].size, room = k->size - e->row_off;
