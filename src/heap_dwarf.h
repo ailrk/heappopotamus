@@ -247,6 +247,9 @@ typedef struct {
     b32 ranges;
     PageView own;
     u64 own_addr; /* where the object is */
+    u64 also[6];  /* places the reader was at before: what they are in stays open */
+    u32 also_count;
+    u64 part, part_size; /* the innermost part of a long array that `at` is in */
 } Emit;
 
 #define NO_FIELD (~0u)

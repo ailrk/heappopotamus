@@ -192,12 +192,16 @@ String8 Dw_DeclaredIn(Proc *p, DwFile *df, i64 i, Arena *arena) {
 }
 
 /* all fields of an object in a chunk, long arrays in parts. False: there are more than `most` even so */
-internal b32 object_whole(Emit *e, Chunk const *c, i64 type, TypedObject *out, u64 at, u32 most) {
+internal b32 object_whole(Emit *e, Chunk const *c, i64 type, TypedObject *out, u64 at, u32 most,
+                          OpenParts const *open) {
     e->ranges = b_true;
     e->own_addr = c->addr + out->off;
     e->own = (PageView){ 0, 0, 0, 0, out->size };
     e->pg = &e->own;
     e->at = at - out->off;
+    for (u32 i = 0; open && i < open->count; i++)
+        if (open->at[i] >= out->off && open->at[i] < out->off + out->size)
+            e->also[e->also_count++] = open->at[i] - out->off;
     e->keep_to = most;
     Dw_EmitType(e, type, 0, Str8(0, 0), 0);
     if (e->seen > most || !e->part_count)
@@ -206,11 +210,13 @@ internal b32 object_whole(Emit *e, Chunk const *c, i64 type, TypedObject *out, u
     out->field_count = e->part_count;
     for (u32 i = 0; i < e->part_count; i++)
         e->parts[i].off += out->off;
+    out->part = out->off + e->part;
+    out->part_size = e->part_size;
     return b_true;
 }
 
 internal b32 object_of(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, u64 at,
-                       u32 most, b32 follow, b32 whole, Arena *arena, TypedObject *out) {
+                       u32 most, b32 follow, b32 whole, OpenParts const *open, Arena *arena, TypedObject *out) {
     enum {
         OBJECT_MAX = 65536
     };
@@ -250,8 +256,13 @@ internal b32 object_of(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chun
     out->size = size;
 
     if (whole) {
-        Emit e = { .p = p, .df = df, .arena = arena, .typed = b_true, .chunks = chunks, .chunk_count = nchunks };
-        whole = object_whole(&e, c, type, out, Max(at, out->off), most);
+        /* (with those that were open; if that is too much, with the one it is about) */
+        for (u32 way = 0; way < 2; way++) {
+            Emit e = { .p = p, .df = df, .arena = arena, .typed = b_true, .chunks = chunks, .chunk_count = nchunks };
+            whole = object_whole(&e, c, type, out, Max(at, out->off), most, way ? 0 : open);
+            if (whole)
+                break;
+        }
     }
     /* the one the place is in; of a very big one, what is around that place */
     u64 in = at > out->off ? Min(at - out->off, size - 1) : 0;
@@ -296,12 +307,12 @@ internal b32 object_of(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chun
 
 b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, u64 at,
                  u32 most, b32 follow, Arena *arena, TypedObject *out) {
-    return object_of(p, maps, c, site_pc, chunks, nchunks, at, most, follow, b_false, arena, out);
+    return object_of(p, maps, c, site_pc, chunks, nchunks, at, most, follow, b_false, 0, arena, out);
 }
 
 b32 Dwarf_ObjectWhole(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, u64 at,
-                      u32 most, Arena *arena, TypedObject *out) {
-    return object_of(p, maps, c, site_pc, chunks, nchunks, at, most, b_true, b_true, arena, out);
+                      u32 most, OpenParts const *open, Arena *arena, TypedObject *out) {
+    return object_of(p, maps, c, site_pc, chunks, nchunks, at, most, b_true, b_true, open, arena, out);
 }
 
 b32 Dwarf_Line(Proc *p, Mappings maps, u64 pc, Arena *arena, String8 *file, u32 *line) {

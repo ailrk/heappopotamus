@@ -81,6 +81,8 @@ expect("each part leads to its first, and there is a cell for it there", len(way
 to = next(x for x in ways if text.split(NL)[int(x[0]) - 1].startswith("    [10000 to 19999] "))
 text, _ = s.files(to[6], to[10], to[9], "panel", to[11])
 expect("there that part is gone into, to its numbers, and the others are as they were", re.search(r"^        \[10099\] +0x\S+ +2 +short +10099$", text, re.M) and "      [10100 to 10199]" in text and re.search(r"^  last .* 4711$", text, re.M), text[:900])
+text, spans = s.files(shelf, "1", "bytes", "panel", next(x for x in ways if text.split(NL) and x[11].startswith("f") and x[10] == "1")[11])
+expect("one that was opened stays open when another is, so that nothing jumps", re.search(r"^        \[10099\] ", text, re.M) and re.search(r"^      \[0\] +0x08 +8 +Cat \* ", text, re.M), text[:900])
 lines = next(x for x in ways if x[11].startswith("f") and "l0" in s.files(x[6], x[10], x[9], "panel", x[11])[0] and "[299]" not in s.files(x[6], x[10], x[9], "panel", x[11])[0])
 expect("texts, too", re.search(r'^      \[99\] +0x\S+ +8 +char\[8\] +"l99"$', s.files(lines[6], lines[10], lines[9], "panel", lines[11])[0], re.M), lines[6:])
 unknown = next((i for i in s.nodes if i.startswith("type/?/")), "")  # (by the function that made it: main, if the compiler put the other into it)

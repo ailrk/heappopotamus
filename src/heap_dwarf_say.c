@@ -411,13 +411,26 @@ internal void emit_closed(Emit *e, LongArray const *a, u64 lo, u64 hi, String8 p
     part->range = b_true;
 }
 
+/* is the place in these elements? or one of those before: *before */
+internal b32 place_in(Emit const *e, u64 from, u64 to, b32 *before) {
+    *before = b_false;
+    for (u32 i = 0; i < e->also_count && !*before; i++)
+        *before = e->also[i] >= from && e->also[i] < to;
+    return e->at >= from && e->at < to;
+}
+
 internal void emit_ranges(Emit *e, LongArray const *a, u64 lo, u64 hi, b32 all, u32 depth) {
     u64 step = 1;
     while ((hi - lo + step - 1) / step > RANGE)
         step *= RANGE;
     for (u64 from = lo; from < hi && !emit_done(e); from += step) {
         u64 to = Min(from + step, hi);
-        b32 here = e->at >= a->off + from * a->size && e->at < a->off + to * a->size;
+        b32 before, here = place_in(e, a->off + from * a->size, a->off + to * a->size, &before);
+        if (here && step > 1) {
+            e->part = a->off + from * a->size;
+            e->part_size = (to - from) * a->size;
+        }
+        here = here || before;
         if (step == 1) {
             String8 path = index_path(e->arena, a->path, a->dims, a->dim_count, from);
             if (a->texts)

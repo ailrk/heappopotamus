@@ -161,6 +161,8 @@ typedef struct {
 
 struct Map {
     Arena *keep;
+    OpenParts parts; /* of the chunk the editor's panel was about last: which parts of its long arrays were opened */
+    u64 parts_of, parts_born;
     u32 texts_pages; /* the program's own tab of all texts in its memory has so many; 0: there is none (Map_Texts) */
     struct TypesKept
         *types;    /* by type: what the runtime said last, and each type's place (heap_types.c); 0: never asked */

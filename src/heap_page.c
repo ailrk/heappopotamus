@@ -2201,6 +2201,27 @@ b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
 
 internal b32 held_by(Pen *pen, Map *map, TypeSource const *from, HeapObject const *it);
 
+/* The parts of a chunk's long arrays that the reader opened stay open while the panel is about that chunk: else the rows of the
+ * one that is left would go, and all below it would jump */
+internal OpenParts const *parts_open(Map *map, Chunk const *c) {
+    if (map->parts_of != c->addr || map->parts_born != c->born_ns) {
+        MemZero(&map->parts, sizeof(map->parts));
+        map->parts_of = c->addr;
+        map->parts_born = c->born_ns;
+    }
+    return &map->parts;
+}
+
+internal void part_opened(Map *map, TypedObject const *object) {
+    OpenParts *open = &map->parts;
+    for (u32 i = 0; i < open->count; i++)
+        if (open->at[i] >= object->part && open->at[i] < object->part + object->part_size)
+            return;
+    if (open->count == ArrayCount(open->at)) /* the oldest goes */
+        MemMove(open->at, open->at + 1, --open->count * sizeof(u64));
+    open->at[open->count++] = object->part;
+}
+
 internal b32 panel_of(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 values, u64 k, String8 key,
                       String8 box, u64 box_at, String8 *text, String8 *spans) {
     Build *b = &map->builds[map->cur];
@@ -2270,9 +2291,11 @@ internal b32 panel_of(Map *map, Proc *p, Model *model, Arena *arena, String8 id,
     }
     PageFields said = page_fields(map, p, arena, c, site_pc, of.addr, of.addr + of.size, page_at, bytes, got);
     TypedObject object = { 0 };
-    b32 typed =
-        c && !said.by_runtime &&
-        Dwarf_ObjectWhole(p, look->maps, c, site_pc, look->chunks, look->count, at, PANEL_FIELDS, arena, &object);
+    b32 typed = c && !said.by_runtime &&
+                Dwarf_ObjectWhole(p, look->maps, c, site_pc, look->chunks, look->count, at, PANEL_FIELDS,
+                                  parts_open(map, c), arena, &object);
+    if (typed && object.part_size)
+        part_opened(map, &object);
     /* What says most about a cell comes first: that part is what opens. Before the parts, what it is, which is seen
      * with each */
     if (typed && column) {

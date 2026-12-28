@@ -605,17 +605,23 @@ typedef struct {
     b32 more;          /* and some after */
     String8 decl_path; /* the file it is declared in, as the compiler had it; empty if not said */
     u32 decl_line;
-    b32 chosen; /* its type is the reader's choice (Dwarf_Choose), and no find */
+    b32 chosen;          /* its type is the reader's choice (Dwarf_Choose), and no find */
+    u64 part, part_size; /* the part of a long array the place is in: from where in the chunk; size 0: it is in none */
 } TypedObject;
 /* what is at `at` in chunk c, by its debug info (found as Dwarf_ChunkFields finds it), read now: false if
  * that says nothing. Of its fields `most`, around the one the place is in; follow: what its pointers lead to
  * is read, too */
 b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, u64 at,
                  u32 most, b32 follow, Arena *arena, TypedObject *out);
+/* places in a chunk: the parts of its long arrays they are in are gone into, too (those that were open before) */
+typedef struct {
+    u64 at[6];
+    u32 count;
+} OpenParts;
 /* the same with all fields the struct has, up to `most`: a long array is in parts of a hundred, and only the one the place is in
  * is gone into (TypedField.range) */
 b32 Dwarf_ObjectWhole(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, u64 at,
-                      u32 most, Arena *arena, TypedObject *out);
+                      u32 most, OpenParts const *open, Arena *arena, TypedObject *out);
 
 /* A type the reader picks for a chunk whose own is not known, or guessed wrongly: from then on Dwarf_ChunkFields and
  * Dwarf_Object go by it, for that chunk (while it lives), or for all of its call site's. It is of the types in the
