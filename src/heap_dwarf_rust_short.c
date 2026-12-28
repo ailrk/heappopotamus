@@ -279,6 +279,60 @@ internal b32 list(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, 
     return b_true;
 }
 
+/* The type behind a pointer to a trait: whose the vtable is that stands beside it, which the debug info says of each. -1: not
+ * known */
+internal i64 behind(ShortIn const *in, u64 vtable) {
+    DwFile *df = in->df;
+    String8 path;
+    u64 vaddr;
+    if (!in->maps || !Proc_FileAddress(in->p, *in->maps, vtable, &path, &vaddr) || !Str8Match(path, df->path))
+        return -1;
+    for (u32 i = 0; i < df->global_count; i++) {
+        Die const *v = &df->dies[df->globals[i]];
+        if (v->addr != vaddr || !v->rust || !v->type)
+            continue;
+        i64 table = Dw_At(df, v->type);
+        if (table >= 0 && df->dies[table].tag == T_struct && df->dies[table].origin)
+            return Dw_At(df, df->dies[table].origin);
+    }
+    return -1;
+}
+
+/* `Box<dyn T>`, `&dyn T`, and (counted) Rc's and Arc's, where it lies behind the counts, as its alignment has it */
+internal b32 trait_object(ShortIn const *in, i64 t, u8 const *b, u64 size, u32 deep, b32 is_counted, Short *out) {
+    DwFile *df = in->df;
+    u64 at = 0, table_at = 0, table, align = 0;
+    i64 to = member(df, t, "pointer", &at);
+    if (to < 0 || Dw_Size(df, to) != 8 || member(df, t, "vtable", &table_at) < 0 || Max(at, table_at) + 8 > size)
+        return b_false;
+    table = GetLE(b + table_at, 8);
+    i64 is = behind(in, table);
+    if (is < 0) {
+        /* (a constant's isn't described: then the trait is all that is known) */
+        i64 pointer = Dw_Strip(df, to);
+        String8 trait = pointer >= 0 && df->dies[pointer].type
+                            ? Dw_Name(in->arena, df, Dw_At(df, df->dies[pointer].type))
+                            : Str8(0, 0);
+        out->ptr = (i64)at;
+        out->says = Short_Cut(in->arena, trait, SHORT_NAME);
+        return trait.size > 0;
+    }
+    u8 *said =
+        is_counted ? Rt_ReadBytes(in->p, in->arena, table + 16, 8) : 0; /* (how to drop it, its size, its alignment) */
+    if (said)
+        align = GetLE(said, 8);
+    if (is_counted && (!align || align > 4096 || align & (align - 1)))
+        return b_false;
+    out->ptr = (i64)at;
+    out->says = Short_Leads(in, is, GetLE(b + at, 8) + (is_counted ? Max(align, 16ull) : 0), deep);
+    /* (its type, too: the trait alone doesn't say it. A closure's is only `{closure_env#0}`) */
+    String8 name = Dw_Name(in->arena, df, is);
+    if (out->says.size && out->says.str[0] == '{' && name.size && name.str[0] != '{')
+        out->says =
+            Str8F(in->arena, "%.*s %.*s", Str8Expand(Short_Cut(in->arena, name, SHORT_NAME)), Str8Expand(out->says));
+    return b_true;
+}
+
 /* a pointer with how many there are: `&str`, `Box<[T]>`. And what counts who has it, Rc and Arc: what is behind the counts */
 internal b32 wide(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, Short *out) {
     DwFile *df = in->df;
@@ -342,6 +396,10 @@ internal b32 shared(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep
             return b_false;
         out->says = text(in, to + behind, len, b_false, deep, &out->full);
         return out->says.size > 0;
+    }
+    if (trait_object(in, wide_one, b + thin, size - thin, deep, b_true, out)) {
+        out->ptr += (i64)thin;
+        return b_true;
     }
     if (its < 0 || member(df, wide_one, "vtable", &(u64){ 0 }) >= 0)
         return b_false;
@@ -410,7 +468,8 @@ b32 Rust_Short(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, Sho
     b32 is_enum;
     if (enum_said(in, core, b, size, deep, out, &is_enum) || is_enum)
         return b_true;
-    if (wide(in, core, b, size, deep, out))
+    if (wide(in, core, b, size, deep, out) ||
+        (member(df, core, "vtable", &(u64){ 0 }) >= 0 && trait_object(in, core, b, size, deep, b_false, out)))
         return b_true;
     if (!Rust_IsLibrary(df, core))
         return b_false;

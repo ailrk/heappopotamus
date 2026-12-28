@@ -657,6 +657,13 @@ nul=null
 maybe_num=Some(13)
 non=Some(14)
 texts=["un", "deux"]
+dynb={6}
+dog=Dog {"rex", 30}
+whale=Whale {90}
+counted=Dog {"fido", 12}
+zoo=[Whale {80}, Dog {"ada", 9}]
+no_dog=None
+a_dog=Some(Dog {"bo", 3})
 EOF
         )
         check "rust: a value of each kind says itself as Rust writes it (-O$o: $out)" '[ -z "$out" ]'

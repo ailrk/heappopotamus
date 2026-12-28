@@ -52,7 +52,7 @@ typedef struct {
     u8 c;    /* in a C unit: its structs are "struct X" (C++'s, Rust's are "X") */
     String8 name;
     u32 type;   /* its type's offset; 0 none */
-    u32 origin; /* abstract_origin or specification's offset */
+    u32 origin; /* abstract_origin or specification's offset; of the type of a Rust vtable: whose it is */
     u64 size;   /* byte_size; ~0 none */
     i64 value; /* a type's: Go's own description of it (go_type), -1 none; a member's offset (-1 none, a bit field too); a subrange's count; an enumerator's value */
     /* A function's range (of one in several pieces the first, which is the one that is run); a global's address. Of code that
@@ -252,8 +252,9 @@ typedef struct {
     b32 alone; /* with `typed`: the fields alone, no groups; of a union only the first will be shown, and nothing that says so */
     TypedField *parts;
     u32 part_count, part_cap;
-    u32 decl_line;       /* of the struct's own member the field is in */
-    Chunk const *chunks; /* to follow a pointer into, one step (0: none is followed) */
+    u32 decl_line;        /* of the struct's own member the field is in */
+    Chunk const *chunks;  /* to follow a pointer into, one step (0: none is followed) */
+    Mappings const *maps; /* ShortIn.maps */
     u32 chunk_count;
     /* and of those only some, by their number in the object: what is not wanted isn't read or written out (a
      * struct may have thousands) */
@@ -307,7 +308,8 @@ typedef struct {
     Arena *arena;
     Chunk const *chunks; /* to follow a pointer into: 0, none is followed */
     u32 chunk_count;
-    u32 steps; /* pointers followed so far: only one is */
+    u32 steps;            /* pointers followed so far: only one is */
+    Mappings const *maps; /* to know a vtable by its address; 0: none is known */
 } ShortIn;
 typedef struct {
     String8 says;

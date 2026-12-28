@@ -11,6 +11,11 @@ pub enum Neg { X(i32) , Y }
 pub struct Point { pub x: i32, pub y: i32 }
 pub enum Move { Quit, To { x: i32, y: i32 }, Both(Point, Point), One(Point), Say(&'static str), Deep(Option<Option<u32>>) }
 pub struct Meters(f64);
+pub trait Animal { fn legs(&self) -> u32; }
+pub struct Dog { pub name: String, pub weight: u64 }
+#[repr(align(64))] pub struct Whale { pub tons: u64 }
+impl Animal for Dog { fn legs(&self) -> u32 { 4 } }
+impl Animal for Whale { fn legs(&self) -> u32 { 0 } }
 pub union Either { pub a: u32, pub b: f32 }
 pub struct All {
   pub color: Color, pub colors: [Color; 4], pub tiny: Tiny, pub neg: Neg, pub low: Signed, pub high: Signed,
@@ -22,6 +27,7 @@ pub struct All {
   pub map: HashMap<String, u32>, pub nomap: HashMap<String, u32>, pub set: HashSet<u32>, pub tree: BTreeMap<u32, u32>, pub ring: VecDeque<u32>,
   pub some: Option<Box<Point>>, pub nobody: Option<Box<Point>>, pub pair: (u8, String), pub res: Result<u32, String>, pub bad: Result<u32, String>,
   pub bx: Box<u64>, pub raw: *const u64, pub nul: *const u64, pub maybe_num: Option<u32>, pub non: Option<std::num::NonZeroU32>, pub either: Either, pub dynb: Box<dyn Fn(u32) -> u32>, pub texts: Vec<&'static str>,
+  pub dog: Box<dyn Animal>, pub whale: Arc<dyn Animal>, pub counted: Rc<dyn Animal>, pub zoo: Vec<Box<dyn Animal>>, pub no_dog: Option<Box<dyn Animal>>, pub a_dog: Option<Box<dyn Animal>>,
 }
 static mut ALL: Option<Box<All>> = None;
 #[allow(static_mut_refs)]
@@ -36,7 +42,9 @@ fn main() {
     long: "long ".repeat(100), japanese: "日本語の文字列".repeat(10), quote: "a \"q\"\nb".into(), empty: String::new(), none: vec![], nested: vec![vec![1,2,3,4], vec![], vec![5]],
     map: [("one".to_string(), 1)].into(), nomap: HashMap::new(), set: [42].into(), tree: (0..30).map(|i| (i, i)).collect(), ring,
     some: Some(Box::new(Point{x:11,y:12})), nobody: None, pair: (1, "two".into()), res: Ok(6), bad: Err("went wrong".into()),
-    bx: Box::new(77), raw: Box::leak(Box::new(88u64)), nul: std::ptr::null(), maybe_num: Some(13), non: std::num::NonZeroU32::new(14), either: Either { a: 1 }, dynb: Box::new(move |x| x + k), texts: vec!["un", "deux"] });
-  println!("{}", (all.dynb)(1));
+    bx: Box::new(77), raw: Box::leak(Box::new(88u64)), nul: std::ptr::null(), maybe_num: Some(13), non: std::num::NonZeroU32::new(14), either: Either { a: 1 }, dynb: Box::new(move |x| x + k), texts: vec!["un", "deux"],
+    dog: Box::new(Dog { name: "rex".into(), weight: 30 }), whale: Arc::new(Whale { tons: 90 }), counted: Rc::new(Dog { name: "fido".into(), weight: 12 }),
+    zoo: vec![Box::new(Whale { tons: 80 }), Box::new(Dog { name: "ada".into(), weight: 9 })], no_dog: None, a_dog: Some(Box::new(Dog { name: "bo".into(), weight: 3 })) });
+  println!("{}", (all.dynb)(1) + all.dog.legs() + all.whale.legs() + all.counted.legs());
   unsafe { ALL = Some(all); loop { std::hint::black_box(&ALL); std::thread::sleep(std::time::Duration::from_secs(1)); } }
 }

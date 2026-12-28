@@ -499,7 +499,9 @@ internal u32 variant_of(DwFile *df, i64 core) {
 /* ---- a value in one line (heap_dwarf_short.c) ---- */
 
 internal ShortIn short_in(Emit const *e) {
-    return (ShortIn){ .p = e->p, .df = e->df, .arena = e->arena, .chunks = e->chunks, .chunk_count = e->chunk_count };
+    return (ShortIn){
+        .p = e->p, .df = e->df, .arena = e->arena, .chunks = e->chunks, .chunk_count = e->chunk_count, .maps = e->maps
+    };
 }
 
 /* `Some(...)` around a part's value */

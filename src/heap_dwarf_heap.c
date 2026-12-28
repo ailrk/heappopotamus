@@ -350,6 +350,7 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
     };
     e.chunks = heap->chunks;
     e.chunk_count = heap->count;
+    e.maps = &heap->maps;
     for (u32 i = 0; i < (kind->row ? k->many : 1u) && e.part_count < FIELDS && i * kind->size < len; i++)
         Dw_EmitType(&e, die, i * kind->size, kind->row ? Str8F(arena, "[%u]", i) : Str8(0, 0), 0);
     out->fields = PushArray(arena, ObjectField, e.part_count + 1);
@@ -399,7 +400,9 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
     /* (in braces, as C writes one) */
     out->says = Str8F(arena, "{%.*s%s}", Str8Expand(Str8Prefix(out->says, Min(out->says.size, (usize)TEXT))),
                       out->says.size && out->says.size <= TEXT ? "" : "...");
-    ShortIn in = { .p = heap->p, .df = df, .arena = arena, .chunks = heap->chunks, .chunk_count = heap->count };
+    ShortIn in = {
+        .p = heap->p, .df = df, .arena = arena, .chunks = heap->chunks, .chunk_count = heap->count, .maps = &heap->maps
+    };
     Short whole;
     if (kind->row)
         out->says = Str8F(arena, "%u of them", k->many);

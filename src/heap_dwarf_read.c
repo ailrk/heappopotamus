@@ -468,6 +468,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                     .off = (u32)die_at, .tag = (u16)ab->tag, .depth = (u8)Min(depth, 255u), .size = ~0ull, .value = -1
                 };
                 b32 high_offset = b_false, bad = b_false;
+                u32 holder = 0;
                 u32 pieces_at = df->piece_count;
                 for (u32 k = 0; k < ab->count && !bad; k++) {
                     AbbrevAttr *aa = &attrs[ab->first + k];
@@ -486,6 +487,9 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                     case 0x31:
                     case 0x47:
                         d.origin = (u32)v.u;
+                        break;
+                    case 0x1d: /* containing_type: of a Rust vtable's type, whose it is */
+                        holder = (u32)v.u;
                         break;
                     case 0x15: /* discr, a variant part's */
                         d.origin = (u32)v.u;
@@ -610,6 +614,8 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                 }
                 d.c = (u8)in_c;
                 d.rust = (u8)in_rust;
+                if (in_rust && ab->tag == T_struct && holder)
+                    d.origin = holder;
                 if (ab->children)
                     depth++;
                 if (!tag_kept(ab->tag))
