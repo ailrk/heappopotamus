@@ -36,6 +36,10 @@ b32 Arch_Calls(Arch const *a, u8 const *code, u64 end, u64 *to, u64 *held) {
     return a->calls && a->calls(code + ARCH_CALL_MOST, end, to, held);
 }
 
+b32 Arch_Jumps(Arch const *a, u8 const *code, u64 at, u64 *held) {
+    *held = 0;
+    return a->jumps && a->jumps(code, at, held);
+}
 b32 Arch_StackBelow(Arch const *a, u8 const *code, u32 len, u64 *below) {
     *below = 0;
     return a->stack_below && a->stack_below(code, len, below);

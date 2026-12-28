@@ -28,7 +28,14 @@ b32 Unwind_Returns(UnwindTables const *tables, u64 pc, i64 *offset);
 /* the canonical frame address at pc, where the caller's frame begins: so much above what a register has there (its DWARF
  * number: the stack pointer's, or the frame pointer's). false: not said, or in another way */
 b32 Unwind_Canonical(UnwindTables const *tables, u64 pc, u32 *reg, i64 *offset);
+/* the address from which on it is found by that register: of a frame pointer, right behind where it was taken from the stack
+ * pointer */
+b32 Unwind_Since(UnwindTables const *tables, u64 pc, u64 *from);
 /* where the function around pc begins, by the file's own word also if it has no symbols. false: none is known to be there */
 b32 Unwind_Function(UnwindTables const *tables, u64 pc, u64 *from);
+/* The word at an address of a stack, of which the `len` bytes from `low` on were read. false: it isn't in them. An address made
+ * by a file's tables may be anything, also just below: after its last pop a function's caller's frame pointer is said to be
+ * saved there still */
+b32 Unwind_Word(u8 const *stack, u64 len, u64 low, u64 at, u64 *word);
 
 #endif

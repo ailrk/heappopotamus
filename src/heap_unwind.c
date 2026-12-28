@@ -202,6 +202,7 @@ typedef struct {
     b32 known;
     u32 reg;
     i64 offset;
+    u64 since; /* the address from which on it is this register */
 } Canonical;
 
 /* runs instructions up to pc, from address *at on; `first`: the rule they all begin with (what "restore" means) */
@@ -290,11 +291,12 @@ internal b32 rules_run(Reader *r, Cie const *cie, u64 section_address, u64 pc, u
             case 0x12: {
                 u32 from = (u32)rd_leb(r, b_false);
                 i64 more = op == 0x0c ? (i64)rd_leb(r, b_false) : (i64)rd_leb(r, b_true) * cie->data_step;
-                next = (Canonical){ b_true, from, more };
+                next = (Canonical){ b_true, from, more, next.known && next.reg == from ? next.since : *at };
                 break;
             }
             case 0x0d: /* def_cfa_register */
                 next.reg = (u32)rd_leb(r, b_false);
+                next.since = *at;
                 break;
             case 0x0e: /* def_cfa_offset, def_cfa_offset_sf */
                 next.offset = (i64)rd_leb(r, b_false);
@@ -376,6 +378,15 @@ b32 Unwind_Returns(UnwindTables const *t, u64 pc, i64 *offset) {
     return Unwind_Saved(t, pc, ~0u, offset);
 }
 
+b32 Unwind_Since(UnwindTables const *t, u64 pc, u64 *from) {
+    Rule rule;
+    Canonical cfa;
+    if (!rules_at(t, pc, ~0u, &rule, &cfa) || !cfa.known)
+        return b_false;
+    *from = cfa.since;
+    return b_true;
+}
+
 b32 Unwind_Canonical(UnwindTables const *t, u64 pc, u32 *reg, i64 *offset) {
     Rule rule;
     Canonical cfa;
@@ -383,5 +394,12 @@ b32 Unwind_Canonical(UnwindTables const *t, u64 pc, u32 *reg, i64 *offset) {
         return b_false;
     *reg = cfa.reg;
     *offset = cfa.offset;
+    return b_true;
+}
+
+b32 Unwind_Word(u8 const *stack, u64 len, u64 low, u64 at, u64 *word) {
+    if (at < low || len < 8 || at - low > len - 8)
+        return b_false;
+    *word = GetLE(stack + (at - low), 8);
     return b_true;
 }

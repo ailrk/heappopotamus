@@ -37,17 +37,27 @@ internal u32 operand_len(u8 const *at, u32 left) {
     return len + (mode == 1 ? 1 : mode == 2 ? 4 : 0);
 }
 
-/* push %rbp; mov %rsp,%rbp; other pushes; sub $N,%rsp. Between them the compiler puts what the function begins its work with:
- * moves, sums, comparisons, which are stepped over up to the first jump or call. Whatever else changes the stack pointer, or
- * isn't known here, ends it with false */
+/* jmp *N(%rip), maybe behind endbr64 or with bnd before it */
+internal b32 jumps(u8 const *code, u64 at, u64 *held) {
+    u32 i = GetLE(code, 4) == 0xfa1e0ff3 ? 4 : 0;
+    i += code[i] == 0xf2;
+    if (code[i] != 0xff || code[i + 1] != 0x25)
+        return b_false;
+    *held = at + i + 6 + (u64)(i64)(i32)(u32)GetLE(code + i + 2, 4);
+    return b_true;
+}
+
+/* Behind mov %rsp,%rbp: pushes, then sub $N,%rsp. Between them the compiler puts what the function begins its work with: moves,
+ * sums, comparisons, which are stepped over up to the first jump or call. Whatever else changes the stack pointer, or isn't
+ * known here, ends it with false */
 internal b32 stack_below(u8 const *code, u32 len, u64 *below) {
-    b32 kept = b_false, set = b_false;                         /* the caller's frame pointer; its own */
-    u32 at = len >= 4 && GetLE(code, 4) == 0xfa1e0ff3 ? 4 : 0; /* (endbr64) */
+    u32 at = 0;
     *below = 0;
     while (at < len) {
         u32 rex = 0;
-        while (at < len && (code[at] == 0x64 || code[at] == 0x66)) /* (%fs, 16 bits) */
-            at++;
+        while (at < len &&
+               (code[at] == 0x64 || code[at] == 0x66 || code[at] == 0x2e || code[at] == 0xf2 || code[at] == 0xf3))
+            at++; /* (%fs, 16 bits; a longer nop's; a wide move's) */
         if (at < len && (code[at] & 0xf0) == 0x40)
             rex = code[at++];
         if (at + 1 >= len)
@@ -55,32 +65,33 @@ internal b32 stack_below(u8 const *code, u32 len, u64 *below) {
         u8 const op = code[at++], next = code[at];
         u32 const reg = (next >> 3 & 7) | (rex & 4 ? 8u : 0), rm = (next & 7) | (rex & 1 ? 8u : 0);
         b32 const registers = next >> 6 == 3;
-        if ((op & 0xf8) == 0x50) { /* push */
-            if (set)
-                *below += 8;
-            else if (op == 0x55 && !(rex & 1) && !kept)
-                kept = b_true;
-            else
-                return b_false;
+        if ((op & 0xf8) == 0x50 || op == 0x6a || op == 0x68) { /* push: a register, a number */
+            *below += 8;
+            at += op == 0x6a ? 1 : op == 0x68 ? 4 : 0;
             continue;
         }
-        if ((op & 0xf0) == 0x70 || op == 0xe8 || op == 0xe9 || op == 0xeb || op == 0xc3 || op == 0xff ||
-            (op == 0x0f && (next & 0xf0) == 0x80))
-            return set && !(op == 0xff && reg == 6); /* a jump or a call: it is done with its frame */
-        if ((op & 0xf8) == 0xb8) {                   /* a number into a register */
+        if ((op & 0xf0) == 0x70 || op == 0xe8 || op == 0xe9 || op == 0xeb || op == 0xc3 ||
+            (op == 0xff && (reg & 7) != 6) || (op == 0x0f && (next & 0xf0) == 0x80))
+            return b_true; /* a jump or a call: it is done with its frame */
+        if (op == 0x90)    /* nop */
+            continue;
+        if (op == 0x0f) { /* a longer one, a byte or a word made wide, moves of 16 bytes */
+            b32 wide = next == 0xb6 || next == 0xb7 || next == 0xbe || next == 0xbf;
+            u32 its = at + 2 <= len ? operand_len(code + at + 1, len - at - 1) : 0;
+            if (!its || (wide && (code[at + 1] >> 3 & 7) == 4 && !(rex & 4)) ||
+                !(wide || next == 0x1f || next == 0x10 || next == 0x11 || next == 0x28 || next == 0x29 ||
+                  next == 0x6f || next == 0x7f || next == 0x57 || next == 0xef || next == 0x16 || next == 0xd6))
+                return b_false;
+            at += 1 + its;
+            continue;
+        }
+        if ((op & 0xf8) == 0xb8) { /* a number into a register */
             at += rex & 8 ? 8 : 4;
-            continue;
-        }
-        if (registers && ((op == 0x89 && reg == 4 && rm == 5) || (op == 0x8b && reg == 5 && rm == 4))) {
-            if (!kept || set)
-                return b_false;
-            set = b_true;
-            at++;
             continue;
         }
         if ((op == 0x83 || op == 0x81) && registers && rm == 4) {
             u32 wide = op == 0x83 ? 1 : 4;
-            if (!set || reg != 5 || at + 1 + wide > len || code[at + wide] >= 0x80)
+            if (reg != 5 || at + 1 + wide > len || code[at + wide] >= 0x80)
                 return b_false;
             *below += GetLE(code + at + 1, wide);
             return b_true;
@@ -91,7 +102,11 @@ internal b32 stack_below(u8 const *code, u32 len, u64 *below) {
                        op == 0x23 || op == 0x0b;
         if (!more || (registers && into_rm && rm == 4) || (into_reg && reg == 4))
             return b_false;
-        if (into_rm || into_reg || op == 0x85 || op == 0x84 || op == 0x39 || op == 0x3b || op == 0x38 || op == 0x3a)
+        if (op == 0xff) { /* push: a word in memory */
+            *below += 8;
+            at += more;
+        } else if (into_rm || into_reg || op == 0x85 || op == 0x84 || op == 0x39 || op == 0x3b || op == 0x38 ||
+                   op == 0x3a)
             at += more;
         else if (op == 0x83 || op == 0x80 || (op == 0xf6 && !(next & 0x38)) || op == 0xc1 || op == 0xc6)
             at += more + 1;
@@ -103,4 +118,4 @@ internal b32 stack_below(u8 const *code, u32 len, u64 *below) {
     return b_false;
 }
 
-Arch const Arch_X86_64 = ARCH("x86-64", 47, 16, 6, 7, 16, b_false, calls, stack_below);
+Arch const Arch_X86_64 = ARCH("x86-64", 47, 16, 6, 7, 16, b_false, calls, jumps, stack_below);

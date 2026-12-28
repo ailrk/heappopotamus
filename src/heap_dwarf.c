@@ -334,39 +334,68 @@ b32 Dwarf_FrameBase(Proc *p, Mappings maps, u64 pc, u64 fp, u64 *base) {
     return b_true;
 }
 
-/* The frame pointer of the innermost function that keeps one, if those further in left it alone: then it is in the thread's
- * register, and that isn't read without stopping it. But the function's first instructions say how far under it they put the
- * stack pointer; and there has to be an address that it returns to, behind a call, of this function if the call says whose.
- * 0: not found so */
-internal u64 fp_found(Proc *p, Mappings maps, UnwindTables const *t, u64 vaddr, u64 pc, u64 sp, u64 above,
-                      u8 const *stack, u64 len, u64 low) {
-    i64 back;
-    u64 start, below, fp = 0;
-    if (!Unwind_Returns(t, vaddr, &back) || !Unwind_Function(t, vaddr, &start))
-        return 0;
-    u64 const entry = pc - (vaddr - start);
+/* is this what a function that begins at `entry` returns to: behind a call of it, or behind one that doesn't say whose? */
+typedef enum {
+    Return_None,
+    Return_Maybe,
+    Return_Its,
+} Return;
+internal Return returns_from(Proc *p, Mappings maps, u64 ret, u64 entry) {
+    u64 to, held, by;
     ArenaTemp temp = ScratchGet(0, 0);
-    u32 most = (u32)Min(vaddr - start, (u64)ARCH_BEGINNING_MOST);
-    u8 *code = most ? Rt_ReadBytes(p, temp.arena, entry, most) : 0;
-    if (code && Arch_StackBelow(Arch_Here(), code, most, &below)) {
-        u64 at = sp + below + above + (u64)back - low, to = 0, held = 0;
-        u64 ret = at < len && at + 8 <= len ? Arch_ReturnAddress(Arch_Here(), GetLE(stack + at, 8)) : 0;
-        Mapping *m = ret > 4096 ? Maps_Find(maps, ret) : 0;
-        u8 *call = m && m->executable ? Rt_ReadBytes(p, temp.arena, ret - ARCH_CALL_MOST, ARCH_CALL_MOST) : 0;
-        b32 calls = call && Arch_Calls(Arch_Here(), call, ret, &to, &held);
+    Mapping *m = ret > 4096 ? Maps_Find(maps, ret) : 0;
+    u8 *call = m && m->executable ? Rt_ReadBytes(p, temp.arena, ret - ARCH_CALL_MOST, ARCH_CALL_MOST) : 0;
+    Return is = Return_None;
+    if (call && Arch_Calls(Arch_Here(), call, ret, &to, &held)) {
         u8 *said = held ? Rt_ReadBytes(p, temp.arena, held, 8) : 0;
         to = said ? GetLE(said, 8) : to;
-        if (calls && (!to || to == entry))
-            fp = sp + below;
+        /* (a function of another file, by the linker's jump to it) */
+        u8 *jump = to && to != entry ? Rt_ReadBytes(p, temp.arena, to, ARCH_JUMP_MOST) : 0;
+        if (jump && Arch_Jumps(Arch_Here(), jump, to, &by) && (said = Rt_ReadBytes(p, temp.arena, by, 8)))
+            to = GetLE(said, 8);
+        is = to == entry ? Return_Its : to ? Return_None : Return_Maybe;
     }
     ScratchRelease(temp);
-    return fp;
+    return is;
 }
 
-b32 Dwarf_Frames(Proc *p, Mappings maps, u64 pc, u64 sp, u8 const *stack, u64 len, RtFrames *out) {
+/* The frame pointer of the innermost function that keeps one, if those further in left it alone: then it is in the thread's
+ * register, and that isn't read without stopping it. But the function's instructions say how far under it they put the stack
+ * pointer, from where the tables say that it was taken from that. What it pushed for the call it waits in comes to it: so many
+ * words, of which one number alone has to be borne out by what it returns to. 0: not found so */
+internal u64 fp_found(Proc *p, Mappings maps, UnwindTables const *t, u64 vaddr, u64 pc, u64 sp, u64 above,
+                      u8 const *stack, u64 len, u64 low) {
+    enum {
+        PUSHED = 8
+    };
+    i64 back;
+    u64 start, since, below, ret;
+    if (!Unwind_Returns(t, vaddr, &back) || !Unwind_Function(t, vaddr, &start) || !Unwind_Since(t, vaddr, &since) ||
+        since <= start || since > vaddr)
+        return 0;
+    ArenaTemp temp = ScratchGet(0, 0);
+    u32 most = (u32)Min(vaddr - since, (u64)ARCH_BEGINNING_MOST);
+    u8 *code = most ? Rt_ReadBytes(p, temp.arena, pc - (vaddr - since), most) : 0;
+    u32 found[Return_Its + 1] = { 0 };
+    u64 at[Return_Its + 1] = { 0 };
+    if (code && Arch_StackBelow(Arch_Here(), code, most, &below))
+        for (u32 i = 0; i < PUSHED; i++) {
+            u64 its = sp + below + i * 8;
+            Return is = Unwind_Word(stack, len, low, its + above + (u64)back, &ret)
+                            ? returns_from(p, maps, Arch_ReturnAddress(Arch_Here(), ret), pc - (vaddr - start))
+                            : Return_None;
+            at[is] = its;
+            found[is]++;
+        }
+    ScratchRelease(temp);
+    Return best = found[Return_Its] ? Return_Its : Return_Maybe;
+    return found[best] == 1 ? at[best] : 0; /* (one of two is of a call before) */
+}
+
+b32 Dwarf_Frames(Proc *p, Mappings maps, u64 pc, u64 sp, u8 const *stack, u64 len, u32 most, RtFrames *out) {
     u64 const low = sp;
     u64 fp = 0;
-    while (out->count < ArrayCount(out->pc)) {
+    for (u32 i = 0; i < most && out->count < ArrayCount(out->pc); i++) {
         u64 vaddr;
         u32 reg;
         i64 above, back, saved;
@@ -387,17 +416,18 @@ b32 Dwarf_Frames(Proc *p, Mappings maps, u64 pc, u64 sp, u8 const *stack, u64 le
         out->base[n] = cfa;
         if (!Unwind_Returns(t, vaddr, &back))
             return b_true; /* (the outermost says that it returns to nowhere) */
-        u64 at = cfa + (u64)back - low;
-        if (at + 8 > len)
+        u64 ret;
+        if (!Unwind_Word(stack, len, low, cfa + (u64)back, &ret))
             return b_false;
-        u64 ret = Arch_ReturnAddress(Arch_Here(), GetLE(stack + at, 8));
+        ret = Arch_ReturnAddress(Arch_Here(), ret);
         Mapping *m = ret > 4096 ? Maps_Find(maps, ret) : 0;
         if (!ret)
             return b_true;
         if (!m || !m->executable)
             return b_false;
-        if (Unwind_Saved(t, vaddr, Arch_Here()->dwarf_fp, &saved) && cfa + (u64)saved - low + 8 <= len)
-            fp = GetLE(stack + (cfa + (u64)saved - low), 8);
+        if (Unwind_Saved(t, vaddr, Arch_Here()->dwarf_fp, &saved) &&
+            !Unwind_Word(stack, len, low, cfa + (u64)saved, &fp))
+            fp = 0; /* (this one's is not its caller's) */
         sp = cfa;
         pc = ret - 1; /* (in the call it is back from) */
     }

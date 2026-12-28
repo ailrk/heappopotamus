@@ -34,12 +34,17 @@ typedef struct {
      * that by a word in memory, where that word is (`held`); neither: by a register. false: it is no call. 0: not
      * read on this machine */
     b32 (*calls)(u8 const *last, u64 end, u64 *to, u64 *held);
-    /* how far under its frame pointer a function puts its stack pointer, by the instructions that it begins with.
-     * false: they are others than usual, or it keeps no frame pointer. 0: not read on this machine */
+    /* where the jump at `code` (ARCH_JUMP_MOST bytes, at the address `at`) leads, by the word at *held: the linker's
+     * tables have one for each function of another file. false: it is none. 0: not read on this machine */
+    b32 (*jumps)(u8 const *code, u64 at, u64 *held);
+    /* how far under its frame pointer a function puts its stack pointer, by the instructions behind the one that set the
+     * frame pointer; what it pushes for a call comes to that. false: they are others than usual. 0: not read on this
+     * machine */
     b32 (*stack_below)(u8 const *code, u32 len, u64 *below);
 } Arch;
 
-#define ARCH(name_, addr_bits_, frame_record_, dwarf_fp_, dwarf_sp_, cfa_from_fp_, signed_returns_, calls_, below_)    \
+#define ARCH(name_, addr_bits_, frame_record_, dwarf_fp_, dwarf_sp_, cfa_from_fp_, signed_returns_, calls_, jumps_,    \
+             below_)                                                                                                   \
     { .name = (name_),                                                                                                 \
       .addr_bits = (addr_bits_),                                                                                       \
       .frame_record = (frame_record_),                                                                                 \
@@ -48,6 +53,7 @@ typedef struct {
       .cfa_from_fp = (cfa_from_fp_),                                                                                   \
       .signed_returns = (signed_returns_),                                                                             \
       .calls = (calls_),                                                                                               \
+      .jumps = (jumps_),                                                                                               \
       .stack_below = (below_) }
 
 extern Arch const Arch_X86_64, Arch_Arm64;
@@ -67,7 +73,10 @@ u64 Arch_ReturnAddress(Arch const *a, u64 saved);
  * *to and *held as in Arch.calls, else 0 */
 #define ARCH_CALL_MOST 8
 b32 Arch_Calls(Arch const *a, u8 const *code, u64 end, u64 *to, u64 *held);
-/* Arch.stack_below, of the code that a function begins with: at most so many bytes are looked at */
+/* Arch.jumps */
+#define ARCH_JUMP_MOST 16
+b32 Arch_Jumps(Arch const *a, u8 const *code, u64 at, u64 *held);
+/* Arch.stack_below: at most so many bytes are looked at */
 #define ARCH_BEGINNING_MOST 96
 b32 Arch_StackBelow(Arch const *a, u8 const *code, u32 len, u64 *below);
 /* the bytes of a page of memory here, asked of the system: 4 KB, on arm64 16 or 64 KB too. (Not a runtime's own

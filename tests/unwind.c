@@ -2,13 +2,38 @@
  * with where the register is saved there, from the canonical frame address, or `-`: as readelf says it; REGISTER
  * `canonical`: from which register that address is found, and how far above it, `7+16`. With
  * BROKEN, that many times the section with some bytes changed or its end cut off, and nothing said: it is only not
- * to crash, nor to go on for ever */
+ * to crash, nor to go on for ever. With a register, the words that the tables lead to in a stack are read, too */
 #include "heap_unwind.h"
 #include "os.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+
+/* Where the tables say that the return address and the caller's frame pointer are, in a stack of which only `len` bytes from the
+ * stack pointer on were read: a read beside them is seen by the sanitizer */
+static u64 words(UnwindTables const *t, u64 pc, u32 sp_reg, u32 fp_reg) {
+    static u32 const lens[] = { 0, 7, 8, 16, 24 };
+    u64 const low = 0x7fff0000;
+    u64 sum = 0;
+    for (u32 i = 0; i < ArrayCount(lens); i++) {
+        u8 *stack = malloc(lens[i] ? lens[i] : 1);
+        for (u32 k = 0; k < lens[i]; k++)
+            stack[k] = 1;
+        i64 above, off;
+        u32 reg;
+        u64 word;
+        if (Unwind_Canonical(t, pc, &reg, &above) && reg == sp_reg) {
+            if (Unwind_Returns(t, pc, &off) && Unwind_Word(stack, lens[i], low, low + (u64)above + (u64)off, &word))
+                sum += word;
+            if (Unwind_Saved(t, pc, fp_reg, &off) &&
+                Unwind_Word(stack, lens[i], low, low + (u64)above + (u64)off, &word))
+                sum += word;
+        }
+        free(stack);
+    }
+    return sum;
+}
 
 int main(int argc, char **argv) {
     if (argc < 4)
@@ -17,7 +42,7 @@ int main(int argc, char **argv) {
     String8 section = OS_FileRead(arena, Str8C(argv[1]));
     u64 address = strtoull(argv[2], 0, 16);
     b32 canonical = Str8Match(Str8C(argv[3]), Str8Lit("canonical"));
-    u32 reg = (u32)atoi(argv[3]), from;
+    u32 reg = (u32)atoi(argv[3]), from, sp_reg = reg == 29 ? 31 : 7;
     UnwindTables t = Unwind_Read(arena, section, address);
     i64 offset;
 
@@ -41,6 +66,8 @@ int main(int argc, char **argv) {
             Unwind_Saved(&broken, broken.ranges[i].to - 1, reg, &offset);
         for (u32 i = 0; i < broken.count; i++)
             Unwind_Canonical(&broken, broken.ranges[i].to - 1, &from, &offset);
+        for (u32 i = 0; !canonical && i < broken.count; i++)
+            words(&broken, broken.ranges[i].to - 1, sp_reg, reg);
         free(bytes);
         ScratchRelease(temp);
     }
@@ -48,6 +75,8 @@ int main(int argc, char **argv) {
 
     char asked[64];
     while (fgets(asked, sizeof(asked), stdin)) {
+        if (!canonical)
+            words(&t, strtoull(asked, 0, 16), sp_reg, reg);
         if (canonical && Unwind_Canonical(&t, strtoull(asked, 0, 16), &from, &offset))
             printf("%u%+lld\n", from, (long long)offset);
         else if (!canonical && Unwind_Saved(&t, strtoull(asked, 0, 16), reg, &offset))

@@ -907,6 +907,14 @@ if command -v python3 > /dev/null; then
             awk -F"$tab" '$1 == "type" { print $4 " " $9 }' > "$t/pushed.types"
             for want in Apple Berry Cherry Date; do grep -qxE "1 (struct )?$want" "$t/pushed.types" || echo "no $want;"; done)
         check "C by type ($compiler): the variables of a function without a frame pointer, whose stack pointer moves ($out)" '[ -z "$out" ]'
+        # and those of a thread beside one that waits deep in a recursion, with a frame pointer and without
+        out=
+        for keeps in -fno-omit-frame-pointer -fomit-frame-pointer; do
+            "$compiler" -O2 -fno-omit-frame-pointer -fno-optimize-sibling-calls -c -o "$t/waits.o" toys/waits.c &&
+                "$compiler" -g -O2 $keeps -o "$t/deep" toys/deep.c "$t/waits.o" -lpthread && "$hp" index --after 800 --types "$t/deep" 2>/dev/null |
+                awk -F"$tab" '$1 == "type" { print $4 " " $9 }' | grep -qxE "1 (struct )?Pear" || out="$out no Pear ($keeps);"
+        done
+        check "C by type ($compiler): what a thread's variable leads to, though another thread is deep in a recursion ($out)" '[ -z "$out" ]'
         out=$(python3 tests/c_churn.py "$hp" toys "$compiler" "$t/panel" 2>/dev/null) || out="${out:-it ended with an error}"
         check "C by type ($compiler): of a program that makes and frees all the time ($out)" '[ -z "$out" ]'
         out=$(python3 tests/names.py "$hp" toys "$compiler" "$t/panel" 2>/dev/null) || out="${out:-it ended with an error}"
@@ -980,7 +988,8 @@ else
 fi
 
 # unwind tables by themselves: where each function has saved its caller's frame pointer, at each address where that
-# may change, as readelf says it (of the toy and of heappopotamus itself); and broken ones, under the sanitizers
+# may change, as readelf says it (of the toy and of heappopotamus itself); what is read of a stack by them, of which only a
+# little is there; and broken ones, under the sanitizers
 case $(uname -m) in x86_64) fp="6 rbp" ;; aarch64) fp="29 x29" ;; *) fp="" ;; esac
 if [ -n "$fp" ] && command -v readelf > /dev/null && command -v objcopy > /dev/null &&
     ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc tests/unwind.c src/heap_unwind.c src/base_*.c src/os_posix.c \

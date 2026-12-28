@@ -37,7 +37,7 @@
 
 enum {
     ST_READ_MAX = 1 << 20, /* bytes of a stack read, from its stack pointer up */
-    ST_FRAMES_MAX = 256,
+    ST_FRAMES_MAX = 256,   /* of one thread: the innermost; so that a deep one leaves room for others */
     ST_THREADS_MAX = 256,
 };
 
@@ -148,7 +148,8 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
         /* By the unwind tables, for debug info alone (a program without frame pointers has its frames there); what they
          * don't reach is taken from the frame pointers, below */
         u32 const by_tables = roots->count;
-        b32 whole = th->sp && th->pc && !(th->sp & 7) && Dwarf_Frames(p, maps, th->pc, sp, b, len, roots);
+        b32 whole =
+            th->sp && th->pc && !(th->sp & 7) && Dwarf_Frames(p, maps, th->pc, sp, b, len, ST_FRAMES_MAX, roots);
         u32 const tables_end = roots->count;
 #define ST_ADD(lo_, hi_, kind_, pc_, fp_)                                                                              \
     do {                                                                                                               \
@@ -187,7 +188,7 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
             b32 known = whole;
             for (u32 k = by_tables; k < tables_end && !known; k++)
                 known = roots->pc[k] == ret - 1 && roots->base[k] == end;
-            if (!known && roots->count < ArrayCount(roots->pc)) {
+            if (!known && roots->count < Min(by_tables + ST_FRAMES_MAX, ArrayCount(roots->pc))) {
                 roots->pc[roots->count] = ret - 1;
                 roots->fp[roots->count] = caller;
                 roots->sp[roots->count] = roots->base[roots->count] = 0;
