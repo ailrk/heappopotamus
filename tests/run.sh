@@ -437,7 +437,7 @@ if [ -x "$t/toy-cpp" ] && command -v python3 > /dev/null; then
             python3 tests/objects.py "$hp" "$t/objects-clang" "$t/objects.truth" 2>&1)
         check "c++: clang's library: the same types, numbers and values ($out)" '[ -z "$(echo $out)" ]'
     else
-        skip "c++: no clang++ with its own library"
+        skip "libc++: no clang++ with its own library"
     fi
 else
     skip "c++: by type (no C++ compiler, or no python3)"
@@ -712,6 +712,8 @@ EOF
         rustc -g --edition 2021 -C opt-level=$o -o "$t/spaces-rs" toys/spaces.rs 2>/dev/null && out=$(python3 tests/spaces.py "$hp" "$t/spaces-rs" 2>&1)
         check "rust: types of one name in several modules and functions, each by its own fields (-O$o: $out)" '[ -z "$out" ]'
     done
+else
+    skip "rust: no rustc"
 fi
 
 edges=$(field e | wc -l)

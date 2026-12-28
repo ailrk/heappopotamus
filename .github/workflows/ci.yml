@@ -3,7 +3,7 @@
 #   nix         nix build: the programs, then tests/run.sh as the package's check,
 #               on x86_64 and aarch64
 #   sanitizers  just test: the end-to-end tests with AddressSanitizer and UBSan on
-#   runtimes    the tests with GHC, OCaml, a JDK, PHP and Erlang, which the others skip, on both machines
+#   runtimes    the tests with GHC, OCaml, a JDK, PHP, Erlang, Rust and clang's C++ library, which the others skip, on both machines
 #   ubuntu      without nix, as the release binaries are built (`just package`),
 #               then the tests against it (Python and Go there are used too)
 # Attaching for real needs `just caps` (root), so those tests are skipped here.
@@ -54,7 +54,7 @@ jobs:
       - name: just test (AddressSanitizer and UBSan)
         run: nix develop -c just test
 
-  # (a job of its own: fetching the five takes longer than the tests)
+  # (a job of its own: fetching them takes longer than the tests)
   runtimes:
     strategy:
       fail-fast: false
@@ -67,7 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
-      - name: the tests, with none of the five skipped
+      - name: the tests, with none of these skipped
         run: nix develop -c sh tools/runtimes.sh
 
   # (on both machines, as release.yml does: 0.4.0's tag was the first to run the whole suite on arm64)
