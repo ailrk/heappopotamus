@@ -76,6 +76,11 @@ typedef enum {
     Walk_Done,
 } WalkStage;
 
+/* so many times each of several answers was given to a question; both are numbers, not 0 */
+typedef struct {
+    RtCache all, each, most; /* by question: how often, and which most often; by question and answer: how often */
+} Tally;
+
 typedef struct {
     Model *model; /* what the program's chunks are at this moment; 0: not known */
     Arena *data, *queue, *edges,
@@ -98,10 +103,11 @@ typedef struct {
     u32 head, follow_count;
     Edge *edge;
     u32 edge_count;
-    RtCache votes, votes_for,
-        voted;         /* hearsay: by siblings (sibling_key) how many, how many for a kind, and the kind of most + 1 */
+    Tally
+        heard_of; /* hearsay: what is said of those made at one place (sibling_key), and of a type: where it was heard */
     RtCache by_stack;  /* a stack + 1 -> a chunk of the list that was made from it */
-    RtCache *siblings; /* Census_Begin */
+    Tally *proven;     /* Census_Begin */
+    RtCache borne_out; /* the same: of how many a pointer says just that */
     RtCache words; /* a maker's word (maker_word): of how many chunks, and << 32 of how many a pointer says otherwise */
     RtCache inside; /* places inside chunks gone on from */
     WalkStage stage;
@@ -120,9 +126,10 @@ internal inline u64 *Kept_Has(RtCache const *c, u64 key, b32 *found) {
 
 /* ---- going through the heap (heap_dwarf_census.c) ---- */
 
-/* siblings: what the chunks made at one place and of one size are, by the last census that saw some of them alive; the caller
- * keeps it from one census to the next */
-void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, RtCache *siblings);
+Tally Tally_Make(Arena *arena, u32 cap);
+/* proven: what the chunks made at one place and of one size were, in all looks so far, as far as a pointer to one that
+ * lived said so; the caller keeps it from one census to the next */
+void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, Tally *proven);
 /* goes on for so long; true when it is done. *part: how much of a hundred is, about */
 b32 Census_Continue(Census *c, DwState *s, DwHeap const *heap, u64 ms, u32 *part);
 /* is a chunk still the one it was when the list was made? The program runs on: asked after something of it was read

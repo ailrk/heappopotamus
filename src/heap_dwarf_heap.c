@@ -19,7 +19,7 @@ typedef struct {
     b32 has;               /* file_has, */
     char const *elsewhere; /* and why nothing is to be had of it all the same; 0: it is */
     u64 of;                /* of this file, by its path: a program may start another in its place */
-    RtCache siblings;      /* Census_Begin */
+    Tally proven;          /* Census_Begin */
     Census rooms[2];
     Census *done, *going; /* in those; 0: none */
 } HeapKept;
@@ -197,9 +197,9 @@ b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out) {
     MemZero(out, sizeof(*out));
     if (!kept->going) {
         kept->going = &kept->rooms[kept->done == &kept->rooms[0]];
-        if (!kept->siblings.cap)
-            kept->siblings = Rt_CacheMake(Rt_KeptArena(p), 1 << 16);
-        Census_Begin(kept->going, p, s, heap, &kept->siblings);
+        if (!kept->proven.all.cap)
+            kept->proven = Tally_Make(Rt_KeptArena(p), 1 << 16);
+        Census_Begin(kept->going, p, s, heap, &kept->proven);
     }
     Census *c = kept->going;
     b32 whole = s->file_count && Census_Continue(c, s, heap, PIECE_MS, &out->working);

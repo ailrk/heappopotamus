@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """c_churn.py HEAPPOPOTAMUS TOYS CC DIR: the map by type of a C program that makes and frees all the time (toys/churn.c), from slow
-to faster than one can read: at every look but the first as many of each type as there are; and beside a row its panel is of the
-same object, or says that it is gone, but never shows another. Never is one counted as
-another type. Prints what was wrong; exits 1 if anything was."""
+to faster than one can read: at every look but the first as many of each type as there are, or fewer where it can't be known,
+but never more. Beside a row its panel is of the same object, or says that it is gone, and never shows another. Prints what was
+wrong; exits 1 if anything was."""
 import os, re, subprocess, sys, time
 
 hp, toys, cc, folder = sys.argv[1:5]
@@ -47,9 +47,10 @@ for rate in ("1", "20", "100", "1000"):
         for name, many in (("Order", 800), ("Line", 2400), ("Customer", 200), ("Shop", 1)):
             is_ = [re.search(r"x([\d,]+)", said) for id, said in types.items() if id.startswith(f"type/{name}/")]
             count = int(is_[0].group(1).replace(",", "")) if is_ and is_[0] else 0
-            # (at the moment of a look one may be between its making and its freeing)
-            # (at the highest pace a part may not be known in the first looks: fewer is no fault then, more would be)
-            if count - many > many // 50 or many - count > many // (5 if rate == "1000" else 50):
+            # (At the moment of a look one may be between its making and its freeing. And two lines are just as big as a text:
+            # each stands where the other stood, and at such a speed nobody can say which was read. Then they are not known)
+            least = 2000 if name == "Line" and int(rate) >= 100 else many - many // 50
+            if not least <= count <= many + many // 50:
                 wrong.append(f"{rate}/ms: {name} x{count}, truly {many}")
         order = next((id for id in types if id.startswith("type/Order/") and not id.endswith("+")), None)
         if not order:

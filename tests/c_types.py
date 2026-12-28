@@ -91,6 +91,17 @@ for level in ("-O0", "-O2"):
     if has.get("Lost") and [r for r in index(program, "--types", "--values", "Lost") if r[0] == "held-by"]:
         wrong.append(f"{name}: a variable of a block that has ended holds something")
 
+# a struct and the text of its name, made by one function and just as big
+for level in ("-O0", "-O2"):
+    subprocess.run([cc, "-std=gnu11", "-w", level, "-g", os.path.join(toys, "twins.c"), "-o", program], check=True,
+                   stderr=subprocess.DEVNULL)
+    for rate in ("0", "100", "1000"):  # (at work each address goes from one to the next)
+        out = subprocess.run([hp, "index", "--after", "1200", "--types", program, rate], capture_output=True, text=True).stdout
+        has = {r[8]: int(r[3]) for r in (l.split("\t") for l in out.split("\n")) if r[0] == "type"}
+        names = ("Apple", "Brick", "Coin", "char[]")
+        if (rate == "0" and any(has.get(n) != 300 for n in names)) or any(n > 302 for k, n in has.items() if k in names):
+            wrong.append(f"twins, {cc} {level}, {rate}/ms: {has}")
+
 bare = os.path.join(folder, "census-bare")
 subprocess.run([cc, "-std=c11", "-D_GNU_SOURCE", "-O1", os.path.join(toys, "census.c"), "-o", bare], check=True)
 said = [r[0] for r in index(bare, "--types") if r[0].startswith("types")]

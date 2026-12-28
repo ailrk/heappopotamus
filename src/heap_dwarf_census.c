@@ -280,6 +280,55 @@ b32 Known_Lives(Model *model, Known const *k) {
     return !model || Model_Lives(model, &of);
 }
 
+/* ---- answers counted ---- */
+
+Tally Tally_Make(Arena *arena, u32 cap) {
+    return (Tally){ Rt_CacheMake(arena, cap), Rt_CacheMake(arena, cap), Rt_CacheMake(arena, cap) };
+}
+
+internal u64 question_with(u64 question, u64 answer) {
+    return (question ^ answer * 0xbf58476d1ce4e5b9ull) | 1;
+}
+
+internal void tally_add(Tally *t, u64 question, u64 answer) {
+    b32 found;
+    u64 *all = Rt_CacheSlot(&t->all, question, &found), *most = Rt_CacheSlot(&t->most, question, &found),
+        *its = Rt_CacheSlot(&t->each, question_with(question, answer), &found);
+    if (!all || !its || !most)
+        return;
+    ++*all;
+    ++*its;
+    if (!*most || *its > *Kept_Has(&t->each, question_with(question, *most), &found))
+        *most = answer;
+}
+
+/* how often it was asked at all, and *so: how often it was answered so */
+internal u64 tally_of(Tally const *t, u64 question, u64 answer, u64 *so) {
+    b32 found;
+    u64 all = *Kept_Has(&t->all, question, &found);
+    if (!found)
+        all = 0;
+    *so = *Kept_Has(&t->each, question_with(question, answer), &found);
+    if (!found)
+        *so = 0;
+    return all;
+}
+
+/* the answer that so many of a hundred were, and at least so many; 0: none */
+internal u64 tally_says(Tally const *t, u64 question, u64 least, u64 percent) {
+    b32 found;
+    u64 most = *Kept_Has(&t->most, question, &found), so;
+    if (!found || !most)
+        return 0;
+    u64 all = tally_of(t, question, most, &so);
+    return so >= least && so * 100 >= all * percent ? most : 0;
+}
+
+/* a kind as an answer: the same in every census */
+internal u64 kind_said(Kind const *is) {
+    return Str8Hash(is->key) | 2;
+}
+
 /* siblings: made at the same place, and so big */
 internal u64 sibling_key(Census const *c, Known const *k, u64 size) {
     return (Str8Hash(c->names[k->name]) ^ (size ^ (u64)k->from << 32) * 0x9e3779b97f4a7c15ull) | 1;
@@ -287,7 +336,8 @@ internal u64 sibling_key(Census const *c, Known const *k, u64 size) {
 
 /* Hearsay: a pointer to a `to` was read, and the chunk it leads to, or the one it stood in, isn't of the list any more. Any
  * one of these may be wrong, as others may have moved in since, and none counts for a chunk. But if of a program that frees
- * faster than one can read nothing better is known, those made at one place, of one size, are what nearly all of it says
+ * faster than one can read nothing better is known, those made at one place, of one size, are what nearly all of it says;
+ * unless the same is heard of those of another place: then addresses go to and fro between the two, and it may be either
  * (siblings_take). It is told of who is there now: at the list's time others were */
 internal void hearsay(Census *c, u64 v, u32 to) {
     Chunk now = c->model && to != NO_KIND ? Model_At(c->model, v) : (Chunk){ 0 };
@@ -299,15 +349,9 @@ internal void hearsay(Census *c, u64 v, u32 to) {
     Kind const *is = &c->kinds[to];
     if (!(is->open_end ? now.size >= is->size : fits_many(&is_now, is->size)))
         return;
-    u64 key = sibling_key(c, &c->all[made], now.size), *all = Rt_CacheSlot(&c->votes, key, &found),
-        *its = Rt_CacheSlot(&c->votes_for, key ^ ((u64)to + 1) << 32, &found),
-        *most = Rt_CacheSlot(&c->voted, key, &found);
-    if (!all || !its || !most)
-        return;
-    ++*all;
-    ++*its;
-    if (!*most || *its > *Rt_CacheSlot(&c->votes_for, key ^ *most << 32, &found))
-        *most = (u64)to + 1;
+    u64 key = sibling_key(c, &c->all[made], now.size);
+    tally_add(&c->heard_of, key, kind_said(is));
+    tally_add(&c->heard_of, question_with(kind_said(is), now.size), key);
 }
 
 /* Does a chunk begin there that was made after the list? It isn't counted, but what is behind it may be of the list, and
@@ -460,9 +504,24 @@ internal void frames_in(Census *c, DwState *s, Proc *p, Mappings maps) {
     }
 }
 
-void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, RtCache *siblings) {
+/* From where malloc was called for a chunk, as a number: the first calls of its stack, as a program may have a function of
+ * its own before malloc; without stacks its call site */
+internal u32 place_of(DwHeap const *heap, u32 chunk) {
+    enum {
+        CALLS = 3
+    };
+    u64 h = heap->sites[heap->site[chunk]].pc;
+    if (heap->model) {
+        Stack stack = Model_Stack(heap->model, heap->chunks[chunk].stack);
+        for (u32 i = 0; i < Min(stack.nframes, (u32)CALLS); i++)
+            h = (h ^ stack.frames[i]) * 0x9e3779b97f4a7c15ull;
+    }
+    return (u32)(h * 0x9e3779b97f4a7c15ull >> 32);
+}
+
+void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, Tally *proven) {
     MemZero(c, sizeof(*c));
-    c->siblings = siblings;
+    c->proven = proven;
     c->model = heap->model;
     c->data = ArenaAlloc(GB(8)); /* reserved, not used */
     c->queue = ArenaAlloc(GB(8));
@@ -473,10 +532,9 @@ void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, RtCache *s
     while (cap < heap->count && cap < 1u << 22)
         cap *= 2;
     c->inside = Rt_CacheMake(c->heard, cap * 2);
-    RtCache *votes[] = { &c->votes, &c->votes_for, &c->voted };
-    for (u32 i = 0; i < ArrayCount(votes); i++)
-        *votes[i] = Rt_CacheMake(c->heard, 1 << 15);
+    c->heard_of = Tally_Make(c->heard, 1 << 15);
     c->by_stack = Rt_CacheMake(c->heard, 1 << 17);
+    c->borne_out = Rt_CacheMake(c->heard, 1 << 16);
     c->words = Rt_CacheMake(c->heard, 1 << 16);
     c->count = heap->count;
     c->all = PushArrayNoZero(c->data, Known, heap->count + 1);
@@ -484,10 +542,10 @@ void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, RtCache *s
     for (u32 i = 0; i < heap->count; i++) {
         Chunk const *of = &heap->chunks[i];
         c->all[i] = (Known){ .addr = of->addr, .size = of->size, .born = of->born_ns, .kind = NO_KIND };
-        c->all[i].from = (u32)(heap->sites[heap->site[i]].pc * 0x9e3779b97f4a7c15ull >> 32);
-        b32 found;
-        u64 *slot = Rt_CacheSlot(&c->by_stack, (u64)of->stack + 1, &found);
-        if (slot)
+        b32 found = b_false;
+        u64 *slot = c->model ? Rt_CacheSlot(&c->by_stack, (u64)of->stack + 1, &found) : 0;
+        c->all[i].from = found ? c->all[*slot].from : place_of(heap, i);
+        if (slot && !found)
             *slot = i;
         c->said[i] = (Evidence){ .claim = { NO_KIND, NO_KIND },
                                  .into = { NO_KIND, NO_KIND },
@@ -557,15 +615,17 @@ internal Verdict with_tail(Census *c, u32 kind) {
 internal b32 made_agrees(Census *c, DwState *s, Evidence const *e) {
     if (e->more_claims || !fits_inside(c, s, e, e->made))
         return b_false;
+    if (e->claim[0] == NO_KIND && e->row != NO_KIND && !e->row_off)
+        return b_false; /* (letters: the maker makes a text as well, by chance as big as the struct) */
     for (u32 i = 0; i < ArrayCount(e->claim); i++)
         if (e->claim[i] != NO_KIND && !Kind_BeginsWith(c, s, e->made, e->claim[i]))
             return b_false;
     return b_true;
 }
 
-/* one maker's word on chunks of one type: a key */
+/* one maker's word on chunks of one type, made at one place: a key */
 internal u64 maker_word(Known const *k, Evidence const *e) {
-    return ((u64)k->name + 1) << 32 | e->made;
+    return (((u64)k->name + 1) << 32 | e->made) ^ k->from * 0x9e3779b97f4a7c15ull;
 }
 
 /* does one of the two begin with the other? */
@@ -580,6 +640,15 @@ internal b32 enough(u32 some, u32 all) {
         SHARE = 50
     };
     return some && some * SHARE >= all;
+}
+
+/* were those made where this one was mostly something else, by what was proven or else by hearsay? */
+internal b32 mostly_otherwise(Census const *c, Known const *k, u32 kind) {
+    u64 key = sibling_key(c, k, k->size), said = kind_said(&c->kinds[kind]), so,
+        all = tally_of(c->proven, key, said, &so);
+    if (!all)
+        all = tally_of(&c->heard_of, key, said, &so);
+    return so * 2 < all;
 }
 
 internal Verdict judged(Census *c, DwState *s, u32 chunk) {
@@ -609,7 +678,9 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
         b32 known;
         u64 of = *Kept_Has(&c->words, maker_word(k, e), &known);
         b32 doubted = !known || enough((u32)(of >> 32), (u32)of);
-        if (made_agrees(c, s, e) && (any || (e->made_sure && !doubted)))
+        /* (without any pointer only of one that lives: what was freed might have been told otherwise, siblings_take) */
+        b32 alone = e->made_sure && !doubted && !mostly_otherwise(c, k, e->made) && Known_Lives(c->model, k);
+        if (made_agrees(c, s, e) && (any || alone))
             return (Verdict){ e->made, 1, 0 };
     }
     if (any) {
@@ -625,7 +696,13 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
             return (Verdict){ kind, (u32)Min(many, (u64)0xffffffff), 0 };
         return with_tail(c, kind);
     }
-    if (e->row != NO_KIND && e->into[0] == NO_KIND) { /* (no struct lies in a text) */
+    /* No struct lies in a text; and one that a `char *` leads to is none if others that were made there are structs: then it
+     * may be one, too, handed on as letters */
+    b32 known = b_false;
+    u64 structs = e->made != NO_KIND ? *Kept_Has(&c->borne_out, maker_word(k, e), &known) : 0;
+    if (e->row != NO_KIND && e->into[0] == NO_KIND && known && structs)
+        return none;
+    if (e->row != NO_KIND && e->into[0] == NO_KIND) {
         u64 each = c->kinds[e->row].size, room = k->size - e->row_off;
         return (Verdict){ e->row, (u32)Min(room / each, (u64)0xffffffff), e->row_off };
     }
@@ -642,6 +719,7 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
 internal void judge_all(Census *c, DwState *s) {
     /* what others begin with; and whose word is wrong of some: then it is not to be taken for the others either */
     MemZero(c->words.vals, c->words.cap * sizeof(u64));
+    MemZero(c->borne_out.vals, c->borne_out.cap * sizeof(u64));
     for (u32 k = 0; k < c->kind_count; k++)
         c->kinds[k].whole = c->kinds[k].part = 0;
     for (u32 i = 0; i < c->count; i++) {
@@ -650,6 +728,11 @@ internal void judge_all(Census *c, DwState *s) {
         u64 *word = e->made != NO_KIND && !e->chosen ? Rt_CacheSlot(&c->words, maker_word(&c->all[i], e), &known) : 0;
         if (word)
             *word += 1 + ((u64)!made_agrees(c, s, e) << 32);
+        u64 *borne = word && (e->claim[0] == e->made || e->claim[1] == e->made)
+                         ? Rt_CacheSlot(&c->borne_out, maker_word(&c->all[i], e), &known)
+                         : 0;
+        if (borne)
+            ++*borne;
         for (u32 q = 0; q < ArrayCount(e->claim); q++) {
             u32 kind = e->claim[q];
             if (kind == NO_KIND || c->kinds[kind].open_end || !fits_inside(c, s, e, kind))
@@ -676,64 +759,43 @@ internal void judge_all(Census *c, DwState *s) {
     }
 }
 
-internal b32 nearly_all(u64 some, u64 all) {
-    enum {
-        LEAST = 3
-    };
-    return some >= LEAST && some * 10 >= all * 9;
-}
-
 /* Of a program that makes and frees all the time many chunks are gone before anything of them could be read. Such a one is
- * what its siblings are, made at the same place and just as big, if all of those that are known are of one type. And if none
- * is, what they were the last time, or else what nearly all hearsay says */
+ * what its siblings are, made at the same place and just as big: what most of them were that lived as they were read,
+ * now and at the looks before; if none ever was, what is heard of them */
 internal void siblings_take(Census *c) {
     enum {
-        MIXED = 1 /* (a kind's key, hashed, is another number) */
+        UNCLEAR = 1, /* (no kind_said) */
+        PROVEN = 3,  /* so many, at least */
+        HEARD = 8
     };
     ArenaTemp t = ScratchGet(&c->data, 1);
-    RtCache now = Rt_CacheMake(t.arena, c->siblings->cap), kinds = Rt_CacheMake(t.arena, 1 << 18);
-    b32 found, *dead = PushArray(t.arena, b32, c->count + 1);
+    RtCache kinds = Rt_CacheMake(t.arena, 1 << 18);
+    b32 found;
     for (u32 i = 0; i < c->count; i++) {
+        /* (what its maker says is no proof) */
         Known const *k = &c->all[i];
-        dead[i] = k->kind == NO_KIND && !Known_Lives(c->model, k);
         Evidence const *e = &c->said[i];
-        if (k->kind == NO_KIND && e->claim[0] == NO_KIND && e->into[0] == NO_KIND && e->row == NO_KIND)
-            continue; /* (nothing leads to it: it says nothing) */
-        u64 is = k->kind == NO_KIND || k->off ? MIXED : Str8Hash(c->kinds[k->kind].key) | 2;
-        u64 *slot = dead[i] ? 0 : Rt_CacheSlot(&now, sibling_key(c, k, k->size), &found);
-        if (slot)
-            *slot = !found || *slot == is ? is : MIXED;
-    }
-    for (u32 i = 0; i < now.cap; i++) {
-        u64 *slot = now.keys[i] ? Rt_CacheSlot(c->siblings, now.keys[i], &found) : 0;
-        if (slot)
-            *slot = now.vals[i];
+        if (e->claim[0] != NO_KIND || e->into[0] != NO_KIND || e->row != NO_KIND)
+            tally_add(c->proven, sibling_key(c, k, k->size),
+                      k->kind == NO_KIND || k->off ? UNCLEAR : kind_said(&c->kinds[k->kind]));
     }
     for (u32 k = 0; k < c->kind_count; k++) {
-        u64 *slot = Rt_CacheSlot(&kinds, Str8Hash(c->kinds[k].key) | 2, &found);
+        u64 *slot = Rt_CacheSlot(&kinds, kind_said(&c->kinds[k]), &found);
         if (slot)
             *slot = k;
     }
     for (u32 i = 0; i < c->count; i++) {
         Known *k = &c->all[i];
-        if (!dead[i])
+        if (k->kind != NO_KIND || Known_Lives(c->model, k))
             continue;
-        u64 key = sibling_key(c, k, k->size), is = *Kept_Has(c->siblings, key, &found);
-        if (!found) {
-            u64 most = *Kept_Has(&c->voted, key, &found);
-            if (found &&
-                nearly_all(*Kept_Has(&c->votes_for, key ^ most << 32, &found), *Kept_Has(&c->votes, key, &found))) {
-                is = Str8Hash(c->kinds[most - 1].key) | 2;
-                u64 *slot = Rt_CacheSlot(c->siblings, key, &found); /* (as long as nobody knows better) */
-                if (slot)
-                    *slot = is;
-                found = b_true;
-            } else {
-                found = b_false;
-            }
+        u64 key = sibling_key(c, k, k->size), said = tally_says(c->proven, key, PROVEN, 75);
+        if (!said && !tally_of(c->proven, key, UNCLEAR, &(u64){ 0 })) {
+            said = tally_says(&c->heard_of, key, HEARD, 90);
+            if (said && tally_says(&c->heard_of, question_with(said, k->size), HEARD, 90) != key)
+                said = 0;
         }
-        u64 kind = found && is != MIXED ? *Kept_Has(&kinds, is, &found) : 0;
-        if (!found || is == MIXED)
+        u64 kind = said > UNCLEAR ? *Kept_Has(&kinds, said, &found) : 0;
+        if (said <= UNCLEAR || !found)
             continue;
         Kind const *its = &c->kinds[kind];
         k->kind = (u32)kind;
