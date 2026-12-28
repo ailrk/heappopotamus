@@ -1679,15 +1679,19 @@ internal void reach_from_words(Jvm *j, JvmRead *r, u8 const *b, u64 n) {
 typedef b32 (*StackSeen)(void *to, u64 thread, u8 const *bytes, u64 n);
 internal void stacks_walk(Proc *p, Jvm *j, Arena *not_in, StackSeen see, void *to) {
     enum {
-        PIECE = KB(64)
+        PIECE = KB(64),
+        MISSING_MOST = 1 << 16
     };
     b32 ok;
+    /* The pages that weren't there, of all stacks: some guard each one's end, and of the first thread's most aren't there yet
+     * (8 MB). That many more, and what was read is no list of threads: it was written over meanwhile */
+    u32 missing = 0;
     u64 list = Rt_ReadWord(p, j->threads, &ok);
     u32 n = Min(sym_u32(p, list + j->list_count), 1u << 16);
     u64 at = Rt_ReadWord(p, list + j->list_threads, &ok);
     ArenaTemp t = ScratchGet(&not_in, 1);
     u8 *piece = PushArrayNoZero(t.arena, u8, PIECE);
-    for (u32 i = 0; i < n; i++) {
+    for (u32 i = 0; i < n && missing < MISSING_MOST; i++) {
         u64 thread = Rt_ReadWord(p, at + (u64)i * 8, &ok);
         if (!thread)
             continue;
@@ -1697,7 +1701,7 @@ internal void stacks_walk(Proc *p, Jvm *j, Arena *not_in, StackSeen see, void *t
         if (!base || size > GB(1))
             continue;
         u64 from = sp > base - size && sp < base ? sp & ~7ull : base - size;
-        for (u64 a = from; a < base && !done; a += PIECE) {
+        for (u64 a = from; a < base && !done && missing < MISSING_MOST; a += PIECE) {
             u32 len = (u32)Min((u64)PIECE, base - a);
             if (read_to(p, a, piece, len)) {
                 done = see(to, thread, piece, len);
@@ -1705,7 +1709,9 @@ internal void stacks_walk(Proc *p, Jvm *j, Arena *not_in, StackSeen see, void *t
             }
             for (u64 q = a; q < a + len && !done; q += KB(4)) { /* the pages that guard its end can't be read */
                 u32 page = (u32)Min((u64)KB(4), a + len - q);
-                done = read_to(p, q, piece, page) && see(to, thread, piece, page);
+                b32 there = read_to(p, q, piece, page);
+                missing += !there;
+                done = there && see(to, thread, piece, page);
             }
         }
     }
