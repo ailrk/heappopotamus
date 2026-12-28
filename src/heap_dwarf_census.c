@@ -36,9 +36,12 @@ internal b32 has_open_end(DwGlobals const *all, DwType const *is) {
         DwField const *last = &is->fields[is->field_count - 1];
         if (last->type == DW_NONE)
             return b_false;
+        u64 const size = is->size;
         is = &all->types[all->types[last->type].bare];
         if (is->kind == DwType_Array)
             return !is->count;
+        if (is->size && last->off >= size)
+            return b_true; /* (one of a row that begins where the struct ends) */
     }
     return b_false;
 }

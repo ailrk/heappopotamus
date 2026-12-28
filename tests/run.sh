@@ -603,7 +603,7 @@ if command -v rustc > /dev/null; then
     # so many of each as there are: not as a list has room for, nor as what it was before it was made into another
     for o in 0 3; do
         rustc -g --edition 2021 -C opt-level=$o -o "$t/shop-rs" toys/shop.rs 2>/dev/null
-        out=$("$hp" index --after 1500 --types "$t/shop-rs" 2>/dev/null | awk -F"$tab" '$1 == "type" { print $4 " " $9 }' > "$t/shop"
+        out=$("$hp" index --after 1500 --types "$t/shop-rs" 2>/dev/null | awk -F"$tab" '$1 == "type" { sub(/^RcBox</, "RcInner<", $9); print $4 " " $9 }' > "$t/shop" # (RcBox: as older ones call it)
             for want in '1 Kept' '470 Shape' '150 alloc::boxed::Box<dyn shop::Animal, alloc::alloc::Global>' '80 Arc<shop::Account, alloc::alloc::Global>' '60 Rc<shop::Dog, alloc::alloc::Global>' '90 (u32, alloc::string::String)' '500 Pair' '25 Job' '20 Ware' '465 Expr' '100 Dog' '50 Bird' '80 ArcInner<shop::Account>' '60 RcInner<shop::Dog>' \
                 '42 LeafNode<u64, alloc::string::String>' '300 (alloc::string::String, shop::Person)' '50 (u32, shop::Tool)' '50 Label' '40 Turn' '40 Label2' '5000 Row'; do grep -qxF "$want" "$t/shop" || echo "no $want;"; done
             grep "room for" "$t/shop"

@@ -68,7 +68,7 @@ u64 Arch_ReturnAddress(Arch const *a, u64 saved);
 #define ARCH_CALL_MOST 8
 b32 Arch_Calls(Arch const *a, u8 const *code, u64 end, u64 *to, u64 *held);
 /* Arch.stack_below, of the code that a function begins with: at most so many bytes are looked at */
-#define ARCH_BEGINNING_MOST 48
+#define ARCH_BEGINNING_MOST 96
 b32 Arch_StackBelow(Arch const *a, u8 const *code, u32 len, u64 *below);
 /* the bytes of a page of memory here, asked of the system: 4 KB, on arm64 16 or 64 KB too. (Not a runtime's own
  * pages, nor the map's: those are what they are) */

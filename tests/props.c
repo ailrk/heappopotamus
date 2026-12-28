@@ -1218,6 +1218,22 @@ internal b32 machines_answer(void) {
                           (u8 const[]){ 0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x20 },
                           13, &below) &&
               below == 0x38 },
+        { "x86-64: with other work between them, as in glibc's read",
+          Arch_StackBelow(
+              &Arch_X86_64,
+              (u8 const[]){ 0xf3, 0x0f, 0x1e, 0xfa, 0x55, 0x48, 0x63, 0xff, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xec, 0x10 },
+              15, &below) &&
+              below == 0x10 },
+        { "x86-64: and in its nanosleep, which has nothing on the stack",
+          Arch_StackBelow(&Arch_X86_64,
+                          (u8 const[]){ 0xf3, 0x0f, 0x1e, 0xfa, 0x55, 0x48, 0x89, 0xfa, 0x31, 0xff, 0x48, 0x89, 0xe5,
+                                        0xe8, 0, 0, 0, 0 },
+                          18, &below) &&
+              !below },
+        { "x86-64: a stack pointer that is rounded isn't followed",
+          !Arch_StackBelow(&Arch_X86_64,
+                           (u8 const[]){ 0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xe4, 0xc0, 0x48, 0x83, 0xec, 0x40 }, 12,
+                           &below) },
         { "x86-64: none without a frame pointer",
           !Arch_StackBelow(&Arch_X86_64, (u8 const[]){ 0x41, 0x57, 0x48, 0x83, 0xec, 0x20 }, 6, &below) },
         { "arm64: the canonical address is not fixed", !Arch_FrameBase(&Arch_Arm64, 0x1000, &cfa) },

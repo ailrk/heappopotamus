@@ -47,8 +47,8 @@ internal i64 made_for(DwFile *df, i64 fn, RustRoom *room) {
     return Rust_TypeFor(df, fn, t);
 }
 
-/* Rust's library itself comes without debug info: what of it is known are its functions' names. These make a text, and nothing
- * else */
+/* Rust's library itself comes without its types in the debug info: what of it is known are its functions' names. These make a
+ * text, and nothing else */
 internal b32 makes_text(String8 name) {
     static char const *const known[] = { "alloc::fmt::format::format_inner", "std::path::Path::join",
                                          "std::path::Path::_join", "std::path::Path::to_path_buf",
@@ -101,21 +101,20 @@ u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *
         DwFile *df;
         i64 scopes[SCOPES];
         u32 deep = Makers_FunctionsAt(s, heap, frames.frames[up], &df, scopes, SCOPES);
-        if (!deep) {
-            ArenaTemp t = ScratchGet(&c->data, 1);
-            b32 text = makes_text(Proc_Symbol(heap->p, heap->maps, frames.frames[up], t.arena).name);
-            ScratchRelease(t);
-            if (text) {
-                *room = Rust_List;
-                return letters(c, s);
-            }
-        }
         for (u32 i = 0; i < deep; i++) {
             i64 is = made_for(df, scopes[i], room);
             if (is >= 0)
                 return Kind_OfDie(c, s, (u32)(df - s->files), is);
             if (!of_library(df, scopes[i]))
                 return NO_KIND;
+        }
+        /* (the library as Rust's own releases have it says its lines, and no types; as Linux distributions build it, nothing) */
+        ArenaTemp t = ScratchGet(&c->data, 1);
+        b32 text = makes_text(Proc_Symbol(heap->p, heap->maps, frames.frames[up], t.arena).name);
+        ScratchRelease(t);
+        if (text) {
+            *room = Rust_List;
+            return letters(c, s);
         }
     }
     return NO_KIND;
