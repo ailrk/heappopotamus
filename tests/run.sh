@@ -322,6 +322,12 @@ if [ -x dist/toy-hs ]; then
             check "ghc: no value is another object's, in a program that collects all the time, with a nursery of $nursery MB ($(echo "$out" | tr '\n' ' '))" '[ $code = 0 ]'
         done
     fi
+    # near a type, each object has a box of its own, which stays with it though the collector moves it
+    if command -v ghc > /dev/null && command -v python3 > /dev/null &&
+        ghc -O -threaded -rtsopts -outputdir "$t/hs-orders" -o "$t/toy-hs-orders" toys/hs/Orders.hs > "$t/hs-orders.log" 2>&1; then
+        out=$(python3 tests/boxes.py "$hp" Main.Order 12 "$t/toy-hs-orders" 2> "$t/boxes.seen")
+        check "ghc: near a type a box for each object, which stays with it wherever it is moved ($(cat "$t/boxes.seen") $out)" '[ -z "$out" ]'
+    fi
     # its heap by type: so many of each, as many as there are known to be
     if [ -x dist/toy-hs-types-map ] && command -v python3 > /dev/null; then
         out=$(python3 tests/types.py "$hp" dist/toy-hs-types dist/toy-hs-types-map 2>&1)
@@ -1320,6 +1326,14 @@ PY
     check "index: 60,000 chunks are all there, and it takes no more than twice the length of what it says (chunks, MB, MB said: $out)" '[ "${out%% *}" -ge 60000 ] && [ "$most" -lt $((${out##* } * 2)) ]'
 else
     skip "index: what it takes (no python3, or no compiler: $(head -1 "$t/many.err" 2> /dev/null))"
+fi
+
+# near a type, each object has a box of its own (of a C program; a language that moves them: ghc)
+if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g toys/orders.c -o "$t/orders" 2> "$t/orders.err"; then
+    out=$(python3 tests/boxes.py "$hp" order/ 10 "$t/orders" 2> "$t/boxes.seen")
+    check "C by type: near a type a box for each object, and what comes and goes told as that ($(cat "$t/boxes.seen") $out)" '[ -z "$out" ]'
+else
+    skip "C by type: a box for each object (no python3 or no compiler)"
 fi
 
 # the map by type, of a runtime made up for it (tests/by_type_rt.c): what it says, and what a new answer moves and tells
