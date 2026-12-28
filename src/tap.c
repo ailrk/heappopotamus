@@ -12,6 +12,9 @@
  * a program maps itself (its own allocator, a runtime), so that has a call
  * site too.
  *
+ * If the program starts another in its place (exec: a wrapper, a script), the
+ * tap goes along, see "another in its place". What it merely runs has none.
+ *
  * The environment:
  *   HEAPPOPOTAMUS_FD      the ring (a memfd heappopotamus made); without it the tap does nothing
  *   HEAPPOPOTAMUS_FRAMES  return addresses kept per call: 0 to 8 (default 8). 0: only the caller's,
@@ -22,13 +25,17 @@
 #define _GNU_SOURCE
 #include "tap.h"
 
+#include <elf.h>
 #include <execinfo.h>
+#include <fcntl.h>
+#include <link.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <errno.h>
@@ -36,6 +43,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <sys/syscall.h>
+#include <sys/xattr.h>
 
 extern void *__libc_malloc(size_t size);
 extern void __libc_free(void *ptr);
@@ -48,6 +56,9 @@ extern void *__libc_memalign(size_t align, size_t size);
 global TapRing *g_ring;
 global u32 g_frames = TAP_FRAMES;
 global b32 g_hold;
+global int g_fd = -1;       /* the ring's, kept for the next program (close-on-exec: nobody else gets it) */
+global struct stat g_was;   /* what it is of: the program may have closed it, and another file have its number */
+global char g_tap[1024];    /* the tap's own file, as LD_PRELOAD had it; empty: it is not handed on */
 global __thread b32 t_busy; /* inside the tap: what is allocated now is the tap's own (backtrace's) */
 
 internal u64 now_ns(void) {
@@ -112,31 +123,119 @@ internal int number(char const *text) {
     return n;
 }
 
+/* fstat, asked of the kernel: the C library has it by this name only from 2.33 on */
+internal b32 stat_of(int fd, struct stat *st) {
+    return syscall(SYS_fstat, fd, st) == 0;
+}
+
+/* The environment at the start, by hand: a program may have a getenv and an unsetenv of its own, and the tap gets those (bash's
+ * do nothing before it has begun) */
+extern char **environ;
+
+internal char *env_of(char const *name) {
+    usize len = strlen(name);
+    for (char **e = environ; e && *e; e++)
+        if (!strncmp(*e, name, len) && (*e)[len] == '=')
+            return *e + len + 1;
+    return 0;
+}
+
+internal void env_drop(char const *name) {
+    usize len = strlen(name);
+    char **to = environ;
+    for (char **e = environ; e && *e; e++)
+        if (strncmp(*e, name, len) != 0 || (*e)[len] != '=')
+            *to++ = *e;
+    if (to)
+        *to = 0;
+}
+
+/* The tap's own file is the first in LD_PRELOAD: taken out, and noted. What else is there the program is to have */
+internal void preload_mine(void) {
+    char *all = env_of("LD_PRELOAD");
+    usize len = all ? strcspn(all, ": ") : 0;
+    if (len && len < sizeof(g_tap))
+        memcpy(g_tap, all, len);
+    if (!len || !all[len])
+        env_drop("LD_PRELOAD");
+    else
+        memmove(all, all + len + 1, strlen(all + len + 1) + 1);
+}
+
+/* the ring's descriptor out of the program's way: far up, and closed by any exec but the one that hands it on */
+internal void fd_keep(int fd) {
+    for (int at = 1000; at > 2 && g_fd < 0; at /= 2)
+        g_fd = fcntl(fd, F_DUPFD_CLOEXEC, at);
+    if (g_fd >= 0 && !stat_of(g_fd, &g_was)) {
+        close(g_fd);
+        g_fd = -1;
+    }
+    close(fd);
+}
+
+/* Slots that threads of the program before had taken when its exec ended them: nobody fills them any more, and the reader would
+ * wait at the first for ever. This is the only thread there is. false: nobody reads */
+internal b32 holes_fill(TapRing *r) {
+    u64 end = __atomic_load_n(&r->head, __ATOMIC_ACQUIRE);
+    for (u64 i = __atomic_load_n(&r->tail, __ATOMIC_ACQUIRE); i < end; i++) {
+        /* (a ring ahead of the reader: what is in the slot now it has not taken yet. The reader goes on meanwhile, past i too:
+         * so it is `tail + cap` that is compared, and not how far i is before it) */
+        while (i >= __atomic_load_n(&r->tail, __ATOMIC_ACQUIRE) + r->cap) {
+            if (now_ns() / 1000000 > __atomic_load_n(&r->beat_ms, __ATOMIC_RELAXED) + 3000)
+                return b_false;
+            sched_yield();
+        }
+        TapEvent *e = &r->ev[i & (r->cap - 1)];
+        if (__atomic_load_n(&e->seq, __ATOMIC_ACQUIRE) == i + 1)
+            continue;
+        e->kind = Tap_Nothing;
+        e->nframes = 0;
+        __atomic_store_n(&e->seq, i + 1, __ATOMIC_RELEASE);
+    }
+    return b_true;
+}
+
 __attribute__((constructor)) internal void tap_start(void) {
-    char const *fd_text = getenv("HEAPPOPOTAMUS_FD");
-    if (!fd_text)
+    char const *said = env_of("HEAPPOPOTAMUS_FD");
+    if (!said)
         return;
-    int fd = number(fd_text);
-    char const *frames = getenv("HEAPPOPOTAMUS_FRAMES");
+    int fd = number(said);
+    char const *hold = env_of("HEAPPOPOTAMUS_HOLD"), *frames = env_of("HEAPPOPOTAMUS_FRAMES");
+    char const *comma = strchr(said, ',');
+    if (comma) { /* handed on */
+        hold = comma + 1;
+        comma = strchr(hold, ',');
+        frames = comma ? comma + 1 : 0;
+    }
     if (frames)
         g_frames = (u32)Clamp(0, number(frames), TAP_FRAMES);
-    char const *hold = getenv("HEAPPOPOTAMUS_HOLD");
     g_hold = hold && hold[0] == '1';
     /* programs this one runs are not ours to watch: they would write into the same ring */
-    unsetenv("HEAPPOPOTAMUS_FD");
-    unsetenv("LD_PRELOAD");
+    env_drop("HEAPPOPOTAMUS_FD");
+    preload_mine();
 
     TapRing head;
     if (pread(fd, &head, sizeof(head), 0) != (ssize_t)sizeof(head) || head.magic != TAP_MAGIC ||
         head.version != TAP_VERSION)
         return;
     void *mem = mmap(0, TAP_RING_BYTES(head.cap), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    close(fd);
-    if (mem == MAP_FAILED)
+    if (mem == MAP_FAILED) {
+        close(fd);
         return;
+    }
     TapRing *r = (TapRing *)mem;
-    r->pid = (u32)getpid();
-    r->start_ns = now_ns();
+    u32 before = r->pid, pid = (u32)getpid();
+    if ((before && before != pid) ||
+        (before && !holes_fill(r))) { /* not the program the ring is for; or nobody reads */
+        munmap(mem, TAP_RING_BYTES(head.cap));
+        close(fd);
+        return;
+    }
+    fd_keep(fd);
+    if (!before) {
+        r->pid = pid;
+        r->start_ns = now_ns();
+    }
     pthread_atfork(0, 0, tap_forked);
 
     /* backtrace loads libgcc_s the first time, which allocates; done here,
@@ -148,6 +247,10 @@ __attribute__((constructor)) internal void tap_start(void) {
         t_busy = b_false;
     }
     g_ring = r;
+    if (before) {
+        tap_record(Tap_Another, r, 0, 0);
+        __atomic_fetch_add(&r->others, 1, __ATOMIC_RELEASE);
+    }
 }
 
 __attribute__((destructor)) internal void tap_end(void) {
@@ -299,4 +402,155 @@ EXPORT int brk(void *addr) {
         return -1;
     tap_record(Tap_Brk, addr, 0, __builtin_return_address(0));
     return 0;
+}
+
+/* ---- another in its place ----
+ *
+ * A program may start another in its place: exec, the same process with a new memory. Wrappers do (nix's python), and scripts.
+ * The tap goes along: the ring's descriptor and the variables that load the tap are given to the next program, which says in the
+ * ring that it is another (Tap_Another). Only by the process the ring is for: a child of its (fork, vfork, posix_spawn)
+ * starts its programs as if there were no tap.
+ *
+ * And only into a program that is sure to take it: one of this machine, whose loader is glibc's, and that doesn't run with more
+ * rights than its user's. Any other starts as it would without us; it isn't seen then.
+ *
+ * Nothing here allocates: a program may call exec in a signal's handler. */
+
+/* the tap's own first bytes, where the linker put them: for which machine it is */
+extern ElfW(Ehdr) const __ehdr_start __attribute__((visibility("hidden")));
+
+/* would the program at `path` load the tap and run on? For a script, the program that runs it */
+internal b32 takes_tap(char const *path) {
+    char script[256];
+    for (u32 depth = 0; depth < 5; depth++) {
+        int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
+        if (fd < 0)
+            return b_false;
+        union {
+            ElfW(Ehdr) elf;
+            char text[sizeof(script)];
+        } first;
+        MemZero(&first, sizeof(first));
+        struct stat st;
+        ssize_t got = pread(fd, &first, sizeof(first) - 1, 0);
+        b32 file = stat_of(fd, &st) && S_ISREG(st.st_mode) && got > 2;
+        if (file && first.text[0] == '#' && first.text[1] == '!') {
+            close(fd);
+            char *name = first.text + 2;
+            name += strspn(name, " \t");
+            usize len = strcspn(name, " \t\n");
+            if (!len || !name[len]) /* (cut off: longer than we read) */
+                return b_false;
+            memcpy(script, name, len);
+            script[len] = 0;
+            path = script;
+            continue;
+        }
+        b32 takes = b_false;
+        if (file && got >= (ssize_t)sizeof(first.elf) && !(st.st_mode & (S_ISUID | S_ISGID)) &&
+            fgetxattr(fd, "security.capability", 0, 0) <= 0 &&
+            !memcmp(first.elf.e_ident, __ehdr_start.e_ident, EI_DATA + 1) &&
+            first.elf.e_machine == __ehdr_start.e_machine && first.elf.e_phentsize == sizeof(ElfW(Phdr)))
+            for (u32 i = 0; i < first.elf.e_phnum && i < 64; i++) {
+                ElfW(Phdr) part;
+                char loader[256] = { 0 };
+                if (pread(fd, &part, sizeof(part), (off_t)(first.elf.e_phoff + i * sizeof(part))) !=
+                    (ssize_t)sizeof(part))
+                    break;
+                if (part.p_type != PT_INTERP)
+                    continue;
+                takes = part.p_filesz < sizeof(loader) &&
+                        pread(fd, loader, part.p_filesz, (off_t)part.p_offset) == (ssize_t)part.p_filesz &&
+                        strstr(loader, "/ld-linux");
+                break;
+            }
+        close(fd);
+        return takes;
+    }
+    return b_false;
+}
+
+/* is it this process that the ring is for, and is the ring still at hand? */
+internal b32 tap_at_hand(void) {
+    struct stat is;
+    return g_ring && g_tap[0] && g_fd >= 0 && (u32)getpid() == g_ring->pid && stat_of(g_fd, &is) &&
+           is.st_dev == g_was.st_dev && is.st_ino == g_was.st_ino;
+}
+
+/* The start of another program, `path` as it was found; by_name: what execvp was asked for, which looks for it itself. It has the
+ * variables that it is given and two of ours, which the tap takes out again there */
+internal int start_another(char const *path, char const *by_name, char *const argv[], char *const envp[]) {
+    enum {
+        MOST = 16384
+    };
+    u32 n = 0;
+    char const *theirs = "";
+    for (; envp && envp[n] && n < MOST; n++)
+        if (!strncmp(envp[n], "LD_PRELOAD=", 11))
+            theirs = envp[n] + 11;
+    b32 hands_on = path && n < MOST && tap_at_hand() && takes_tap(path);
+    usize mine = strlen(g_tap), more = strlen(theirs);
+    char *env[hands_on ? n + 3 : 1], preload[hands_on ? 11 + mine + 1 + more + 1 : 1], ring[64];
+    if (!hands_on)
+        return by_name ? execvpe(by_name, argv, envp) : (int)syscall(SYS_execve, path, argv, envp);
+    memcpy(preload, "LD_PRELOAD=", 11);
+    memcpy(preload + 11, g_tap, mine);
+    preload[11 + mine] = more ? ':' : 0;
+    memcpy(preload + 11 + mine + 1, theirs, more + !!more);
+    char *to = ring;
+    memcpy(to, "HEAPPOPOTAMUS_FD=", 17);
+    to += 17;
+    char digits[12];
+    u32 k = 0;
+    for (int left = g_fd; left || !k; left /= 10)
+        digits[k++] = (char)('0' + left % 10);
+    while (k)
+        *to++ = digits[--k];
+    *to++ = ',';
+    *to++ = g_hold ? '1' : '0';
+    *to++ = ',';
+    *to++ = (char)('0' + g_frames);
+    *to = 0;
+    u32 count = 0;
+    for (u32 i = 0; i < n; i++)
+        if (strncmp(envp[i], "LD_PRELOAD=", 11) != 0 && strncmp(envp[i], "HEAPPOPOTAMUS_FD=", 17) != 0)
+            env[count++] = envp[i];
+    env[count++] = preload;
+    env[count++] = ring;
+    env[count] = 0;
+    fcntl(g_fd, F_SETFD, 0);
+    int is = by_name ? execvpe(by_name, argv, env) : (int)syscall(SYS_execve, path, argv, env);
+    int why = errno; /* it failed: this one goes on, and is seen as before */
+    fcntl(g_fd, F_SETFD, FD_CLOEXEC);
+    errno = why;
+    return is;
+}
+
+EXPORT int execve(char const *path, char *const argv[], char *const envp[]) {
+    return start_another(path, 0, argv, envp);
+}
+
+EXPORT int execv(char const *path, char *const argv[]) {
+    return start_another(path, 0, argv, environ);
+}
+
+EXPORT int execvp(char const *name, char *const argv[]) {
+    /* which it will be: the first of that name in PATH that may be run */
+    char at[4096];
+    char const *found = strchr(name, '/') ? name : 0, *dirs = getenv("PATH");
+    usize len = strlen(name);
+    for (dirs = dirs ? dirs : "/bin:/usr/bin"; !found && len;) {
+        usize dir = strcspn(dirs, ":");
+        if (dir + 1 + len + 1 <= sizeof(at)) {
+            memcpy(at, dirs, dir);
+            at[dir] = '/';
+            memcpy(at + dir + !!dir, name, len + 1); /* (an empty one: where we are) */
+            if (access(at, X_OK) == 0)
+                found = at;
+        }
+        if (!dirs[dir])
+            break;
+        dirs += dir + 1;
+    }
+    return start_another(found, name, argv, environ);
 }

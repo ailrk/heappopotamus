@@ -222,6 +222,8 @@ typedef struct {
     u32 site_link_count;
     u64 unheld_at, unheld_cost; /* when it was asked last, and how long it took (ms) */
     u32 execs;                  /* Proc_Execs at the last look */
+    u64 another_at;             /* when it was found to be another program (ms), until that is told (another_say) */
+    b32 another_chosen;         /* somebody had begun with the map of the one before */
     u32 shape_addr_count;
     Look *shaped; /* what it reaches in `shaped_of` (kept by it), found once for each look */
     Look *shaped_of;
@@ -589,6 +591,7 @@ internal void session_close(Session *s) {
     s->unheld_bytes = 0;
     s->unheld_at = s->unheld_cost = 0;
     s->execs = 0;
+    s->another_at = 0;
     texts_drop(s);
     free(s->shape_addrs); /* the chunks a shape was chosen of: the last choice's, kept until the next */
     s->shape_addrs = 0;
@@ -729,6 +732,29 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
     return b_true;
 }
 
+/* It is another program now (exec): told once it is known whether the tap has come along, which takes the new one's loader a
+ * moment. If it has, only whoever had begun with the map of the one before need know: for others a wrapper has done its work */
+internal void another_say(Session *s) {
+    enum {
+        LOADED = 500 /* ms */
+    };
+    if (!s->another_at)
+        return;
+    b32 along = Proc_Tapped(s->proc);
+    if (!along && Proc_Alive(s->proc) && OS_NowMs() - s->another_at < LOADED)
+        return;
+    s->another_at = 0;
+    if (along && s->another_chosen)
+        say(s, Str8Lit("."),
+            Str8Lit("the program started another in its place (exec): the map is that one's from here on"));
+    if (!along && !s->bpf)
+        say(s, Str8Lit("."),
+            Str8Lit("the program started another in its place (exec), and what that one gets from malloc is not seen: "
+                    "heappopotamus isn't sure to get into it unharmed (it is linked statically, say, or runs with more "
+                    "rights than you). What a language's runtime keeps is read as before. To see more, attach to it "
+                    "while it runs"));
+}
+
 /* rebuilt if anything could have changed; true if the map did */
 internal b32 session_refresh(Session *s) {
     ModelStats st = Model_Stats(s->model);
@@ -736,24 +762,21 @@ internal b32 session_refresh(Session *s) {
     if (!s->paused || !s->look) {
         /* It started another program in its place (exec) since the last look: the chunks known are the
          * first one's and are dropped (a page's ids from before are refused where they are written,
-         * heap_page.c). The new one has no tap in it: what a runtime keeps is still read, what malloc
-         * gives is not seen */
+         * heap_page.c). The tap goes along if it can; what a runtime keeps is read in any case */
         u32 execs = Proc_Execs(s->proc);
         if (execs != s->execs) {
             s->execs = execs;
-            texts_drop(s);     /* they were the other's */
+            texts_drop(s); /* they were the other's */
+            s->another_chosen = !s->unchosen;
             if (s->unchosen) { /* what was chosen for the first one: a wrapper has no runtime, what it starts may */
                 s->view_unsaid = b_true;
                 s->types_chosen = s->settled = b_false;
                 s->view = View_Site;
                 s->version = 0;
             }
-            if (!s->bpf)
-                say(s, Str8Lit("."),
-                    Str8Lit("the program started another in its place (exec). What that one gets from malloc is not "
-                            "seen: only the program opened is followed. What a language's runtime "
-                            "keeps is read as before. Open the other program itself to see all of it"));
+            s->another_at = OS_NowMs();
         }
+        another_say(s);
         Look_Release(s->look);
         s->look = Look_Take(s->watch);
         unheld_say(s);

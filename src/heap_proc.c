@@ -869,6 +869,16 @@ internal u32 proc_execs(Proc *p) {
     return p->execs;
 }
 
+b32 Proc_Tapped(Proc *p) {
+    if (!p->ring || p->dead)
+        return b_false;
+    ArenaTemp t = ScratchGet(0, 0);
+    String8 maps = proc_file(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid));
+    b32 there = Str8FindSubstr(maps, Str8Lit("memfd:heappopotamus")) != STR8_NOT_FOUND;
+    ScratchRelease(t);
+    return there;
+}
+
 u32 Proc_Execs(Proc *p) {
     return proc_execs(p);
 }

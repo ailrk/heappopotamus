@@ -22,12 +22,16 @@
  * A free is written before the memory goes back to malloc, and an
  * allocation after it came out, so an address is always freed in the ring
  * before it is given out again, whichever threads did it.
+ *
+ * $HEAPPOPOTAMUS_FD is the ring's descriptor; from a tap to the next, behind
+ * an exec, it is `FD,HOLD,FRAMES`, what the first was told by variables that
+ * whoever starts the next may have cleared.
  */
 
 #include "base_types.h"
 
 #define TAP_MAGIC   0x74707068u /* "hppt" */
-#define TAP_VERSION 2
+#define TAP_VERSION 3
 #define TAP_FRAMES  8 /* return addresses kept per event: the tap's own first */
 
 enum {
@@ -38,6 +42,9 @@ enum {
     Tap_Map = 3,   /* addr, size: mmap or mremap made a mapping */
     Tap_Unmap = 4, /* addr, size: munmap or mremap took (part of) one away */
     Tap_Brk = 5,   /* addr: brk or sbrk moved the end of the heap there */
+    /* the program started another in its place (exec), and the tap is in that one now: all before this was the first one's */
+    Tap_Another = 6,
+    Tap_Nothing = 7, /* a slot somebody took and never filled: a thread that an exec ended in the middle of it */
 };
 
 /* an event's kind is in its low 8 bits; the allocator it came from above them (0: glibc's malloc,
@@ -61,8 +68,9 @@ typedef struct {
     u32 pid;      /* the program's */
     u32 held;     /* 1: the program has ended and waits to be looked at (HEAPPOPOTAMUS_HOLD) */
     u64 beat_ms; /* the reader is alive: it writes the time here; a writer stuck on a full ring gives up when it is stale */
-    u64 waits; /* how often a writer found the ring full */
-    u8 pad0[64];
+    u64 waits;  /* how often a writer found the ring full */
+    u32 others; /* how many times it went on in another program (Tap_Another): counted once that is in the ring */
+    u8 pad0[60];
     u64 head; /* the next slot to take (writers) */
     u8 pad1[56];
     u64 tail; /* the next slot to read (the reader) */

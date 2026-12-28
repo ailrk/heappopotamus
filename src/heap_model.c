@@ -51,6 +51,7 @@ struct Model {
     Arena *mapped_arena; /* the program's own mappings, one after another: addr, size, born, stack */
     Chunk *mapped;
     u32 mapped_count;
+    u32 others; /* how many times the ring said that the program is another now */
     ModelStats stats;
 };
 
@@ -207,10 +208,31 @@ internal void mapped_cut(Model *m, u64 addr, u64 len) {
     }
 }
 
+/* (the lock is held) */
+internal void model_forget(Model *m) {
+    MemZero(m->chunks.slots, m->chunks.cap * sizeof(Chunk));
+    m->chunks.count = 0;
+    ArenaPopTo(m->mapped_arena, ArenaPos(m->mapped_arena) - m->mapped_count * sizeof(Chunk));
+    m->mapped_count = 0;
+    m->stats.live = 0;
+    m->stats.live_bytes = 0;
+    m->stats.brks = 0;
+    m->stats.brk_stack = 0;
+    m->stats.brk_at = 0;
+    m->stats.version++;
+}
+
 internal void model_take(Model *m, TapEvent *e) {
     ModelStats *st = &m->stats;
-    st->events++;
     u32 kind = TAP_KIND(e->kind);
+    if (kind == Tap_Nothing)
+        return;
+    if (kind == Tap_Another) {
+        model_forget(m);
+        m->others++;
+        return;
+    }
+    st->events++;
     if (kind == Tap_Map || kind == Tap_Unmap || kind == Tap_Brk) {
         Stack s = { 0 };
         s.nframes = Min(e->nframes, (u32)TAP_FRAMES);
@@ -410,13 +432,23 @@ internal void chunks_sort(Arena *arena, Chunk *c, u32 n) {
 
 void Model_Forget(Model *m) {
     pthread_mutex_lock(&m->lock);
-    MemZero(m->chunks.slots, m->chunks.cap * sizeof(Chunk));
-    m->chunks.count = 0;
-    m->mapped_count = 0;
-    m->stats.live = 0;
-    m->stats.live_bytes = 0;
-    m->stats.version++;
+    model_forget(m);
     pthread_mutex_unlock(&m->lock);
+}
+
+b32 Model_AnotherTold(Model *m) {
+    TapRing *r = m->ring;
+    u32 others = r && m->threaded ? __atomic_load_n(&r->others, __ATOMIC_ACQUIRE) : 0;
+    b32 told = b_false;
+    for (u32 i = 0; others && !told && i < 500; i++) {
+        pthread_mutex_lock(&m->lock);
+        told = m->others >= others;
+        pthread_mutex_unlock(&m->lock);
+        struct timespec ts = { 0, 1000000 }; /* a millisecond: the thread that reads the ring is at it */
+        if (!told)
+            nanosleep(&ts, 0);
+    }
+    return told;
 }
 
 void Model_Settle(Model *m) {

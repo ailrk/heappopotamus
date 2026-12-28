@@ -897,6 +897,15 @@ if command -v python3 > /dev/null; then
         check "exec: a program that became another is told, and an id from before is not written into it ($out)" '[ -z "$out" ]'
         out=$(python3 tests/signals.py "$hp" 2>&1)
         check "open: the program begins with no signal ignored and none held back ($out)" '[ -z "$out" ]'
+        # and followed into the other: what that one has from malloc is on the map
+        if ${CC:-cc} -O1 -g -fno-omit-frame-pointer -o "$t/another" toys/another.c -lpthread 2> "$t/another.log"; then
+            # (not everywhere is there a C library to link statically: without that case then)
+            ${CC:-cc} -O1 -static -o "$t/another-static" toys/another.c -lpthread 2> /dev/null || rm -f "$t/another-static"
+            out=$(python3 tests/another.py "$hp" "$t/another" "$t/another-static" /bin/sh $(command -v bash dash zsh) 2>&1)
+            check "exec: the tap goes on into the other, by every way to start one, and only where it is sure to be taken ($out)" '[ -z "$out" ]'
+        else
+            skip "exec: followed (toys/another.c could not be built: $(tail -1 "$t/another.log"))"
+        fi
         out=$(python3 tests/late.py "$hp" "$t/toy-told" "${CC:-cc}" 2>&1)
         check "late: an allocator that a wrapper's program or a library brings after the first look is found ($out)" '[ -z "$out" ]'
     fi

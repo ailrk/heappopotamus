@@ -384,7 +384,9 @@ Look *Look_Take(Watch *w) {
     u32 execs = Proc_Execs(p);
     if (execs != w->execs) {
         w->execs = execs;
-        Model_Forget(m);
+        /* (with the tap in it, it has said so in the ring, and what came after that is its own) */
+        if (!Proc_Tapped(p) || !Model_AnotherTold(m))
+            Model_Forget(m);
         watch_undetect(w);
     }
 

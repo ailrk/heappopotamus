@@ -58,8 +58,7 @@ if not ids:
     wrong.append(f"no id to write the user's age by, at {old}")
 tell("x")
 time.sleep(0.5)
-# the new program's users, of age 7 as the old one's: until one is where the old one was (it has no tap,
-# so its heap begins lower)
+# the new program's users, of age 7 as the old one's: until one is where the old one was
 slot = -1
 for i in range(400):
     if tell(f"u {i % 16}") == old:
@@ -92,8 +91,7 @@ to.close()
 p.stdin.close()
 p.wait(20)
 
-# a script that starts the program in its place, as wrappers do: said at the first look (the map is the
-# shell's, the program's own chunks are not seen)
+# a script that starts the program in its place, as wrappers do: said, as somebody chose a grain for the one before
 wrapper = os.path.join(d, "wrapper")
 open(wrapper, "w").write(f'#!/bin/sh\nexec {told} "$@"\n')
 os.chmod(wrapper, 0o755)
