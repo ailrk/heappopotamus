@@ -84,6 +84,12 @@ typedef struct {
     u64 low, high;
 } Piece;
 
+/* a name with its tag, hashed, and an entry that has it */
+typedef struct {
+    u64 name;
+    u32 die;
+} NamedDie;
+
 typedef struct {
     String8 path;
     Die *dies;
@@ -100,7 +106,10 @@ typedef struct {
     b32 lines_read;
     PickType *types; /* those a reader can pick from, by name, each once (dw_types); 0: not looked for yet */
     u32 type_count;
-    RtCache defined; /* a struct's name and tag -> the entry that defines it + 1 (Dw_Definitions) */
+    RtCache defined;   /* a struct's name and tag -> the entry that defines it + 1 (Dw_Definitions) */
+    RtCache several;   /* names, with their tags, that in C units mean more than one thing */
+    NamedDie *records; /* then: the C units' structs and unions, by their name or their typedef's */
+    u32 record_count;
 } DwFile;
 
 #define DW_FILES 32
@@ -134,9 +143,10 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df);
 
 /* An entry is named by its place in DwFile.dies; -1: none. A type is an entry: the one its offset says (Die.type) */
 i64 Dw_At(DwFile *df, u32 off);
-/* finds each struct's definition by its name, for Dw_Strip; Dw_Read's last step */
+/* finds each struct's definition by its name, for Dw_Strip, and the names that several have; Dw_Read's last step */
 void Dw_Definitions(DwFile *df, Arena *arena);
-/* a type with its typedefs and qualifiers seen through, and one only declared as where it is defined */
+/* a type with its typedefs and qualifiers seen through, and one only declared as where it is defined (as it is, if
+ * several have its name) */
 i64 Dw_Strip(DwFile *df, i64 i);
 /* an array's element count: its subranges' counts multiplied (0 if not known) */
 u64 Dw_Count(DwFile *df, i64 i);
@@ -151,11 +161,20 @@ typedef struct {
     Arena *arena;
     DwGlobals *out; /* .types */
     u32 cap;
-    u32 *die_of; /* of each type taken, its entry */
-    RtCache at;  /* an entry + 1 -> its place + 1 */
+    u32 *die_of;                       /* of each type taken, its entry */
+    RtCache at;                        /* an entry + 1 -> its place + 1 */
+    u32 *namesakes[8], told, told_cap; /* Dw_TreeNamesakes */
 } DwTree;
 DwTree Dw_TreeMake(Arena *arena, DwFile *df, DwGlobals *out);
 u32 Dw_TreeType(DwTree *t, i64 die); /* its place in out->types; DW_NONE: die is -1 */
+/* Two types may read alike and not be: a `struct node *` of one file, and that of another which has a node of its own. What
+ * tells them apart: which of several a name stands for, in the type and in what it leads to. 0: no such name is in it.
+ * NAMESAKE_OPEN: there one of the names is of a struct that is only declared, and nobody says which is meant */
+#define NAMESAKE_OPEN 1u
+u32 Dw_TreeNamesakes(DwTree *t, u32 type);
+/* a struct (or a typedef of one) with something open in it, as those units have it that know all of it: its place in the
+ * tree; its own if none does, or they differ */
+u32 Dw_TreeKnown(DwTree *t, u32 type);
 
 /* ---- what is kept of the program's files (heap_dwarf.c) ---- */
 

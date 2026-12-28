@@ -815,6 +815,8 @@ if command -v python3 > /dev/null; then
         check "C by type ($compiler): how many of each, what points to what, single ones with their fields and who holds them ($out)" '[ -z "$out" ]'
         out=$(python3 tests/c_churn.py "$hp" toys "$compiler" "$t/panel" 2>/dev/null) || out="${out:-it ended with an error}"
         check "C by type ($compiler): of a program that makes and frees all the time ($out)" '[ -z "$out" ]'
+        out=$(python3 tests/names.py "$hp" toys "$compiler" "$t/panel" 2>/dev/null) || out="${out:-it ended with an error}"
+        check "C by type ($compiler): two files with types of the same names, each read and written by its own ($out)" '[ -z "$out" ]'
         # (what only a pointer without a mark says is how it begins, as its type is said to; a marked one doesn't)
         for mark in 0 2; do
             out="it does not build"

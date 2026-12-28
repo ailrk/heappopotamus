@@ -15,10 +15,74 @@ internal b32 is_defined_apart(u16 tag) {
     return tag == T_struct || tag == T_class || tag == T_union || tag == T_enum;
 }
 
+internal i64 die_type(DwFile *df, Die const *d) {
+    return d->type ? Dw_At(df, d->type) : -1;
+}
+
+internal u64 mixed(u64 h, u64 with) {
+    h = (h ^ with) * 0x9e3779b97f4a7c15ull;
+    return h ^ h >> 32;
+}
+
+internal u64 form_of(DwFile *df, i64 i, u32 depth);
+
+/* a type as it is written, `struct node *`: not what that is */
+internal u64 written(DwFile *df, i64 i, u32 depth) {
+    u64 h = 1;
+    for (u32 guard = 0; i >= 0 && guard < 16; guard++) {
+        Die const *d = &df->dies[i];
+        h = mixed(h, d->tag);
+        if (d->name.size)
+            return mixed(h, Str8Hash(d->name));
+        if (is_defined_apart(d->tag))
+            return mixed(h, depth < 4 ? form_of(df, i, depth + 1) : 0);
+        if (d->tag == T_array)
+            h = mixed(h, Dw_Count(df, i));
+        i = die_type(df, d);
+    }
+    return h;
+}
+
+/* what is at a type's name: a struct's size and members, an enum's names, what a typedef is another name for */
+internal u64 form_of(DwFile *df, i64 i, u32 depth) {
+    Die const *d = &df->dies[i];
+    if (d->tag == T_typedef)
+        return written(df, die_type(df, d), depth);
+    u64 h = d->size;
+    for (u32 k = (u32)i + 1; k < df->count && df->dies[k].depth > d->depth; k++) {
+        Die const *m = &df->dies[k];
+        if (m->depth == d->depth + 1 && (m->tag == T_member || m->tag == T_enumerator)) {
+            h = mixed(mixed(h, Str8Hash(m->name)), (u64)m->value);
+            h = m->type ? mixed(h, written(df, die_type(df, m), depth)) : h;
+        }
+    }
+    return h;
+}
+
+/* the struct or union that a name is of: its own, or, if it has none, a typedef's; -1: of none */
+internal i64 record_of(DwFile *df, i64 i) {
+    Die const *d = &df->dies[i];
+    if (!d->name.size)
+        return -1;
+    i64 is = d->tag == T_typedef ? die_type(df, d) : i;
+    if (is < 0 || (df->dies[is].tag != T_struct && df->dies[is].tag != T_union))
+        return -1;
+    return is == i || !df->dies[is].name.size ? is : -1;
+}
+
+internal int named_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    NamedDie const *x = a, *y = b;
+    return x->name != y->name ? (x->name < y->name ? -1 : 1) : x->die < y->die ? -1 : x->die > y->die;
+}
+
 void Dw_Definitions(DwFile *df, Arena *arena) {
-    u32 count = 0, cap = 64;
-    for (u32 k = 0; k < df->count; k++)
-        count += is_defined_apart(df->dies[k].tag) && !df->dies[k].decl && df->dies[k].name.size;
+    u32 count = 0, cap = 64, in_c = 0;
+    for (u32 k = 0; k < df->count; k++) {
+        Die const *d = &df->dies[k];
+        count += is_defined_apart(d->tag) && !d->decl && d->name.size;
+        in_c += d->c && !d->decl && d->name.size && (d->tag == T_typedef || is_defined_apart(d->tag));
+    }
     while (cap < count * 2 + 16)
         cap *= 2;
     df->defined = Rt_CacheMake(arena, cap);
@@ -31,12 +95,60 @@ void Dw_Definitions(DwFile *df, Arena *arena) {
         if (slot && !found)
             *slot = k + 1; /* (the first of a name: each unit that includes a header has it once more) */
     }
+
+    /* A name is a file's own in C: another may have something else by it. (C++ and Rust have them in namespaces, which
+     * aren't read) */
+    ArenaTemp t = ScratchGet(&arena, 1);
+    cap = 64;
+    while (cap < in_c * 2 + 16)
+        cap *= 2;
+    RtCache forms = Rt_CacheMake(t.arena, cap), several = Rt_CacheMake(t.arena, cap);
+    b32 found;
+    for (u32 k = 0; k < df->count && in_c; k++) {
+        Die const *d = &df->dies[k];
+        if (!d->c || d->decl || !d->name.size || (d->tag != T_typedef && !is_defined_apart(d->tag)))
+            continue;
+        u64 key = Str8Hash(d->name) ^ d->tag, form = form_of(df, k, 0);
+        u64 *slot = Rt_CacheSlot(&forms, key, &found);
+        if (slot && !found)
+            *slot = form;
+        else if (slot && *slot != form)
+            (void)Rt_CacheSlot(&several, key, &found);
+    }
+    if (several.count) {
+        cap = 64;
+        while (cap < several.count * 2 + 16)
+            cap *= 2;
+        df->several = Rt_CacheMake(arena, cap);
+        for (u32 i = 0; i < several.cap; i++)
+            if (several.keys[i])
+                (void)Rt_CacheSlot(&df->several, several.keys[i], &found);
+        df->records = PushArrayNoZero(arena, NamedDie, in_c);
+        for (u32 k = 0; k < df->count; k++) {
+            i64 is = df->dies[k].c && !df->dies[k].decl ? record_of(df, k) : -1;
+            if (is >= 0)
+                df->records[df->record_count++] = (NamedDie){ Str8Hash(df->dies[k].name) ^ df->dies[k].tag, (u32)is };
+        }
+        Sort(df->records, df->record_count, sizeof(NamedDie), named_cmp, 0);
+    }
+    ScratchRelease(t);
 }
 
-/* a struct declared only (incomplete): its definition, by its name */
+/* is there more than one thing by this one's name? */
+internal b32 has_namesake(DwFile const *df, Die const *d) {
+    if (!df->several.count || !d->c || !d->name.size || (d->tag != T_typedef && !is_defined_apart(d->tag)))
+        return b_false;
+    u64 key = Str8Hash(d->name) ^ d->tag;
+    u32 mask = df->several.cap - 1, i = (u32)((key * 0x9e3779b97f4a7c15ull) >> 40) & mask;
+    while (df->several.keys[i] && df->several.keys[i] != key)
+        i = (i + 1) & mask;
+    return df->several.keys[i] == key;
+}
+
+/* a struct declared only (incomplete): its definition, by its name. If several have that, nobody can say which */
 internal i64 dw_complete(DwFile *df, i64 i) {
     Die *d = &df->dies[i];
-    if (!d->decl || !d->name.size)
+    if (!d->decl || !d->name.size || has_namesake(df, d))
         return i;
     b32 found;
     u64 *slot = Rt_CacheSlot(&df->defined, Str8Hash(d->name) ^ d->tag, &found);
@@ -121,10 +233,6 @@ String8 Dw_Name(Arena *arena, DwFile *df, i64 i) {
         i = inner; /* const, volatile... */
     }
     return Str8Lit("void");
-}
-
-internal i64 die_type(DwFile *df, Die const *d) {
-    return d->type ? Dw_At(df, d->type) : -1;
 }
 
 /* ---- a struct's layout, for a runtime ---- */
@@ -297,6 +405,86 @@ u32 Dw_TreeType(DwTree *t, i64 die) {
     u32 from = t->out->type_count, at = tree_type(t, die);
     tree_grow(t, from);
     return at;
+}
+
+/* what was known of one that a type leads to, by its `place` in that, goes into what is known of the type */
+internal void leads_to(u32 const *before, u32 to, u64 place, u64 *h, u32 *open) {
+    if (to == DW_NONE || !before[to])
+        return;
+    *h = mixed(*h, (before[to] & ~NAMESAKE_OPEN) | place << 32);
+    *open |= before[to] & NAMESAKE_OPEN;
+}
+
+u32 Dw_TreeNamesakes(DwTree *t, u32 type) {
+    DwFile *df = t->df;
+    if (type == DW_NONE || !df->several.count)
+        return 0;
+    /* step by step: what each is itself, then with those it leads to, then with theirs */
+    u32 from = t->told, count = t->out->type_count;
+    if (count > t->told_cap) {
+        u32 cap = Max(t->told_cap * 2, count);
+        for (u32 k = 0; k < ArrayCount(t->namesakes); k++) {
+            u32 *more = PushArrayNoZero(t->arena, u32, cap);
+            if (from)
+                MemCopy(more, t->namesakes[k], from * sizeof(u32));
+            t->namesakes[k] = more;
+        }
+        t->told_cap = cap;
+    }
+    for (u32 i = from; i < count; i++) {
+        Die const *d = &df->dies[t->die_of[i]];
+        t->namesakes[0][i] = !has_namesake(df, d) ? 0
+                             : d->decl            ? NAMESAKE_OPEN | 2
+                                                  : ((u32)form_of(df, t->die_of[i], 0) & ~NAMESAKE_OPEN) | 2;
+    }
+    for (u32 k = 1; k < ArrayCount(t->namesakes); k++) {
+        u32 const *before = t->namesakes[k - 1];
+        for (u32 i = from; i < count; i++) {
+            DwType const *is = &t->out->types[i];
+            u64 h = 0;
+            u32 self = t->namesakes[0][i], open = self & NAMESAKE_OPEN;
+            if (is->bare != i)
+                leads_to(before, is->bare, 1, &h, &open);
+            else {
+                leads_to(before, is->element, 2, &h, &open);
+                for (u32 f = 0; f < is->field_count; f++)
+                    leads_to(before, is->fields[f].type, f + 3, &h, &open);
+            }
+            t->namesakes[k][i] = h ? ((u32)mixed(h, self) & ~NAMESAKE_OPEN) | 2 | open : self;
+        }
+    }
+    t->told = count;
+    return t->namesakes[ArrayCount(t->namesakes) - 1][type];
+}
+
+u32 Dw_TreeKnown(DwTree *t, u32 type) {
+    DwFile *df = t->df;
+    u32 const bare = t->out->types[type].bare;
+    Die const *d = &df->dies[t->die_of[bare]];
+    if (!d->name.size)
+        d = &df->dies[t->die_of[type]];
+    u64 const name = Str8Hash(d->name) ^ d->tag, form = form_of(df, t->die_of[bare], 0);
+    u32 lo = 0, hi = df->record_count, is = bare, told = 0;
+    while (lo < hi) {
+        u32 mid = lo + (hi - lo) / 2;
+        if (df->records[mid].name < name)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    for (; lo < df->record_count && df->records[lo].name == name; lo++) {
+        u32 die = df->records[lo].die;
+        if (form_of(df, die, 0) != form)
+            continue;
+        u32 other = Dw_TreeType(t, die), its = Dw_TreeNamesakes(t, other);
+        if (its & NAMESAKE_OPEN || its == told)
+            continue;
+        if (told)
+            return bare; /* (two that know differ: it may be either) */
+        told = its;
+        is = other;
+    }
+    return is;
 }
 
 b32 Dwarf_Globals(Proc *p, Mappings maps, String8 path, Arena *arena, DwGlobals *out) {

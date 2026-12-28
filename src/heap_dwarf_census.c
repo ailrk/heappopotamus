@@ -108,20 +108,29 @@ internal u32 kind_of(Census *c, DwState *s, u32 file, u32 type) {
         return NO_KIND;
 
     /* a struct by its own name, else by a typedef's */
-    Die const *die = &s->files[file].dies[c->trees[file].die_of[named->bare]];
     b32 record = is->kind == DwType_Struct || is->kind == DwType_Union;
+    u32 bare = named->bare, other = Dw_TreeNamesakes(&c->trees[file], bare);
+    if (record && other & NAMESAKE_OPEN) {
+        bare = Dw_TreeKnown(&c->trees[file], type);
+        other = Dw_TreeNamesakes(&c->trees[file], bare);
+        /* (it may have taken more types: they are in another place then) */
+        named = &all->types[type], is = &all->types[bare];
+    }
+    Die const *die = &s->files[file].dies[c->trees[file].die_of[bare]];
     String8 name = !record ? is->name : die->name.size ? die->name : named->name;
-    Kind made = { .file = file, .type = named->bare, .size = is->size, .kind = Type_Value };
+    Kind made = { .file = file, .type = bare, .size = is->size, .kind = Type_Value };
     if (record) {
         made.open_end = has_open_end(all, is);
         made.header = !die->c && is_base(c, s, file, name);
-        made.key =
-            Str8F(c->data, "%.*s/%llu/%08x", Str8Expand(name), (unsigned long long)is->size, (u32)shape_of(all, is));
+        made.key = Str8F(c->data, "%.*s/%llu/%08x", Str8Expand(name), (unsigned long long)is->size,
+                         (u32)shape_of(all, is) ^ other);
     } else {
         made.row = b_true;
         made.kind = is->kind == DwType_Letter ? Type_Bytes : Type_Array;
         name = Str8F(c->data, "%.*s[]", Str8Expand(name));
         made.key = Str8F(c->data, "%.*s/%llu", Str8Expand(name), (unsigned long long)is->size);
+        if (other)
+            made.key = Str8F(c->data, "%.*s/%08x", Str8Expand(made.key), other);
     }
     made.name = name;
     u32 kind = kind_add(c, made);
