@@ -3,7 +3,7 @@
 // may be said (tests/rust_left.py). Each has a type of its own, so that the lines can't be mixed up.
 use std::hint::black_box;
 macro_rules! kinds { ($($name:ident)*) => { $(pub struct $name(pub i64);)* } }
-kinds! { Full Short Drained Emptied Eaten Last Boxed Unboxed Grown Moved Used Handed Queue Sent After }
+kinds! { Taken Whole Stays Shared Full Short Drained Emptied Eaten Last Boxed Unboxed Grown Moved Used Handed Queue Sent After }
 // (its channel is the same in memory as Sent's: then a compiler makes both with one function, and names one of them)
 pub struct Cut(pub i64);
 // (behind a trait, counted: the last of these is asked for by a Weak alone, what was in it is dropped)
@@ -12,6 +12,8 @@ pub struct Cat { pub number: i64 }
 impl Pet for Cat { fn legs(&self) -> i64 { self.number } }
 pub struct Gone { pub word: String }
 pub struct Words { pub word: String }
+pub struct Holder { pub taken: Vec<Taken>, pub stays: Vec<Stays> }
+pub struct Around { pub whole: Vec<Whole> }
 pub struct Kept { pub grown: Vec<Grown>, pub handed: std::vec::IntoIter<Handed> }
 macro_rules! say { ($name:expr, $list:expr) => { println!("{}\t{}", $name, $list.iter().map(|x| x.0.to_string()).collect::<Vec<_>>().join(" ")) } }
 
@@ -27,6 +29,27 @@ fn cut_off(cut: &std::sync::mpsc::Receiver<Vec<Cut>>) {
     list.truncate(1);
     println!("Cut\t? {}", list.iter().map(|x| x.0.to_string()).collect::<Vec<_>>().join(" "));
     std::mem::forget(list);
+}
+
+static OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// (a thread of its own: main has a channel in it, whose place is a multiple of 128, and of such a function no variable is found)
+fn out_of_a_box() {
+    // moved out of a box, which stands there yet with the old bytes: one of its fields, and all of it
+    let mut holder = Box::new(Holder { taken: vec![Taken(231), Taken(232), Taken(233)], stays: vec![Stays(241), Stays(242)] });
+    holder.stays.pop();
+    say!("Stays", holder.stays);
+    let mut taken = holder.taken;
+    taken.pop();
+    println!("Taken\t? {}", taken.iter().map(|x| x.0.to_string()).collect::<Vec<_>>().join(" "));
+    let around = Box::new(Around { whole: vec![Whole(251), Whole(252), Whole(253)] });
+    let mut alone = *around;
+    alone.whole.truncate(1);
+    println!("Whole\t? {}", alone.whole.iter().map(|x| x.0.to_string()).collect::<Vec<_>>().join(" "));
+    OUT.store(true, std::sync::atomic::Ordering::Release);
+    loop {
+        black_box((&taken, &alone, &holder.stays));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 fn main() {
@@ -60,15 +83,22 @@ fn main() {
     let mut unboxed = Vec::from([Unboxed(71), Unboxed(72), Unboxed(73)]);
     unboxed.pop();
     say!("Unboxed", unboxed);
+    std::thread::spawn(out_of_a_box);
+    while !OUT.load(std::sync::atomic::Ordering::Acquire) { std::thread::yield_now(); }
     // moved into another object, and there it grew: the variable it was made in has its old bytes yet
     let mut grown = Vec::with_capacity(8);
     grown.push(Grown(81));
     let handed = vec![Handed(91), Handed(92), Handed(93)];
-    let mut kept = Box::new(Kept { grown, handed: handed.into_iter() });
-    kept.grown.push(Grown(82));
-    kept.handed.next();
-    say!("Grown", kept.grown);
-    say!("Handed", kept.handed.as_slice());
+    let mut kept = vec![Kept { grown, handed: handed.into_iter() }];
+    kept[0].grown.push(Grown(82));
+    kept[0].handed.next();
+    say!("Grown", kept[0].grown);
+    say!("Handed", kept[0].handed.as_slice());
+    // and into one that is counted, which nothing can be moved out of
+    let shared = vec![Shared(261), Shared(262)];
+    let counted = std::rc::Rc::new(std::cell::RefCell::new(shared));
+    counted.borrow_mut().pop();
+    say!("Shared", counted.borrow());
     // from one variable to another: either may be the one that has it
     let moved = vec![Moved(101), Moved(102), Moved(103)];
     let mut to = moved;
@@ -101,6 +131,7 @@ fn main() {
     println!("RcInner<left::Gone>.value\tdropped");
     println!("there");
     loop {
+        black_box(&counted);
         black_box((&full, &short, &drained, &emptied, &eaten, &last, &words, &boxed, &unboxed, &kept, &to, &using, &queue, &letters, &pets, &gone, &sender, &receiver, &cuts, &cut));
         std::thread::sleep(std::time::Duration::from_secs(1));
     }

@@ -114,6 +114,7 @@ typedef struct {
     u32 first;           /* and which was the first */
     u8 by_variable;      /* that is a variable: it keeps its bytes when what it had is moved elsewhere */
     u8 several;          /* who made it may have made it for one of several types: only a pointer can say which */
+    u8 movable;          /* that is alone in a box, which it can be moved out of and leave its bytes there */
     u8 unsure;           /* others say otherwise: nobody knows how many */
 } Evidence;
 
@@ -213,6 +214,7 @@ typedef struct {
     /* where the owner is, if it leaves its bytes there when the list is moved to another; 0: it doesn't. And is that a variable? */
     u64 owner;
     b32 variable;
+    b32 movable; /* or is it alone in a box (Evidence.movable)? */
 } ListSays;
 void List_Met(Census *c, u64 v, u32 to, ListSays says);
 /* is a chunk still the one it was when the list was made? The program runs on: asked after something of it was read
