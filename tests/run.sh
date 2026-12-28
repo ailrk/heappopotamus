@@ -1029,6 +1029,24 @@ END
         '[ "$(wc -l < "$t/two.sites")" = 2 ] && cmp -s "$t/two.sites" "$t/two-stripped.sites"'
     check "by call site: the threads' stacks are no allocations nobody saw" \
         '"$hp" index --site --after 700 "$t/two" 2> /dev/null > "$t/two.index"; grep -q "^n${tab}site-(stacks)${tab}" "$t/two.index" && ! grep -q "^n${tab}site-(found)${tab}" "$t/two.index"'
+    # (a chunk a helper names is none anybody saw being allocated)
+    mkdir -p "$t/xdg3/heappopotamus/allocators"
+    printf 'allocator twohelp\ndetect fill\nhelper %s\n' "$t/help.sh" > "$t/xdg3/heappopotamus/allocators/help.spec"
+    {
+        msg open "$t/two${tab}site"
+        sleep 0.7
+        msg refresh ""
+        msg index-delta ""
+        msg quit ""
+    } | XDG_CONFIG_HOME="$t/xdg3" "$hp" serve 2> /dev/null > "$t/two.wire"
+    out=$(LC_ALL=C awk -F"$tab" '
+        $1 == "stat" && $2 == "by call site" && !($6 in full) { short[$6] = $3; full[$6] = $7; sub(/\\n.*/, "", full[$6]) }
+        $1 == "n" && $3 == "." && index($2, "site-") == 1 { box[$2] = $8 }
+        END { for (s in full) print s ": " short[s] ", " full[s] (index(box[s], full[s] "  ") == 1 ? "" : ", but its box: " box[s]) }
+    ' "$t/two.wire" | sort)
+    check "by call site: the stats panel calls each as its box does ($(echo "$out" | tr '\n' ';'))" \
+        'echo "$out" | grep -qx "site-(found): not seen, not seen being allocated" &&
+         echo "$out" | grep -qx "site-(stacks): stacks, the threads. stacks" && ! echo "$out" | grep -q "but its box"'
 fi
 
 # which lines made a Haskell program's values, by GHC's table of places if it has one (`just toy-hs`)

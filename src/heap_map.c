@@ -105,6 +105,7 @@ typedef struct {
 
 typedef struct {
     String8 key, name;
+    String8 brief; /* a few letters of its name, where its first ones wouldn't do; else empty */
     u64 bytes;
     u64 used; /* how much of them is filled, where their runtime says it (Chunk.used); 0: it doesn't */
     u32 count;
@@ -2167,18 +2168,22 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                     !chunks[gr->chunks[k]].allocator)
                     its = 0;
             String8 rest = Str8Trim(Str8Skip(gn->name, gr->name.size));
+            gr->name = its && its->language ? Str8F(arena, "what %s made", its->language)
+                                            : Str8Lit("not seen being allocated");
+            gr->brief = its && its->language ? Str8F(arena, "%s's", its->language) : Str8Lit("not seen");
             gn->name = its && its->language
-                           ? Str8F(arena, "what %s made  %.*s, by which calls is not known; %s", its->language,
+                           ? Str8F(arena, "%.*s  %.*s, by which calls is not known; %s", Str8Expand(gr->name),
                                    Str8Expand(rest),
                                    its->types ? "by type (g) says what it is" : "by address (g) tells it apart")
-                           : Str8F(arena,
-                                   "not seen being allocated  %.*s, there before heappopotamus looked, or a "
-                                   "runtime's own",
-                                   Str8Expand(rest));
+                           : Str8F(arena, "%.*s  %.*s, there before heappopotamus looked, or a runtime's own",
+                                   Str8Expand(gr->name), Str8Expand(rest));
         }
-        if (view == View_Site && !gr->mapping && Str8Match(gr->key, Str8Lit(SITE_STACKS)))
-            gn->name = Str8F(arena, "the threads' stacks  %.*s, a frame each",
-                             Str8Expand(Str8Trim(Str8Skip(gn->name, gr->name.size))));
+        if (view == View_Site && !gr->mapping && Str8Match(gr->key, Str8Lit(SITE_STACKS))) {
+            String8 rest = Str8Trim(Str8Skip(gn->name, gr->name.size));
+            gr->name = Str8Lit("the threads' stacks");
+            gr->brief = Str8Lit("stacks");
+            gn->name = Str8F(arena, "%.*s  %.*s, a frame each", Str8Expand(gr->name), Str8Expand(rest));
+        }
         /* What nothing was found to point to, of the site's chunks (the sites of its name together): said
          * shortly, as a small box cuts its name. Not "leaked": a pointer is a guess, a register is not
          * read (README). If not all memory could be read, nothing is said of any site but that */
@@ -2666,7 +2671,8 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         MapRegion *rg = &b->regions[b->region_count++];
         rg->id = nodes[1 + g].id;
         rg->name = groups[g].name;
-        rg->short_name = region_short(arena, groups[g].key, groups[g].name, view);
+        rg->short_name =
+            groups[g].brief.size ? groups[g].brief : region_short(arena, groups[g].key, groups[g].name, view);
         rg->bytes = groups[g].bytes;
         rg->chunks = groups[g].count;
     }
