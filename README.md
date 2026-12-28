@@ -270,9 +270,13 @@ the program (pid 1234)  560 KB, 11503 chunks
   says so). Everything else is as it was too: the mappings, the threads'
   stacks, whether the program still ran. One thing is read as it is now:
   what a runtime says a chunk is (`a Person`, a string's text), since a
-  runtime reads on from the chunk as it likes. The program goes on and
-  its events are taken all the while; Space again, and all that changed
-  comes at once.
+  runtime reads on from the chunk as it likes. One change of the map is a
+  new moment: by type, of a Node.js program only its heap's pages are
+  kept, not each object, so with `g` to another map in a pause its heap is
+  read anew, and what is shown from then on is the program as it was at
+  that `g`, about: it is read as it runs, as at any look. The stats say so
+  until you go on. The program goes on and its events are taken all the
+  while; Space again, and all that changed comes at once.
 - **Addresses** are the same on every run: the program is started without
   address randomization, as gdb does (`HEAPPOPOTAMUS_ASLR=1` keeps it).
   So a chunk's id, its place on the map and your pins hold across runs.
