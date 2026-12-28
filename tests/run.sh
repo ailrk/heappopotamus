@@ -628,6 +628,22 @@ fi
 if command -v rustc > /dev/null; then
     printf 'fn main() { let v: Vec<String> = (0..100).map(|i| i.to_string()).collect(); println!("{}", v.len()); }\n' > "$t/toy.rs"
     rustc -o "$t/toy-rs" "$t/toy.rs" 2>/dev/null
+    # on malloc, as by default, the tap sees it all; with an allocator of its own only probes do
+    cat > "$t/own.rs" << 'EOF'
+use std::alloc::{GlobalAlloc, Layout, System};
+struct Own;
+unsafe impl GlobalAlloc for Own {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 { unsafe { System.alloc(l) } }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) { unsafe { System.dealloc(p, l) } }
+}
+#[global_allocator]
+static A: Own = Own;
+fn main() { println!("{}", vec![1, 2, 3].len()); }
+EOF
+    rustc -o "$t/own-rs" "$t/own.rs" 2>/dev/null
+    out="$("$hp" allocators "$t/toy-rs" | tail -1 | sed 's/.*: rust/rust/'), $("$hp" allocators "$t/own-rs" | tail -1 | sed 's/.*: rust/rust/')"
+    check "rust: probes only for a program that chose its allocator ($out)" \
+        'echo "$out" | grep -qE "^rust; started with the tap, rust; started with (probes|the tap .probes need)"'
     check "rust: a Rust program found to have Rust's allocator (its mangled names)" \
         '"$hp" allocators "$t/toy-rs" | grep -q ": rust"'
     # a Vec has its items as a pointer to letters, and what the allocator returns is one, too: neither says what is there

@@ -714,7 +714,7 @@ yours, and with a program, which it has.
 | **Erlang and Elixir** (the BEAM) | each process's heap (young and old) a chunk, by its pid and registered name; its terms as Erlang prints them | all of it |
 | **PHP** (Zend) | its heap walked by its chunks and pages: objects by their class, arrays with their keys | all of it |
 | **tcmalloc**, **TBB**, **musl** | probes on their functions (musl's in a static program too) | not seen |
-| **Rust** | probes on its global allocator (`__rust_alloc`, mangled or not): Rust's own call sites, whatever allocator is underneath | what is underneath, through glibc's malloc |
+| **Rust** | through glibc's malloc; if the program chose another allocator, probes on Rust's (`__rust_alloc`, mangled or not), whatever is underneath | glibc's malloc |
 | **GLib** | `g_malloc` and its kin left out of call sites (the program's own show); `g_slice` blocks probed | the call sites |
 
 A program that uses one of these is started with probes in place of the
@@ -815,7 +815,9 @@ field by field:
   frame a chunk named by its function; its page says its variables by
   name (from the debug info), its caller's frame pointer, where it
   returns to. A thread is read where it waits in a system call; frames
-  are followed by their frame pointers (`-fno-omit-frame-pointer`). On
+  are followed by their frame pointers (`-fno-omit-frame-pointer`). So
+  are the call sites of an attached or probed program: they end in the
+  first library that keeps none (Rust's own, as some build it). On
   arm64 some variables in clang's frames are not placed: those it counts
   from the stack pointer.
 

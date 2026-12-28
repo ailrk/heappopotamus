@@ -189,6 +189,9 @@ internal void specs_read(String8 text, String8 source) {
         } else if (Str8Match(word, Str8Lit("detect"))) {
             a->detect = copy_words(w + 1, n - 1);
             a->detect_count = n - 1;
+        } else if (Str8Match(word, Str8Lit("malloc")) && n > 1) {
+            a->on_malloc = copy_words(w + 1, n - 1);
+            a->on_malloc_count = n - 1;
         } else if (Str8Match(word, Str8Lit("over")) && n == 2 && Str8Match(w[1], Str8Lit("another"))) {
             a->over = b_true;
         } else if (Str8Match(word, Str8Lit("abi")) && n == 2) {
@@ -442,7 +445,8 @@ b32 Elf_HasFunction(String8 path, String8 name) {
     return found;
 }
 
-u64 Alloc_Detect(String8 const *paths, u32 count) {
+/* the allocators of which one of the names (their `detect`'s; on_malloc: their `malloc`'s) is a function in the files */
+internal u64 alloc_named(String8 const *paths, u32 count, b32 on_malloc) {
     Alloc_Load();
     u64 found = 0;
     for (u32 f = 0; f < count; f++) {
@@ -452,8 +456,8 @@ u64 Alloc_Detect(String8 const *paths, u32 count) {
         while (all.size) {
             String8 name = Str8Eat(&all, '\n');
             for (u32 i = 1; i < g_alloc_count; i++)
-                for (u32 k = 0; k < g_allocs[i].detect_count; k++) {
-                    String8 d = g_allocs[i].detect[k];
+                for (u32 k = 0; k < (on_malloc ? g_allocs[i].on_malloc_count : g_allocs[i].detect_count); k++) {
+                    String8 d = on_malloc ? g_allocs[i].on_malloc[k] : g_allocs[i].detect[k];
                     b32 hit = d.size && d.str[0] == '*'
                                   ? name.size >= d.size && Str8Match(Str8Suffix(name, d.size - 1), Str8Skip(d, 1))
                                   : Str8Match(d, name);
@@ -464,4 +468,17 @@ u64 Alloc_Detect(String8 const *paths, u32 count) {
         OutRelease(&o);
     }
     return found;
+}
+
+u64 Alloc_Detect(String8 const *paths, u32 count) {
+    return alloc_named(paths, count, b_false);
+}
+
+u64 Alloc_ToProbe(String8 const *paths, u32 count) {
+    b32 shared = b_false; /* (linked statically nobody sees its malloc but by probes) */
+    for (u32 f = 0; f < count && !shared; f++) {
+        String8 base = Str8PathBase(paths[f]);
+        shared = Str8HasPrefix(base, Str8Lit("libc.so")) || Str8HasPrefix(base, Str8Lit("libc-"));
+    }
+    return alloc_named(paths, count, b_false) & ~(shared ? alloc_named(paths, count, b_true) : 0);
 }

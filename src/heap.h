@@ -314,6 +314,9 @@ typedef struct {
     u32 probe_count;
     /* what it gives out another one gave it, malloc or whichever the program chose: a chunk that both report is that one's */
     b32 over;
+    String8 *
+        on_malloc; /* with any of these functions in the program that other one is the C library's malloc: no need to probe it */
+    u32 on_malloc_count;
     String8 describe; /* a built-in describer: python, ghc, go */
     String8 *helper;  /* a program of the user's, and its arguments */
     u32 helper_argc;
@@ -328,6 +331,8 @@ b32 Alloc_RuntimeModule(String8 base);       /* a file whose frames are an alloc
 b32 Alloc_RuntimeFunction(String8 name);     /* a function that is */
 /* which allocators these files have (any of their `detect` functions): bit i for allocator i */
 u64 Alloc_Detect(String8 const *paths, u32 count);
+/* those of them that give out what the C library's malloc doesn't: it alone is not enough to look at */
+u64 Alloc_ToProbe(String8 const *paths, u32 count);
 b32 Elf_HasFunction(String8 path, String8 name);
 /* the names a spec's function has among a file's (Elf_Functions): `name` if there, or for "*SUFFIX" each
  * that ends so; into out, max at most */

@@ -21,6 +21,9 @@ runtime function GLOB...  so are frames in functions with these names, as
 over another              what it gives out another allocator gave it (malloc, or
                           whichever the program chose): a chunk that both
                           report is that one's, and is on the map once
+malloc SYMBOL...          with any of these functions in the program that other
+                          one is the C library's malloc: this one is not
+                          probed then, the tap sees it all
 describe NAME             a runtime's plugin (NAME.so, or a path): what each chunk is,
                           what each field (python, ghc, ocaml, go, jvm,
                           dotnet, node, beam, php), for some what was there

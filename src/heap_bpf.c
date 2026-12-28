@@ -280,7 +280,7 @@ internal struct bpf_link *attach_one(struct bpf_program *prog, i32 pid, char con
 /* The allocators of the specs that the program's files have: each function of theirs probed in
  * every file that has it (by the name it has there). Its spec in the `specs` map, at its cookie. */
 internal void spec_probes_in(Bpf *b, Proc *p, String8 const *files, u32 nfiles, b32 multi, Arena *arena) {
-    u64 found = Alloc_Detect(files, nfiles);
+    u64 found = Alloc_ToProbe(files, nfiles);
     if (!found)
         return;
     int specs_fd = bpf_map__fd(bpf_object__find_map_by_name(b->obj, "specs"));
@@ -383,7 +383,7 @@ Bpf *Bpf_Attach(Proc *p, Model *m, String8 const *files, u32 nfiles, Arena *aren
         if (Str8HasPrefix(base, Str8Lit("libc.so")) || Str8HasPrefix(base, Str8Lit("libc-")))
             libc = files[i];
     }
-    if (!libc.size && !Alloc_Detect(files, nfiles)) {
+    if (!libc.size && !Alloc_ToProbe(files, nfiles)) {
         *error = Str8F(arena,
                        "%.*s has no C library mapped (a static program?) and no allocator heappopotamus "
                        "knows: nothing to probe",
@@ -446,7 +446,7 @@ u64 Bpf_WantsProbes(String8 program, Arena *arena) {
         return 0;
     u32 n = 0;
     String8 *files = Proc_FilesOf(program, arena, &n);
-    u64 found = Alloc_Detect(files, n);
+    u64 found = Alloc_ToProbe(files, n);
     /* those whose runtime walks its own heap (GHC's) are seen without probes: no need for them */
     for (u32 id = 1; id < Alloc_Count() && id < 64; id++) {
         if (!(found >> id & 1))
