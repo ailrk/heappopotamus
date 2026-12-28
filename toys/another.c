@@ -5,7 +5,7 @@
  *   threads     while eight threads allocate and free
  *   closed      after it closed every file above the first three
  *   much        with as many bytes of arguments as the system takes from it, but for a few
- *   small       in a thread with a small stack, with 3000 variables
+ *   small       in a thread with the smallest stack there is, with more variables than there is room for on it
  *   fails       one that isn't there; then it goes on, has 200 blocks of 3000 more, by after_it, and waits
  *   children    first, by vfork, fork and posix_spawn, three `child`ren that have 700 blocks each
  *   last, child  see above */
@@ -46,8 +46,11 @@ static void *busy(void *arg) {
 }
 static char **g_next;
 static void *with_many(void *arg) {
-    static char text[3000][16], *env[3001];
-    for (int i = 0; i < 3000; i++) {
+    enum {
+        MANY = 20000 /* (160 KB of pointers alone; the smallest stack is 16 KB on x86-64, 128 KB on arm64) */
+    };
+    static char text[MANY][16], *env[MANY + 1];
+    for (int i = 0; i < MANY; i++) {
         snprintf(text[i], sizeof(text[i]), "V%d=1", i);
         env[i] = text[i];
     }
@@ -141,7 +144,7 @@ int main(int argc, char **argv) {
         pthread_attr_t with;
         pthread_t t;
         g_next = next;
-        if (!pthread_attr_init(&with) && !pthread_attr_setstacksize(&with, 32768) &&
+        if (!pthread_attr_init(&with) && !pthread_attr_setstacksize(&with, (size_t)sysconf(_SC_THREAD_STACK_MIN)) &&
             !pthread_create(&t, &with, with_many, 0))
             pthread_join(t, 0);
         return 1;
