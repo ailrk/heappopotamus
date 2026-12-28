@@ -13,6 +13,7 @@
 #include "heap_elf.h"
 #include "heap_look.h"
 #include "heap_memory.h"
+#include "heap_same.h"
 
 #include <elf.h>
 #include <signal.h>
@@ -1331,6 +1332,74 @@ internal b32 machines_answer(void) {
     return ok;
 }
 
+/* ---- which object is which (heap_same.c) ---- */
+
+enum {
+    PEOPLE = 400
+};
+
+/* so many people: a number of their own (or one of a few), one of three towns, an age that some change. From `first` on, in an order of
+ * its own */
+internal void people(Arena *arena, HeapObject *out, u32 first, u32 look, b32 numbers) {
+    for (u32 i = 0; i < PEOPLE; i++) {
+        u32 who = first + (i * 7 + look * 13) % PEOPLE;
+        ObjectField *f = PushArray(arena, ObjectField, 3);
+        f[0].says = Str8F(arena, "%u", numbers ? 5000 + who * 3 : who % 7);
+        f[1].says = Str8F(arena, "town %u", who % 3);
+        f[2].says = Str8F(arena, "%u", !numbers ? who % 5 : who % 20 ? who % 90 : who % 90 + look);
+        out[i] = (HeapObject){ .addr = 0x1000 + i * 32, .when = look, .fields = f, .field_count = 3 };
+    }
+}
+
+internal b32 same_is_same(void) {
+    Arena *arena = ArenaAlloc(GB(1));
+    HeapObject *a = PushArray(arena, HeapObject, PEOPLE), *b = PushArray(arena, HeapObject, PEOPLE);
+    enum {
+        CASES = 4
+    };
+    char const *what[CASES] = {
+        "all known again, moved, a value changed",
+        "ten gone, ten come, each told, once the number is known to be fixed",
+        "lookalikes: none claimed to be known, none new",
+        "no collection between: by its place, whatever it says",
+    };
+    b32 ok = b_true;
+    SameLearnt learnt = { 0 };
+    for (u32 c = 0; c < CASES; c++) {
+        b32 numbers = c != 2;
+        u32 come = c == 1 ? 10 : 0, wrong = 0, known = 0, fresh = 0, left = 0;
+        people(arena, a, 0, 1, numbers);
+        people(arena, b, come, c == 3 ? 1 : 2, numbers);
+        if (c == 1) { /* seen where none moved: the numbers stay */
+            SameLook same = Same_Look(arena, a, PEOPLE);
+            Same_Tell(arena, &same, &same, &learnt);
+        }
+        for (u32 i = 0; c == 3 && i < PEOPLE; i++)
+            b[i].fields[0].says = Str8Lit("another");
+        SameLook before = Same_Look(arena, a, PEOPLE), now = Same_Look(arena, b, PEOPLE);
+        SameSaid said = Same_Tell(arena, &before, &now, &learnt);
+        for (u32 i = 0; i < PEOPLE; i++) {
+            u32 who_now = come + (i * 7 + (c == 3 ? 1 : 2) * 13) % PEOPLE;
+            if (said.how[i] == Same_Known) {
+                known++;
+                wrong += ((u32)said.was[i] * 7 + 13) % PEOPLE != who_now;
+            }
+            fresh += said.how[i] == Same_New;
+            wrong += said.how[i] == Same_New && who_now < PEOPLE;
+            left += said.left[i] == 1;
+            wrong += said.left[i] == 1 && (i * 7 + 13) % PEOPLE >= come;
+        }
+        b32 holds = !wrong && known == (c == 2 ? 0 : PEOPLE - come) && fresh == come && left == come;
+        if (!holds)
+            printf("FAIL  same: %s (%u known, %u new, %u gone, %u wrong)\n", what[c], known, fresh, left, wrong);
+        ok = ok && holds;
+    }
+    if (ok)
+        printf("ok    same: an object is known again by what it says, or it isn't claimed (%u cases)\n", (u32)CASES);
+    ArenaRelease(arena);
+    return ok;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "golden")) {
         golden();
@@ -1346,6 +1415,8 @@ int main(int argc, char **argv) {
     if ((!getenv("PROP_ONLY") || strstr("linear", getenv("PROP_ONLY"))) && !shape_is_linear())
         g_props_failed = 1;
     if ((!getenv("PROP_ONLY") || strstr("machines", getenv("PROP_ONLY"))) && !machines_answer())
+        g_props_failed = 1;
+    if ((!getenv("PROP_ONLY") || strstr("same", getenv("PROP_ONLY"))) && !same_is_same())
         g_props_failed = 1;
     if ((!getenv("PROP_ONLY") || strstr("over", getenv("PROP_ONLY"))) && !over_another())
         g_props_failed = 1;

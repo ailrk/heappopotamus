@@ -1,0 +1,43 @@
+/*
+ * Which object of a type is which, from one look to the next: a collector moves them, and gives their places to others. Nothing here
+ * reads a program or draws: it goes by what the objects say (HeapObject), and says so where that isn't enough.
+ */
+#pragma once
+
+#include "heap.h"
+
+#define SAME_FIELDS 32   /* of so many fields it is learnt whether they change */
+#define SAME_MOST   5000 /* so many of a type have a box each, and are told apart */
+
+/* what the objects of a type said at one look */
+typedef struct {
+    u32 count, columns; /* a column for each field, and the last for all they say together */
+    u64 *addr;
+    u64 when;  /* HeapObject.when: of one look all have the same */
+    u64 *said; /* count * columns: 0, not known or not computed yet; 1, nothing (null, an empty text); else a hash */
+} SameLook;
+
+typedef enum {
+    Same_Unsure, /* new, or one of those of before that isn't known again: nobody can say */
+    Same_Known,  /* it is that one of before */
+    Same_Alike,  /* one of several that say just the same: which can't be known, and doesn't show */
+    Same_New,
+} SameHow;
+
+typedef struct {
+    i32 *was;   /* of each one now: which of before; -1: none that is known */
+    u8 *how;    /* SameHow */
+    u8 *left;   /* of each one before that none now is: 1, it is gone; 2, not sure */
+    u32 unsure; /* so many now */
+} SameSaid;
+
+/* What was seen of a type's fields over the looks: of objects known by something else, so many had the same value in it as before, and
+ * so many another. All zero at the beginning; one for a type */
+typedef struct {
+    u32 columns;
+    u32 kept[SAME_FIELDS], changed[SAME_FIELDS];
+} SameLearnt;
+
+SameLook Same_Look(Arena *arena, HeapObject const *objects, u32 count);
+
+SameSaid Same_Tell(Arena *arena, SameLook const *before, SameLook const *now, SameLearnt *learnt);

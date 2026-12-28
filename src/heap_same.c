@@ -1,0 +1,282 @@
+/*
+ * heap_same.c: which object is which, from one look to the next (heap_same.h).
+ *
+ * A wrong answer is worse than none: somebody follows a box and looks at another object. So one is known again
+ *  1. where it stood, if no collection came between;
+ *  2. by a value that tells: of a column nearly all of whose values are one object's own in both looks. It has to be the only one with
+ *     that value, before and now; two such values that lead to different ones are no answer, and more than half of what else both
+ *     say has to be the same.
+ * What says exactly the same as one before takes its place: which of them it is nobody can know, nor see.
+ * One with a value that nobody had is new, and one whose value nobody has any more is gone; but not where the two say the same but for
+ * that: then it may be one whose value was changed, and nobody can say.
+ * Unless that field has never changed yet, seen on many that are known by something else: then it is fixed.
+ * It can still be wrong: where one goes and another comes that has its number by chance.
+ */
+#include "heap_same.h"
+
+#define TELLING 95  /* of a hundred values of a column, so many are one object's own: then it tells who is who */
+#define FIXED   100 /* a field that so many kept, and none changed, is fixed */
+#define FOUND   25  /* of a hundred, so many were found again by it: then one that it doesn't know may be new */
+
+typedef struct {
+    u64 hash;
+    u32 at;
+} SameValue;
+
+internal int value_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    SameValue const *x = a, *y = b;
+    return x->hash != y->hash ? (x->hash < y->hash ? -1 : 1) : x->at < y->at ? -1 : x->at > y->at;
+}
+
+internal b32 says_nothing(String8 says) {
+    return !says.size || Str8Match(says, Str8Lit("null")) || Str8Match(says, Str8Lit("None")) ||
+           Str8Match(says, Str8Lit("Nothing")) || Str8Match(says, Str8Lit("nil")) ||
+           Str8Match(says, Str8Lit("undefined"));
+}
+
+internal u64 field_said(ObjectField const *f) {
+    if (f->kind == Type_Thunk || Str8Match(f->says, Str8Lit("?")))
+        return 0;
+    if (!f->says.size &&
+        f->to_key.size) /* (that it holds one of such a type is something, though it is seldom one's own) */
+        return Str8Hash(f->to_key) | 2;
+    if (says_nothing(f->says))
+        return 1;
+    return (Str8Hash(f->says) ^ f->full * 0x9e3779b97f4a7c15ull) | 2;
+}
+
+SameLook Same_Look(Arena *arena, HeapObject const *objects, u32 count) {
+    SameLook look = { .count = count, .when = count ? objects[0].when : 0 };
+    for (u32 i = 0; i < count; i++)
+        look.columns = Max(look.columns, objects[i].field_count);
+    look.columns++;
+    look.addr = PushArrayNoZero(arena, u64, count + 1);
+    look.said = PushArray(arena, u64, (usize)count * look.columns + 1);
+    for (u32 i = 0; i < count; i++) {
+        HeapObject const *of = &objects[i];
+        u64 *said = &look.said[(usize)i * look.columns], all = 0;
+        b32 any = b_false;
+        for (u32 f = 0; f < of->field_count; f++) {
+            said[f] = field_said(&of->fields[f]);
+            any = any || said[f] > 1;
+            all = (all ^ said[f] ^ all >> 29) * 0xff51afd7ed558ccdull;
+        }
+        if (!of->field_count && !says_nothing(of->says)) /* (a text, a number: it has no fields, it is one) */
+            all = Str8Hash(of->says) ^ of->full * 0x9e3779b97f4a7c15ull, any = b_true;
+        said[look.columns - 1] = any ? all | 2 : 0;
+        look.addr[i] = of->addr;
+    }
+    return look;
+}
+
+/* a column's values by size, those that say something; own: so many are one object's alone */
+internal SameValue *column_of(Arena *arena, SameLook const *look, u32 column, u32 *count, u32 *own) {
+    SameValue *v = PushArrayNoZero(arena, SameValue, look->count + 1);
+    u32 n = 0;
+    for (u32 i = 0; i < look->count; i++) {
+        u64 said = look->said[(usize)i * look->columns + column];
+        if (said > 1)
+            v[n++] = (SameValue){ said, i };
+    }
+    Sort(v, n, sizeof(*v), value_cmp, 0);
+    *own = 0;
+    for (u32 i = 0; i < n; i++)
+        *own += (!i || v[i - 1].hash != v[i].hash) && (i + 1 == n || v[i + 1].hash != v[i].hash);
+    *count = n;
+    return v;
+}
+
+/* more than half of what both say, field by field, is the same */
+internal b32 mostly_same(SameLook const *before, SameLook const *now, u32 x, u32 y) {
+    u64 const *a = &before->said[(usize)x * before->columns], *b = &now->said[(usize)y * now->columns];
+    u32 both = 0, same = 0;
+    for (u32 f = 0; f + 1 < before->columns; f++)
+        if (a[f] && b[f]) {
+            both++;
+            same += a[f] == b[f];
+        }
+    return !both ? a[before->columns - 1] == b[now->columns - 1] : same * 2 > both;
+}
+
+/* what one says but for a column, and but for all together */
+internal u64 but_for(SameLook const *look, u32 at, u32 column) {
+    u64 const *said = &look->said[(usize)at * look->columns];
+    u64 all = 0;
+    for (u32 f = 0; f + 1 < look->columns; f++)
+        all = f == column ? all : (all ^ said[f] ^ all >> 29) * 0xff51afd7ed558ccdull + f;
+    return all;
+}
+
+/* Those that a column finds in one look only: marked as new, or gone, but for a pair that says the same else */
+internal void only_here(Arena *arena, SameLook const *before, SameLook const *now, u32 column, u32 const *a, u32 n,
+                        u32 const *b, u32 m, u8 *lost, u8 *fresh) {
+    SameValue *x = PushArrayNoZero(arena, SameValue, n + 1), *y = PushArrayNoZero(arena, SameValue, m + 1);
+    for (u32 i = 0; i < n; i++)
+        x[i] = (SameValue){ but_for(before, a[i], column), a[i] };
+    for (u32 i = 0; i < m; i++)
+        y[i] = (SameValue){ but_for(now, b[i], column), b[i] };
+    Sort(x, n, sizeof(*x), value_cmp, 0);
+    Sort(y, m, sizeof(*y), value_cmp, 0);
+    for (u32 i = 0, j = 0; i < n || j < m;) {
+        u64 h = i < n && (j == m || x[i].hash <= y[j].hash) ? x[i].hash : y[j].hash;
+        u32 i0 = i, j0 = j;
+        while (i < n && x[i].hash == h)
+            i++;
+        while (j < m && y[j].hash == h)
+            j++;
+        for (u32 k = i0; j == j0 && k < i; k++)
+            lost[x[k].at] = 1;
+        for (u32 k = j0; i == i0 && k < j; k++)
+            fresh[y[k].at] = 1;
+    }
+}
+
+enum {
+    NOBODY = -1,
+    SEVERAL = -2 /* two values that lead to different ones */
+};
+
+internal void lead(i32 *to, i32 whom) {
+    *to = *to == NOBODY || *to == whom ? whom : SEVERAL;
+}
+
+SameSaid Same_Tell(Arena *arena, SameLook const *before, SameLook const *now, SameLearnt *learnt) {
+    SameSaid out = { .was = PushArrayNoZero(arena, i32, now->count + 1),
+                     .how = PushArray(arena, u8, now->count + 1),
+                     .left = PushArray(arena, u8, before->count + 1) };
+    ArenaTemp t = ScratchGet(&arena, 1);
+    i32 *to = PushArrayNoZero(t.arena, i32, before->count + 1); /* of each before: which now */
+    /* a value of its own that tells, and that nobody has in the other look: it is new, or gone */
+    u8 *fresh = PushArray(t.arena, u8, now->count + 1), *lost = PushArray(t.arena, u8, before->count + 1);
+    for (u32 i = 0; i < now->count; i++)
+        out.was[i] = NOBODY;
+    for (u32 i = 0; i < before->count; i++)
+        to[i] = NOBODY;
+
+    u32 *led =
+        PushArray(t.arena, u32, now->count + 1); /* by which columns, a bit each; the last bit: by all together */
+    if (learnt->columns != now->columns)
+        *learnt = (SameLearnt){ .columns = now->columns };
+
+    b32 still = before->when && before->when == now->when; /* no collection between: each is where it was */
+    if (still) {
+        SameValue *was = PushArrayNoZero(t.arena, SameValue, before->count + 1);
+        for (u32 i = 0; i < before->count; i++)
+            was[i] = (SameValue){ before->addr[i], i };
+        Sort(was, before->count, sizeof(*was), value_cmp, 0);
+        for (u32 i = 0; i < now->count; i++) {
+            u32 lo = 0, hi = before->count;
+            while (lo < hi) {
+                u32 mid = (lo + hi) / 2;
+                if (was[mid].hash < now->addr[i])
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            if (lo < before->count && was[lo].hash == now->addr[i])
+                out.was[i] = (i32)was[lo].at, to[was[lo].at] = (i32)i;
+        }
+    } else if (before->columns == now->columns) {
+        for (u32 c = 0; c < now->columns; c++) {
+            u32 n, m, own_n, own_m, found = 0;
+            SameValue *a = column_of(t.arena, before, c, &n, &own_n), *b = column_of(t.arena, now, c, &m, &own_m);
+            if (!n || !m || (u64)own_n * 100 < (u64)n * TELLING || (u64)own_m * 100 < (u64)m * TELLING)
+                continue;
+            u32 *gone = PushArrayNoZero(t.arena, u32, n + 1), *come = PushArrayNoZero(t.arena, u32, m + 1);
+            u32 gone_n = 0, come_n = 0;
+            for (u32 i = 0, j = 0; i < n || j < m;) {
+                u64 h = i < n && (j == m || a[i].hash <= b[j].hash) ? a[i].hash : b[j].hash;
+                u32 i0 = i, j0 = j;
+                while (i < n && a[i].hash == h)
+                    i++;
+                while (j < m && b[j].hash == h)
+                    j++;
+                if (i - i0 == 1 && j - j0 == 1) {
+                    found++;
+                    lead(&to[a[i0].at], (i32)b[j0].at);
+                    lead(&out.was[b[j0].at], (i32)a[i0].at);
+                    led[b[j0].at] |= c < SAME_FIELDS ? 1u << c : 0;
+                }
+                for (u32 k = i0; j == j0 && k < i; k++)
+                    gone[gone_n++] = a[k].at;
+                for (u32 k = j0; i == i0 && k < j; k++)
+                    come[come_n++] = b[k].at;
+            }
+            /* (Not by a column that is written all the time: it finds few. Nor where one hasn't that value computed yet: it may be that
+             * one. Nor by all they say together, where a single change makes another of it) */
+            if ((u64)found * 100 >= (u64)Min(n, m) * FOUND && n == before->count && m == now->count &&
+                (c + 1 < now->columns || now->columns == 1)) {
+                if (c < SAME_FIELDS && learnt->kept[c] >= FIXED && !learnt->changed[c]) {
+                    for (u32 i = 0; i < gone_n; i++)
+                        lost[gone[i]] = 1;
+                    for (u32 i = 0; i < come_n; i++)
+                        fresh[come[i]] = 1;
+                } else {
+                    only_here(t.arena, before, now, c, gone, gone_n, come, come_n, lost, fresh);
+                }
+            }
+        }
+    }
+    /* (one that a value led somewhere, though not for sure, isn't called new) */
+    for (u32 i = 0; i < now->count; i++)
+        fresh[i] = fresh[i] && out.was[i] == NOBODY;
+    for (u32 i = 0; i < before->count; i++)
+        lost[i] = lost[i] && to[i] == NOBODY;
+
+    /* each leads to the other, and the rest of them agrees */
+    for (u32 i = 0; i < now->count; i++) {
+        i32 w = out.was[i];
+        if (w >= 0 && to[w] == (i32)i && (still || mostly_same(before, now, (u32)w, i)))
+            out.how[i] = Same_Known;
+    }
+    for (u32 i = 0; i < before->count; i++)
+        to[i] = to[i] >= 0 && out.how[to[i]] == Same_Known && out.was[to[i]] == (i32)i ? to[i] : NOBODY;
+    for (u32 i = 0; i < now->count; i++)
+        out.was[i] = out.how[i] == Same_Known ? out.was[i] : NOBODY;
+
+    /* which fields change: of each that is known without it */
+    for (u32 i = 0; i < now->count; i++)
+        for (u32 c = 0; out.how[i] == Same_Known && c + 1 < now->columns && c < SAME_FIELDS; c++) {
+            u64 a = before->said[(usize)out.was[i] * before->columns + c], b = now->said[(usize)i * now->columns + c];
+            if (a && b &&
+                (still || led[i] & ~(1u << c) & (now->columns > SAME_FIELDS ? ~0u : (1u << (now->columns - 1)) - 1)))
+                *(a == b ? &learnt->kept[c] : &learnt->changed[c]) += 1;
+        }
+
+    /* those that say just the same, one for one, in the order they came */
+    if (!still && before->columns == now->columns) {
+        u32 n, m, own;
+        SameValue *a = column_of(t.arena, before, now->columns - 1, &n, &own),
+                  *b = column_of(t.arena, now, now->columns - 1, &m, &own);
+        for (u32 i = 0, j = 0; i < n && j < m;) {
+            if (to[a[i].at] != NOBODY || a[i].hash < b[j].hash) {
+                i++;
+            } else if (out.was[b[j].at] != NOBODY || b[j].hash < a[i].hash) {
+                j++;
+            } else {
+                to[a[i].at] = (i32)b[j].at;
+                out.was[b[j].at] = (i32)a[i].at;
+                out.how[b[j].at] = Same_Alike;
+                i++, j++;
+            }
+        }
+    }
+
+    /* what is left on one side only is new, or gone, for sure: there is nothing else it could be */
+    u32 left_before = 0, left_now = 0;
+    for (u32 i = 0; i < before->count; i++)
+        left_before += to[i] == NOBODY;
+    for (u32 i = 0; i < now->count; i++)
+        left_now += out.was[i] == NOBODY;
+    for (u32 i = 0; i < before->count; i++)
+        if (to[i] == NOBODY)
+            out.left[i] = still || !left_now || lost[i] ? 1 : 2;
+    for (u32 i = 0; i < now->count; i++)
+        if (out.was[i] == NOBODY) {
+            out.how[i] = still || !left_before || fresh[i] ? Same_New : Same_Unsure;
+            out.unsure += out.how[i] == Same_Unsure;
+        }
+    ScratchRelease(t);
+    return out;
+}
