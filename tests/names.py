@@ -75,6 +75,8 @@ for level in ("-O0", "-O2"):
     rows = [l.split(T) for l in subprocess.run([hp, "index", "--after", "700", "--types", program], capture_output=True, text=True, timeout=60).stdout.split(NL)]
     lists = sorted((r[8], int(r[3]), int(r[4])) for r in rows if r[0] == "type" and r[8] in ("int[]", "float[]"))
     expect("lists of numbers by a name of two meanings", lists == [("float[]", 1, 120), ("int[]", 1, 160)], lists)
+    lists = [int(r[3]) for r in rows if r[0] == "type" and r[8] == "struct node *[]"]
+    expect("lists of pointers to a node, with const and without", lists == [2], lists)
 
 print("; ".join(wrong)[:4000], end="")
 sys.exit(1 if wrong else 0)

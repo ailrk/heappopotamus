@@ -407,19 +407,26 @@ u32 Dw_TreeType(DwTree *t, i64 die) {
     return at;
 }
 
-/* what was known of one that a type leads to, by its `place` in that, goes into what is known of the type */
-internal void leads_to(u32 const *before, u32 to, u64 place, u64 *h, u32 *open) {
-    if (to == DW_NONE || !before[to])
+/* what was known of one that a type leads to, by its `place` in that, goes into what is known of the type. A `const` before it, or
+ * that it is only declared there, is no matter; a typedef may be one of several */
+internal void leads_to(DwTree const *t, u32 step, u32 to, u64 place, u64 *h, u32 *open) {
+    if (to == DW_NONE)
         return;
-    *h = mixed(*h, (before[to] & ~NAMESAKE_OPEN) | place << 32);
-    *open |= before[to] & NAMESAKE_OPEN;
+    u32 const bare = t->out->types[to].bare;
+    u32 by_name = t->df->dies[t->die_of[to]].tag == T_typedef ? t->namesakes[0][to] : 0, is = t->namesakes[step][bare];
+    if (by_name)
+        *h = mixed(*h, (by_name & ~NAMESAKE_OPEN) | place << 32);
+    if (is)
+        *h = mixed(*h, (is & ~NAMESAKE_OPEN) | place << 32);
+    *open |= is & NAMESAKE_OPEN;
 }
 
 u32 Dw_TreeNamesakes(DwTree *t, u32 type) {
     DwFile *df = t->df;
     if (type == DW_NONE || !df->several.count)
         return 0;
-    /* step by step: what each is itself, then with those it leads to, then with theirs */
+    /* step by step: what each is itself, then with those it leads to, then with theirs (of a type that is another by a name,
+     * see leads_to) */
     u32 from = t->told, count = t->out->type_count;
     if (count > t->told_cap) {
         u32 cap = Max(t->told_cap * 2, count);
@@ -437,22 +444,17 @@ u32 Dw_TreeNamesakes(DwTree *t, u32 type) {
                              : d->decl            ? NAMESAKE_OPEN | 2
                                                   : ((u32)form_of(df, t->die_of[i], 0) & ~NAMESAKE_OPEN) | 2;
     }
-    for (u32 k = 1; k < ArrayCount(t->namesakes); k++) {
-        u32 const *before = t->namesakes[k - 1];
+    for (u32 k = 1; k < ArrayCount(t->namesakes); k++)
         for (u32 i = from; i < count; i++) {
             DwType const *is = &t->out->types[i];
             u64 h = 0;
             u32 self = t->namesakes[0][i], open = self & NAMESAKE_OPEN;
-            if (is->bare != i)
-                leads_to(before, is->bare, 1, &h, &open);
-            else {
-                leads_to(before, is->element, 2, &h, &open);
-                for (u32 f = 0; f < is->field_count; f++)
-                    leads_to(before, is->fields[f].type, f + 3, &h, &open);
-            }
+            if (is->bare == i)
+                leads_to(t, k - 1, is->element, 1, &h, &open);
+            for (u32 f = 0; is->bare == i && f < is->field_count; f++)
+                leads_to(t, k - 1, is->fields[f].type, f + 2, &h, &open);
             t->namesakes[k][i] = h ? ((u32)mixed(h, self) & ~NAMESAKE_OPEN) | 2 | open : self;
         }
-    }
     t->told = count;
     return t->namesakes[ArrayCount(t->namesakes) - 1][type];
 }

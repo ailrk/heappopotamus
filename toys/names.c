@@ -27,6 +27,8 @@ struct list *numbers[5];
 reading *readings;
 struct job *jobs[6];
 struct owner *owners[8];
+struct node **some;
+const struct node **same; /* (as good as the ones before: one kind of list) */
 
 int main(int argc, char **argv) {
     for (int i = 0; i < 5; i++) {
@@ -42,6 +44,10 @@ int main(int argc, char **argv) {
         jobs[i] = malloc(sizeof *jobs[i]);
         *jobs[i] = (struct job){ i % 2 ? Busy : Idle, 60 + i };
     }
+    some = malloc(3 * sizeof *some);
+    same = malloc(3 * sizeof *same);
+    for (int i = 0; i < 3; i++)
+        same[i] = some[i] = numbers[i]->first;
     hidden_make();
     others_make();
     for (;;) {
