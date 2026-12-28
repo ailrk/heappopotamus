@@ -85,6 +85,8 @@ typedef struct {
         mirror_statics; /* in a java.lang.Class: how big it is, how many static references are at its end */
     u32 tag_eden;
     JvmSpaces spaces;
+    b32 counted;    /* its heap was, once */
+    u32 none_there; /* before that: so many looks found no objects at all */
     /* what the program holds its objects by (0: not told) */
     u64 threads, loaders;         /* where a pointer to the list of threads is, and one to the first loader */
     u32 list_count, list_threads; /* in the list */
@@ -227,21 +229,32 @@ internal VmTables vm_tables(Proc *p, Arena *a) {
     return t;
 }
 
-/* the entry type::field: its offset (a field) or address (static); the names tried in turn, the first
- * there (JDKs rename them). 0 if none: *found false */
-internal u64 vm_struct(VmTables *t, char const *const *names, b32 *found) {
+/* the first of these names that this JVM has; 0: none */
+internal VmEntry const *vm_entry(VmTables *t, char const *const *names) {
     for (u32 n = 0; names[n]; n++) {
         String8 want = Str8C(names[n]);
         usize colon = Str8FindSubstr(want, Str8Lit("::"));
         String8 type = Str8Prefix(want, colon), field = Str8Skip(want, colon + 2);
         for (u32 i = 0; i < t->struct_count; i++)
-            if (Str8Match(t->structs[i].type, type) && Str8Match(t->structs[i].field, field)) {
-                *found = b_true;
-                return t->structs[i].value;
-            }
+            if (Str8Match(t->structs[i].type, type) && Str8Match(t->structs[i].field, field))
+                return &t->structs[i];
     }
-    *found = b_false;
     return 0;
+}
+
+/* the entry type::field: its offset (a field) or address (static); the names tried in turn, the first
+ * there (JDKs rename them). 0 if none: *found false */
+internal u64 vm_struct(VmTables *t, char const *const *names, b32 *found) {
+    VmEntry const *e = vm_entry(t, names);
+    *found = e != 0;
+    return e ? e->value : 0;
+}
+
+/* where it is: at an address of its own (static), or in the object at `in`. The next version may have it the other way */
+internal u64 vm_place(VmTables *t, u64 in, char const *const *names, b32 *found) {
+    VmEntry const *e = vm_entry(t, names);
+    *found = e != 0;
+    return !e ? 0 : e->is_static ? e->value : in + e->value;
 }
 
 internal u64 vm_constant(VmTables *t, char const *name, u64 dflt) {
@@ -324,19 +337,18 @@ internal void jvm_typed_of(Proc *p, Jvm *j, VmTables *v, u64 heap) {
         j->tag_eden = (u32)vm_constant(v, "G1HeapRegionType::EdenTag", vm_constant(v, "HeapRegionType::EdenTag", 2));
     } else if (vm_flag(p, v, "UseSerialGC", b_false)) {
         j->collector = Gc_Serial;
-        FIELD(s->young, "SerialHeap::_young_gen", "GenCollectedHeap::_young_gen");
-        FIELD(s->old, "SerialHeap::_old_gen", "GenCollectedHeap::_old_gen");
+        s->young = vm_place(v, heap, NAMES("SerialHeap::_young_gen", "GenCollectedHeap::_young_gen"), &f),
+        all = all && f;
+        s->old = vm_place(v, heap, NAMES("SerialHeap::_old_gen", "GenCollectedHeap::_old_gen"), &f), all = all && f;
         FIELD(s->eden, "DefNewGeneration::_eden_space");
         FIELD(s->from, "DefNewGeneration::_from_space");
         FIELD(s->of_old, "TenuredGeneration::_the_space");
         FIELD(s->bottom, "ContiguousSpace::_bottom", "Space::_bottom");
         FIELD(s->top, "ContiguousSpace::_top");
-        s->young += heap;
-        s->old += heap;
     } else if (vm_flag(p, v, "UseParallelGC", b_false)) {
         j->collector = Gc_Parallel;
-        s->young = vm_struct(v, NAMES("ParallelScavengeHeap::_young_gen"), &f), all = all && f;
-        s->old = vm_struct(v, NAMES("ParallelScavengeHeap::_old_gen"), &f), all = all && f;
+        s->young = vm_place(v, heap, NAMES("ParallelScavengeHeap::_young_gen"), &f), all = all && f;
+        s->old = vm_place(v, heap, NAMES("ParallelScavengeHeap::_old_gen"), &f), all = all && f;
         FIELD(s->eden, "PSYoungGen::_eden_space");
         FIELD(s->from, "PSYoungGen::_from_space");
         FIELD(s->of_old, "PSOldGen::_object_space");
@@ -1793,8 +1805,8 @@ internal b32 jvm_unread(Jvm *j, HeapTypes *out) {
     out->never =
         j && j->described && j->collector == Gc_Unread
             ? Str8Lit("this collector's heap is not read by type; those of G1, Serial, Parallel and Shenandoah are")
-            : Str8Lit(
-                  "this JVM doesn't say how its heap is laid out; OpenJDK's HotSpot does (17, 21 and 25 were tried)");
+            : Str8Lit("this JVM doesn't say how its heap is laid out; OpenJDK's HotSpot does (17, 21, 25 and 27 were "
+                      "tried)");
     return b_false;
 }
 
@@ -2020,8 +2032,10 @@ internal b32 jvm_count(Proc *p, Jvm *j, Arena *arena, HeapTypes *out) {
     u32 collections = jvm_collections(p, j);
     JvmSpaceList spaces = jvm_spaces(p, j, t.arena);
     u64 total = spaces_size(spaces);
-    b32 whole;
-    if (total <= JVM_HELD) {
+    b32 whole = b_false;
+    if (!total) {
+        /* (a JVM that runs has objects: it only begins or ends, or its heap isn't where we think) */
+    } else if (total <= JVM_HELD) {
         Arena *data = ArenaAlloc(total * 2 + GB(4));
         JvmRead read;
         whole = heap_read(p, j, spaces, collections, data, &read);
@@ -2048,8 +2062,20 @@ internal b32 jvm_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
     if (!j || !j->typed || j->collector == Gc_Unread)
         return jvm_unread(j, out);
     for (u32 i = 0; i < 4; i++)
-        if (jvm_count(p, j, arena, out))
+        if (jvm_count(p, j, arena, out)) {
+            j->counted = b_true;
             return b_true;
+        }
+    ArenaTemp t = ScratchGet(&arena, 1);
+    b32 none = !j->counted && !spaces_size(jvm_spaces(p, j, t.arena));
+    ScratchRelease(t);
+    j->none_there = none ? j->none_there + 1 : 0;
+    if (j->none_there >= 10) {
+        MemZero(out, sizeof(*out));
+        out->never =
+            Str8Lit("this JVM's heap isn't found where the JVM says it is: its version may be newer than what is "
+                    "read (17, 21, 25 and 27 were tried)");
+    }
     return b_false;
 }
 

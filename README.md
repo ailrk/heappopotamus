@@ -399,7 +399,7 @@ point to which.
 was started with, and from jars named after that one (`shop.jar`,
 `shop-core.jar`); those of other jars are libraries'. What is new counts as
 in use if a thread, a class or something older leads to it. Read are the
-heaps of HotSpot (OpenJDK and what is built from it) 17, 21 and 25 with the
+heaps of HotSpot (OpenJDK and what is built from it) 17, 21, 25 and 27 with the
 collectors G1, Serial and Parallel, where every class comes out as the JVM's
 own `jcmd PID GC.class_histogram -all` has it; and Shenandoah's, which moves
 objects while the program runs, so that `growing` can be wrong for a look.
