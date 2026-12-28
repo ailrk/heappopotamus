@@ -20,6 +20,7 @@ typedef struct {
     String8 runtime_name; /* what a runtime of the program's calls it; empty if none does */
     b32 stack;            /* a thread's stack: a thread's stack pointer is in it, or once was */
     u32 mmaps, mmap_site; /* the program's mmaps seen in it, and the site of the first */
+    u64 mmap_lo, mmap_hi; /* and where that one is: what lies beside it may be another's */
 } MappingSeen;
 
 /* so many pointers in the chunks of one call site to those of another */

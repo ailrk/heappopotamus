@@ -27,6 +27,7 @@ enum {
     SAYS = 256,
     TOLD = (LONGEST + PIECE) / 8,
     KIND_HALF = 8,
+    OTHERS = SEARCH_WHOSE,
 };
 
 typedef struct {
@@ -43,7 +44,8 @@ typedef struct {
 typedef struct {
     u64 hash, addr;
     u32 count, bytes, letters;
-    u8 as, head_len, pad[2];
+    u8 as, head_len;
+    u16 whose; /* the first one's; OTHERS: some are another's */
     u8 head[HEAD];
 } Entry;
 
@@ -86,6 +88,8 @@ struct HeapSearch {
     u64 *hits; /* the address << 8 | as */
     u64 hits_most;
     /* texts */
+    u32 (*whose)(void *whose_of, u64 addr);
+    void *whose_of;
     u32 min_letters;
     u8 never[256]; /* the bytes no text has */
     u8 *kinds;     /* letter_kind of each letter of two bytes; KIND_HALF: half of one of four */
@@ -217,6 +221,8 @@ internal void text_add(HeapSearch *s, u64 hash, u64 addr, u8 const *p, u32 len, 
     if (*slot) {
         Entry *e = &sh->items[*slot - 1];
         e->count += e->count != ~0u;
+        if (s->whose && !(e->whose & OTHERS) && s->whose(s->whose_of, addr) != e->whose)
+            e->whose |= OTHERS;
         return;
     }
     if (sh->count == s->shard_most && !sh->full) {
@@ -240,6 +246,7 @@ internal void text_add(HeapSearch *s, u64 hash, u64 addr, u8 const *p, u32 len, 
     }
     Entry *e = &sh->items[sh->count++];
     *e = (Entry){ .hash = hash, .addr = addr, .count = 1, .bytes = len, .letters = letters, .as = (u8)as };
+    e->whose = s->whose ? (u16)s->whose(s->whose_of, addr) : 0;
     e->head_len = (u8)Min(len, (u32)HEAD);
     MemCopy(e->head, p, e->head_len);
     *slot = sh->count;
@@ -811,6 +818,8 @@ HeapSearch *Search_Begin(Memory *mem, Mappings maps, SearchAsk ask, String8 *wro
     s->arena = arena;
     s->mem = mem;
     s->kind = ask.kind;
+    s->whose = ask.whose;
+    s->whose_of = ask.whose_of;
     s->pages_fd = -1;
     String8 no = { 0 };
     switch (ask.kind) {
@@ -1000,7 +1009,9 @@ u32 Search_Texts(HeapSearch *s, Arena *arena, u64 skip, u32 max, SearchText *out
                            .cost = (u64)(e->count - 1) * e->bytes,
                            .addr = e->addr,
                            .hash = e->hash,
-                           .as = (SearchAs)e->as };
+                           .as = (SearchAs)e->as,
+                           .whose = e->whose & ~(u32)OTHERS,
+                           .others = (e->whose & OTHERS) != 0 };
         /* only the first few bytes are kept here: the rest is read again, if it is still the same */
         ArenaTemp scratch = ScratchGet(&arena, 1);
         u8 const *p = e->head;

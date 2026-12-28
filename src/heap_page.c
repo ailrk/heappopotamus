@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include "heap_search.h"
+#include "heap_whose.h"
 
 /* what a word that may be a pointer points to, said short: a chunk on the map, code (its function), or
  * a mapping; empty if none of these */
@@ -3761,8 +3762,61 @@ internal String8 search_far(Arena *arena, SearchState const *is) {
     return Str8F(arena, "still reading, %llu %% so far", (unsigned long long)(is->all ? is->done * 100 / is->all : 0));
 }
 
-b32 Map_Texts(Map *map, HeapSearch *texts, Arena *arena, u64 k, String8 *text, String8 *spans) {
+/* `parse_row`, or `parse_row, others`: in so many places at most */
+internal String8 whose_short(Whose *whose, Arena *arena, u32 who, b32 others, u32 places) {
+    String8 more = others ? Str8Lit(", others") : Str8(0, 0);
+    return Str8F(arena, "%.*s%.*s", Str8Expand(cut_to(arena, Whose_Name(whose, who), places - (u32)more.size)),
+                 Str8Expand(more));
+}
+
+/* whose the places of a search are, the most first: `parse_row 290   main 20   freed 2`. At most `shown` of them by name */
+internal void pen_whose(Pen *pen, Whose *whose, HeapSearch *const *of, u32 searches, u32 shown) {
     enum {
+        AT_ONCE = 4096,
+        COUNTED = 1 << 22 /* so many are looked at each time the page is shown */
+    };
+    ArenaTemp t = ScratchGet(&pen->arena, 1);
+    u64 *counts = Whose_Counts(t.arena), rest = 0;
+    SearchHit *hits = PushArrayNoZero(t.arena, SearchHit, AT_ONCE);
+    for (u32 s = 0; s < searches; s++) {
+        if (!of[s])
+            continue;
+        u64 at = 0;
+        for (u32 n; at < COUNTED && (n = Search_Hits(of[s], at, AT_ONCE, hits)); at += n)
+            for (u32 i = 0; i < n; i++)
+                counts[Whose_At(whose, hits[i].addr)]++;
+        rest += Search_Now(of[s]).hits - at;
+    }
+    u32 n;
+    WhoseCount *each = Whose_Counted(whose, t.arena, counts, &n);
+    u64 others = 0;
+    char const *between = "";
+    for (u32 i = 0; i < n; i++) {
+        b32 last = each[i].whose <= WHOSE_FREED; /* (those are always told) */
+        others += i >= shown && !last ? each[i].count : 0;
+        if (others && (last || i + 1 == n)) {
+            pen_put(pen, Str8F(pen->arena, "%sothers ", between), 0);
+            pen_put(pen, Types_Number(pen->arena, others), Paint_Number);
+            others = 0;
+        }
+        if (i >= shown && !last)
+            continue;
+        String8 name = cut_to(pen->arena, Whose_Name(whose, each[i].whose), 32);
+        pen_put(pen, Str8F(pen->arena, "%s%.*s ", between, Str8Expand(name)), last ? Paint_Comment : 0);
+        pen_put(pen, Types_Number(pen->arena, each[i].count), Paint_Number);
+        between = "   ";
+    }
+    if (rest)
+        pen_put(pen, Str8F(pen->arena, "   not looked at %.*s", Str8Expand(Types_Number(pen->arena, rest))),
+                Paint_Comment);
+    pen_newline(pen);
+    ScratchRelease(t);
+}
+
+b32 Map_Texts(Map *map, HeapSearch *texts, Whose *whose, Arena *arena, u64 k, String8 *text, String8 *spans) {
+    enum {
+        FROM = 31, /* the columns of whose it is, and of the text */
+        TEXT = 57,
         WIDEST = 100
     };
     if (!k || k > Max(map->texts_pages, 1u))
@@ -3794,7 +3848,7 @@ b32 Map_Texts(Map *map, HeapSearch *texts, Arena *arena, u64 k, String8 *text, S
             Paint_Comment);
     pen_newline(&pen);
     pen_newline(&pen);
-    pen_put(&pen, Str8Lit("times  copies take  each      text"), Paint_Heading);
+    pen_put(&pen, Str8Lit("times  copies take  each      from                      text"), Paint_Heading);
     pen_newline(&pen);
     for (u32 i = 0; i < count; i++) {
         SearchText const *t = &rows[i];
@@ -3804,7 +3858,11 @@ b32 Map_Texts(Map *map, HeapSearch *texts, Arena *arena, u64 k, String8 *text, S
         pen_put(&pen, t->cost ? Types_Size(arena, t->cost) : Str8Lit("-"), t->cost ? 0 : Paint_Comment)->key = key;
         pen_to(&pen, 21);
         pen_put(&pen, Types_Size(arena, t->bytes), Paint_Comment)->key = key;
-        pen_to(&pen, 31);
+        pen_to(&pen, FROM);
+        pen_put(&pen, whose_short(whose, arena, t->whose, t->others, TEXT - FROM - 2),
+                t->whose <= WHOSE_FREED ? Paint_Comment : 0)
+            ->key = key;
+        pen_to(&pen, TEXT);
         String8 says = Str8F(arena, "\"%.*s\"", Str8Expand(ends_shown(arena, t->says)));
         pen_put(&pen, value_short(arena, says, t->whole ? 0 : t->letters, WIDEST), Paint_String)->key = key;
         pen_newline(&pen);
@@ -3879,8 +3937,24 @@ internal String8 from_utf16(Arena *arena, u8 const *bytes, u64 size) {
     return Str8(out, at);
 }
 
-b32 Map_TextPanel(Map *map, Proc *p, SearchText const *of, HeapSearch *places, Arena *arena, String8 *text,
-                  String8 *spans) {
+/* what a place is in, in a few words: `parse_row, 96 B, +8`; a variable by its name; else whose it is */
+internal String8 place_in(Map *map, Whose *whose, Arena *arena, u64 addr) {
+    Look const *look = map->builds[map->cur].look;
+    String8 name = Whose_Name(whose, Whose_At(whose, addr));
+    i64 at = Look_ChunkAt(look->chunks, look->count, addr);
+    if (at >= 0 && !Str8HasPrefix(look->sites[look->site[at]].name, Str8Lit(SITE_STACKS))) {
+        Chunk const *c = &look->chunks[at];
+        return Str8F(arena, "%.*s, %.*s, +%llu", Str8Expand(name), Str8Expand(Map_SizeText(arena, c->size)),
+                     (unsigned long long)(addr - c->addr));
+    }
+    String8 variable = Whose_Variable(whose, arena, addr);
+    if (variable.size)
+        return Str8F(arena, "%.*s, in %.*s", Str8Expand(variable), Str8Expand(name));
+    return name;
+}
+
+b32 Map_TextPanel(Map *map, Proc *p, SearchText const *of, HeapSearch *places, Whose *whose, Arena *arena,
+                  String8 *text, String8 *spans) {
     enum {
         BYTES = 60000,
         PLACES = 60
@@ -3907,6 +3981,11 @@ b32 Map_TextPanel(Map *map, Proc *p, SearchText const *of, HeapSearch *places, A
             pen_line(&pen, Str8F(arena, "and %.*s more", Str8Expand(Types_Size(arena, of->bytes - size))),
                      Paint_Comment);
     }
+    if (places && Search_Now(places).hits) {
+        pen_part(&pen, Str8Lit("from"));
+        pen_to(&pen, 0);
+        pen_whose(&pen, whose, &places, 1, 12);
+    }
     pen_part(&pen, Str8Lit("places"));
     if (places) {
         SearchState is = Search_Now(places);
@@ -3914,15 +3993,9 @@ b32 Map_TextPanel(Map *map, Proc *p, SearchText const *of, HeapSearch *places, A
         u32 n = Search_Hits(places, 0, PLACES, hits);
         for (u32 i = 0; i < n; i++) {
             pen_to(&pen, 0);
-            String8 in = word_says(map, p, arena, hits[i].addr);
             panel_pointer(&pen, map, p, hits[i].addr, Str8(0, 0));
-            for (String8 const *lead =
-                     (String8 const[]){ Str8Lit("pointer to "), Str8Lit("pointer into "), Str8(0, 0) };
-                 lead->size; lead++)
-                if (Str8HasPrefix(in, *lead))
-                    in = Str8Skip(in, lead->size);
             pen_to(&pen, 0);
-            pen_put(&pen, in.size ? in : Str8Lit("in memory that isn't on the map"), Paint_Comment);
+            pen_put(&pen, place_in(map, whose, arena, hits[i].addr), Paint_Comment);
             pen_newline(&pen);
         }
         String8 far = search_far(arena, &is);
@@ -3945,8 +4018,38 @@ b32 Map_TextPanel(Map *map, Proc *p, SearchText const *of, HeapSearch *places, A
 /* ---- what was looked for ---- */
 
 /* so many places of the one search and the other can be told: the numbers first, if it is one */
-internal u64 found_kept(HeapSearch *s) {
-    return s ? Search_Now(s).kept : 0;
+internal u64 found_kept(FoundPart part) {
+    return part.search ? Search_Now(part.search).kept : 0;
+}
+
+void Map_FoundOrder(FoundPart *part, Whose *whose) {
+    enum {
+        AT_ONCE = 4096,
+        ORDERED = 1 << 22
+    };
+    u32 n = (u32)Min(found_kept(*part), (u64)ORDERED), next[3] = { 0 }, count[3] = { 0 };
+    u8 *rank = malloc(n + 1);
+    u32 *order = malloc((n + 1) * sizeof(u32));
+    if (!rank || !order) { /* (then they stand by address, as before) */
+        free(rank);
+        free(order);
+        return;
+    }
+    ArenaTemp t = ScratchGet(0, 0);
+    SearchHit *hits = PushArrayNoZero(t.arena, SearchHit, AT_ONCE);
+    for (u32 at = 0, got; at < n && (got = Search_Hits(part->search, at, Min((u32)AT_ONCE, n - at), hits)); at += got)
+        for (u32 i = 0; i < got; i++) {
+            u32 who = Whose_At(whose, hits[i].addr);
+            count[rank[at + i] = who == WHOSE_FREED ? 2 : who == WHOSE_UNKNOWN ? 1 : 0]++;
+        }
+    next[1] = count[0];
+    next[2] = count[0] + count[1];
+    for (u32 i = 0; i < n; i++)
+        order[next[rank[i]]++] = i;
+    ScratchRelease(t);
+    free(rank);
+    part->order = order;
+    part->ordered = n;
 }
 
 u32 Map_FoundCount(FoundWord const *of) {
@@ -3963,6 +4066,24 @@ internal String8 as_word(SearchAs as) {
         [As_U8] = "number, 1 byte",
     };
     return Str8C(words[as]);
+}
+
+/* how long the letter in UTF-8 at p is; 0: none is, or not all of it */
+internal u32 letter_at(u8 const *p, usize left) {
+    u32 n = p[0] < 0x80                   ? 1
+            : p[0] >= 0xc2 && p[0] < 0xe0 ? 2
+            : (p[0] & 0xf0) == 0xe0       ? 3
+            : p[0] >= 0xf0 && p[0] < 0xf5 ? 4
+                                          : 0;
+    if (!n || n > left || p[0] < 32 || p[0] == 127)
+        return 0;
+    for (u32 i = 1; i < n; i++)
+        if ((p[i] & 0xc0) != 0x80)
+            return 0;
+    if ((p[0] == 0xe0 && p[1] < 0xa0) || (p[0] == 0xed && p[1] >= 0xa0) || (p[0] == 0xf0 && p[1] < 0x90) ||
+        (p[0] == 0xf4 && p[1] >= 0x90))
+        return 0; /* (longer than it need be, or no letter's number) */
+    return n;
 }
 
 /* the text a place is in: what of it stands before it, and it with what comes after. Up to `most` bytes to each side; false: it
@@ -3990,24 +4111,19 @@ internal b32 found_around(Proc *p, Arena *arena, SearchHit const *hit, u32 most,
         return b_false;
     behind = back ? behind : here;
     u32 from = (u32)back, to = hit->len;
-    while (from >= wide) {
-        u64 c = GetLE(behind + from - wide, wide);
-        if (c < 32 || c == 127)
-            break;
-        from -= wide;
+    for (u32 n = 1; wide == 1 && n;) {
+        u32 at = from;
+        while (at && from - at < 4 && (at == from || (behind[at] & 0xc0) == 0x80))
+            at--;
+        n = from && letter_at(behind + at, from - at) == from - at ? from - at : 0;
+        from -= n;
     }
-    while (to + wide <= len) {
-        u64 c = GetLE(here + to, wide);
-        if (c < 32 || c == 127)
-            break;
-        to += wide;
-    }
-    if (wide == 1) { /* (never in the middle of a letter) */
-        while (from < back && (behind[from] & 0xc0) == 0x80)
-            from++;
-        while (to > hit->len && to < len && (here[to] & 0xc0) == 0x80)
-            to--;
-    }
+    for (u32 n; wide == 1 && to < len && (n = letter_at(here + to, len - to));)
+        to += n;
+    while (wide == 2 && from >= 2 && GetLE(behind + from - 2, 2) >= 32 && GetLE(behind + from - 2, 2) != 127)
+        from -= 2;
+    while (wide == 2 && to + 2 <= len && GetLE(here + to, 2) >= 32 && GetLE(here + to, 2) != 127)
+        to += 2;
     *before = Str8Copy(arena, Str8((u8 *)behind + from, back - from));
     *after = Str8Copy(arena, Str8((u8 *)here, to));
     if (wide == 2) {
@@ -4040,22 +4156,18 @@ internal b32 found_as_text(SearchHit const *hit) {
     return hit->as == As_Utf8 || hit->as == As_Utf16 || hit->as == As_Bytes;
 }
 
-internal u32 found_rows(FoundWord const *of, u64 first, u32 max, SearchHit *out) {
-    u64 numbers = found_kept(of->number);
-    u32 n = first < numbers ? Search_Hits(of->number, first, max, out) : 0;
-    if (n < max && of->text)
-        n += Search_Hits(of->text, first + n - Min(first + n, numbers), max - n, out + n);
-    return n;
+internal u32 part_rows(FoundPart part, u64 first, u32 max, SearchHit *out) {
+    u32 n = 0;
+    for (; n < max && first + n < part.ordered; n++)
+        if (!Search_Hits(part.search, part.order[first + n], 1, &out[n]))
+            break;
+    return n < max && part.search ? n + Search_Hits(part.search, first + n, max - n, out + n) : n;
 }
 
-/* where an address is, without the word before it that the panel of pointers has */
-internal String8 found_in(Map *map, Proc *p, Arena *arena, u64 addr) {
-    String8 in = word_says(map, p, arena, addr);
-    String8 const leads[] = { Str8Lit("pointer to "), Str8Lit("pointer into ") };
-    for (u32 i = 0; i < ArrayCount(leads); i++)
-        if (Str8HasPrefix(in, leads[i]))
-            return Str8Skip(in, leads[i].size);
-    return in.size ? in : Str8Lit("in memory that isn't on the map");
+internal u32 found_rows(FoundWord const *of, u64 first, u32 max, SearchHit *out) {
+    u64 numbers = found_kept(of->number);
+    u32 n = first < numbers ? part_rows(of->number, first, max, out) : 0;
+    return n < max ? n + part_rows(of->text, first + n - Min(first + n, numbers), max - n, out + n) : n;
 }
 
 b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, String8 *text, String8 *spans) {
@@ -4066,21 +4178,25 @@ b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, Strin
     if (!k || k > Max(map->found_pages, 1u))
         return b_false;
     Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
-    SearchState texts = of->text ? Search_Now(of->text) : (SearchState){ .ended = b_true };
-    SearchState numbers = of->number ? Search_Now(of->number) : (SearchState){ .ended = b_true };
+    SearchState texts = of->text.search ? Search_Now(of->text.search) : (SearchState){ .ended = b_true };
+    SearchState numbers = of->number.search ? Search_Now(of->number.search) : (SearchState){ .ended = b_true };
     String8 far = search_far(arena, texts.ended ? &numbers : &texts);
     pen_topic(&pen, value_short(arena, Str8F(arena, "\"%.*s\"", Str8Expand(ends_shown(arena, of->word))), 0, 60),
               Str8F(arena, "%.*s time%s as text%s%s%s%.*s", Str8Expand(Types_Number(arena, texts.hits)),
                     texts.hits == 1 ? "" : "s", of->any_case ? ", in capitals or not" : "",
-                    of->number ? Str8CStr(arena, Str8F(arena, ", %.*s as a number",
-                                                       Str8Expand(Types_Number(arena, numbers.hits))))
-                               : "",
+                    of->number.search ? Str8CStr(arena, Str8F(arena, ", %.*s as a number",
+                                                              Str8Expand(Types_Number(arena, numbers.hits))))
+                                      : "",
                     far.size ? "; " : "", Str8Expand(far)));
     pen_line(&pen,
              texts.gone || numbers.gone
                  ? Str8Lit("the program ended while it was read: this is not all of it")
                  : Str8Lit("also in what nobody uses any more, as long as nothing is written over it"),
              Paint_Comment);
+    if (texts.hits + numbers.hits) {
+        pen_put(&pen, Str8Lit("in  "), Paint_Heading);
+        pen_whose(&pen, of->whose, (HeapSearch *const[]){ of->number.search, of->text.search }, 2, 6);
+    }
     pen_newline(&pen);
 
     SearchHit *rows = PushArray(arena, SearchHit, FOUND_ROWS);
@@ -4112,7 +4228,8 @@ b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, Strin
         pen_to(&pen, 17 + THERE + 2);
         pen_put(&pen, as_word(hit->as), Paint_Comment)->key = key;
         pen_to(&pen, 17 + THERE + 2 + 17);
-        pen_put(&pen, found_in(map, p, arena, hit->addr), 0)->key = key;
+        u32 who = Whose_At(of->whose, hit->addr);
+        pen_put(&pen, place_in(map, of->whose, arena, hit->addr), who <= WHOSE_FREED ? Paint_Comment : 0)->key = key;
         pen_newline(&pen);
     }
     if (!count)
@@ -4169,7 +4286,7 @@ b32 Map_FoundPanel(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, 
     pen_to(&pen, 0);
     panel_pointer(&pen, map, p, hit.addr, Str8(0, 0));
     pen_to(&pen, 0);
-    pen_put(&pen, found_in(map, p, arena, hit.addr), Paint_Comment);
+    pen_put(&pen, place_in(map, of->whose, arena, hit.addr), Paint_Comment);
     pen_newline(&pen);
     *text = Str8Copy(arena, OutString(&pen.out));
     *spans = spans_text(arena, &pen.spans);
