@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 /* ================================================================== */
 /* GHC                                                                 */
@@ -1460,6 +1461,7 @@ typedef struct {
     /* of the old, what isn't in the oldest generation yet and is moved on by a small collection, too: 1, by the very next; 2, by
      * one of its own generation (only with more than two) */
     u8 *passing;
+    b32 one; /* there is but one generation: every collection moves everything, and all that is old is passing */
     u32 *want;
     u64 *src;
     u64 when, big; /* the collections there had been as it began (ghc_collections_of) */
@@ -1483,7 +1485,7 @@ internal GhcReading reading_begin(Proc *p, Arena *arena, Chunk const *chunks, u3
      * at 40, dest_no at 42) that they are of generation 0 and go to generation 0 next; what a collection has kept goes on
      * to 1, though it be in 0 for one more. Only with one generation all that is old goes from 0 to 0, too, and is told by
      * its flag; else a flag there says nothing: a block for pinned bytes (a ByteString's) has it from the beginning */
-    b32 one = ghc_one_generation(p);
+    r.one = ghc_one_generation(p);
     r.before = descriptors(p, arena, chunks, n);
     for (u32 i = 0; i < n; i++) {
         u8 const *desc = r.before + (usize)i * GHC_BDESCR;
@@ -1491,8 +1493,12 @@ internal GhcReading reading_begin(Proc *p, Arena *arena, Chunk const *chunks, u3
         r.want[i] = (u32)Min(GHC_COUNTED(&chunks[i]), 0xfffffff0ull);
         r.total += r.want[i];
         r.young[i] = GetLE(desc, 8) == chunks[i].addr && GetLE(desc + 40, 4) == 0 &&
-                     !(one && (GetLE(desc + 46, 2) & GHC_BF_EVACUATED));
-        r.passing[i] = r.young[i] || GetLE(desc + 40, 2) == GetLE(desc + 42, 2) ? 0 : GetLE(desc + 40, 2) == 0 ? 1 : 2;
+                     !(r.one && (GetLE(desc + 46, 2) & GHC_BF_EVACUATED));
+        r.passing[i] = r.young[i]                                   ? 0
+                       : r.one                                      ? 1
+                       : GetLE(desc + 40, 2) == GetLE(desc + 42, 2) ? 0
+                       : GetLE(desc + 40, 2) == 0                   ? 1
+                                                                    : 2;
     }
     return r;
 }
@@ -1588,8 +1594,9 @@ internal void reading_index(GhcReading *r, Arena *arena) {
             r->read.group[(r->read.chunks[i].addr + at - r->read.lo) / GHC_BLOCK] = i + 1;
 }
 
-/* one count of these block groups; false: a collection came between (strict: reading_holds) */
-internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, b32 strict, Arena *arena, HeapTypes *out) {
+/* one count of these block groups; false: a collection came between (strict: reading_holds). walked: how many there had been before
+ * they were walked (ghc_collections), 0 if that isn't known */
+internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, b32 strict, u64 walked, Arena *arena, HeapTypes *out) {
     enum {
         LINKS = 1 << 16
     };
@@ -1606,6 +1613,11 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, b32 strict, Arena *a
     GhcReading reading = reading_begin(p, t.arena, chunks, n);
     GhcRead *read = &reading.read;
     u8 const *young = reading.young, *before = reading.before;
+    if (reading.one &&
+        walked != reading.when) { /* (its blocks are other ones by now, and a part of them would look like all) */
+        ScratchRelease(t);
+        return b_false;
+    }
     /* held whole while it is counted, for what points to what; a heap past that is counted without its links */
     b32 linked = reading.total <= MB(512) && read->blocks <= (1u << 24);
 
@@ -1716,6 +1728,35 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, b32 strict, Arena *a
     return b_true;
 }
 
+/* what is old with one generation, by its blocks: so many, and filled so far */
+internal u64 one_old(Proc *p, Chunk const *chunks, u32 n, u64 *used) {
+    ArenaTemp t = ScratchGet(0, 0);
+    u8 *now = descriptors(p, t.arena, chunks, n);
+    u64 count = 0;
+    *used = 0;
+    for (u32 i = 0; i < n; i++)
+        if (GetLE(now + (usize)i * GHC_BDESCR + 46, 2) & GHC_BF_EVACUATED) {
+            count++;
+            *used += GetLE(now + (usize)i * GHC_BDESCR + 8, 8) - chunks[i].addr;
+        }
+    ScratchRelease(t);
+    return count;
+}
+
+/* With one generation (+RTS -G1) all that is old looks new while a collection runs, and one is only counted once it has ended. While
+ * it runs it fills ever more blocks: so it is asked twice */
+internal b32 one_at_rest(Proc *p, Chunk const *chunks, u32 n, u32 allocator, u64 walked, Arena *arena) {
+    enum {
+        BETWEEN_US = 2000
+    };
+    u64 was_used, used;
+    u64 was = one_old(p, chunks, n, &was_used);
+    usleep(BETWEEN_US);
+    u32 now_n = 0;
+    Chunk const *now = ghc_walk(p, Proc_Maps(p, arena), allocator, arena, &now_n);
+    return now_n && one_old(p, now, now_n, &used) == was && used == was_used && ghc_collections(p) == walked;
+}
+
 internal b32 ghc_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
     enum {
         TIMES = 8,
@@ -1724,9 +1765,12 @@ internal b32 ghc_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
     if (!n)
         return b_false;
     u32 allocator = chunks[0].allocator;
+    u64 walked = 0;
     for (u32 i = 0; i < TIMES; i++) {
-        if (ghc_count(p, chunks, n, i < STRICT, arena, out))
+        if (ghc_count(p, chunks, n, i < STRICT, walked, arena, out) &&
+            (!ghc_one_generation(p) || one_at_rest(p, chunks, n, allocator, walked, arena)))
             return b_true;
+        walked = ghc_collections(p);
         chunks = ghc_walk(p, Proc_Maps(p, arena), allocator, arena, &n);
     }
     return b_false;
