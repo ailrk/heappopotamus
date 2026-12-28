@@ -488,6 +488,7 @@ Look *Shape_Look(Look *of, Memory *memory, ShapeFrom what) {
     look->unheld_chunks = 0;  /* (of whole sites, and a shape has parts of them) */
     look->unheld_bytes = 0;
     look->all = what.all;
+    look->held_by = 0;
     look->count = 0;
     look->chunks = PushArray(arena, Chunk, 1);
     look->site = PushArray(arena, u32, 1);

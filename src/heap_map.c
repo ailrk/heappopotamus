@@ -1264,15 +1264,18 @@ b32 Map_ViewChanges(Map *map, Visible const *vis) {
         ScratchRelease(t);
         return b_true;
     }
+    b32 other_picked = b_false; /* another bucket selected: who holds it is to be said */
     for (u32 i = 0; i < b->bucket_count; i++) {
         BuiltBucket *bk = &b->buckets[i];
-        b32 selected = sel == (i64)i || (vis && Str8Match(bk->id, vis->sel)) || b->linked[i];
+        b32 picked = vis && Str8Match(bk->id, vis->sel);
+        other_picked |= picked && b->look->held_by && b->sel_bucket != Str8Hash(bk->id);
+        b32 selected = sel == (i64)i || picked || b->linked[i];
         bx[i] = (BucketBox){ bk->x, bk->y, bk->w, bk->h, bk->count, selected, bk->promoted, bk->piece };
     }
     u8 *shown = PushArray(t.arena, u8, b->bucket_count);
     b32 pending = b_false;
     decide(t.arena, bx, b->bucket_count, vis, shown, &pending);
-    b32 differs = view_reads(vis) != b->texts && b->promoted > 0;
+    b32 differs = other_picked || (view_reads(vis) != b->texts && b->promoted > 0);
     for (u32 i = 0; i < b->bucket_count && !differs; i++)
         differs = (b32)shown[i] != b->buckets[i].promoted;
     ScratchRelease(t);
@@ -2081,6 +2084,40 @@ internal int site_link_cmp(void const *a, void const *b, void *ctx) {
     return x->from != y->from ? (x->from < y->from ? -1 : 1) : x->to < y->to ? -1 : x->to > y->to;
 }
 
+/* Which sites hold what is picked, a chunk or a bucket's: the pointers of each site into it (by site), as last asked of
+ * all there is. Those of a site with a chunk shown that points into it are left out: it says so itself */
+internal u64 *holders_of(Arena *arena, Look const *look, TNode const *picked, ChunkInfo const *info,
+                         Shown const *shown_of) {
+    u64 *of = PushArray(arena, u64, look->site_count + 1);
+    HeldBy const *by = look->held_by;
+    Chunk const *chunks = look->chunks;
+    u32 const *members = picked->kind == N_Chunk ? &picked->chunk : picked->members;
+    u32 count = picked->kind == N_Chunk ? 1 : picked->nmembers;
+    for (u32 j = 0; j < count; j++) {
+        Chunk const *c = &chunks[members[j]];
+        if (c->born_ns != BORN_BEFORE && c->born_ns > by->latest_born)
+            continue; /* (its address was another's as it was asked) */
+        for (u32 k = SortedFrom(by->links, by->count, to, c->addr); k < by->count && by->links[k].to == c->addr; k++)
+            if (by->links[k].from < look->site_count)
+                of[by->links[k].from] += by->links[k].count;
+    }
+    for (u32 i = 0; i < look->count; i++) {
+        if (!info[i].shown || !of[look->site[i]])
+            continue;
+        Shown const *in = &shown_of[info[i].shown - 1];
+        for (u32 off = 0; off + 8 <= in->got; off += 8) {
+            u64 word = GetLE(in->bytes + off, 8);
+            if (word < chunks[0].addr || !Refs_May(in->refs.bits ? &in->refs : 0, 0, off))
+                continue;
+            i64 to = Look_ChunkAt(chunks, look->count, word);
+            for (u32 j = 0; to >= 0 && j < count; j++)
+                if (members[j] == (u32)to)
+                    of[look->site[i]] = 0;
+        }
+    }
+    return of;
+}
+
 b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const *vis) {
     b32 by_line = view == View_Site && Types_SitesToo(map, look, memory);
     if (view == View_Type || by_line)
@@ -2469,8 +2506,10 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                 }
             }
             for (u32 bi = 0; bi < bucket_total && sel_bucket < 0; bi++)
-                if (Str8Match(nodes[bucket_first + bi].id, vis->sel))
+                if (Str8Match(nodes[bucket_first + bi].id, vis->sel)) {
                     sel_bucket = bucket_first + bi;
+                    b->sel_bucket = nodes[sel_bucket].key;
+                }
         }
         for (u32 bi = 0; bi < bucket_total; bi++) {
             TNode *bn = &nodes[bucket_first + bi];
@@ -2715,7 +2754,8 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     index_add(map, &o, OutString(&edges));
     /* Which site's chunks point to which other's, of all there are: the chunks shown say their own pointers alone, and
      * of a site whose holders are not in sight the window would say that nothing holds it. Not beside what is said chunk
-     * by chunk */
+     * by chunk. And of what is picked, a bucket or a chunk, which sites hold that very one; what is said there is
+     * not said of its site again */
     if (view == View_Site && look->site_link_count && !look->reach) {
         u8 *shows = PushArray(aside.arena, u8, group_count + 1);           /* the site has chunks that say their own */
         u32 *group_of = PushArray(aside.arena, u32, look->site_count + 1); /* + 1 */
@@ -2723,13 +2763,34 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
             group_of[site[i]] = info[i].group + 1;
             shows[info[i].group] |= info[i].shown != 0;
         }
+        TNode const *picked = 0;
+        for (u32 i = bucket_first; i < node_count && look->held_by && vis && vis->sel.size && !picked; i++)
+            if (((nodes[i].kind == N_Bucket && nodes[i].nmembers) || nodes[i].kind == N_Chunk) &&
+                Str8Match(nodes[i].id, vis->sel))
+                picked = &nodes[i];
+        u64 *holds = 0; /* by site: its pointers into what is picked */
+        u32 picked_group = 0;
+        if (picked) {
+            holds = holders_of(aside.arena, look, picked, info, shown_of);
+            picked_group = info[picked->kind == N_Chunk ? picked->chunk : picked->members[0]].group + 1;
+        }
         u32 said = 0;
-        SiteLink *holders = PushArray(aside.arena, SiteLink, look->site_link_count + 1);
+        SiteLink *holders = PushArray(aside.arena, SiteLink, look->site_link_count + look->site_count + 1);
+        for (u32 i = 0; i < look->site_count && holds; i++)
+            if (holds[i] && group_of[i] && group_of[i] != picked_group)
+                holders[said++] = (SiteLink){ group_of[i], (u32)(picked - nodes), holds[i] };
         for (u32 i = 0; i < look->site_link_count; i++) {
             SiteLink l = look->site_links[i];
             u32 from = l.from < look->site_count ? group_of[l.from] : 0,
                 to = l.to < look->site_count ? group_of[l.to] : 0;
-            if (from && to && from != to && !shows[from - 1])
+            if (!from || !to || from == to || shows[from - 1])
+                continue;
+            if (holds && to == picked_group) { /* (a site's name can be two sites' of one box: from each what it has) */
+                u64 there = Min(holds[l.from], l.count);
+                holds[l.from] -= there;
+                l.count -= there;
+            }
+            if (l.count)
                 holders[said++] = (SiteLink){ from, to, l.count };
         }
         Sort(holders, said, sizeof(SiteLink), site_link_cmp, 0);
