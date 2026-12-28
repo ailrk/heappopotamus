@@ -3080,6 +3080,7 @@ internal Runtime const Runtime_Beam = {
     .values = beam_values,
     .value_at = beam_value_at,
     .held_by = beam_held_by,
+    .part = "the heaps of its processes; its tables and large binaries are told by type (g)",
 };
 
 HEAP_RUNTIME_EXPORT(Runtime_Beam);

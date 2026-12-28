@@ -2131,6 +2131,9 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                 nodes[0].name =
                     Str8F(arena, "%.*swhat %s made is told by type (g)", Str8Expand(nodes[0].name), types->language);
         }
+        if (walked && types && types->part)
+            nodes[0].name =
+                Str8F(arena, "%.*s; of what %s made only %s", Str8Expand(nodes[0].name), types->language, types->part);
         if (look->note.size)
             nodes[0].name = Str8F(arena, "%.*s  %.*s", Str8Expand(nodes[0].name), Str8Expand(look->note));
     }
@@ -2167,10 +2170,13 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
                     !chunks[gr->chunks[k]].allocator)
                     its = 0;
             String8 rest = Str8Trim(Str8Skip(gn->name, gr->name.size));
-            gr->name = its && its->language ? Str8F(arena, "what %s made", its->language)
-                                            : Str8Lit("not seen being allocated");
+            gr->name = its && its->language
+                           ? Str8F(arena, "%swhat %s made", its->part ? "a part of " : "", its->language)
+                           : Str8Lit("not seen being allocated");
             gr->brief = its && its->language ? Str8F(arena, "%s's", its->language) : Str8Lit("not seen");
-            gn->name = its && its->language
+            gn->name = its && its->language && its->part
+                           ? Str8F(arena, "%.*s  %.*s: %s", Str8Expand(gr->name), Str8Expand(rest), its->part)
+                       : its && its->language
                            ? Str8F(arena, "%.*s  %.*s, by which calls is not known; %s", Str8Expand(gr->name),
                                    Str8Expand(rest),
                                    its->types ? "by type (g) says what it is" : "by address (g) tells it apart")

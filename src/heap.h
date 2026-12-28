@@ -523,6 +523,9 @@ typedef struct {
      * All bits are set when it is asked: it clears those of the words that are none. A chunk it can't tell of it leaves as it
      * is. p 0: the program can't be asked now (a pause, it has ended): by what is known of it already */
     void (*refs)(Proc *p, Chunk const *chunks, u8 *const *bytes, u32 const *got, u32 n, ChunkRefs *out);
+    /* set if what its walk gives is only a part of what it made: which part, and where the rest is told, for the titles
+     * where its chunks stand; 0: they are all of it */
+    char const *part;
 } Runtime;
 /* allocator id's runtime (its spec's `describe`), its plugin loaded the first time; 0 if none */
 Runtime const *Runtime_Of(u32 allocator);
