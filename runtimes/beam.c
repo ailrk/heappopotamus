@@ -374,7 +374,7 @@ typedef struct {
 } BeamRead;
 
 internal b32 beam_word(BeamRead *r, u64 at, u64 *v) {
-    if (at >= r->lo && at + 8 <= r->lo + r->n) {
+    if (at >= r->lo && r->n >= 8 && at - r->lo <= r->n - 8) {
         *v = GetLE(r->buf + (at - r->lo), 8);
         return b_true;
     }
@@ -1051,7 +1051,7 @@ internal void beam_push(BeamWalk *w, u64 term, u32 from, b32 inner) {
 
 internal BeamArea *beam_area(BeamWalk *w, u64 at, u64 bytes) {
     for (u32 i = 0; i < w->nareas; i++)
-        if (at >= w->areas[i].lo && at + bytes <= w->areas[i].lo + w->areas[i].n)
+        if (at >= w->areas[i].lo && w->areas[i].n >= bytes && at - w->areas[i].lo <= w->areas[i].n - bytes)
             return &w->areas[i];
     return 0;
 }
