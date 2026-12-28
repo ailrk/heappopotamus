@@ -64,7 +64,6 @@ try:
         for how in ("closed", "told to end"):
             p = serve(before=f"/bin/sleep {base + 3} &")  # (there before heappopotamus, and its child all the same)
             until(lambda: sleeping(3))
-            time.sleep(0.05)
             ask(p, "hello", "3")
             ask(p, "open", T.join([script("start", text), "site"]))
             if not until(lambda: len(sleeping(1)) == many):
@@ -90,6 +89,18 @@ try:
             for k in (1, 3):
                 for pid in sleeping(k):
                     os.kill(pid, signal.SIGKILL)
+    # there before, but only just: the shell starts it and becomes heappopotamus at once (zsh does so unasked)
+    ended = 0
+    for _ in range(20):
+        subprocess.run(["/bin/sh", "-c", f'/bin/sleep {base + 3} & exec "$0" index --after 20 /bin/sleep {base + 1}', hp],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ, XDG_STATE_HOME=folder))
+        ended += not sleeping(3)
+        if sleeping(1):
+            wrong.append("index: the program runs on")
+        for pid in sleeping(3):
+            os.kill(pid, signal.SIGKILL)
+    if ended:
+        wrong.append(f"what was started just before was ended, {ended} times of 20")
     # another program opened in the same window: the first one's go then
     p = serve()
     ask(p, "hello", "3")

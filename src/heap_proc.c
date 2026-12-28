@@ -117,8 +117,9 @@ internal void ends_watched(void);
  * heappopotamus asks to be the parent of whatever loses its own below it (PR_SET_CHILD_SUBREAPER), and ends
  * only children of its own: with each that goes, those it had started come up in its place, until none is
  * left. A child's pid is nobody else's until it is waited for, so no stranger is ever met. What is older than
- * the program was there before (whoever became heappopotamus by exec had started it), and is let be; what runs
- * with more rights than ours (sudo) can't be ended. All this is done in a signal's handler too: system calls
+ * the program was there before (whoever became heappopotamus by exec had started it), and is let be: only what
+ * such a one starts later and leaves can't be told from the program's. What runs with more rights than ours
+ * (sudo) can't be ended. All this is done in a signal's handler too: system calls
  * alone, nothing allocated */
 
 /* the program started, if one is, and when (0: none) */
@@ -273,6 +274,12 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
         munmap(ring, bytes);
         close(fd);
         return 0;
+    }
+    /* a child we have already (see end_all) is older than the program by a tick at least, the measure of
+     * /proc/PID/stat: `server & exec heappopotamus ...`, as zsh does with the last of a line, unasked */
+    if (waitid(P_ALL, 0, &(siginfo_t){ 0 }, WEXITED | WNOHANG | WNOWAIT) == 0) {
+        struct timespec tick = { 0, 1000000000 / Max(1, sysconf(_SC_CLK_TCK)) + 1000000 };
+        nanosleep(&tick, 0);
     }
     pid_t parent = getpid();
     /* (see end_all. From here on what OS_Spawn starts would be ours too, and end with the map: nothing here calls it) */
