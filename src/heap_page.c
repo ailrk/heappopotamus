@@ -44,6 +44,8 @@ internal String8 word_says(Map *map, Proc *p, Arena *arena, u64 v) {
             if (rt && rt->region && c->cls)
                 rt->region(c->cls, arena, &site);
         }
+        if (Look_IsPage(b->look, to)) /* (which object, by type is not known without asking for all) */
+            return Str8F(arena, "pointer to 0x%llx (%.*s)", (unsigned long long)v, Str8Expand(site));
         String8 at = v == c->addr ? Str8Lit("") : Str8F(arena, " +%llu", (unsigned long long)(v - c->addr));
         return Str8F(arena, "pointer to 0x%llx%.*s (%.*s, %.*s)", (unsigned long long)c->addr, Str8Expand(at),
                      Str8Expand(Map_SizeText(arena, c->size)), Str8Expand(site));
@@ -830,7 +832,8 @@ internal void page_rows(Pen *pen, Map *map, Proc *p, PageRows const *rows) {
             leads[w / 8] = to >= 0 || (v >= 4096 && Maps_Find(b->look->maps, v));
             if (to < 0)
                 continue;
-            in_ptr[w / 8] = v == b->look->chunks[to].addr
+            b32 in_page = Look_IsPage(b->look, to);
+            in_ptr[w / 8] = in_page || v == b->look->chunks[to].addr
                                 ? Str8F(arena, "  in a pointer to 0x%llx", (unsigned long long)v)
                                 : Str8F(arena, "  in a pointer to 0x%llx (0x%llx +%llu)", (unsigned long long)v,
                                         (unsigned long long)b->look->chunks[to].addr,
@@ -839,7 +842,7 @@ internal void page_rows(Pen *pen, Map *map, Proc *p, PageRows const *rows) {
             String8 named = Str8F(arena, "0x%llx", (unsigned long long)base);
             /* In the editor its bytes are bytes like others, in a colour of their own: the panel says where it leads,
              * and is the way there. Else a link over the whole of it, and over its chunk's name after the row */
-            if (tab)
+            if (tab || in_page)
                 continue;
             span_link(b, arena, span_add(&pen->spans, arena, line_no, hex0 + w * 3 + (w >= 8) + 1, 23, Paint_Type), to,
                       v);
@@ -4039,6 +4042,8 @@ internal String8 place_in(Places const *of, Arena *arena, u64 addr, u32 room) {
     Look const *look = of->map->builds[of->map->cur].look;
     String8 name = Whose_Name(of->whose, Whose_At(of->whose, addr)), behind = Str8(0, 0);
     i64 at = Look_ChunkAt(look->chunks, look->count, addr);
+    if (Look_IsPage(look, at)) /* (which object of it, is not known without asking for all) */
+        return room ? cut_to(arena, name, room) : name;
     if (at >= 0 && !Str8HasPrefix(look->sites[look->site[at]].name, Str8Lit(SITE_STACKS))) {
         Chunk const *c = &look->chunks[at];
         behind = Str8F(arena, ", %.*s, +%llu", Str8Expand(Map_SizeText(arena, c->size)),

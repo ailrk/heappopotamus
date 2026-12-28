@@ -64,6 +64,7 @@ struct Look {
     Chunk *chunks;
     u32 count;
     u32 *site;        /* each one's site */
+    b32 pages;        /* of a runtime these are pages, not objects: good for the map by type alone */
     ModelStats stats; /* live_bytes with the helpers' and the walks' chunks in it */
     u32 brk_site;     /* who moved the heap's end last (if stats.brks) */
 
@@ -121,8 +122,11 @@ String8 Look_Unnamed(Proc *p, Mappings maps, Arena *arena, String8 module, u64 p
 #define SITE_STACKS "(stacks)"
 b32 Look_Walked(String8 site); /* is it one of these (or begins so)? */
 b32 Watch_Untyped(Watch *w);   /* it is in a language that isn't read by type (Source_Untyped) */
-Look *Look_Take(Watch *w);
+/* by_type: it is for the map by type, and of a runtime that can say its pages (Runtime.walk_pages) it has these for chunks */
+Look *Look_Take(Watch *w, b32 by_type);
 Look *Look_Keep(Look *look); /* one more holder */
+/* is this chunk one of a runtime's pages, and no object (Look.pages)? What is in it only its runtime can say */
+b32 Look_IsPage(Look const *look, i64 chunk);
 void Look_Release(Look *look);
 
 /* what a shape is of: the chunk at an address (or holding it); else all the chunks of the call sites of

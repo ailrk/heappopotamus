@@ -501,7 +501,7 @@ internal b32 found_typed(Session *s, String8 words) {
  * is what an address from a crash or a debugger mostly is; chunks whose address ends so. And a name: the
  * call sites, or the regions, whose name has it. Nothing is asked of the program for it */
 internal void serve_find(Session *s, Arena *arena, u32 max, String8 words, Out *o) {
-    Look *look = s->look;
+    Look *look = s->look, *whole = 0;
     words = Str8Trim(words);
     usize more_at = OutString(o).size;
     OutStr(o, Str8Lit("0"));
@@ -517,6 +517,8 @@ internal void serve_find(Session *s, Arena *arena, u32 max, String8 words, Out *
     b32 is_hex = hex.size > 0 && hex.size <= 16;
     for (usize i = 0; i < hex.size && is_hex; i++)
         is_hex = is_hex_digit(hex.str[i]);
+    if (is_hex && look->pages) /* (by type a look has no objects of the runtime's: one that has, for this question) */
+        look = whole = Look_Take(s->watch, b_false);
     if (is_hex) {
         u64 addr = Str8ToU64(hex, 16), mask = hex.size == 16 ? ~0ull : (1ull << (4 * hex.size)) - 1;
         i64 at = Look_ChunkAt(look->chunks, look->count, addr);
@@ -560,6 +562,7 @@ internal void serve_find(Session *s, Arena *arena, u32 max, String8 words, Out *
                  word_of_address(words, look->maps) ? Str8Lit("o shows who holds it")
                  : word_of_bytes(words)             ? Str8Lit("o shows each place, as text and as bytes")
                                                     : Str8Lit("o shows each place"));
+    Look_Release(whole);
 }
 
 /* a line for the window's log: news */
@@ -1039,6 +1042,18 @@ internal b32 stand_still(Session *s) {
     return b_false;
 }
 
+/* A look with a runtime's pages for chunks shows the map by type, and no other: each object then, as it is now. (In a pause, too:
+ * what the map by type was made of has not each object's place) */
+internal void look_whole(Session *s) {
+    if (!s->look || !s->look->pages || (s->view == View_Type && !s->shape))
+        return;
+    b32 still = s->look->still;
+    Look_Release(s->look);
+    s->look = Look_Take(s->watch, b_false);
+    s->look->still = still;
+    unheld_say(s);
+}
+
 /* rebuilt if anything could have changed; true if the map did */
 internal b32 session_refresh(Session *s) {
     ModelStats st = Model_Stats(s->model);
@@ -1064,14 +1079,15 @@ internal b32 session_refresh(Session *s) {
         }
         another_say(s);
         Look_Release(s->look);
-        s->look = Look_Take(s->watch);
+        b32 by_type = s->view == View_Type && !s->view_unsaid && !s->shape;
+        s->look = Look_Take(s->watch, by_type);
         if (s->look->held && s->look->alive && !s->ended_tried) {
             /* Only the thread that ended it waits: the others would run on, and what they get would be taken for what it left.
              * They stand from here on, as they would have ended then */
             s->ended_tried = b_true;
             s->ended_still = stand_still(s);
             Look_Release(s->look);
-            s->look = Look_Take(s->watch);
+            s->look = Look_Take(s->watch, by_type);
         }
         s->look->still = s->ended_still;
         unheld_say(s);
@@ -1163,6 +1179,7 @@ internal b32 session_refresh(Session *s) {
     ScratchRelease(why);
     if (!Map_TextsPages(s->map))
         Map_SetTextsPages(s->map, 1);
+    look_whole(s);
     Memory *memory = s->paused ? s->kept : s->live;
     Look *look = s->look;
     if (s->shape) {
@@ -1183,6 +1200,8 @@ internal b32 session_refresh(Session *s) {
         s->view = View_Site;
         s->version = 0;
         Map_Forget(s->map);
+        look_whole(s);
+        look = s->look; /* (by type there was no shape) */
         changed = Map_Build(s->map, look, memory, s->view, &s->vis) || changed;
     }
     s->marks_told = b_false;
@@ -1330,9 +1349,15 @@ internal void stats_of(Session *s, Arena *arena, Out *o) {
     s->rate_ms = now;
     String8 heap = Str8Lit("heap");
     stat_row(o, heap, Str8Lit("live"), bytes_short(arena, live), -1, Str8Lit("."),
-             Str8F(arena, "%llu bytes in %u chunks: allocated and not freed yet (or found by walking a runtime's heap)",
-                   (unsigned long long)live, Map_Chunks(s->map)));
-    stat_row(o, heap, Str8Lit("chunks"), Str8F(arena, "%u", Map_Chunks(s->map)), -1, Str8(0, 0), Str8(0, 0));
+             s->look->pages
+                 ? Str8F(arena,
+                         "%llu bytes: allocated and not freed yet, and the pages of a runtime's heap, full or not",
+                         (unsigned long long)live)
+                 : Str8F(arena,
+                         "%llu bytes in %u chunks: allocated and not freed yet (or found by walking a runtime's heap)",
+                         (unsigned long long)live, Map_Chunks(s->map)));
+    if (!s->look->pages) /* (else some of them are pages) */
+        stat_row(o, heap, Str8Lit("chunks"), Str8F(arena, "%u", Map_Chunks(s->map)), -1, Str8(0, 0), Str8(0, 0));
     stat_row(o, heap, Str8Lit("events/s"),
              rate >= 10000 ? Str8F(arena, "%.0fk", rate / 1000) : Str8F(arena, "%.0f", rate), -1, Str8(0, 0),
              Str8F(arena, "allocations and frees a second, since the last look; %llu in all",
