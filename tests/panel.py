@@ -264,13 +264,12 @@ for c in (o, pear):
 # a text cut to its column has no id: what is typed is meant for all of it
 cut = [x for x in t.text("heap", "1", "values")[1] if len(x) > 4 and x[4].endswith("@" + o[2:]) and "a title that" in x[5]]
 expect("a cut text is not to be written, but in the panel", cut and all(len(x) < 8 or not x[7] for x in cut) and t.cell(o, "f0", "title")[1], cut)
-# a struct of thousands: those around the cursor, and that there are more
+# a struct of thousands: its array in parts
 b = t.chunks["big_new"][0]
 text, _, _ = t.panel(b, f"f{64 + 8 * 2000:x}")
-shown = re.findall(r"^    \[(\d+)\] +0x[0-9a-f]+ +8 +(?:struct )?Row \*", text, re.M)
+shown = re.findall(r"^      \[(\d+)\] +0x[0-9a-f]+ +8 +(?:struct )?Row \*", text, re.M)
 rows = t.fields(b, f"f{64 + 8 * 2000:x}")
-expect("of thousands of fields those around the cursor", "slot[2000]" in rows and "slot" in rows and len(shown) == 120 and "1941 fields before" in text and "more fields after" in text, [shown[:2], len(shown), text[:80]])
-expect("and at the start", "fields before" not in t.panel(b, "f0")[0] and "more fields after" in t.panel(b, "f0")[0])
+expect("of a long array the part the cursor is in, and the others closed", "slot[2000 to 2099][2000]" in rows and "slot" in rows and shown == [str(k) for k in range(2000, 2100)] and len(re.findall(r"^    \[\d+ to \d+\] ", text, re.M)) > 30 and "fields before" not in text and "more fields after" not in text, [shown[:2], len(shown), text[:300]])
 values = t.text("heap", "1", "values")[0]
 expect("the table has the first of them", "Big, 1 row; its first fields" in values and "slot[22]" in values and "slot[23]" not in values)
 

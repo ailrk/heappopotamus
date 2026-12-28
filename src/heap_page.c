@@ -502,6 +502,7 @@ typedef struct {
     String8 edit; /* an id for Map_PageWrite, if its bytes may be written */
     u64 page;
     u64 tab_page; /* that page as one of the editor's tab of bytes (the node has it); 0: it says none */
+    String8 at;   /* and the cell on it, by its key */
 } Span;
 
 typedef struct {
@@ -518,7 +519,7 @@ internal Span *span_add(Spans *sp, Arena *arena, u32 line, u32 col, u32 len, u32
         sp->cap = cap;
     }
     Span *x = &sp->items[sp->count++];
-    *x = (Span){ line, col, len, cls, { 0 }, { 0 }, { 0 }, { 0 }, 0, 0 };
+    *x = (Span){ .line = line, .col = col, .len = len, .cls = cls };
     return x;
 }
 
@@ -543,7 +544,8 @@ internal String8 spans_text(Arena *arena, Spans *sp) {
         OutF(&o, "%u\t%u\t%u\t", x->line, x->col, x->len);
         if (x->cls)
             OutF(&o, "%u", x->cls);
-        u32 last = x->tab_page    ? 7
+        u32 last = x->at.size     ? 8
+                   : x->tab_page  ? 7
                    : x->page      ? 5
                    : x->edit.size ? 4
                    : x->dst.size  ? 3
@@ -561,6 +563,8 @@ internal String8 spans_text(Arena *arena, Spans *sp) {
                 OutStr(&o, Str8Lit(TAB_BYTES));
             else if (f == 7)
                 OutF(&o, "%llu", (unsigned long long)x->tab_page);
+            else if (f == 8)
+                OutField(&o, x->at);
         }
         OutStr(&o, Str8Lit("\n"));
     }
@@ -578,6 +582,8 @@ typedef struct {
     u32 wider;        /* so many more bytes than places are on this line (é is two bytes in one place) */
     String8 key_tail; /* a panel's: whose its fields' keys are, where the page beside it has several chunks */
     b32 parted;       /* a part has begun: before the next a line stays empty */
+    String8 box;      /* a panel's: the box it stands beside, */
+    u64 box_at;       /* and where in its bytes the chunk begins that it is about */
 } Pen;
 
 /* how many places a text takes on its line */
@@ -735,6 +741,15 @@ internal void page_ruler(Pen *pen, int digits) {
     OutRelease(&o);
 }
 
+/* `many[300] ...`: does a part of a long array begin with this field, to which the panel leads? Its row is not folded away */
+internal b32 begins_range(String8 note) {
+    usize at = Str8FindByte(note, '[');
+    if (at == STR8_NOT_FOUND || at + 1 >= note.size || note.str[at + 1] < '0' || note.str[at + 1] > '9')
+        return b_false;
+    u64 index = Str8ToU64(Str8Skip(note, at + 1), 10);
+    return index % 100 == 0;
+}
+
 /* the bytes in rows of 16, a cell for each byte or field */
 internal void page_rows(Pen *pen, Map *map, Proc *p, PageRows const *rows) {
     Build *b = &map->builds[map->cur];
@@ -768,6 +783,10 @@ internal void page_rows(Pen *pen, Map *map, Proc *p, PageRows const *rows) {
         MemSet(line, ' ', sizeof(line));
         u32 row = Min(16u, got - off);
         b32 like = off >= 16 && row == 16 && MemMatch(bytes + off, bytes + off - 16, 16);
+        for (u32 j = 0; j < row && like && !told; j++) {
+            u32 fi = field_of[off + j];
+            like = !(fi && fields[fi - 1].off == off0 + off + j && begins_range(fields[fi - 1].note));
+        }
         if (like && off + 16 < got) {
             same++;
             continue;
@@ -1344,7 +1363,7 @@ internal Span *pen_field(Pen *pen, Map *map, Proc *p, Paged const *of, TypedFiel
     return span;
 }
 
-#define PANEL_FIELDS 120 /* shown of an object, around the cursor */
+#define PANEL_FIELDS 1000 /* shown of an object; if it has more, those around the cursor */
 
 /* no more than so many places of a text, cut with dots */
 internal String8 cut_to(Arena *arena, String8 text, u32 places) {
@@ -1403,7 +1422,12 @@ internal void field_row(Pen *pen, Map *map, Proc *p, FieldRow const *row, u32 co
     }
     pen_to(pen, cols[3]);
     if (group) {
-        pen_put(pen, f->value, Paint_Comment);
+        Span *value = pen_put(pen, f->value, f->range ? Paint_Type : Paint_Comment);
+        if (f->range && pen->box.size) { /* to its first: then the place is in it, and it is gone into */
+            value->dst = pen->box;
+            value->tab_page = (pen->box_at + f->off) / PAGE_BYTES + 1;
+            value->at = Str8F(arena, "f%llx%.*s", (unsigned long long)f->off, Str8Expand(row->key_tail));
+        }
     } else if (row->told) {
         Span *value = pen_put(pen, f->value, row->paint);
         value->key = key;
@@ -2163,8 +2187,8 @@ b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
 
 internal b32 held_by(Pen *pen, Map *map, TypeSource const *from, HeapObject const *it);
 
-b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 values, u64 k, String8 key, String8 *text,
-              String8 *spans) {
+internal b32 panel_of(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 values, u64 k, String8 key,
+                      String8 box, u64 box_at, String8 *text, String8 *spans) {
     Build *b = &map->builds[map->cur];
     Paged of;
     if (!paged_find(b, id, &of)) {
@@ -2187,11 +2211,15 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
         } else if (key.size) {
             return b_false;
         }
-        return Map_Panel(map, p, model, arena, Str8F(arena, "0x%llx", (unsigned long long)chunk), b_false,
-                         off / PAGE_BYTES + 1,
-                         Str8F(arena, "%c%llx@%llx", key.size && key.str[0] == 'h' ? 'h' : '+', (unsigned long long)off,
-                               (unsigned long long)chunk),
-                         text, spans);
+        u64 begins = 0;
+        for (u32 i = first; i < block.count && !begins; i++)
+            if (b->look->chunks[block.chunks[i]].addr == chunk)
+                begins = block.starts[i] + 1;
+        return panel_of(map, p, model, arena, Str8F(arena, "0x%llx", (unsigned long long)chunk), b_false,
+                        off / PAGE_BYTES + 1,
+                        Str8F(arena, "%c%llx@%llx", key.size && key.str[0] == 'h' ? 'h' : '+', (unsigned long long)off,
+                              (unsigned long long)chunk),
+                        id, begins ? begins - 1 : 0, text, spans);
     }
     if (!of.size || !k || (k - 1) * PAGE_BYTES >= of.size)
         return b_false;
@@ -2212,7 +2240,9 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
                 .out = OutMake(),
                 .line = 1,
                 .col = 1,
-                .key_tail = tail_at == STR8_NOT_FOUND ? Str8(0, 0) : Str8Skip(key, tail_at) };
+                .key_tail = tail_at == STR8_NOT_FOUND ? Str8(0, 0) : Str8Skip(key, tail_at),
+                .box = box,
+                .box_at = box_at };
 
     /* what it is: by its runtime, else its debug info, else by the bytes alone */
     u32 page_len = (u32)Min((u64)PAGE_BYTES, of.size - page_at), got = 0;
@@ -2223,7 +2253,7 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
     TypedObject object = { 0 };
     b32 typed =
         c && !said.by_runtime &&
-        Dwarf_Object(p, look->maps, c, site_pc, look->chunks, look->count, at, PANEL_FIELDS, b_true, arena, &object);
+        Dwarf_ObjectWhole(p, look->maps, c, site_pc, look->chunks, look->count, at, PANEL_FIELDS, arena, &object);
     /* What says most about a cell comes first: that part is what opens. Before the parts, what it is, which is seen
      * with each */
     if (typed && column) {
@@ -3423,6 +3453,11 @@ done:
     *spans = spans_text(arena, &pen.spans);
     OutRelease(&pen.out);
     return b_true;
+}
+
+b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 values, u64 k, String8 key, String8 *text,
+              String8 *spans) {
+    return panel_of(map, p, model, arena, id, values, k, key, id, 0, text, spans);
 }
 
 /* ---- all texts of the program ---- */

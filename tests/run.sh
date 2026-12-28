@@ -622,7 +622,7 @@ for size in 99999999999999999999 80000000000 12x; do
     if [ "$rc" != 0 ] || [ -z "$pid" ] || kill -0 "$pid" 2> /dev/null; then bad="$bad $size(exit $rc)"; fi
 done
 check "serve: a message of an absurd size ends the talk and the program, without a crash ($bad)" '[ -z "$bad" ]'
-check "serve: open answers four fields (root, name, flags, grains), layout-given" 'grep -aq "(pid [0-9]*)${tab}layout-given boxes-relative in-sight find${tab}site address shape" "$t/wire"'
+check "serve: open answers four fields (root, name, flags, grains), layout-given" 'grep -aq "(pid [0-9]*)${tab}layout-given boxes-relative in-sight find${tab}type site address shape" "$t/wire"'
 check "serve: the root is the program asked for (lopan opens it again with it, at another grain)" 'grep -aqF "$toy${tab}toy (pid" "$t/wire"'
 check "serve: the index comes" 'grep -aq "^lopan${tab}1$" "$t/wire"'
 check "serve: after a while, something changed, and a refresh says so" 'grep -aq "^1${tab}[0-9]*${tab}[0-9]*\(ok\)\?$" "$t/wire"'
@@ -836,7 +836,7 @@ fi
     msg index-delta "1"
     msg quit ""
 } | "$hp" serve > "$t/gwire" 2>/dev/null
-check "grains: open lists heappopotamus's own, and says it builds what is in sight" 'grep -aq "boxes-relative in-sight find${tab}site address shape" "$t/gwire"'
+check "grains: open lists heappopotamus's own, and says it builds what is in sight" 'grep -aq "boxes-relative in-sight find${tab}type site address shape" "$t/gwire"'
 check "what: each box says what it is, by address and by call site" \
     '(for w in ".:program" "heap:region" "site-list_push:call site"; do grep -aq "^a${tab}${w%%:*}${tab}what${tab}${w#*:}$" "$t/gwire" || exit 1; done) &&
      grep -aq "^a${tab}heap/.*${tab}what${tab}block$" "$t/gwire" && grep -aq "^a${tab}map-.*${tab}what${tab}mapping$" "$t/gwire"'
@@ -846,15 +846,28 @@ check "grain: switched in place, the next index is whole and by call site" \
 pids=$(grep -a "^n$tab.$tab$tab" "$t/gwire" | sed "s/.*(pid \([0-9]*\).*/\1/" | sort -u | wc -l)
 check "grain: the same program before and after (one pid, got $pids)" '[ "$pids" = 1 ]'
 
-# no grain asked for: by call site, who allocated what; by address if the chunks have no site to go by
-{
-    msg open "$toy$tab"
-    msg refresh ""
-    msg index-delta ""
-    msg quit ""
-} | "$hp" serve > "$t/fwire" 2>/dev/null
-check "first sight: with no grain asked for, the map is by call site" \
-    'grep -aq "^n${tab}site-list_push${tab}" "$t/fwire" && ! grep -aq "by address" "$t/fwire"'
+# no grain asked for: by type with debug info; without, by call site, who allocated what; by address if the chunks have no
+# site to go by
+first() {
+    {
+        msg open "$1$tab"
+        msg refresh ""
+        sleep 1
+        msg refresh ""
+        msg index-delta ""
+        msg quit ""
+    } | "$hp" serve 2>/dev/null
+}
+first "$toy" > "$t/fwire"
+check "first sight: with no grain asked for, a program with debug info is by type" \
+    'grep -aq "^n${tab}own/toy.c${tab}" "$t/fwire" && ! grep -aq "^n${tab}site-" "$t/fwire"'
+if command -v "${STRIP:-strip}" > /dev/null && "${STRIP:-strip}" -g -o "$t/toy-bare" "$toy" 2> /dev/null; then
+    first "$t/toy-bare" > "$t/fwire"
+    check "first sight: and one without it by call site" \
+        'grep -aq "^n${tab}site-list_push${tab}" "$t/fwire" && ! grep -aq "by address" "$t/fwire"'
+else
+    skip "first sight: without debug info (no strip)"
+fi
 if [ -x dist/toy-go ]; then
     {
         msg open "$(realpath dist/toy-go)$tab"

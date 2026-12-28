@@ -38,6 +38,8 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   type's values can be changed there, as in a call site's box. The map opens
   so now; `g` has the call sites, as before. Only from malloc; for C++ and
   Rust it isn't tried.
+- In C a struct's fields all stand in the panel, also those behind a long
+  array: that opens in parts of a hundred, `[100 to 199]`, each in its turn.
 - A record in a record folds out under its field, as a struct in a C struct
   does, three levels deep.
 - By type a program that hasn't collected yet shows its own types by what was

@@ -191,8 +191,26 @@ String8 Dw_DeclaredIn(Proc *p, DwFile *df, i64 i, Arena *arena) {
     return Lines_File(dw_lines(p, df), unit->lines, unit->dir, d->decl_file, arena);
 }
 
-b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, u64 at,
-                 u32 most, b32 follow, Arena *arena, TypedObject *out) {
+/* all fields of an object in a chunk, long arrays in parts. False: there are more than `most` even so */
+internal b32 object_whole(Emit *e, Chunk const *c, i64 type, TypedObject *out, u64 at, u32 most) {
+    e->ranges = b_true;
+    e->own_addr = c->addr + out->off;
+    e->own = (PageView){ 0, 0, 0, 0, out->size };
+    e->pg = &e->own;
+    e->at = at - out->off;
+    e->keep_to = most;
+    Dw_EmitType(e, type, 0, Str8(0, 0), 0);
+    if (e->seen > most || !e->part_count)
+        return b_false;
+    out->fields = e->parts;
+    out->field_count = e->part_count;
+    for (u32 i = 0; i < e->part_count; i++)
+        e->parts[i].off += out->off;
+    return b_true;
+}
+
+internal b32 object_of(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, u64 at,
+                       u32 most, b32 follow, b32 whole, Arena *arena, TypedObject *out) {
     enum {
         OBJECT_MAX = 65536
     };
@@ -231,12 +249,16 @@ b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk cons
     out->off = index * size;
     out->size = size;
 
+    if (whole) {
+        Emit e = { .p = p, .df = df, .arena = arena, .typed = b_true, .chunks = chunks, .chunk_count = nchunks };
+        whole = object_whole(&e, c, type, out, Max(at, out->off), most);
+    }
     /* the one the place is in; of a very big one, what is around that place */
     u64 in = at > out->off ? Min(at - out->off, size - 1) : 0;
     u64 from = size > OBJECT_MAX && in > OBJECT_MAX / 2 ? (in - OBJECT_MAX / 2) & ~15ull : 0;
     u32 len = (u32)Min(size - from, (u64)OBJECT_MAX);
     u8 *bytes = Rt_ReadBytes(p, arena, c->addr + out->off + from, len);
-    if (bytes) {
+    if (bytes && !whole) {
         PageView view = { bytes, len, from, from, from + len };
         /* which field the place is in, then those around it */
         Emit find = { .p = p,
@@ -270,6 +292,16 @@ b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk cons
     out->decl_path = Dw_DeclaredIn(p, df, core, arena);
     out->decl_line = out->decl_path.size ? d->decl_line : 0;
     return b_true;
+}
+
+b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, u64 at,
+                 u32 most, b32 follow, Arena *arena, TypedObject *out) {
+    return object_of(p, maps, c, site_pc, chunks, nchunks, at, most, follow, b_false, arena, out);
+}
+
+b32 Dwarf_ObjectWhole(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, u64 at,
+                      u32 most, Arena *arena, TypedObject *out) {
+    return object_of(p, maps, c, site_pc, chunks, nchunks, at, most, b_true, b_true, arena, out);
 }
 
 b32 Dwarf_Line(Proc *p, Mappings maps, u64 pc, Arena *arena, String8 *file, u32 *line) {

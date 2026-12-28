@@ -34,7 +34,7 @@ internal TypedField *emit_part_add(Emit *e, TypedField part) {
 
 /* a path's name in the group at a level: `city` of `.home.city`, `[0]` of `.accounts[0]` */
 internal String8 name_in(Emit const *e, u32 level, String8 path) {
-    String8 name = level ? Str8Skip(path, e->open[level - 1].path.size) : path;
+    String8 name = level ? Str8Skip(path, e->open[level - 1].names_from) : path;
     return name.size && name.str[0] == '.' ? Str8Skip(name, 1) : name;
 }
 
@@ -74,7 +74,7 @@ internal b32 emit_open(Emit *e, String8 path, String8 type, u64 off, u64 size) {
     OpenGroup *in = emit_in_group(e);
     if (!e->typed || e->finding || !path.size || e->level == LEVELS_MAX || (in && Str8Match(in->path, path)))
         return b_false;
-    e->open[e->level++] = (OpenGroup){ path, type, off, size, NO_FIELD, e->seen < e->keep_from };
+    e->open[e->level++] = (OpenGroup){ path, type, off, size, NO_FIELD, e->seen < e->keep_from, path.size };
     return b_true;
 }
 
@@ -121,6 +121,18 @@ internal b32 emit_done(Emit *e) {
 }
 
 internal b32 emit_in(Emit *e, u64 off, u64 len) {
+    enum {
+        AT_ONCE = 16384
+    };
+    if (e->ranges && !Rt_PageHas(e->pg, off, len) && off + len <= e->own.to) {
+        u32 n = (u32)Min(Max(len, (u64)AT_ONCE), e->own.to - off);
+        u8 *bytes = len <= AT_ONCE ? Rt_ReadBytes(e->p, e->arena, e->own_addr + off, n) : 0;
+        if (bytes) {
+            e->own.bytes = bytes;
+            e->own.base = off;
+            e->own.got = n;
+        }
+    }
     return Rt_PageHas(e->pg, off, len);
 }
 
@@ -363,6 +375,74 @@ internal String8 enum_names(Arena *arena, DwFile *df, i64 core) {
     return names;
 }
 
+/* a text in a row of so many letters */
+internal void emit_text(Emit *e, u64 at, u64 each, String8 name) {
+    if (!(emit_in(e, at, Min(each, 4096ull)) || emit_in(e, at, 1)) || emit_skips(e, at, each))
+        return;
+    u8 const *b = Rt_PageAt(e->pg, at);
+    u64 len = Min(each, e->pg->base + e->pg->got - at), text = 0;
+    while (text < len && b[text])
+        text++; /* to its end, or its 0 */
+    if (e->typed)
+        Dw_EmitLetters(e, b, at, each, len, name);
+    Dw_EmitAdd(e, at, (u32)len,
+               Str8F(e->arena, "%.*s = \"%.*s\" (char[%llu])", Str8Expand(name),
+                     Str8Expand(Rt_Text(e->arena, b, text, 80)), (unsigned long long)each));
+}
+
+/* the elements [lo, hi) of a long array: in at most a hundred parts, of which that one is gone into which the place is in */
+typedef struct {
+    i64 element;
+    u64 size, off; /* an element's; where the array begins */
+    String8 path, type;
+    u64 const *dims;
+    u32 dim_count;
+    b32 records; /* an element has fields of its own */
+    b32 texts;   /* an element is so many letters */
+} LongArray;
+
+#define RANGE     100
+#define RANGE_ALL 200 /* so many are few enough to be all gone into */
+
+internal void emit_closed(Emit *e, LongArray const *a, u64 lo, u64 hi, String8 path) {
+    TypedField *part = emit_part(
+        e, Value_Group, a->off + lo * a->size, (u32)Min((hi - lo) * a->size, (u64)~0u), path,
+        hi - lo > 1 ? Str8F(e->arena, "%llu of them", (unsigned long long)(hi - lo)) : Str8Lit("{ ... }"), a->type);
+    part->range = b_true;
+}
+
+internal void emit_ranges(Emit *e, LongArray const *a, u64 lo, u64 hi, b32 all, u32 depth) {
+    u64 step = 1;
+    while ((hi - lo + step - 1) / step > RANGE)
+        step *= RANGE;
+    for (u64 from = lo; from < hi && !emit_done(e); from += step) {
+        u64 to = Min(from + step, hi);
+        b32 here = e->at >= a->off + from * a->size && e->at < a->off + to * a->size;
+        if (step == 1) {
+            String8 path = index_path(e->arena, a->path, a->dims, a->dim_count, from);
+            if (a->texts)
+                emit_text(e, a->off + from * a->size, a->size, path);
+            else if (a->records && !here && !all)
+                emit_closed(e, a, from, to, path);
+            else
+                Dw_EmitType(e, a->element, a->off + from * a->size, path, depth + 1);
+            continue;
+        }
+        String8 path = Str8F(e->arena, "%.*s[%llu to %llu]", Str8Expand(a->path), (unsigned long long)from,
+                             (unsigned long long)to - 1);
+        if (!here && !all) {
+            emit_closed(e, a, from, to, path);
+            continue;
+        }
+        b32 opened = emit_open(e, path, a->type, a->off + from * a->size, (to - from) * a->size);
+        if (opened)
+            e->open[e->level - 1].names_from = a->path.size;
+        emit_ranges(e, a, from, to, all, depth);
+        if (opened)
+            emit_close(e, Str8F(e->arena, "%llu of them", (unsigned long long)(to - from)));
+    }
+}
+
 void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
     DwFile *df = e->df;
     i64 core = Dw_Strip(df, t);
@@ -428,22 +508,29 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
             u64 each = dims[dim_count - 1];
             if (grouped)
                 count_said = Str8F(e->arena, "%llu of them", (unsigned long long)(n / each));
+            if (e->ranges && n / each > RANGE) {
+                LongArray it = {
+                    el,   each,          off,     path,  Str8F(e->arena, "char[%llu]", (unsigned long long)each),
+                    dims, dim_count - 1, b_false, b_true
+                };
+                emit_ranges(e, &it, 0, n / each, n / each <= RANGE_ALL, depth);
+                if (grouped)
+                    emit_close(e, count_said);
+                break;
+            }
             u64 first = off < e->pg->from ? (e->pg->from - off) / each : 0;
             for (u64 i = first; i < n / each && off + i * each < e->pg->to && !emit_done(e); i++) {
-                u64 at = off + i * each;
-                if (!emit_in(e, at, 1) || emit_skips(e, at, each))
-                    continue;
-                u8 const *b = Rt_PageAt(e->pg, at);
-                u64 len = Min(each, e->pg->base + e->pg->got - at), text = 0;
-                while (text < len && b[text])
-                    text++; /* to its end, or its 0 */
-                String8 name = index_path(e->arena, path, dims, dim_count - 1, i);
-                if (e->typed)
-                    Dw_EmitLetters(e, b, at, each, len, name);
-                Dw_EmitAdd(e, at, (u32)len,
-                           Str8F(e->arena, "%.*s = \"%.*s\" (char[%llu])", Str8Expand(name),
-                                 Str8Expand(Rt_Text(e->arena, b, text, 80)), (unsigned long long)each));
+                emit_text(e, off + i * each, each, index_path(e->arena, path, dims, dim_count - 1, i));
             }
+            if (grouped)
+                emit_close(e, count_said);
+            break;
+        }
+        if (e->ranges && n > RANGE) {
+            u32 tag = ec >= 0 ? df->dies[ec].tag : 0;
+            LongArray it = { el, es, off, path, Dw_Name(e->arena, df, el), dims, dim_count, b_false, b_false };
+            it.records = tag == T_struct || tag == T_class || tag == T_union || tag == T_array;
+            emit_ranges(e, &it, 0, n, n <= RANGE_ALL && !it.records, depth);
             if (grouped)
                 emit_close(e, count_said);
             break;

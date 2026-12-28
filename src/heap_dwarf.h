@@ -214,6 +214,8 @@ typedef struct {
     u64 off, size;
     u32 part;   /* where in the parts it is; NO_FIELD: not among them yet */
     b32 partly; /* it began with fields that are not wanted */
+    usize
+        names_from; /* the names in it are without so much of their path: its own; of a part of an array, the array's */
 } OpenGroup;
 
 typedef struct {
@@ -241,6 +243,10 @@ typedef struct {
     OpenGroup open[LEVELS_MAX];
     u32 level;
     b32 other; /* in a union's member that isn't its first */
+    /* long arrays in parts; and what is read is read where it is needed, as what is wanted may lie far apart */
+    b32 ranges;
+    PageView own;
+    u64 own_addr; /* where the object is */
 } Emit;
 
 #define NO_FIELD (~0u)

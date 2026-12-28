@@ -573,6 +573,7 @@ typedef struct {
     String8 name; /* and in what it is directly in: "age", "[0]", "city" */
     u32 level;    /* in how many groups it is */
     b32 other;    /* a union's member but the first: the same bytes, read otherwise */
+    b32 range; /* a group that isn't gone into: a part of a long array, or an element of it, which the place isn't in */
     String8 value, type;
     String8 names;   /* an enum's, "NAME:VALUE,NAME:VALUE"; empty if too many */
     String8 leads;   /* a pointer's: what it leads to, said short; empty if not known */
@@ -596,6 +597,10 @@ typedef struct {
  * is read, too */
 b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, u64 at,
                  u32 most, b32 follow, Arena *arena, TypedObject *out);
+/* the same with all fields the struct has, up to `most`: a long array is in parts of a hundred, and only the one the place is in
+ * is gone into (TypedField.range) */
+b32 Dwarf_ObjectWhole(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, u64 at,
+                      u32 most, Arena *arena, TypedObject *out);
 
 /* A type the reader picks for a chunk whose own is not known, or guessed wrongly: from then on Dwarf_ChunkFields and
  * Dwarf_Object go by it, for that chunk (while it lives), or for all of its call site's. It is of the types in the
