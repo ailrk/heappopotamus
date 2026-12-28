@@ -2281,8 +2281,11 @@ internal b32 go_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTyp
     out->told =
         Str8F(arena,
               "the program's own: the package main%s%.*s. What nothing leads to any more, and no collection has "
-              "taken yet, is said apart",
-              g->own.size ? ", and those of its module, " : "", Str8Expand(g->own));
+              "taken yet, is said apart%s",
+              g->own.size ? ", and those of its module, " : "", Str8Expand(g->own),
+              g->vars.global_count ? ""
+                                   : ". Without debug info (-ldflags=-w leaves it out) the types of the program's "
+                                     "variables aren't known: what only they lead to is \"in use, not read\"");
     go_keep(c);
     ArenaRelease(c->own);
     g->going = 0;

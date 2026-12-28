@@ -86,5 +86,8 @@ types, _ = heap(bare)
 for name, count in [("main.Person", 300), ("main.Record", 50)]:
     expect(f"without debug info: {name}", types.get(name, {}).get("count") == count, types.get(name))
 expect("without debug info: a map's entries, though not the map", types.get("parts of a map[string]*main.Person", {}).get("bytes", 0) > 300 * 24, sorted(types))
+# and the map says why less is known, only there
+said = lambda program: any("Without debug info" in f[-1] for f in ask("--by-type", program))
+expect("without debug info: that it is said", said(bare) and not said(toy), (said(bare), said(toy)))
 print("; ".join(wrong), end="")
 sys.exit(1 if wrong else 0)
