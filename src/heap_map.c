@@ -1972,7 +1972,8 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     /* where a shape's chunks are drawn (heap_order.c): of a look that has one */
     Order ord = look->reach ? Order_Make(aside.arena, look, prev->tree_whole, prev->tree_whole_count) : (Order){ 0 };
     b->tree_whole = PushArrayNoZero(arena, u64, ord.whole_count + 1);
-    MemCopy(b->tree_whole, ord.whole, (usize)ord.whole_count * sizeof(u64));
+    if (ord.whole_count) /* (none, if the map is of no shape) */
+        MemCopy(b->tree_whole, ord.whole, (usize)ord.whole_count * sizeof(u64));
     b->tree_whole_count = ord.whole_count;
 
     prof("info");
