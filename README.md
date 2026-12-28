@@ -1,11 +1,10 @@
 # heappopotamus
 
 <img src="docs/initial.png" alt="" width="102" align="left">heappopotamus shows a program's heap as a map you can pan and zoom.
-Zoomed out you see which functions allocated memory, and how much. Zoom
-in and each one opens into its chunks, and a chunk into its bytes. A
-pointer is a link: click it to go to the chunk it points to. The map
-follows the program as it runs: new chunks appear, freed ones go, and
-changed bytes light up.
+Zoomed out you see what the memory is: so many of each type, and how much
+they take, or which functions allocated it. Zoom in, down to the chunks
+and their bytes. The map follows the program as it runs: new things
+appear, freed ones go, and changed bytes light up.
 
 heappopotamus works with [lopan](https://github.com/ailrk/lopan/): lopan
 draws the map, heappopotamus tells it what to draw.
@@ -62,9 +61,9 @@ warning at the top).
 >
 > Looking at a program you started changes nothing in it.
 
-This page describes the newest source. Not in the download yet: Haskell's
-map by type, the panel in the editor, and reading bytes as a type you
-pick. [CHANGELOG.md](CHANGELOG.md) has the rest.
+This page describes the newest source. Not in the download yet: the map
+by type, the line of the source that made something, all texts, and the
+panel in the editor. [CHANGELOG.md](CHANGELOG.md) has the rest.
 
 ```sh
 nix develop            # with flakes turned on; or: direnv allow
@@ -85,11 +84,12 @@ just run                                                              # the toy,
 `--with` takes a path, or just the name once heappopotamus is on your
 `PATH`.
 
-The map starts by call site: each box is a function, with the chunks it
-allocated (`list_push  62 KB, 2000 chunks`). Some chunks have no known call
-site: those allocated before you attached, and the heaps of runtimes
-such as Go's. When most are so, the map starts by address, and the log says
-so. A Haskell or a Python program's map starts by type (below). Press `g` to switch.
+A C program built with debug info (`cc -g`), and a Haskell, Python, Java,
+.NET, Go or Erlang program, open [by type](#by-type). Others open by call
+site: each box is a function, with the chunks it allocated (`list_push  62
+KB, 2000 chunks`). Some chunks have no known call site, such as those
+allocated before you attached. When most are so, the map starts by address,
+and the log says so. Press `g` to switch.
 
 The program's output goes to `~/.local/state/heappopotamus/NAME.log`.
 When it ends it waits there (with its memory) until you close the map,
@@ -359,8 +359,8 @@ chunks, to be changed there. What nobody says the type of stands under
 
 In a language with a runtime, who allocated says little: it is always the
 runtime. Where the runtime can say what its heap is made of (Haskell,
-Python 3.12 to 3.14, Java, .NET 8 to 10, and Go from 1.22), the map opens by
-type:
+Python 3.12 to 3.14, Java, .NET 8 to 10, Go from 1.22, and Erlang and
+Elixir on OTP 27 and 28), the map opens by type:
 
 ![a Haskell program by type: its module Main with Node, Account and Lazy, how many of each and how big; beside it what is not computed yet, the libraries' own, Haskell's own](docs/img/hs-types.png)
 
@@ -471,6 +471,11 @@ your machine has left. The program needs its symbols (no `-ldflags=-s`); without
 debug info (`-w`) less is found. Tried with Go 1.26 and 1.27; before 1.22 the map opens
 by call site.
 
+**Erlang and Elixir**: the boxes are the processes, by the name each is
+registered under or the function it was started with, and beside them the ETS
+tables. In each are its terms (`%User{}`, `{person,_,_,_}`), and the messages
+waiting for it. Large binaries stand with the process that keeps them.
+
 An object has no box of its own: there are millions, and Haskell's collector
 moves them. `g` goes to the other grains and back.
 
@@ -486,7 +491,8 @@ the cursor is on:
 - `fields`: the struct it is in, a table of its fields: name, offset, size,
   type and value. A struct, a union or an array in it is a row that opens,
   and so is a pointer: under it stands what it leads to, one step. Of an
-  array of structs it is the element the cursor is in.
+  array of structs it is the element the cursor is in. A long array opens in
+  parts of a hundred.
 - `read as`: what the bytes may be, the likeliest first: a number, a text, a
   time, a pointer. They are read from the cursor, and from the beginning of
   the 8 bytes it is in, so a click into the middle of a `double` finds it.

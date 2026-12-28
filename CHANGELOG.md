@@ -9,6 +9,45 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
 
 ### New
 
+- **A C program's map by type**, if it is built with debug info (`cc -g`): so
+  many of each struct, in the file that declares it, what points to what, and
+  each one's fields and who holds it. It is read from the program as it is:
+  who made a piece of memory and every pointer to it say what it is. Where they
+  disagree, or say nothing, it stands under `type not known`, by the function
+  that made it; and what is more than its struct says `begins with` it. A
+  type's values can be changed there, as in a call site's box. The map opens
+  so now; `g` has the call sites, as before. Only from malloc; for C++ and
+  Rust it isn't tried.
+- **A Python program's map opens by type** (3.12 to 3.14): your classes, how many
+  there are of each, and what they hold: `Report  x20  4.8 KB, holds 130 MB`
+  in a script with pandas. It needs no privileges and no PYTHONMALLOC: the
+  objects are read where Python keeps them.
+- **A Haskell program's map opens by type**: its own modules and in them
+  their types, how many of each and how many bytes; what was put off and not
+  computed yet, by the place that made it; the libraries' types and the
+  runtime's own closed beside them. The first line says what all of the
+  program's memory is made of. Each type says how much it holds of
+  the libraries' types, about, and `growing` goes by that: it leads to the
+  `Session` and not to its strings. The other grains are under `g`, as before.
+- **A .NET program's map opens by type** (.NET 8, 9 and 10): its own classes,
+  how many of each and how many bytes, with their names as C# writes them;
+  what its packages and the framework have, apart; what holds what, as the
+  collector itself follows it. An object's fields with their values, structs,
+  enums and dates among them, a List's and a Dictionary's items, and what
+  holds it.
+- **A Go program's map opens by type** (built with Go 1.22 or later, tried with 1.26 and 1.27): your
+  types, how many there are of each, their fields by name, a map by its entries, a
+  closure by what it holds, and who holds it: a field, a variable, a goroutine's stack.
+  What is dropped and not collected yet is said apart.
+- **A program on the BEAM (Erlang, Elixir, Gleam) opens by type, too**: its
+  processes are the boxes, by the name each is registered under or by the
+  function it was started with (many started alike are one box), and beside
+  them the ETS tables. In each its terms: `%User{}`, `{person,_,_,_}`,
+  `#{id, name}`, lists, binaries, and the messages waiting for it. Large
+  binaries stand with the process that keeps them, apart those of which it
+  uses a small part only and those held by garbage alone: the usual ways a
+  program of the BEAM grows. Your applications' processes come first, your
+  dependencies', Elixir's and OTP's after them. OTP 27 and 28.
 - **A type opens its objects**: their bytes, each under its name, as a C
   struct's; or all values in a table, the fields as columns. Beside them the
   fields of the one you stand on, who holds that very one, and where what
@@ -16,15 +55,12 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   click in the bytes or the table only chooses, in C's as well. A long text or
   list is cut, with its length beside it; stand on it, and `value` has it whole.
   Read only.
-- **A Haskell record's fields have their names** there, and those unpacked
-  into it (`from.px`), with numbers shown as what they are declared: an Int8,
-  a Word, a Char, and with their types: `String`, `[Int]`, `Map`, and what a
-  record unpacked there is. Read from the program's own code, without special flags; it
-  needs GHC 9.8 or newer, or `DuplicateRecordFields`, and symbols.
-- **All texts in the program's memory**, on a tab of its own box: how often
-  each stands there, those first whose copies take the most; beside one, all
-  of it and its places. Read when you open the tab, in UTF-8 and UTF-16. For a
-  program you started, not one attached to.
+- **In lopan's editor a panel says what a chunk is**, in parts: the fields
+  of its struct in a table, with the structs in it and what its pointers
+  lead to; what the bytes may be read as, the likeliest first; the source,
+  from your files: where the struct is declared and which line allocated the
+  chunk; and the pointers to it and from it. Needs a lopan newer than 0.9.0;
+  an older one shows the pages as before.
 - **Which line made it**: beside an object, and on its type's tab, the places in
   the source where such are made, how many each made, and the line itself. A
   Haskell program says it if built with `-finfo-table-map
@@ -36,60 +72,39 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   of it was one box before, `not seen being allocated`. Where the program doesn't
   say its lines, the same modules stand there with the same sizes, and what
   would tell the lines: the switches above.
+- **A Haskell record's fields have their names** there, and those unpacked
+  into it (`from.px`), with numbers shown as what they are declared: an Int8,
+  a Word, a Char; and with their types: `String`, `[Int]`, `Map`, and what a
+  record unpacked there is. Read from the program's own code, without special
+  flags; it needs GHC 9.8 or newer, or `DuplicateRecordFields`, and symbols.
+- A record in a record folds out under its field, as a struct in a C struct
+  does, three levels deep.
+- In C a struct's fields all stand in the panel, also those behind a long
+  array: that opens in parts of a hundred, `[100 to 199]`, each in its turn.
+- **Blocks, regions and call sites have pages too**, not chunks alone: the
+  bytes of all their chunks, one after another, each named. In the editor
+  a second tab, `values`, has a row for each chunk and a column for each
+  field, to be changed there.
+- **Read these bytes as a type you pick.** Where a chunk's type isn't known,
+  or was guessed wrongly, the panel lists the program's types that fit: press
+  `e` on "this chunk" or "all of this call site" and type a name, its
+  beginning or its number. It is marked as your choice; `-` or `u` takes it
+  back. Choosing writes nothing into the program. Needs its debug info.
+- **All texts in the program's memory**, on a tab of its own box: how often
+  each stands there, those first whose copies take the most; beside one, all
+  of it and its places. Read when you open the tab, in UTF-8 and UTF-16. For a
+  program you started, not one attached to.
 - By call site the frames of the threads' stacks have a box of their own, and are
   no longer `not seen being allocated`. What Go made is called that; and Java's
   map says that its objects are told by type.
 - A stripped program has a box for each function, as one with symbols does, called
   by where the function begins: `bank+1370`. It had one for each call of malloc.
-- **A C program's map by type**, if it is built with debug info (`cc -g`): so
-  many of each struct, in the file that declares it, what points to what, and
-  each one's fields and who holds it. It is read from the program as it is:
-  who made a piece of memory and every pointer to it say what it is. Where they
-  disagree, or say nothing, it stands under `type not known`, by the function
-  that made it; and what is more than its struct says `begins with` it. A
-  type's values can be changed there, as in a call site's box. The map opens
-  so now; `g` has the call sites, as before. Only from malloc; for C++ and
-  Rust it isn't tried.
-- In C a struct's fields all stand in the panel, also those behind a long
-  array: that opens in parts of a hundred, `[100 to 199]`, each in its turn.
-- A record in a record folds out under its field, as a struct in a C struct
-  does, three levels deep.
 - By type a program that hasn't collected yet shows its own types by what was
   just made, and says so. It had looked empty.
 - Types of which nothing is left leave the map: for two minutes they stand in
   one small box, `nothing now`.
 - By address, the generations of a Haskell heap say how far they are filled:
   `GHC gen 0, young (the nursery)  5108 KB, about 40% filled`.
-- **A Python program's map opens by type** (3.12 to 3.14): your classes, how many
-  there are of each, and what they hold: `Report  x20  4.8 KB, holds 130 MB`
-  in a script with pandas. It needs no privileges and no PYTHONMALLOC: the
-  objects are read where Python keeps them.
-- **So does a Go program's** (built with Go 1.22 or later, tried with 1.26 and 1.27): your
-  types, how many there are of each, their fields by name, a map by its entries, a
-  closure by what it holds, and who holds it: a field, a variable, a goroutine's stack.
-  What is dropped and not collected yet is said apart.
-- **A .NET program's map opens by type** (.NET 8, 9 and 10): its own classes,
-  how many of each and how many bytes, with their names as C# writes them;
-  what its packages and the framework have, apart; what holds what, as the
-  collector itself follows it. An object's fields with their values, structs,
-  enums and dates among them, a List's and a Dictionary's items, and what
-  holds it.
-- **A Haskell program's map opens by type**: its own modules and in them
-  their types, how many of each and how many bytes; what was put off and not
-  computed yet, by the place that made it; the libraries' types and the
-  runtime's own closed beside them. The first line says what all of the
-  program's memory is made of. Each type says how much it holds of
-  the libraries' types, about, and `growing` goes by that: it leads to the
-  `Session` and not to its strings. The other grains are under `g`, as before.
-- **A program on the BEAM (Erlang, Elixir, Gleam) opens by type, too**: its
-  processes are the boxes, by the name each is registered under or by the
-  function it was started with (many started alike are one box), and beside
-  them the ETS tables. In each its terms: `%User{}`, `{person,_,_,_}`,
-  `#{id, name}`, lists, binaries, and the messages waiting for it. Large
-  binaries stand with the process that keeps them, apart those of which it
-  uses a small part only and those held by garbage alone: the usual ways a
-  program of the BEAM grows. Your applications' processes come first, your
-  dependencies', Elixir's and OTP's after them. OTP 27 and 28.
 - By call site the map says who points to whom of all chunks, not only of
   those in sight: `account_new` is used by `customer_new`, wherever one is.
 - Chunks nobody was seen allocating stand in `not seen being allocated`, no
@@ -101,25 +116,10 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   tones, each field's bytes stand on one. In a block or a region each
   chunk's type and address stand beside its first row, where the window has
   room, else above it. Needs a lopan newer than 0.9.0.
-- **Read these bytes as a type you pick.** Where a chunk's type isn't known,
-  or was guessed wrongly, the panel lists the program's types that fit: press
-  `e` on "this chunk" or "all of this call site" and type a name, its
-  beginning or its number. It is marked as your choice; `-` or `u` takes it
-  back. Choosing writes nothing into the program. Needs its debug info.
 - In a lopan newer than 0.9.0 a box says what it is: a program, a region, a
   call site, a block, a mapping. It was called a file or a dir.
 - Between releases `heappopotamus version` says the commit, too:
   `0.4.1+a1b2c3d`.
-- **In lopan's editor a panel says what a chunk is**, in parts: the fields
-  of its struct in a table, with the structs in it and what its pointers
-  lead to; what the bytes may be read as, the likeliest first; the source,
-  from your files: where the struct is declared and which line allocated the
-  chunk; and the pointers to it and from it. Needs a lopan newer than 0.9.0;
-  an older one shows the pages as before.
-- **Blocks, regions and call sites have pages too**, not chunks alone: the
-  bytes of all their chunks, one after another, each named. In the editor
-  a second tab, `values`, has a row for each chunk and a column for each
-  field, to be changed there.
 - Text can be written as text, and an enum by its name.
 
 ### Changed
