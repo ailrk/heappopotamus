@@ -179,6 +179,9 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   GLIBC_2.38 not found`. Now any from 2.17 on (2012) will do.
 - The stacks of all threads are on the map with new systems too (glibc from 2.42, Linux from 6.13). Most were missing there,
   and what only their variables point to had no type.
+- By call site and by address, an array of a thousand pointers, `struct Session **`, could be called `struct Session[250]`,
+  which is just as big, if its page was the first one opened. Now what points to it is heard first, whichever page is
+  opened; where that and the line that made it contradict each other, no type is said.
 - A program you open begins with no signal ignored, as from a terminal. SIGPIPE was: a script's endless writer into `head`
   never ended.
 - A program that another one starts in its place (exec) is followed: what it has from malloc is on the map.

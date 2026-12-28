@@ -5,9 +5,9 @@
  * does: `Node *n = malloc(sizeof *n)` declares a pointer whose pointee is as
  * big as the chunk. So a chunk is typed by its allocation site's function (a
  * return address in it, its call site's): of the pointers declared in it, the
- * one type of the chunk's size (or dividing it: an array). Failing that, by a
- * typed pointer to it, followed from the program's globals through the chunks
- * already typed. Its fields then by the type's members: integers, floats,
+ * one type of the chunk's size (or dividing it: an array). And by a typed
+ * pointer to it, followed from the program's globals from chunk to chunk; that
+ * goes before a guess by the size. Its fields then by the type's members: integers, floats,
  * enums, text, pointers (to what), structs within.
  *
  * Each file's .debug_info is read once (heap_dwarf_read.c), keeping only what this needs: the
@@ -76,10 +76,8 @@ u32 Dw_Scopes(DwFile *df, i64 fn, u64 vaddr, i64 *out, u32 most) {
 DwState *Dw_State(Proc *p) {
     b32 fresh;
     DwState *s = Rt_Kept(p, "dwarf", sizeof(DwState), &fresh);
-    if (fresh) {
+    if (fresh)
         s->typed = Rt_CacheMake(Rt_KeptArena(p), 1 << 16);
-        s->inside = Rt_CacheMake(Rt_KeptArena(p), 1 << 14);
-    }
     return s;
 }
 

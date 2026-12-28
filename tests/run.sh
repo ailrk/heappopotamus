@@ -1097,6 +1097,11 @@ if command -v python3 > /dev/null; then
         out=$(python3 tests/pick.py "$hp" "$t/toy-pick" "$t/toy-plain" 2>&1)
         check "pick: a chunk is read as the type one picks, by name or number, or all of a call site's, and that is taken back ($out)" '[ -z "$out" ]'
     fi
+    # what a line and a pointer say something else of; the first page that is opened says it as every later one
+    if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O0 -g -fno-omit-frame-pointer -o "$t/toy-rows" toys/rows.c 2> /dev/null; then
+        out=$(python3 tests/rows.py "$hp" "$t/toy-rows" 2>&1)
+        check "rows: a row of pointers is no row of structs as big, by address and by call site, whichever page is opened first ($out)" '[ -z "$out" ]'
+    fi
     out=$(python3 tests/edit.py "$hp" "$toy" 2>&1)
     check "edit: a page's byte written and put back by its undo; a stale write, no value, a read-only mapping refused; a field as a number ($out)" '[ -z "$out" ]'
     # what the bytes are: pointers to chunks, with their size and site; code, by its function

@@ -1,7 +1,8 @@
 /*
- * Which type a chunk is of. What the reader picked for it goes first (heap_dwarf_pick.c). Then the function that allocated
- * it: of the pointers declared in it, the one type of the chunk's size (or dividing it: an array). Failing that, a typed
- * pointer to it, followed from the program's globals and its threads' frames through the chunks already typed.
+ * Which type a chunk is of. What the reader picked for it goes first (heap_dwarf_pick.c). Then two are heard: a typed
+ * pointer to it, followed from the program's globals and its threads' frames from chunk to chunk; and the function that
+ * allocated it: of the pointers declared in it, the one type of the chunk's size (or dividing it: an array). The second is
+ * a guess by the size, and a thousand pointers are as big as 250 structs of four words: see found_type.
  */
 
 #include "heap_dwarf.h"
@@ -116,6 +117,15 @@ internal b32 dw_has_pointers(DwFile *df, i64 t, u32 depth) {
     return b_false;
 }
 
+/* What a pointer said of a chunk, as it is kept: (file << 48) | these | die */
+#define SAID_BY_FRAME (1ull << 47) /* only a variable of a function under way leads to it */
+#define SAID_BYTES    (1ull << 46) /* a pointer to letters, or to bytes: to anything */
+
+/* what a chunk's word is kept by: another that comes to its place was born later */
+internal u64 chunk_key(Chunk const *c) {
+    return (c->addr ^ (c->born_ns * 0x9e3779b97f4a7c15ull)) | 1;
+}
+
 /* the chunks typed by a pointer to them, from the globals through the chunks typed so: breadth first,
  * all that can be reached in a while, kept (later pages find them) */
 internal void dw_by_pointers(Proc *p, Mappings maps, DwState *s, u32 fi, DwFile *df, Chunk const *chunks, u32 nchunks,
@@ -135,6 +145,19 @@ internal void dw_by_pointers(Proc *p, Mappings maps, DwState *s, u32 fi, DwFile 
             q[tail++] = (Item){ at, size, t };
     }
     DwRef *refs = PushArrayNoZero(arena, DwRef, 4096);
+    /* in this walk: of each chunk, whether bytes (1) or more (2) was said of it; the places inside of some */
+    u8 *heard = PushArray(arena, u8, nchunks + 1);
+    RtCache inside = Rt_CacheMake(arena, 1 << 14);
+    if (s->typed.count * 2 >= s->typed.cap) { /* full, much of it of what is gone */
+        MemZero(s->typed.keys, s->typed.cap * sizeof(u64));
+        MemZero(s->typed.vals, s->typed.cap * sizeof(u64));
+        s->typed.count = 0;
+    }
+    s->walked_whole = b_true;
+    s->walked_born = 0;
+    for (u32 i = 0; i < nchunks; i++)
+        if (chunks[i].born_ns != BORN_BEFORE)
+            s->walked_born = Max(s->walked_born, chunks[i].born_ns);
     u64 start = OS_NowMs();
     u32 visits = 0;
     b32 frames_in = b_false;
@@ -170,10 +193,12 @@ internal void dw_by_pointers(Proc *p, Mappings maps, DwState *s, u32 fi, DwFile 
                 }
             }
         }
-        if (head == tail || visits >= 1000000)
+        if (head == tail)
             break;
-        if (!(visits & 1023) && OS_NowMs() - start > 400)
-            break; /* enough for one page: the rest at a later one */
+        if (visits >= 1000000 || (!(visits & 1023) && OS_NowMs() - start > 400)) {
+            s->walked_whole = b_false;
+            break; /* enough for one page */
+        }
         Item it = q[head++];
         u8 *b = Rt_ReadBytes(p, arena, it.addr, (u32)Min(it.size, (u64)65536));
         if (!b)
@@ -187,12 +212,18 @@ internal void dw_by_pointers(Proc *p, Mappings maps, DwState *s, u32 fi, DwFile 
             i64 c = chunk_starting(chunks, nchunks, refs[r].target);
             u64 n = 1;
             if (c >= 0 && chunks[c].size >= ts) {
-                b32 found;
-                u64 *slot = Rt_CacheSlot(&s->typed, chunks[c].addr, &found);
-                if (!slot || *slot)
-                    continue; /* typed already (a slot of 0: looked up, never typed) */
+                u8 says = ts == 1 ? 1 : 2;
+                if (heard[c] >= says)
+                    continue;
+                heard[c] = says;
                 n = chunks[c].size / ts;
-                *slot = ((u64)fi << 48) | (Min(n, 0xffffull) << 32) | (u64)refs[r].pointee;
+                b32 found;
+                u64 *slot = Rt_CacheSlot(&s->typed, chunk_key(&chunks[c]), &found);
+                if (slot)
+                    *slot = ((u64)fi << 48) | (frames_in ? SAID_BY_FRAME : 0) | (says == 1 ? SAID_BYTES : 0) |
+                            (u64)refs[r].pointee;
+                else
+                    s->walked_whole = b_false;
             } else if (c >= 0) {
                 continue; /* smaller than what it would be: not one */
             } else {
@@ -202,7 +233,7 @@ internal void dw_by_pointers(Proc *p, Mappings maps, DwState *s, u32 fi, DwFile 
                 if (in >= 0)
                     n = (chunks[in].addr + chunks[in].size - refs[r].target) / ts;
                 b32 seen;
-                u64 *mark = in >= 0 ? Rt_CacheSlot(&s->inside, refs[r].target, &seen) : 0;
+                u64 *mark = in >= 0 ? Rt_CacheSlot(&inside, refs[r].target, &seen) : 0;
                 if (in >= 0 && (!mark || seen))
                     continue; /* followed from here before */
             }
@@ -214,54 +245,97 @@ internal void dw_by_pointers(Proc *p, Mappings maps, DwState *s, u32 fi, DwFile 
                 q[tail++] = (Item){ refs[r].target + e * ts, ts, refs[r].pointee };
         }
     }
+    if (tail == cap)
+        s->walked_whole = b_false;
 }
 
-/* a chunk's type by what is known of it alone: a pointer that led to it, or the line that allocated it */
+/* what a pointer to a chunk said of it, and how (SAID_*); -1: none was found */
+internal i64 said_by_pointer(DwState *s, Chunk const *c, DwFile **file, u64 *how) {
+    b32 found;
+    u64 *slot = Rt_CacheSlot(&s->typed, chunk_key(c), &found);
+    if (!found || !*slot || (*slot >> 48) >= s->file_count)
+        return -1; /* (a slot of 0: looked up, never typed) */
+    DwFile *df = &s->files[*slot >> 48];
+    i64 type = (i64)(*slot & 0xffffffff);
+    if (Dw_Size(df, type) > c->size)
+        return -1;
+    *file = df;
+    *how = *slot & (SAID_BY_FRAME | SAID_BYTES);
+    return type;
+}
+
+/* does a struct begin with one of the second type? A pointer to that may be one to the whole */
+internal b32 begins_with(DwFile *df, i64 t, i64 first) {
+    first = Dw_Strip(df, first);
+    t = Dw_Strip(df, t);
+    for (u32 depth = 0; t >= 0 && depth < 8; depth++) {
+        if (t == first)
+            return b_true;
+        i64 in = -1;
+        for (u32 k = (u32)t + 1; k < df->count && df->dies[k].depth > df->dies[t].depth && in < 0; k++)
+            if ((df->dies[k].tag == T_member || df->dies[k].tag == T_inheritance) &&
+                df->dies[k].depth == df->dies[t].depth + 1 && !df->dies[k].value && df->dies[k].type)
+                in = Dw_Strip(df, Dw_At(df, df->dies[k].type));
+        t = in;
+    }
+    return b_false;
+}
+
+/* A chunk's type by what is known of it alone: a pointer that leads to it, and the line that allocated it. The same type
+ * whichever page was opened before: so the pointers are followed first, and where they couldn't all be, a guess waits */
 internal i64 found_type(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks,
                         Arena *arena, DwFile **file, u64 *how_many) {
     DwState *s = Dw_State(p);
-    /* typed before (by pointers): if still the chunk it was */
-    b32 found;
-    u64 *slot = Rt_CacheSlot(&s->typed, c->addr, &found);
-    DwFile *df = 0;
-    i64 type = -1;
-    u64 count = 1;
-    if (found && slot && *slot && (*slot >> 48) < s->file_count) {
-        df = &s->files[*slot >> 48];
-        type = (i64)(*slot & 0xffffffff);
-        count = (*slot >> 32) & 0xffff;
-        if (Dw_Size(df, type) * count > c->size || !count)
-            type = -1, df = 0;
-    }
-    /* by where it was allocated */
-    String8 path;
-    u64 vaddr;
-    if (type < 0 && site_pc && Proc_FileAddress(p, maps, site_pc - 1, &path, &vaddr) && (df = Dw_File(p, s, path))) {
-        i64 fn = Dw_Function(df, vaddr);
-        if (fn >= 0)
-            type = Dw_SiteType(df, fn, c->size, b_true, &count);
-    }
-    /* by a pointer to it, from the program's globals (once in a while: what is reached is kept) */
-    if (type < 0 && OS_NowMs() - s->walked_ms > 5000) {
+    DwFile *df = 0, *of = 0;
+    u64 how = 0, many = 1;
+    i64 type = said_by_pointer(s, c, &df, &how);
+    /* from the program's globals: a short walk again soon, a long one once in a while */
+    if (type < 0 && OS_NowMs() - s->walked_ms > Min(12 * s->walk_took_ms, 5000ull)) {
         String8 program = Str8(0, 0);
         for (u32 i = 0; i < maps.count && !program.size; i++)
             if (maps.maps[i].executable && maps.maps[i].path.size && maps.maps[i].path.str[0] == '/')
                 program = maps.maps[i].path; /* the program's own file: its globals */
         DwFile *pf = program.size ? Dw_File(p, s, program) : 0;
         if (pf) {
+            u64 start = OS_NowMs();
             dw_by_pointers(p, maps, s, (u32)(pf - s->files), pf, chunks, nchunks, arena);
             s->walked_ms = OS_NowMs();
-            slot = Rt_CacheSlot(&s->typed, c->addr, &found);
-            if (slot && *slot) {
-                df = &s->files[*slot >> 48];
-                type = (i64)(*slot & 0xffffffff);
-                count = (*slot >> 32) & 0xffff;
-            }
+            s->walk_took_ms = s->walked_ms - start + 1;
+            type = said_by_pointer(s, c, &df, &how);
         }
     }
+    b32 heard = s->walked_whole && (c->born_ns == BORN_BEFORE || c->born_ns <= s->walked_born);
+
+    /* by where it was allocated */
+    String8 path;
+    u64 vaddr;
+    i64 made = -1;
+    if (site_pc && Proc_FileAddress(p, maps, site_pc - 1, &path, &vaddr) && (of = Dw_File(p, s, path)) != 0) {
+        i64 fn = Dw_Function(of, vaddr);
+        if (fn >= 0)
+            made = Dw_SiteType(of, fn, c->size, b_true, &many);
+    }
+
+    if (type >= 0 && made >= 0) {
+        i64 core = Dw_Strip(df, type);
+        b32 row_of_pointers = core >= 0 && df->dies[core].tag == T_pointer;
+        if (of == df && (Dw_Strip(of, made) == core || (many == 1 && begins_with(of, made, type))))
+            type = -1; /* they agree: by the name that the line writes */
+        else if ((how & SAID_BYTES) || (many == 1 && (!row_of_pointers || (how & SAID_BY_FRAME))))
+            type = made = -1; /* one of them is wrong, and nobody knows which */
+        else
+            made = -1; /* several by their size is a guess, and of a row of pointers the line knows nothing */
+    } else if (made >= 0 && many > 1 && !heard) {
+        made = -1; /* a pointer may say otherwise yet */
+    }
+    if (made >= 0) {
+        *file = of;
+        *how_many = many;
+        return made;
+    }
     *file = df;
-    *how_many = count;
-    return df ? type : -1;
+    *how_many = type >= 0 ? c->size / Dw_Size(df, type) : 1;
+    return type;
 }
 
 i64 Dw_ChunkType(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, Arena *arena,

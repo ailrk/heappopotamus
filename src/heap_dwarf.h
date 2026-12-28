@@ -137,9 +137,11 @@ typedef struct {
     u32 file_count;
     String8 none[DW_FILES]; /* files with no debug info (looked at once) */
     u32 none_count;
-    RtCache typed;  /* a chunk's address -> what it was typed: (file << 48) | (count << 32) | die */
-    RtCache inside; /* addresses inside chunks followed from (once each) */
-    u64 walked_ms;  /* when the chunks were last typed by pointers (not again for a while) */
+    RtCache typed;    /* a chunk -> what a pointer said that it is (heap_dwarf_find.c) */
+    u64 walked_ms;    /* when the pointers were last followed, */
+    u64 walk_took_ms; /* how long that took, */
+    b32 walked_whole; /* whether to their end, */
+    u64 walked_born;  /* and the birth of the youngest chunk there was then */
     Choice *choices;
     u32 choice_count, choice_cap;
 } DwState;
