@@ -1512,6 +1512,11 @@ if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -fPIC -shared -fvisibili
     if ${CC:-cc} -std=gnu11 -O1 -g tests/type_pause.c -o "$t/type-pause" 2> "$t/fake-types.err"; then
         out=$(python3 tests/type_pause.py "$hp" "$t/type-pause" "$t/fake-walks.so" "$t/fake-pages.so" 2>&1)
         check "types: paused with a runtime's pages, another view is of a new moment, all of it, and says so ($out)" '[ -z "$out" ]'
+        for with in "" -DWITH_PAGES; do
+            ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc -DWITHOUT_PLACES -DWITH_WALK $with tests/by_type_rt.c -o "$t/fake-points$with.so"
+        done
+        out=$(python3 tests/type_points.py "$hp" "$t/type-pause" "$t/fake-points.so" "$t/fake-points-DWITH_PAGES.so" 2>&1)
+        check "types: a runtime's page is nowhere taken for an object: pointers, changes, what is held, sums ($out)" '[ -z "$out" ]'
     else
         skip "types: a new moment in a pause ($(head -1 "$t/fake-types.err"))"
     fi
