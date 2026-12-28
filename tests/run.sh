@@ -76,10 +76,11 @@ field() { # the records of type $1
 }
 
 # ---- a program behind a wrapper ----
-# (only the first program's malloc is watched: what the one in its place got from it, nobody saw given out)
+# (one that the tap doesn't go along into, as fexecve starts it: what it gets from malloc, nobody sees given out)
 if command -v python3 > /dev/null; then
-    out=$(python3 tests/moves.py "$hp" "^\[heap\]" /bin/sh -c 'exec "$0"' "$toy" 2>&1)
-    check "behind a wrapper: nothing malloc gave out unseen can be changed, and that is said ($out)" '[ -z "$out" ]'
+    out=$(python3 tests/moves.py "$hp" "^\[heap\]" "$(command -v python3)" -c 'import os, sys
+os.execve(os.open(sys.argv[1], os.O_RDONLY), sys.argv[1:], os.environ)' "$toy" 2>&1)
+    check "behind a wrapper that isn't followed: nothing malloc gave out unseen can be changed, and that is said ($out)" '[ -z "$out" ]'
 fi
 
 # ---- memory of the program's own in a gap between a file's segments ----
@@ -409,6 +410,11 @@ if command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-c
     list=$("$hp" index --after 1000 --types "$t/toy-cpp" 2>/dev/null | awk -F"$tab" '$1 == "type" && $9 ~ /Seat/ { printf "%s %s;", $4, $9 }')
     check "c++: a class of its own called Vec isn't taken for Rust's ($list)" '[ "$list" = "6 Seat;1 Vec<Seat>;" ] || [ "$list" = "1 Vec<Seat>;6 Seat;" ]'
     check "c++: of a std::variant that is said which is in it, and not the first of what it may be ($out)" '[ "$out" = "{77, \"a seat\"}=48 number=77 what=\"a seat\" " ]'
+else
+    skip "c++: no C++ compiler"
+fi
+if [ -x "$t/toy-cpp" ] && command -v python3 > /dev/null; then
+    # the heap by type: its library's containers and values, and what is in each box
     c++ -g -O0 -std=c++17 -w -o "$t/shop-cpp" toys/shop.cpp 2>> "$t/cpp.log"
     c++ -g -O2 -std=c++17 -w -fno-omit-frame-pointer -o "$t/shop-cpp-O" toys/shop.cpp 2>> "$t/cpp.log"
     out=$(python3 tests/cpp_types.py "$hp" "$t/shop-cpp" "$t/shop-cpp-O" 2>&1)
@@ -434,7 +440,7 @@ if command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-c
         skip "c++: no clang++ with its own library"
     fi
 else
-    skip "c++: no C++ compiler"
+    skip "c++: by type (no C++ compiler, or no python3)"
 fi
 if command -v go > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/toy-go" toy.go && go build -ldflags=-w -o "$t/toy-go-nodwarf" toy.go) 2> "$t/go.log"; then
     # Go's heap walked by its spans; what an object is by the type Go keeps with it (past 512 bytes, or a
