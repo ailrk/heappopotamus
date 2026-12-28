@@ -184,8 +184,6 @@ u32 Makers_FunctionsAt(DwState *s, DwHeap const *heap, u64 pc, DwFile **df, i64 
 
 /* ---- what Rust's library made (heap_dwarf_rust.c) ---- */
 
-/* the type an entry has for one of its parameters: `T` of RawVec<Shape>; -1: none */
-i64 Rust_TypeFor(DwFile *df, i64 i, String8 param);
 typedef enum {
     Rust_One,
     Rust_List,

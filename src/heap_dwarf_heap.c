@@ -355,23 +355,28 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
         if (part->other && !instead)
             continue;
         ObjectField *f = &out->fields[instead ? out->field_count - 1 : out->field_count++];
-        *f = (ObjectField){ .name = part->path, .off = (u32)part->off, .len = part->len, .says = part->value };
+        *f = (ObjectField){
+            .name = part->path, .off = (u32)part->off, .len = part->len, .says = part->value, .full = part->full
+        };
         plain[f - out->fields] = part->kind != Value_Pointer;
         if (part->kind != Value_Pointer)
             continue;
         u64 to = part->bytes ? GetLE(part->bytes, 8) : 0;
         u32 in = to ? still_known(c, heap, to) : NO_KIND;
-        f->says = !to ? Str8Lit("NULL") : part->leads;
+        f->says = !to && !part->said ? Str8Lit("NULL") : part->leads;
         if (in != NO_KIND && c->all[in].kind != NO_KIND) {
             Kind const *its = &c->kinds[c->all[in].kind];
             u64 first = object_begin(&c->all[in], its, to - c->all[in].addr);
+            if (c->all[in].slots && to - c->all[in].addr >= first + its->size)
+                first =
+                    c->all[in].off + object_at(&c->all[in], its, 0); /* (a map's pointer is to the marks: its first) */
             b32 there = is_filled(heap, &c->all[in], its, first);
             f->to = there ? c->all[in].addr + first : 0;
             f->to_mark = there ? mark_of(&c->all[in], first) : 0;
             f->to_key = there ? Str8Copy(arena, its->key) : Str8(0, 0);
-            if (!there)
+            if (!there && !part->said)
                 f->says = Str8(0, 0); /* (what was taken out of a table) */
-            else if (!its->row && f->says.size)
+            else if (there && !its->row && f->says.size && !part->said)
                 f->says = Str8F(arena, "{%.*s}", Str8Expand(f->says));
         }
         if (to && !f->says.size && !f->to_key.size)
@@ -385,8 +390,14 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
     /* (in braces, as C writes one) */
     out->says = Str8F(arena, "{%.*s%s}", Str8Expand(Str8Prefix(out->says, Min(out->says.size, (usize)TEXT))),
                       out->says.size && out->says.size <= TEXT ? "" : "...");
+    ShortIn in = { .p = heap->p, .df = df, .arena = arena, .chunks = heap->chunks, .chunk_count = heap->count };
+    Short whole;
     if (kind->row)
         out->says = Str8F(arena, "%u of them", k->many);
+    else if (df->dies[Dw_Strip(df, die)].rust && Dw_Short(&in, die, bytes, len, 0, &whole)) {
+        out->says = Short_Cut(arena, whole.says, TEXT);
+        out->full = whole.full;
+    }
     /* (what it points to was read after it, and is its own only if it is there still) */
     if (heap->model)
         Model_CatchUp(heap->model);

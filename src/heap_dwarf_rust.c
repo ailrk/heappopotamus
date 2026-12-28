@@ -75,14 +75,16 @@ internal u32 letters(Census *c, DwState *s) {
 /* Is a function of Rust's own library, or not Rust at all? Past one that isn't nobody is asked: a list may have an allocator of
  * its own, and what that asks for is no list */
 internal b32 of_library(DwFile const *df, i64 fn) {
+    return !df->dies[fn].rust || Rust_IsLibrary(df, fn);
+}
+
+b32 Rust_IsLibrary(DwFile const *df, i64 i) {
     static char const *const known[] = { "alloc", "core", "std", "hashbrown" };
-    if (!df->dies[fn].rust)
-        return b_true;
-    i64 at = fn;
+    i64 at = i;
     for (i64 up = parent_of(df, at); up >= 0 && df->dies[up].tag != T_compile_unit; up = parent_of(df, at))
         at = up;
-    for (u32 i = 0; i < ArrayCount(known); i++)
-        if (df->dies[at].tag == T_namespace && Str8Match(df->dies[at].name, Str8C(known[i])))
+    for (u32 k = 0; k < ArrayCount(known); k++)
+        if (df->dies[at].tag == T_namespace && Str8Match(df->dies[at].name, Str8C(known[k])))
             return b_true;
     return b_false;
 }

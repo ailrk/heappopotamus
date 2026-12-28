@@ -72,7 +72,8 @@ internal TypedField *emit_part(Emit *e, ValueKind kind, u64 off, u32 len, String
  * a base class, which is of its struct) */
 internal b32 emit_open(Emit *e, String8 path, String8 type, u64 off, u64 size) {
     OpenGroup *in = emit_in_group(e);
-    if (!e->typed || e->finding || !path.size || e->level == LEVELS_MAX || (in && Str8Match(in->path, path)))
+    if (!e->typed || e->alone || e->finding || !path.size || e->level == LEVELS_MAX ||
+        (in && Str8Match(in->path, path)))
         return b_false;
     e->open[e->level++] = (OpenGroup){ path, type, off, size, NO_FIELD, e->seen < e->keep_from, path.size };
     return b_true;
@@ -136,7 +137,7 @@ internal b32 emit_in(Emit *e, u64 off, u64 len) {
     return Rt_PageHas(e->pg, off, len);
 }
 
-internal String8 emit_base(Emit *e, Die *d, u8 const *b) {
+String8 Dw_BaseSaid(Arena *arena, Die const *d, u8 const *b) {
     u64 size = d->size != ~0ull ? d->size : 0;
     switch (d->encoding) {
     case 0x02:
@@ -146,33 +147,33 @@ internal String8 emit_base(Emit *e, Die *d, u8 const *b) {
             u32 raw = (u32)GetLE(b, 4);
             f32 v;
             MemCopy(&v, &raw, 4);
-            return Rt_Real(e->arena, v, 4);
+            return Rt_Real(arena, v, 4);
         }
         if (size == 8) {
             u64 raw = GetLE(b, 8);
             f64 v;
             MemCopy(&v, &raw, 8);
-            return Rt_Real(e->arena, v, 8);
+            return Rt_Real(arena, v, 8);
         }
         break;
     }
     case 0x05:
     case 0x0d: {
         i64 v = (i64)(GetLE(b, (u32)size) << (64 - size * 8)) >> (64 - size * 8);
-        return Str8F(e->arena, "%lld", (long long)v);
+        return Str8F(arena, "%lld", (long long)v);
     }
     case 0x06:
     case 0x08: {
         u8 c = b[0];
         int number = d->encoding == 0x06 ? (int)(i8)c : (int)c; /* 200 is -56 only if it has a sign */
-        return c >= 32 && c < 127 ? Str8F(e->arena, "%d '%c'", number, (char)c) : Str8F(e->arena, "%d", number);
+        return c >= 32 && c < 127 ? Str8F(arena, "%d '%c'", number, (char)c) : Str8F(arena, "%d", number);
     }
     case 0x07:
     case 0x0e:
     case 0x10:
-        return Str8F(e->arena, "%llu", (unsigned long long)GetLE(b, (u32)size));
+        return Str8F(arena, "%llu", (unsigned long long)GetLE(b, (u32)size));
     }
-    return Str8F(e->arena, "0x%llx", (unsigned long long)GetLE(b, (u32)Min(size, 8ull)));
+    return Str8F(arena, "0x%llx", (unsigned long long)GetLE(b, (u32)Min(size, 8ull)));
 }
 
 /* a member of a struct by name: its DIE; -1 if none */
@@ -238,16 +239,16 @@ internal void emit_base_part(Emit *e, Die *d, u64 off, u64 size, String8 path, S
     b32 yes_no = d->encoding == 0x02;
     b32 letter = (d->encoding == 0x06 || d->encoding == 0x08) && size == 1;
     if (real) {
-        emit_part(e, Value_Real, off, (u32)size, path, emit_base(e, d, b), type);
+        emit_part(e, Value_Real, off, (u32)size, path, Dw_BaseSaid(e->arena, d, b), type);
     } else if (yes_no) {
-        TypedField *part = emit_part(e, Value_Bool, off, (u32)size, path, emit_base(e, d, b), type);
+        TypedField *part = emit_part(e, Value_Bool, off, (u32)size, path, Dw_BaseSaid(e->arena, d, b), type);
         part->names = Str8Lit("false:0,true:1");
     } else if (letter) {
         String8 shown = b[0] >= 32 && b[0] < 127 ? Str8F(e->arena, "%.*s '%c'", Str8Expand(type), b[0]) : type;
         String8 value = Str8F(e->arena, "%d", d->encoding == 0x06 ? (int)(i8)b[0] : (int)b[0]);
         emit_part(e, Value_Number, off, 1, path, value, shown);
     } else {
-        emit_part(e, Value_Number, off, (u32)size, path, emit_base(e, d, b), type);
+        emit_part(e, Value_Number, off, (u32)size, path, Dw_BaseSaid(e->arena, d, b), type);
     }
 }
 
@@ -271,7 +272,7 @@ internal b32 is_text(u8 const *b, u64 n) {
 }
 
 /* n bytes for a reader: as they are if they are text, else with dots for what isn't */
-internal String8 text_shown(Arena *arena, u8 const *b, u64 n) {
+String8 Dw_TextShown(Arena *arena, u8 const *b, u64 n) {
     return is_text(b, n) ? Str8Copy(arena, Str8((u8 *)b, n)) : Rt_Text(arena, b, n, n);
 }
 
@@ -289,7 +290,7 @@ void Dw_EmitLetters(Emit *e, u8 const *b, u64 off, u64 n, u64 len, String8 path)
     while (shown < text && shown && (b[shown] & 0xc0) == 0x80)
         shown--; /* not through the middle of a letter */
     emit_part(e, whole ? Value_Text : Value_Other, off, (u32)len, path,
-              Str8F(e->arena, "\"%.*s\"%s", Str8Expand(text_shown(e->arena, b, shown)), shown < text ? "..." : ""),
+              Str8F(e->arena, "\"%.*s\"%s", Str8Expand(Dw_TextShown(e->arena, b, shown)), shown < text ? "..." : ""),
               Str8F(e->arena, "char[%llu]", (unsigned long long)n));
 }
 
@@ -335,7 +336,7 @@ internal String8 pointer_leads(Emit *e, i64 pointee, u64 to) {
             len--;
         if (cut && len && bytes[len - 1] >= 0xc0)
             len--; /* (its last letter may be cut through) */
-        return Str8F(e->arena, "\"%.*s\"%s", Str8Expand(text_shown(e->arena, bytes, len)), cut ? "..." : "");
+        return Str8F(e->arena, "\"%.*s\"%s", Str8Expand(Dw_TextShown(e->arena, bytes, len)), cut ? "..." : "");
     }
     PageView view = { bytes, want, 0, 0, want };
     Emit there = {
@@ -375,6 +376,20 @@ internal String8 enum_names(Arena *arena, DwFile *df, i64 core) {
             return Str8(0, 0);
     }
     return names;
+}
+
+/* the name of an enum's value; empty if it has none */
+internal String8 enumerator(DwFile const *df, i64 core, u64 v, u64 size) {
+    u64 bits = size < 8 ? (1ull << (size * 8)) - 1 : ~0ull; /* -1 is as wide as the field, and no wider */
+    for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > df->dies[core].depth; k++)
+        if (df->dies[k].tag == T_enumerator && (((u64)df->dies[k].value ^ v) & bits) == 0)
+            return df->dies[k].name;
+    return Str8(0, 0);
+}
+
+String8 Dw_EnumSaid(Arena *arena, DwFile const *df, i64 core, u64 v) {
+    String8 named = enumerator(df, core, v, df->dies[core].size);
+    return named.size ? named : Str8F(arena, "%lld", (long long)v);
 }
 
 /* a text in a row of so many letters */
@@ -481,6 +496,111 @@ internal u32 variant_of(DwFile *df, i64 core) {
     return 0;
 }
 
+/* ---- a value in one line (heap_dwarf_short.c) ---- */
+
+internal ShortIn short_in(Emit const *e) {
+    return (ShortIn){ .p = e->p, .df = e->df, .arena = e->arena, .chunks = e->chunks, .chunk_count = e->chunk_count };
+}
+
+/* `Some(...)` around a part's value */
+internal void part_wrap(Emit *e, TypedField *part, String8 name) {
+    String8 *says = part->kind == Value_Pointer ? &part->leads : &part->value;
+    *says = Str8F(e->arena, "%.*s(%.*s)", Str8Expand(name), Str8Expand(*says));
+    part->said = b_true;
+    if (part->kind != Value_Pointer)
+        part->kind = Value_Other;
+}
+
+/* An enum of Rust's: the fields of the variant that it is, and, if it isn't the object itself, before them which one that is.
+ * False: it is another struct */
+internal b32 emit_variant(Emit *e, i64 t, i64 core, u64 off, String8 path, u32 depth) {
+    DwFile *df = e->df;
+    u64 size = Dw_Size(df, t), which;
+    u32 which_len, fields;
+    if (!size || !emit_in(e, off, size))
+        return Rust_VariantOf(df, core, 0, 0, &which, &which_len) != Rust_NoEnum;
+    u8 const *b = Rt_PageAt(e->pg, off);
+    i64 v = Rust_VariantOf(df, core, b, size, &which, &which_len);
+    if (v == Rust_NoEnum)
+        return b_false;
+    Die const *m = v >= 0 ? &df->dies[v] : 0;
+    i64 its = m && m->type ? Dw_At(df, m->type) : -1;
+    b32 tuple = its >= 0 && Rust_IsTuple(df, its, &fields), field_alone = path.size && e->typed && e->alone;
+    if (its < 0)
+        fields = 0;
+    u32 first = e->part_count;
+    if (field_alone && !(tuple && fields == 1)) {
+        ShortIn in = short_in(e);
+        Short s;
+        if (!emit_skips(e, off + which, which_len) && Dw_Short(&in, t, b, size, 0, &s))
+            emit_part(e, Value_Other, off + which, which_len, path, s.says, Dw_Name(e->arena, df, t))->said = b_true;
+    }
+    b32 opened = !field_alone && emit_open(e, path, Dw_Name(e->arena, df, t), off, size);
+    if (m && !e->typed)
+        Dw_EmitAdd(e, off + which, which_len, Str8F(e->arena, "%.*s: %.*s", Str8Expand(path), Str8Expand(m->name)));
+    if (fields)
+        Dw_EmitType(e, its, off + (u64)Max(m->value, (i64)0), path, depth + 1);
+    usize const bare = path.size && path.str[0] == '.' ? path.size - 1 : path.size;
+    if (field_alone && tuple && fields == 1 && e->part_count > first) {
+        TypedField *part = &e->parts[first];
+        usize more = part->path.size - bare;
+        if (e->part_count == first + 1 && (!more || more == 2)) { /* (`nick.0` is `nick`) */
+            part->path = Str8Prefix(part->path, bare);
+            part->name = Str8Prefix(part->name, part->name.size - more);
+            part_wrap(e, part, m->name);
+        } else {
+            /* which one it is, before its fields */
+            ShortIn in = short_in(e);
+            Short s;
+            if (Dw_Short(&in, t, b, size, 0, &s)) {
+                emit_part(e, Value_Other, off + which, which_len, path, s.says, Dw_Name(e->arena, df, t))->said =
+                    b_true;
+                TypedField last = e->parts[e->part_count - 1];
+                for (u32 i = e->part_count - 1; i > first; i--)
+                    e->parts[i] = e->parts[i - 1];
+                e->parts[first] = last;
+            }
+        }
+    }
+    if (opened) {
+        ShortIn in = short_in(e);
+        Short s;
+        emit_close(e, Dw_Short(&in, t, b, size, 0, &s) ? s.says : Str8(0, 0));
+    }
+    return b_true;
+}
+
+/* A value of a language's own library as one part, in one line: a text, a list, a map. Only where an object is told by its type:
+ * the editor shows what they are made of, too. False: it is no such, or can't be said */
+internal b32 emit_whole(Emit *e, i64 t, i64 core, u64 off, String8 path, u32 depth) {
+    u64 size = Dw_Size(e->df, t);
+    if (!e->typed || !e->alone || !path.size || !size || !emit_in(e, off, size))
+        return b_false;
+    u64 at;
+    i64 in_it = Rust_Around(e->df, core, &at);
+    if (in_it >= 0) {
+        Dw_EmitType(e, in_it, off + at, path, depth + 1);
+        return b_true;
+    }
+    ShortIn in = short_in(e);
+    Short s = { .ptr = -1 };
+    if (!e->df->dies[core].rust || !Rust_Short(&in, core, Rt_PageAt(e->pg, off), size, 0, &s))
+        return b_false;
+    if (emit_skips(e, off, size))
+        return b_true;
+    String8 type = Dw_Name(e->arena, e->df, t);
+    TypedField *part;
+    if (s.ptr >= 0) {
+        part = emit_part(e, Value_Pointer, off + (u64)s.ptr, 8, path, Str8(0, 0), type);
+        part->leads = s.says;
+    } else {
+        part = emit_part(e, Value_Other, off, (u32)size, path, s.says, type);
+    }
+    part->said = b_true;
+    part->full = s.full;
+    return b_true;
+}
+
 void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
     DwFile *df = e->df;
     i64 core = Dw_Strip(df, t);
@@ -492,7 +612,9 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
     case T_struct:
     case T_class:
     case T_union:
-        if (d->tag == T_struct && emit_go(e, core, off, path))
+        if (d->tag == T_struct &&
+            (d->rust ? emit_variant(e, t, core, off, path, depth) || emit_whole(e, t, core, off, path, depth)
+                     : emit_go(e, core, off, path)))
             break;
         u32 variants = d->tag == T_union && (!e->typed || e->alone) ? variant_of(df, core) : 0;
         if (variants) { /* (its first is all that would be shown, whatever is there) */
@@ -526,6 +648,9 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
                 continue;
             }
             String8 name = m->name.size ? m->name : Str8Lit("(anonymous)");
+            if (d->rust && Str8HasPrefix(name, Str8Lit("__")) && name.size > 2 && name.str[2] >= '0' &&
+                name.str[2] <= '9')
+                name = Str8Skip(name, 2); /* (a tuple's: `x.0` in Rust) */
             e->other = other || (d->tag == T_union && union_members++ > 0);
             Dw_EmitType(e, Dw_At(df, m->type), off + (u64)place,
                         Str8F(e->arena, "%.*s.%.*s", Str8Expand(path), Str8Expand(name)), depth + 1);
@@ -598,8 +723,13 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
             if (e->typed) {
                 u64 to = GetLE(Rt_PageAt(e->pg, off), 8);
                 TypedField *part = emit_part(e, Value_Pointer, off, 8, path, Str8(0, 0), type);
-                if (to && d->type && e->chunk_count)
+                if (d->type && e->chunk_count && d->rust) {
+                    ShortIn in = short_in(e);
+                    part->leads = to ? Short_Leads(&in, Dw_At(df, d->type), to, 0) : Str8Lit("null");
+                    part->said = b_true;
+                } else if (to && d->type && e->chunk_count) {
                     part->leads = pointer_leads(e, Dw_At(df, d->type), to);
+                }
             }
             Dw_EmitAdd(e, off, 8,
                        Str8Match(type, path) ? Str8F(e->arena, "%.*s ->", Str8Expand(path))
@@ -610,11 +740,7 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
         if (!emit_in(e, off, size) || !size || size > 8 || emit_skips(e, off, size))
             break;
         i64 v = (i64)GetLE(Rt_PageAt(e->pg, off), (u32)size);
-        u64 bits = size < 8 ? (1ull << (size * 8)) - 1 : ~0ull; /* -1 is as wide as the field, and no wider */
-        String8 named = Str8(0, 0);
-        for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth && !named.size; k++)
-            if (df->dies[k].tag == T_enumerator && ((u64)(df->dies[k].value ^ v) & bits) == 0)
-                named = df->dies[k].name;
+        String8 named = enumerator(df, core, (u64)v, size);
         if (e->typed) {
             TypedField *part =
                 emit_part(e, Value_Enum, off, (u32)size, path,
@@ -632,11 +758,17 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
                       Str8F(e->arena, "not read: %llu bytes wide", (unsigned long long)size), Dw_Name(e->arena, df, t));
         if (!size || size > 8 || !emit_in(e, off, size) || emit_skips(e, off, size))
             break;
-        if (e->typed)
+        if (e->typed && e->alone && d->rust && d->encoding == 0x10) {
+            ShortIn in = short_in(e);
+            Short s;
+            (void)Dw_Short(&in, t, Rt_PageAt(e->pg, off), size, 0, &s);
+            emit_part(e, Value_Other, off, (u32)size, path, s.says, Dw_Name(e->arena, df, t));
+        } else if (e->typed) {
             emit_base_part(e, d, off, size, path, Dw_Name(e->arena, df, t));
-        Dw_EmitAdd(
-            e, off, (u32)size,
-            Str8F(e->arena, "%.*s = %.*s", Str8Expand(path), Str8Expand(emit_base(e, d, Rt_PageAt(e->pg, off)))));
+        }
+        Dw_EmitAdd(e, off, (u32)size,
+                   Str8F(e->arena, "%.*s = %.*s", Str8Expand(path),
+                         Str8Expand(Dw_BaseSaid(e->arena, d, Rt_PageAt(e->pg, off)))));
         break;
     }
 }

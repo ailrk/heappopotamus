@@ -493,6 +493,8 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                     case 0x16: /* discr_value, a variant's */
                         d.value = (i64)v.u;
                         d.decl = 1;
+                        /* (in so many bytes: data1, data2, data4) */
+                        d.encoding = aa->form == 0x0b ? 1 : aa->form == 0x05 ? 2 : aa->form == 0x06 ? 4 : 0;
                         break;
                     case 0x0b:
                         d.size = v.u;

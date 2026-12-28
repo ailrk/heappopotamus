@@ -37,6 +37,8 @@ srcs   := base + " " + archs + " \
            src/heap_dwarf_census.c \
            src/heap_dwarf_makers.c \
            src/heap_dwarf_rust.c \
+           src/heap_dwarf_rust_short.c \
+           src/heap_dwarf_short.c \
            src/heap_look.c \
            src/heap_source.c \
            src/heap_shape.c \

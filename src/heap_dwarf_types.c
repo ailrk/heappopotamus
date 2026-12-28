@@ -311,6 +311,15 @@ internal u32 tree_type(DwTree *t, i64 die) {
     return out->type_count++;
 }
 
+u64 Dw_VariantValue(DwFile *df, i64 which, i64 variant) {
+    Die const *v = &df->dies[variant];
+    i64 is = which >= 0 && df->dies[which].type ? Dw_Strip(df, Dw_At(df, df->dies[which].type)) : -1;
+    u32 enc = is >= 0 && df->dies[is].tag == T_base ? df->dies[is].encoding : 0, bits = v->encoding * 8;
+    if (!bits || (enc != 0x05 && enc != 0x0d))
+        return (u64)v->value;
+    return (u64)((i64)((u64)v->value << (64 - bits)) >> (64 - bits));
+}
+
 /* a Rust enum's variants, each a member that is there or not */
 internal void tree_variants(DwTree *t, u32 part, DwType *is) {
     DwFile *df = t->df;
@@ -322,7 +331,7 @@ internal void tree_variants(DwTree *t, u32 part, DwType *is) {
     u32 said_count = 0;
     for (u32 k = part + 1; k < df->count && df->dies[k].depth > deep; k++)
         if (df->dies[k].tag == T_variant && df->dies[k].depth == deep + 1 && df->dies[k].decl)
-            said[said_count++] = (u64)df->dies[k].value;
+            said[said_count++] = Dw_VariantValue(df, which, k);
     DwField *more = PushArray(t->arena, DwField, is->field_count + count + 1);
     if (is->field_count)
         MemCopy(more, is->fields, is->field_count * sizeof(DwField));
@@ -336,7 +345,7 @@ internal void tree_variants(DwTree *t, u32 part, DwType *is) {
         if (which >= 0 && df->dies[which].value >= 0)
             *when = (DwWhen){ .off = (u64)df->dies[which].value,
                               .size = (u32)Dw_Size(df, die_type(df, &df->dies[which])),
-                              .is = (u64)v->value,
+                              .is = Dw_VariantValue(df, which, k),
                               .not = v->decl ? 0 : said,
                               .not_count = v->decl ? 0 : said_count };
         more[is->field_count++] = (DwField){

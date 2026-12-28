@@ -611,6 +611,55 @@ if command -v rustc > /dev/null; then
             again=$("$hp" index --after 1500 --values '(u32, shop::Tool)' "$t/shop-rs" 2>/dev/null | grep -c "^again${tab}1")
             [ "$again" = 20 ] || echo "of 20 of a map's items $again are there when asked for again;")
         check "rust: what is in lists, trees, enums and boxes, and how many (-O$o: $out)" '[ -z "$out" ]'
+        # each kind of value in one line, as Rust writes it: the variant an enum is (its number may be below 0, or lie in the
+        # field itself), texts, lists (a queue round its end), maps, what is only wrapped
+        rustc -g --edition 2021 -C opt-level=$o -o "$t/values-rs" toys/values.rs 2>/dev/null
+        "$hp" index --after 1500 --values All "$t/values-rs" 2>/dev/null | awk -F"$tab" '$1 == "field" { print $2 "=" $3 }' > "$t/values"
+        out=$(while read -r want; do grep -qxF "$want" "$t/values" || echo "no $want;"; done << 'EOF'
+color=Green
+tiny=B(9)
+neg=X(-3)
+low=Low(4)
+high=High(999)
+quit=Quit
+to=To {1, -2}
+to.y=-2
+both=Both({1, 2}, {3, 4})
+one=One({5, 6})
+say=Say("hello")
+deep=Deep(Some(None))
+letter='ß'
+cell=3
+refc.x=7
+mutex=Some("in a mutex")
+shared=[1, 2]
+name="arc text"
+rc={9, 10}
+path="/tmp/file"
+boxed="boxed text"
+slice=[1, 2, 3, ...]
+stat="static text"
+parts=[7, 8]
+empty=""
+none=[]
+nested=[[1, 2, 3, ...], [], [5]]
+map={"one": 1}
+nomap={}
+set={42}
+tree={0: 0, 1: 1, 2: 2, ...}
+ring=[2, 3, 4]
+some=Some({11, 12})
+nobody=None
+pair.1="two"
+res=Ok(6)
+bad=Err("went wrong")
+nul=null
+maybe_num=Some(13)
+non=Some(14)
+texts=["un", "deux"]
+EOF
+        )
+        check "rust: a value of each kind says itself as Rust writes it (-O$o: $out)" '[ -z "$out" ]'
     done
 fi
 

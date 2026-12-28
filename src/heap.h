@@ -622,6 +622,8 @@ typedef struct {
     String8 value, type;
     String8 names;   /* an enum's, "NAME:VALUE,NAME:VALUE"; empty if too many */
     String8 leads;   /* a pointer's: what it leads to, said short; empty if not known */
+    b32 said;        /* the value, or what it leads to, is written as its language does, and wants no braces */
+    u64 full;        /* and is only the beginning of so many: ObjectField.full */
     u32 decl_line;   /* where the struct's member it is in is declared; 0 if not said */
     u8 const *bytes; /* the ones the value was made from (0: not all read): what a write is to find there */
 } TypedField;

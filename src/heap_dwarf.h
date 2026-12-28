@@ -155,6 +155,9 @@ void Dw_Definitions(DwFile *df, Arena *arena);
 i64 Dw_Strip(DwFile *df, i64 i);
 /* an array's element count: its subranges' counts multiplied (0 if not known) */
 u64 Dw_Count(DwFile *df, i64 i);
+/* The number that says that a Rust enum is this variant; which: the member that has it. Rust writes it as short as it goes: a
+ * -5 is a byte, 0xfb, and only a sign in that member's type says that it isn't 251 */
+u64 Dw_VariantValue(DwFile *df, i64 which, i64 variant);
 /* a type's size in bytes; 0 if not known */
 u64 Dw_Size(DwFile *df, i64 i);
 /* as the source calls it: `struct node`, `char *`, `int[2][3]` */
@@ -246,7 +249,7 @@ typedef struct {
     RtFields f;
     /* the same fields in parts, if asked for (typed): for the editor's panel */
     b32 typed;
-    b32 alone; /* with `typed`: of a union only the first will be shown, and nothing that says so */
+    b32 alone; /* with `typed`: the fields alone, no groups; of a union only the first will be shown, and nothing that says so */
     TypedField *parts;
     u32 part_count, part_cap;
     u32 decl_line;       /* of the struct's own member the field is in */
@@ -275,11 +278,74 @@ typedef struct {
 
 #define NO_FIELD (~0u)
 
+/* a number of a base type; an enum's value by its name; n letters as they are, with dots for what is none */
+String8 Dw_BaseSaid(Arena *arena, Die const *d, u8 const *b);
+String8 Dw_EnumSaid(Arena *arena, DwFile const *df, i64 core, u64 v);
+String8 Dw_TextShown(Arena *arena, u8 const *b, u64 n);
+
 /* a field as a note, for a page: a runtime's plugin says its own so (Rt_FieldAdd) */
 void Dw_EmitAdd(Emit *e, u64 off, u32 len, String8 note);
 /* n chars at off (b: the `len` of them that were read), in parts: a text, to be written as one if all of it is shown */
 void Dw_EmitLetters(Emit *e, u8 const *b, u64 off, u64 n, u64 len, String8 path);
 /* the fields of a type at off, all that are in it, called `path` and what they are in it */
 void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth);
+
+/* ---- a value in one line (heap_dwarf_short.c) ---- */
+
+enum {
+    SHORT_ITEMS = 3,    /* of a list or a struct */
+    SHORT_DEEP = 3,     /* values in values: a struct further in is its name */
+    SHORT_TEXT = 80,    /* letters of a text, */
+    SHORT_TEXT_IN = 24, /* and of one in another value */
+    SHORT_NAME = 60,
+    SHORT_READ = 4096, /* bytes, at once */
+};
+/* what is at hand to say it */
+typedef struct {
+    Proc *p;
+    DwFile *df;
+    Arena *arena;
+    Chunk const *chunks; /* to follow a pointer into: 0, none is followed */
+    u32 chunk_count;
+    u32 steps; /* pointers followed so far: only one is */
+} ShortIn;
+typedef struct {
+    String8 says;
+    u64 full; /* it is only the beginning of so many: items, or a text's bytes; 0: it is all, or not known */
+    i64 ptr;  /* where in the value the pointer is that leads to what it says; -1: none */
+} Short;
+/* the value of type t in the bytes b; false: there is none to say */
+b32 Dw_Short(ShortIn const *in, i64 t, u8 const *b, u64 len, u32 deep, Short *out);
+/* one in another: its value, else its type */
+String8 Short_Item(ShortIn const *in, i64 t, u8 const *b, u64 len, u32 deep);
+/* a list's first items, `[1, 2, 3, ...]`; empty: they can't be read */
+String8 Short_List(ShortIn const *in, i64 item, u64 at, u64 count, u32 deep);
+/* what a pointer leads to; its type if that can't be read, or is a second step */
+String8 Short_Leads(ShortIn const *in, i64 pointee, u64 to, u32 deep);
+/* a struct's first members, without braces; how many it has */
+String8 Short_Members(ShortIn const *in, i64 core, u8 const *b, u64 len, u32 deep, u32 *count);
+/* `len` bytes, at most SHORT_READ, of `room` that have to be in one live chunk; 0: they aren't */
+u8 *Short_Read(ShortIn const *in, u64 at, u64 room, u64 len);
+/* at most so many bytes, then "..." */
+String8 Short_Cut(Arena *arena, String8 said, usize most);
+
+/* ---- Rust's own (heap_dwarf_rust.c, heap_dwarf_rust_short.c) ---- */
+
+/* the type an entry has for one of its parameters: `T` of RawVec<Shape>; -1: none */
+i64 Rust_TypeFor(DwFile *df, i64 i, String8 param);
+/* is a type or a function of Rust's own library? */
+b32 Rust_IsLibrary(DwFile const *df, i64 i);
+/* false: it is no enum, nor of the library, or can't be said */
+b32 Rust_Short(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, Short *out);
+enum {
+    Rust_NoEnum = -1,
+    Rust_NotSaid = -2, /* it is one, and which variant can't be told */
+};
+/* the variant an enum is: its member's entry. *off, *len: where that is said, of a length 0 if it has but one */
+i64 Rust_VariantOf(DwFile *df, i64 core, u8 const *b, u64 size, u64 *off, u32 *len);
+/* what a type of the library only wraps, Cell<T>, Mutex<T>, and where in it that is; -1: it is another */
+i64 Rust_Around(DwFile *df, i64 core, u64 *off);
+/* has a struct no names for its fields? *count: how many it has */
+b32 Rust_IsTuple(DwFile *df, i64 t, u32 *count);
 
 #endif
