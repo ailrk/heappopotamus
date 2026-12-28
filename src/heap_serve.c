@@ -274,6 +274,9 @@ typedef struct {
     Out news;
     u64 lost_told;            /* events lost, as last told */
     b32 paused;               /* the window paused (Space): the map as it was then, the view still followed */
+    b32 moved;                /* and as it was later than that: only pages were kept of then (look_whole) */
+    u8 moved_to[16];          /* the grain chosen at that moment, in the menu's words */
+    b32 moved_late;           /* it had ended by then: nothing to be read of it */
     b32 kinds_told;           /* what each kind of change means here, told (once, after open) */
     b32 marks_told;           /* what changed in the map as it is now, told: asked again, nothing did */
     u64 rate_events, rate_ms; /* events taken and when, at the last stats: events a second since */
@@ -572,6 +575,15 @@ internal void say(Session *s, String8 place, String8 text) {
     OutStr(&s->news, Str8Lit("\t"));
     OutField(&s->news, text);
     OutStr(&s->news, Str8Lit("\n"));
+}
+
+internal void news_out(Session *s, Out *o) {
+    String8 news = OutString(&s->news);
+    if (!news.size)
+        return;
+    OutStr(o, news);
+    OutRelease(&s->news);
+    s->news = OutMake();
 }
 
 /* ---- all texts of its memory ---- */
@@ -1042,16 +1054,61 @@ internal b32 stand_still(Session *s) {
     return b_false;
 }
 
-/* A look with a runtime's pages for chunks shows the map by type, and no other: each object then, as it is now. (In a pause, too:
- * what the map by type was made of has not each object's place) */
-internal void look_whole(Session *s) {
-    if (!s->look || !s->look->pages || (s->view == View_Type && !s->shape))
+/* It started another program in its place (exec) since the last look: the chunks known are the first one's and are dropped (a page's
+ * ids from before are refused where they are written, heap_page.c). The tap goes along if it can; what a runtime keeps is read in
+ * any case */
+internal void exec_seen(Session *s) {
+    u32 execs = Proc_Execs(s->proc);
+    if (execs == s->execs)
         return;
+    s->execs = execs;
+    texts_drop(s); /* they were the other's */
+    s->another_chosen = !s->unchosen;
+    s->types_seen = b_false;
+    if (s->unchosen) { /* what was chosen for the first one: a wrapper has no runtime, what it starts may */
+        s->view_unsaid = b_true;
+        s->types_chosen = s->settled = b_false;
+        s->types_wanted = b_false;
+        s->view = View_Site;
+        s->version = 0;
+    }
+    s->another_at = OS_NowMs();
+}
+
+/* A look with a runtime's pages for chunks shows the map by type, and no other: each object then, by a new look. In a pause, too, as
+ * the pages say nothing of where each object was. True if one was taken: a pause is of that moment from there on (moment_kept) */
+internal b32 look_whole(Session *s) {
+    if (!s->look || !s->look->pages || (s->view == View_Type && !s->shape))
+        return b_false;
+    if (s->paused) {
+        s->moved_late = !Proc_Held(s->proc) && !Proc_Alive(s->proc);
+        exec_seen(s);
+    }
     b32 still = s->look->still;
     Look_Release(s->look);
     s->look = Look_Take(s->watch, b_false);
     s->look->still = still;
     unheld_say(s);
+    return b_true;
+}
+
+/* what the map was built of, kept for the rest of the pause: the bytes with the look they belong to */
+internal void moment_kept(Session *s) {
+    const u64 *addr;
+    u8 *const *bytes;
+    const u32 *got;
+    u32 count = Map_Reads(s->map, &addr, &bytes, &got);
+    Memory_Release(s->kept);
+    s->kept = Memory_Kept(s->live, addr, bytes, got, count);
+}
+
+/* the pause's new moment, said for as long as it is shown (about: the program runs on while it is read, as at any look) */
+internal String8 moved_said(Session *s, Arena *arena) {
+    if (s->moved_late)
+        return Str8Lit("**paused**, and the program has ended since: by type only its pages were kept, so its objects "
+                       "can't be read any more");
+    return Str8F(arena, "**paused**, about as the program was when you changed to %s: by type only its pages were kept",
+                 (char const *)s->moved_to);
 }
 
 /* rebuilt if anything could have changed; true if the map did */
@@ -1059,24 +1116,7 @@ internal b32 session_refresh(Session *s) {
     ModelStats st = Model_Stats(s->model);
     /* a look at the program as it is; paused, the look the pause began at, whatever the view shows of it */
     if (!s->paused || !s->look) {
-        /* It started another program in its place (exec) since the last look: the chunks known are the
-         * first one's and are dropped (a page's ids from before are refused where they are written,
-         * heap_page.c). The tap goes along if it can; what a runtime keeps is read in any case */
-        u32 execs = Proc_Execs(s->proc);
-        if (execs != s->execs) {
-            s->execs = execs;
-            texts_drop(s); /* they were the other's */
-            s->another_chosen = !s->unchosen;
-            s->types_seen = b_false;
-            if (s->unchosen) { /* what was chosen for the first one: a wrapper has no runtime, what it starts may */
-                s->view_unsaid = b_true;
-                s->types_chosen = s->settled = b_false;
-                s->types_wanted = b_false;
-                s->view = View_Site;
-                s->version = 0;
-            }
-            s->another_at = OS_NowMs();
-        }
+        exec_seen(s);
         another_say(s);
         Look_Release(s->look);
         b32 by_type = s->view == View_Type && !s->view_unsaid && !s->shape;
@@ -1179,8 +1219,8 @@ internal b32 session_refresh(Session *s) {
     ScratchRelease(why);
     if (!Map_TextsPages(s->map))
         Map_SetTextsPages(s->map, 1);
-    look_whole(s);
-    Memory *memory = s->paused ? s->kept : s->live;
+    b32 anew = look_whole(s) && s->paused;
+    Memory *memory = s->paused && !anew ? s->kept : s->live;
     Look *look = s->look;
     if (s->shape) {
         if (s->shaped_of != s->look) {
@@ -1200,9 +1240,23 @@ internal b32 session_refresh(Session *s) {
         s->view = View_Site;
         s->version = 0;
         Map_Forget(s->map);
-        look_whole(s);
+        if (look_whole(s) && s->paused) {
+            anew = b_true;
+            memory = s->live;
+        }
         look = s->look; /* (by type there was no shape) */
         changed = Map_Build(s->map, look, memory, s->view, &s->vis) || changed;
+    }
+    if (anew) {
+        moment_kept(s);
+        s->moved = b_true;
+        snprintf((char *)s->moved_to, sizeof(s->moved_to), "%s",
+                 s->shape                  ? "a shape"
+                 : s->view == View_Address ? "by address"
+                                           : "by call site");
+        ArenaTemp t = ScratchGet(0, 0);
+        say(s, Str8Lit("."), moved_said(s, t.arena));
+        ScratchRelease(t);
     }
     s->marks_told = b_false;
     s->view_new = b_false;
@@ -1348,6 +1402,9 @@ internal void stats_of(Session *s, Arena *arena, Out *o) {
     s->rate_events = st.events;
     s->rate_ms = now;
     String8 heap = Str8Lit("heap");
+    if (s->moved)
+        stat_row(o, heap, Str8Lit("paused"), Str8F(arena, "at %s", (char const *)s->moved_to), -1, Str8Lit("."),
+                 moved_said(s, arena));
     stat_row(o, heap, Str8Lit("live"), bytes_short(arena, live), -1, Str8Lit("."),
              s->look->pages
                  ? Str8F(arena,
@@ -1358,10 +1415,11 @@ internal void stats_of(Session *s, Arena *arena, Out *o) {
                          (unsigned long long)live, Map_Chunks(s->map)));
     if (!s->look->pages) /* (else some of them are pages) */
         stat_row(o, heap, Str8Lit("chunks"), Str8F(arena, "%u", Map_Chunks(s->map)), -1, Str8(0, 0), Str8(0, 0));
-    stat_row(o, heap, Str8Lit("events/s"),
-             rate >= 10000 ? Str8F(arena, "%.0fk", rate / 1000) : Str8F(arena, "%.0f", rate), -1, Str8(0, 0),
-             Str8F(arena, "allocations and frees a second, since the last look; %llu in all",
-                   (unsigned long long)st.events));
+    if (!s->paused) /* (the events go on in a pause, and are not of the moment shown) */
+        stat_row(o, heap, Str8Lit("events/s"),
+                 rate >= 10000 ? Str8F(arena, "%.0fk", rate / 1000) : Str8F(arena, "%.0f", rate), -1, Str8(0, 0),
+                 Str8F(arena, "allocations and frees a second, since the last look; %llu in all",
+                       (unsigned long long)st.events));
     if (s->bpf)
         stat_row(o, heap, Str8Lit("lost"), Str8F(arena, "%llu", (unsigned long long)Bpf_Lost(s->bpf)), -1, Str8(0, 0),
                  Str8Lit("events the probes' ring had no room for"));
@@ -1561,16 +1619,13 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             /* the map stays as it is now; events go on being taken (nothing queues up) */
             if (!s->built)
                 session_refresh(s);
-            const u64 *addr;
-            u8 *const *bytes;
-            const u32 *got;
-            u32 count = Map_Reads(s->map, &addr, &bytes, &got);
-            s->kept = Memory_Kept(s->live, addr, bytes, got, count);
+            moment_kept(s);
         } else if (!paused && s->paused) {
             /* the program as it is now: this refresh builds it whatever came meanwhile (a program that
              * ended in the pause sends nothing more), says CHANGED 1, and the delta brings all that changed */
             Memory_Release(s->kept);
             s->kept = 0;
+            s->moved = b_false;
             s->built_ms = 0;
             resumed = b_true;
         }
@@ -1579,9 +1634,15 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             take_view(s, arena, view);
         if (s->paused) {
             /* paused: built again only for what the view opens or closes, of the map as it was;
-             * nothing to tell and no stats until it goes on (what there is waits) */
+             * nothing to tell and no stats until it goes on (what there is waits), but for a moment that is
+             * not the pause's own: that is told, and its stats say so for as long as it is shown */
             b32 sight = (s->view_new || Map_Pending(s->map)) && session_refresh(s);
             OutF(o, "%u\t%llu\t%u", sight ? 1 : 0, (unsigned long long)Map_LastMs(s->map), Map_Promoted(s->map));
+            if (s->moved && s->built) {
+                OutStr(o, Str8Lit("\n"));
+                news_out(s, o);
+                stats_of(s, arena, o);
+            }
             return Str8Lit("ok");
         }
         b32 changed = resumed;
@@ -1598,11 +1659,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         String8 news = OutString(&s->news);
         if (news.size || s->built)
             OutStr(o, Str8Lit("\n"));
-        if (news.size) {
-            OutStr(o, news);
-            OutRelease(&s->news);
-            s->news = OutMake();
-        }
+        news_out(s, o);
         if (s->built)
             stats_of(s, arena, o);
         if (s->built && !s->kinds_told) {

@@ -484,9 +484,16 @@ internal u64 fake_heap(Mappings maps) {
 }
 
 internal Chunk *fake_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
-    Unused(p);
     u64 at = fake_heap(maps);
     *count = at ? 2 * PAGE / (2 * EACH) : 0;
+    u32 says[2] = { 0 }; /* a program made for it says how many there are (tests/type_pause.c) */
+    u64 from = at + EACH;
+    u8 *to = (u8 *)says;
+    u32 len = sizeof(says), got = 0;
+    if (at)
+        Proc_ReadMany(p, &from, &to, &len, &got, 1);
+    if (got == len && says[0] == 0x454b4146)
+        *count = Min(*count, says[1]);
     Chunk *out = PushArray(arena, Chunk, *count + 1);
     for (u32 i = 0; i < *count; i++)
         out[i] = (Chunk){ at + (u64)i * 2 * EACH, EACH, BORN_BEFORE, 0, (u16)allocator, 0, 0 };
