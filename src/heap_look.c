@@ -567,6 +567,19 @@ b32 Watch_SaysTypes(Watch *w) {
     return types_of(w->runtimes, 0) != 0;
 }
 
+Runtime const *Runtime_Untyped(u64 runtimes) {
+    for (u32 id = 1; id < Alloc_Count() && id < 64; id++) {
+        Runtime const *rt = runtimes >> id & 1 ? Runtime_Of(id) : 0;
+        if (rt && rt->language && !rt->types && !rt->regions_first) /* (a stack's frames are no language's) */
+            return rt;
+    }
+    return 0;
+}
+
+b32 Watch_Untyped(Watch *w) {
+    return Runtime_Untyped(w->runtimes) != 0;
+}
+
 ChunkRefs *Look_Refs(Look const *look, Proc *live, Arena *arena, u32 const *which, u32 first, u8 *const *bytes,
                      u32 const *got, u32 count) {
     ChunkRefs *refs = 0;

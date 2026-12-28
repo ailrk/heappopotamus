@@ -171,6 +171,7 @@ struct Map {
     Arena *keep;
     OpenParts parts; /* of the chunk the editor's panel was about last: which parts of its long arrays were opened */
     u64 parts_of, parts_born;
+    MapLit lit;      /* what was chosen in the grain before (Map_SetLit) */
     u32 found_pages; /* and that of what was looked for (Map_Found) */
     u32 texts_pages; /* the program's own tab of all texts in its memory has so many; 0: there is none (Map_Texts) */
     struct TypesKept
@@ -281,7 +282,9 @@ Mark *Mark_Find(Mark *marks, u32 n, u64 key);
 int Mark_Cmp(void const *a, void const *b, void *ctx);
 u64 Map_Clock(void);
 
-void Map_RootTabs(Map const *map, Out *o); /* the program's own box: its tabs */
+u8 *Map_LitChunks(Map const *map, Arena *arena, Look const *look); /* of each chunk: is it one of those? 0: none is */
+void Lit_Say(Out *o, String8 id, u64 lit, u64 bytes);              /* so many of its bytes are; none: nothing */
+void Map_RootTabs(Map const *map, Out *o);                         /* the program's own box: its tabs */
 
 /* ---- by type (heap_types.c) ---- */
 
