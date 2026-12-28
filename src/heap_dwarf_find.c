@@ -234,6 +234,8 @@ internal void dw_by_pointers(Proc *p, Mappings maps, DwState *s, u32 fi, DwFile 
                     n = (chunks[in].addr + chunks[in].size - refs[r].target) / ts;
                 b32 seen;
                 u64 *mark = in >= 0 ? Rt_CacheSlot(&inside, refs[r].target, &seen) : 0;
+                if (in >= 0 && !mark)
+                    s->walked_whole = b_false;
                 if (in >= 0 && (!mark || seen))
                     continue; /* followed from here before */
             }
@@ -281,8 +283,65 @@ internal b32 begins_with(DwFile *df, i64 t, i64 first) {
     return b_false;
 }
 
+/* which words of a value of this type are pointers (1), or may be, in a union (2); of `count` words */
+internal void pointer_words(DwFile *df, i64 t, u64 off, b32 in_union, u8 *is, u64 count, u32 depth) {
+    t = Dw_Strip(df, t);
+    if (t < 0 || depth > 8 || off / 8 >= count)
+        return;
+    Die *d = &df->dies[t];
+    if (d->tag == T_pointer) {
+        is[off / 8] = in_union ? 2 : 1;
+    } else if (d->tag == T_struct || d->tag == T_class || d->tag == T_union) {
+        b32 either = in_union || d->tag == T_union;
+        for (u32 k = (u32)t + 1; k < df->count && df->dies[k].depth > d->depth; k++) {
+            Die *m = &df->dies[k];
+            if ((m->tag == T_member || m->tag == T_inheritance) && m->depth == d->depth + 1 && m->value >= 0)
+                pointer_words(df, Dw_At(df, m->type), off + (u64)m->value, either, is, count, depth + 1);
+        }
+    } else if (d->tag == T_array && d->type) {
+        i64 e = Dw_At(df, d->type);
+        u64 es = Dw_Size(df, e), n = Dw_Count(df, t);
+        for (u64 i = 0; es && i < n && (off + i * es) / 8 < count; i++)
+            pointer_words(df, e, off + i * es, in_union, is, count, depth + 1);
+    }
+}
+
+typedef enum {
+    Bytes_Nothing, /* all zero, or not to be read */
+    Bytes_For,
+    Bytes_Against,
+} BytesSay;
+
+/* What the bytes of a chunk say of a guess that it is several of a struct. For it: where that has a pointer there is one, or 0,
+ * and somewhere else there is something that is none. A row of pointers has only those, a row of numbers none */
+internal BytesSay bytes_say(Proc *p, Mappings maps, DwFile *df, i64 type, Chunk const *c) {
+    enum {
+        READ = 65536,
+        ENOUGH = 4096 /* so much is looked at, or one of them */
+    };
+    u64 size = Dw_Size(df, type);
+    if (!size || size > READ || size % 8 || (c->addr & 7))
+        return Bytes_Nothing;
+    ArenaTemp t = ScratchGet(0, 0);
+    u64 words = size / 8, len = Min(c->size, Max((u64)ENOUGH, size)) / size * size;
+    u8 *is = PushArray(t.arena, u8, words), *bytes = Rt_ReadBytes(p, t.arena, c->addr, (u32)len);
+    pointer_words(df, type, 0, b_false, is, words, 0);
+    b32 fits = b_true, speaks = b_false, empty = b_true;
+    for (u64 at = 0; bytes && fits && at < len; at += 8) {
+        u64 v = GetLE(bytes + at, 8);
+        b32 leads = v && Maps_Find(maps, v & ~7ull) != 0;
+        u8 member = is[at % size / 8];
+        empty = empty && !v;
+        fits = member != 1 || !v || leads;
+        speaks = speaks || (!member && v && !leads);
+    }
+    ScratchRelease(t);
+    return empty ? Bytes_Nothing : fits && speaks ? Bytes_For : Bytes_Against;
+}
+
 /* A chunk's type by what is known of it alone: a pointer that leads to it, and the line that allocated it. The same type
- * whichever page was opened before: so the pointers are followed first, and where they couldn't all be, a guess waits */
+ * whichever page was opened before: so the pointers are followed first, and where they couldn't all be, a guess needs the
+ * chunk's own bytes for it */
 internal i64 found_type(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks,
                         Arena *arena, DwFile **file, u64 *how_many) {
     DwState *s = Dw_State(p);
@@ -325,8 +384,10 @@ internal i64 found_type(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chu
             type = made = -1; /* one of them is wrong, and nobody knows which */
         else
             made = -1; /* several by their size is a guess, and of a row of pointers the line knows nothing */
-    } else if (made >= 0 && many > 1 && !heard) {
-        made = -1; /* a pointer may say otherwise yet */
+    } else if (made >= 0 && many > 1) {
+        BytesSay say = bytes_say(p, maps, of, made, c);
+        if (say == Bytes_Against || (say == Bytes_Nothing && !heard)) /* (a pointer may say otherwise yet) */
+            made = -1;
     }
     if (made >= 0) {
         *file = of;

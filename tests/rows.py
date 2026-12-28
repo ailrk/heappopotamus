@@ -12,7 +12,9 @@ wrong = []
 
 # who made it -> what it is; the maker itself: two contradict each other, so only who made it is said
 WANT = {"make_few": "struct Session *[4]", "make_many": "struct Session *[1000]", "make_row": "struct Session[250]",
-        "make_begun": "struct Visit", "make_counts": "int[2000]", "make_text": "make_text", "make_unsaid": "struct Session[20]"}
+        "make_begun": "struct Visit", "make_counts": "int[2000]", "make_text": "make_text", "make_unsaid": "struct Session[20]",
+        "make_untold": "make_untold", "make_numbers": "make_numbers"}
+CROWD = "400000"
 
 
 def unescape(s):
@@ -20,10 +22,10 @@ def unescape(s):
 
 
 class Program:
-    def __init__(self, grain):
+    def __init__(self, grain, *crowd):
         self.p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                   env=dict(os.environ, XDG_STATE_HOME=state))
-        self.ask("open", toy + T + grain)
+        self.ask("open", T.join([toy, grain, *crowd]))
 
     def ask(self, word, body=""):
         b = body.encode()
@@ -39,7 +41,10 @@ class Program:
             self.ask("refresh", "all" + NL + T.join(["0", "0", "30000", "30000", "20", "", "150"]))
             nodes = [[unescape(x) for x in l.split(T)] for l in self.ask("index-delta", "0").split(NL) if l.startswith("n" + T)]
             made = {n[7].split()[0]: n[2] for n in nodes if n[3] == "chunk" and n[7]}
-            if "make_unsaid" in made:
+            for n in nodes: # (of very many the chunks aren't on the map, but their call sites' boxes are)
+                if n[3] == "file" and n[1].startswith("site-make"):
+                    made.setdefault(n[1][5:].split("/")[0], n[1])
+            if "make_numbers" in made:
                 return made.get(maker, "")
             time.sleep(0.3)
         return ""
@@ -60,13 +65,13 @@ class Program:
         self.p.wait(10)
 
 
-for grain in ("address", "site"):
+for grain, *crowd in (("address",), ("site",), ("site", CROWD)):
     for maker, want in WANT.items():
-        p = Program(grain)
+        p = Program(grain, *crowd)
         said = p.says(maker)
         p.end()
         if said != want:
-            wrong.append(f"by {grain}, what {maker} made: {said!r}, not {want!r}")
+            wrong.append(f"by {' '.join([grain, *crowd])}, what {maker} made: {said!r}, not {want!r}")
 
 print(NL.join(wrong), end="")
 sys.exit(1 if wrong else 0)
