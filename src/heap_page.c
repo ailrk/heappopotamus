@@ -933,6 +933,14 @@ internal b32 block_find(Build *b, Proc *p, Arena *arena, String8 id, Block *out)
             block_add(out, look, its[i]);
         return count > 0;
     }
+    if (look && b->by_type && Str8HasPrefix(id, Str8Lit("site-"))) { /* C's, beside a runtime's lines */
+        out->chunks = PushArrayNoZero(arena, u32, look->count + 1);
+        out->starts = PushArrayNoZero(arena, u64, look->count + 1);
+        for (u32 i = 0; i < look->count; i++)
+            if (!look->chunks[i].allocator && Str8Match(look->sites[look->site[i]].name, Str8Skip(id, 5)))
+                block_add(out, look, i);
+        return out->count > 0;
+    }
     if (!look || !b->bucket_of || !look->count)
         return b_false;
     /* a bucket's id is its group's, `/`, and where it is */
@@ -3115,6 +3123,71 @@ internal void made_places(Pen *pen, Map *map, TypeSource const *from, String8 ke
             pen_newline(pen);
         pen_line(pen, told, Paint_Comment);
     }
+}
+
+b32 Map_LinePage(Map *map, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans) {
+    enum {
+        AROUND = 6, /* lines of the source above and below */
+        WIDEST = 60
+    };
+    TypeLine line;
+    if (k != 1 || !Types_Line(map, arena, id, &line))
+        return b_false;
+    HeapPlace const *at = &line.made[0];
+    Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
+    String8 in = at->in.size ? at->in : at->module;
+    pen_topic(&pen, Str8F(arena, "%.*s:%u", Str8Expand(path_name(at->file)), at->line),
+              Str8F(arena, "%.*s%s%s", Str8Expand(in), in.size ? ", " : "",
+                    at->whose == Whose_Own ? "the program's own" : "a library's"));
+    pen_newline(&pen);
+    u32 wide = 4;
+    for (u32 i = 0; i < line.count; i++)
+        wide = Max(wide, Min(cells(type_whole(arena, &line.types[i], b_false)), (u32)WIDEST));
+    pen_columns(&pen, Str8F(arena, "%-*s  %-12s  bytes", (int)wide, "what it made", "how many"));
+    for (u32 i = 0; i < line.count; i++) {
+        pen_put(&pen, cut_to(arena, type_whole(arena, &line.types[i], b_false), WIDEST), Paint_Type);
+        pen_to(&pen, wide + 3);
+        pen_put(&pen, Types_Number(arena, line.made[i].count), Paint_Number);
+        pen_to(&pen, wide + 3 + 14);
+        pen_put(&pen, Types_Size(arena, line.made[i].bytes), 0);
+        pen_newline(&pen);
+    }
+    if (!line.counted)
+        pen_line(&pen, Str8Lit("those that nobody uses any more are among them until all of the heap is collected"),
+                 Paint_Comment);
+
+    pen_newline(&pen);
+    pen_topic(&pen, Str8Lit("source"), at->file);
+    String8 path = at->file;
+    if (path.size && path.str[0] != '/') /* (as its compiler was told it: from where it is run, often) */
+        path = Str8F(arena, "/proc/%d/cwd/%.*s", map->builds[map->cur].look->pid, Str8Expand(path));
+    /* (a compiled one's is as old as the program; an interpreter is older than all it runs) */
+    Source source = source_read(
+        arena, path, line.counted ? Str8(0, 0) : Str8F(arena, "/proc/%d/exe", map->builds[map->cur].look->pid));
+    u32 lines = 0;
+    for (usize i = 0; i < source.text.size; i++)
+        lines += source.text.str[i] == '\n';
+    if (source.trouble.size)
+        pen_line(&pen,
+                 source.text.size || (at->file.size && at->file.str[0] == '/')
+                     ? source.trouble
+                     : Str8Lit("the file is not found from the folder the program runs in"),
+                 Paint_Comment);
+    if (source.text.size && at->line > lines + 1)
+        pen_line(&pen, Str8Lit("it has no such line: it is another by now"), Paint_Comment);
+    else
+        for (u32 n = at->line > AROUND ? at->line - AROUND : 1;
+             source.text.size && n <= Min(at->line + AROUND, Max(lines, 1u)); n++) {
+            pen_put(&pen, Str8F(arena, "%5u  ", n), n == at->line ? Paint_Number : Paint_Comment);
+            pen_put(&pen, source_shown(arena, source_line(source.text, n)), n == at->line ? Paint_String : 0);
+            pen_newline(&pen);
+        }
+    pen_newline(&pen);
+    pen_line(&pen, line.told, Paint_Comment);
+    *text = Str8Copy(arena, OutString(&pen.out));
+    *spans = spans_text(arena, &pen.spans);
+    OutRelease(&pen.out);
+    return b_true;
 }
 
 /* who holds an object: by which field, and on up to the first of the program's own. False: it was gone, or moved, as it was

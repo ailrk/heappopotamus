@@ -844,7 +844,10 @@ b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
 #define TAB_BYTES "bytes" /* the tab's name: what it is asked for by, the same in every language */
 #define TAB_TYPE  "type"  /* the tab of a type's box: how many there are, what points to them, and what they point to */
 b32 Map_TypePage(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
-#define TAB_OBJECT "value" /* the tab of a single object that the reader follows */
+#define TAB_LINE "made" /* the tab of a line of the source, by call site: what it made, and its text */
+b32 Map_LinePage(Map *map, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
+b32 Map_OfObjects(Map *map); /* are its boxes of objects, and not of chunks? */
+#define TAB_OBJECT "value"   /* the tab of a single object that the reader follows */
 /* All texts in the program's memory, those first whose copies take the most: a tab of the program's own box. What was found
  * so far, and read by whoever steps the search. One of them (key) stands beside: itself whole, and its places, by a search for
  * them of its own (places; 0: not begun). *of: the one the key means, for that */

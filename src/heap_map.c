@@ -1943,8 +1943,9 @@ internal int site_link_cmp(void const *a, void const *b, void *ctx) {
 }
 
 b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const *vis) {
-    if (view == View_Type)
-        return Types_Build(map, look, memory, vis);
+    b32 by_line = view == View_Site && Types_SitesToo(map, look, memory);
+    if (view == View_Type || by_line)
+        return Types_Build(map, look, memory, vis, by_line);
     u64 t0 = Map_Clock();
     prof(0);
     Build *prev = &map->builds[map->cur];
@@ -2890,6 +2891,9 @@ u32 Map_Nodes(Map *map) {
 }
 u32 Map_Promoted(Map *map) {
     return map->builds[map->cur].promoted;
+}
+b32 Map_OfObjects(Map *map) {
+    return map->builds[map->cur].by_type;
 }
 b32 Map_Pending(Map *map) {
     return map->builds[map->cur].pending;

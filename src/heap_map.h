@@ -142,6 +142,7 @@ typedef struct {
     u32 span_count;
     /* by type (heap_types.c): no buckets of chunks, but the tree of types; `promoted`: said, not in a closed box */
     b32 by_type;
+    b32 by_site; /* and it: the lines that made the objects, not their types */
     struct TNode *tree;
     u32 tree_count;
     MapRegion *parts; /* what its memory is made of: name, bytes, and the box it is in, if one */
@@ -273,8 +274,19 @@ void Map_RootTabs(Map const *map, Out *o); /* the program's own box: its tabs */
 
 /* ---- by type (heap_types.c) ---- */
 
-b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis);
-b32 Types_ViewChanges(Build const *b, Visible const *vis); /* would it show others than it does? */
+b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by_site);
+/* by call site: does the runtime say who made its objects, so that Types_Build makes that map, too? */
+b32 Types_SitesToo(Map *map, Look const *look, Memory *memory);
+/* a line's box: what it made of its module's types, the most first */
+typedef struct {
+    HeapPlace *made;
+    HeapType *types; /* of each */
+    u32 count;
+    b32 counted; /* as in HeapTypes */
+    String8 told;
+} TypeLine;
+b32 Types_Line(Map *map, Arena *arena, String8 id, TypeLine *out); /* false: no line of the map */
+b32 Types_ViewChanges(Build const *b, Visible const *vis);         /* would it show others than it does? */
 /* a type at the other end of a pointer */
 typedef struct {
     HeapType type;

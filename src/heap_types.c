@@ -12,6 +12,13 @@
  *     runtime                          dir    the runtime's own: its types, its rooms, what is just made
  *     rest                             dir    what is not the runtime's: C's, the program's file, what is not known
  *
+ * And by call site, where a runtime made the objects and nothing of malloc's says who asked for them (Runtime.places):
+ *
+ *     made/own/MODULE                  dir    the modules, as above: whose types they are, as that is known of every program
+ *       line/HASH                      file   a line of the source, and what it made of that module's types
+ *       made/own/MODULE/?              file   what of it no line is known of: all, without the language's debug info
+ *     csites > site-NAME               file   what C code got from malloc, by call site
+ *
  * There is no node for an object: there are millions, and a collector that copies moves them all. A type is known by
  * its key, so its box stays where it is. One of which nothing is left goes, after a moment, to a box of those that are
  * gone (`gone`), and after a while from the map. How big a box is goes by
@@ -62,6 +69,16 @@ typedef struct {
     u64 watching; /* heappopotamus's own, for the events */
 } Resident;
 
+/* The places that make the objects of a type: a runtime may go through all of the program's code for them, and is asked at
+ * each look otherwise */
+typedef struct {
+    Arena *in;
+    u64 of, asked, took; /* the type's key, hashed; when (Map_Clock), and how long it took; 0: none yet */
+    HeapPlace *places;
+    u32 count, all; /* those that are here; and that there are */
+    String8 told;
+} PlacesKept;
+
 typedef struct TypesKept {
     Arena *said_in[2]; /* the last answer, and the one before */
     u32 cur;
@@ -71,6 +88,7 @@ typedef struct TypesKept {
     u32 working;      /* so many of a hundred parts of the next one are done; 0: none is being made */
     String8 never;    /* the runtime said that there never will be one, and why */
     b32 since;        /* and one before it: what is new since then is told as new */
+    b32 c_apart;      /* no object of the runtime's is in a chunk of malloc's: those are C's alone */
     b32 of_malloc;    /* the types are of what the program got from malloc: C's own is not beside them, it is them */
     b32 values;       /* and single ones can be shown */
     String8 language; /* whose types they are, `Python`; of malloc's empty */
@@ -103,17 +121,12 @@ typedef struct TypesKept {
     u32 said_of_next;
     ObjectRow page[OBJECTS_ROWS]; /* the last page of objects */
     u32 page_count;
-    u64 page_of;   /* its type's id and its number, hashed */
-    f64 own_scale; /* how much bigger the program's own boxes are drawn */
-    /* the places that make the objects of the type somebody looks at: a runtime may go through all of the program's code for
-     * them, and is asked at each look otherwise */
-    struct {
-        Arena *in;
-        u64 of, asked, took; /* the type's key, hashed; when (Map_Clock), and how long it took; 0: none yet */
-        HeapPlace *places;
-        u32 all;
-        String8 told;
-    } made;
+    u64 page_of;               /* its type's id and its number, hashed */
+    f64 own_scale;             /* how much bigger the program's own boxes are drawn */
+    PlacesKept made, all_made; /* of the type somebody looks at; and of all of them, for the map by call site */
+    /* by call site: the lines, and C's call sites, as rows of their own (is.key: its box's id; is.module: the box it is
+     * in), so that each keeps its place and its size as a type does */
+    struct TypesKept *lines;
 } TypesKept;
 
 /* ---- asking ---- */
@@ -451,6 +464,7 @@ internal void types_ask(Map *map, TypesKept *k, Look const *look, Memory *memory
     }
     ArenaClear(arena);
     k->of_malloc = !from.allocator;
+    k->c_apart = from.allocator && !from.malloc_too;
     k->values = from.values;
     k->language = k->of_malloc ? Str8(0, 0) : Str8C(from.language);
     u32 c_chunks = 0;
@@ -493,7 +507,9 @@ internal void types_ask(Map *map, TypesKept *k, Look const *look, Memory *memory
 typedef struct {
     String8 id, name, what, label;
     u32 parent, order;
-    i32 row; /* its type; -1: none */
+    i32 row;    /* its type; -1: none */
+    u32 line;   /* by call site: its row in TypesKept.lines, + 1 */
+    u32 chunks; /* a call site of C's: so many of malloc's */
     b32 leaf;
     b32 shut;  /* closed until the reader goes into it */
     b32 own;   /* the program's own */
@@ -664,7 +680,7 @@ internal u32 rest_parts(Arena *arena, TypesKept const *k, RestPart *out) {
         (RestPart){ Str8Lit("c"), Str8F(arena, "C's own  x%.*s", Str8Expand(number_text(arena, k->c_chunks))),
                     Str8F(arena,
                           "What was got from malloc, by C libraries and by the runtime: %.*s, of which so much is "
-                          "in memory. By call site (g) it is shown chunk by chunk.",
+                          "in memory. By address (g) it is shown chunk by chunk.",
                           Str8Expand(size_text(arena, k->c_bytes))),
                     c };
     /* (what malloc keeps is the rest of the mappings it is in; those of a runtime that maps its own may be one with them,
@@ -755,8 +771,245 @@ internal b32 is_weighty(TypesKept const *k, String8 module) {
     return !k->many;
 }
 
-/* the types, the rooms and what is C's, as a tree of boxes. item_of_row: each type's */
-internal void tree_make(Tree *t, TypesKept *k, u32 *item_of_row) {
+/* ---- by call site ---- */
+
+#define LINES_ASKED 20000 /* a type at a line, each: the rest is told as of no line */
+#define LINES_MOST  200   /* so many lines of a module have a box */
+
+/* true: they are new */
+internal b32 places_ask(PlacesKept *kept, TypeSource const *from, String8 key, u32 most) {
+    enum {
+        LEAST_MS = 2000,
+        TIMES = 20 /* not again before so many times as long as it took */
+    };
+    u64 of = Str8Hash(key) | 1, now = Map_Clock();
+    if (kept->of == of && now - kept->asked <= Max((u64)LEAST_MS, TIMES * kept->took))
+        return b_false;
+    PlacesKept is = { .in = ArenaAlloc(GB(4)), .of = of };
+    is.places = PushArray(is.in, HeapPlace, most);
+    is.all = Source_Places(from, is.in, key, most, is.places, &is.told);
+    is.count = Min(is.all, most);
+    is.asked = Map_Clock();
+    is.took = is.asked - now;
+    if (kept->of == of && kept->all && !is.all) { /* (collected each time it was read: what is known stays) */
+        kept->asked = is.asked;
+        kept->took = is.took;
+        ArenaRelease(is.in);
+        return b_false;
+    }
+    if (kept->in)
+        ArenaRelease(kept->in);
+    *kept = is;
+    return b_true;
+}
+
+/* Who notes what was asked for (Python's tracemalloc) knows an object's own block, and not what else is counted as the
+ * object's (its attributes): each place gets the bytes its objects have by type, so that a module has as much either way */
+internal void places_weigh(TypesKept *k) {
+    PlacesKept *made = &k->all_made;
+    ArenaTemp t = ScratchGet(0, 0);
+    u64 *count = PushArray(t.arena, u64, k->count + 1), *bytes = PushArray(t.arena, u64, k->count + 1);
+    for (u32 way = 0; way < 2; way++)
+        for (u32 i = 0; i < made->count; i++) {
+            HeapPlace *at = &made->places[i];
+            u64 hash = Str8Hash(at->key);
+            if (!at->count || !row_known(k, hash))
+                continue;
+            u32 r = *row_slot(k, hash) - 1;
+            HeapType const *is = &k->rows[r].is;
+            if (!way)
+                count[r] += at->count, bytes[r] += at->bytes;
+            else if (bytes[r] && is->count)
+                at->bytes = (u64)((f64)at->bytes * ((f64)is->bytes / (f64)is->count) * (f64)count[r] / (f64)bytes[r]);
+        }
+    ScratchRelease(t);
+}
+
+/* a line's box: one for each module whose types it makes */
+internal String8 line_id(Arena *arena, String8 module, HeapPlace const *at) {
+    return Str8F(arena, "line/%016llx",
+                 (unsigned long long)Str8Hash(Str8F(arena, "%.*s\n%.*s\n%.*s\n%u", Str8Expand(module),
+                                                    Str8Expand(at->in), Str8Expand(at->file), at->line)));
+}
+
+internal String8 line_name(Arena *arena, HeapPlace const *at) {
+    usize slash = Str8FindByteRev(at->file, '/');
+    String8 file = slash == STR8_NOT_FOUND ? at->file : Str8Skip(at->file, slash + 1);
+    String8 in = at->in.size ? at->in : at->module;
+    return Str8F(arena, "%.*s%s%.*s:%u", Str8Expand(in), in.size ? ", " : "", Str8Expand(file), at->line);
+}
+
+internal String8 types_more(Arena *arena, String8 says, HeapType const *type, u64 count) {
+    enum {
+        WIDEST = 200
+    };
+    if (says.size > WIDEST) /* (said once that there are more) */
+        return says.str[says.size - 1] == '.' ? says : Str8F(arena, "%.*s, ...", Str8Expand(says));
+    return Str8F(arena, "%.*s%s%.*s x%.*s", Str8Expand(says), says.size ? ", " : "",
+                 Str8Expand(type->name.size ? type->name : type->key), Str8Expand(number_text(arena, count)));
+}
+
+/* one more of what this build has a box for, in the box `module` */
+internal void line_add(Map *map, TypesKept *lines, String8 id, String8 module, String8 name, u64 count, u64 bytes) {
+    TypeRow *row = row_of(map, lines, Str8Hash(id));
+    keep_text(map->keep, &row->is.key, id);
+    keep_text(map->keep, &row->is.module, module);
+    keep_text(map->keep, &row->is.name, name);
+    row->is.count += count;
+    row->is.bytes += bytes;
+}
+
+/* What each line made, and what no line is known of, in the boxes of the modules (box_of_row: each type's). A program
+ * without debug info has the same boxes, and in each only the last: what the lines add is what is in them */
+internal void lines_make(Map *map, Tree *t, TypesKept *k, u32 const *box_of_row) {
+    Arena *arena = t->arena;
+    PlacesKept const *made = &k->all_made;
+    TypesKept *lines = k->lines;
+    for (u32 i = 0; i < lines->count; i++)
+        lines->rows[i].is.count = lines->rows[i].is.bytes = 0;
+    u64 *told = PushArray(arena, u64, k->count + 1); /* so many of a type are in places */
+    /* (by item: what of a module has no line, and of which types; the biggest types come first, as the rows do) */
+    u64 *left = PushArray(arena, u64, t->count + 1), *left_bytes = PushArray(arena, u64, t->count + 1);
+    u64 *of_row = PushArray(arena, u64, k->count + 1);
+    String8 *left_of = PushArray(arena, String8, t->count + 1);
+    for (u32 i = 0; i < made->count; i++) {
+        HeapPlace const *at = &made->places[i];
+        u64 hash = Str8Hash(at->key);
+        if (!at->count || !row_known(k, hash))
+            continue;
+        u32 r = *row_slot(k, hash) - 1, box = box_of_row[r];
+        if (box == ~0u)
+            continue;
+        told[r] += at->count;
+        if (at->line) {
+            String8 module = t->items[box].id;
+            line_add(map, lines, line_id(arena, module, at), module, line_name(arena, at), at->count, at->bytes);
+        } else {
+            of_row[r] += at->count;
+            left[box] += at->count;
+            left_bytes[box] += at->bytes;
+        }
+    }
+    for (u32 r = 0; r < k->count; r++) {
+        u32 box = box_of_row[r];
+        if (box == ~0u)
+            continue;
+        HeapType const *is = &k->rows[r].is;
+        /* (one that lets nothing dead lie names what it knows the line of, and no others: Python) */
+        u64 others = !told[r]                                                      ? is->count
+                     : k->said.counted && is->count > told[r] + is->count / 50 + 1 ? is->count - told[r]
+                                                                                   : 0;
+        if (others) {
+            of_row[r] += others;
+            left[box] += others;
+            left_bytes[box] += (u64)((f64)is->bytes * (f64)others / (f64)is->count);
+        }
+        if (of_row[r])
+            left_of[box] = types_more(arena, left_of[box], is, of_row[r]);
+    }
+
+    /* the lines as they came (the biggest first): one that is there stays in its place */
+    u32 boxes = t->count;
+    u32 *shown = PushArray(arena, u32, boxes + 1), *more = PushArray(arena, u32, boxes + 1);
+    u64 *more_count = PushArray(arena, u64, boxes + 1), *more_bytes = PushArray(arena, u64, boxes + 1);
+    for (u32 i = 0; i < lines->count; i++) {
+        TypeRow *row = &lines->rows[i];
+        if (!row->is.bytes)
+            continue;
+        u32 box = 0;
+        for (u32 b = 1; b < boxes && !box; b++)
+            box = !t->items[b].leaf && Str8Match(t->items[b].id, row->is.module) ? b : 0;
+        if (!box)
+            continue;
+        if (shown[box]++ >= LINES_MOST) {
+            more[box]++;
+            more_count[box] += row->is.count;
+            more_bytes[box] += row->is.bytes;
+            continue;
+        }
+        String8 name =
+            Str8F(arena, "%.*s  x%.*s  %.*s", Str8Expand(row->is.name), Str8Expand(number_text(arena, row->is.count)),
+                  Str8Expand(size_text(arena, row->is.bytes)));
+        u32 at = box_add(t, box, row->is.key, name, Str8Lit("line"), Str8(0, 0));
+        row->step = size_step(row->step, row->is.bytes);
+        Item *item = &t->items[at];
+        item->leaf = b_true;
+        item->line = i + 1;
+        item->own = t->items[box].own;
+        item->big = t->items[box].big;
+        item->bytes = item->weighs = row->is.bytes;
+        item_size(item, row->step);
+    }
+    for (u32 b = 1; b < boxes; b++)
+        for (u32 way = 0; way < 2; way++) {
+            u64 count = way ? left[b] : more_count[b], bytes = way ? left_bytes[b] : more_bytes[b];
+            if (!count)
+                continue;
+            String8 id = Str8F(arena, "%.*s/%s", Str8Expand(t->items[b].id), way ? "?" : "more");
+            String8 what = way ? Str8Lit("which line is not known")
+                               : Str8F(arena, "%.*s lines more", Str8Expand(number_text(arena, more[b])));
+            String8 label = way ? Str8F(arena, "%.*s. %.*s", Str8Expand(left_of[b]),
+                                        Str8Expand(t->items[b].big ? made->told : Str8(0, 0)))
+                                : Str8(0, 0);
+            u32 at = box_add(t, b, id,
+                             Str8F(arena, "%.*s  x%.*s  %.*s", Str8Expand(what), Str8Expand(number_text(arena, count)),
+                                   Str8Expand(size_text(arena, bytes))),
+                             way ? Str8Lit("not known") : Str8Lit("lines"), label);
+            TypeRow *row = row_of(map, lines, Str8Hash(id));
+            row->step = size_step(row->step, bytes);
+            Item *item = &t->items[at];
+            item->leaf = b_true;
+            item->own = t->items[b].own;
+            item->big = t->items[b].big;
+            item->bytes = item->weighs = bytes;
+            item_size(item, row->step);
+        }
+}
+
+/* what C code got from malloc, a box for each call site; its pages are those of the box a program in C has for it */
+internal void c_sites_make(Map *map, Tree *t, TypesKept *k, Look const *look, u32 parent) {
+    ArenaTemp s = ScratchGet(&t->arena, 1);
+    struct {
+        u32 count;
+        u64 bytes;
+    } *of = PushArray(s.arena, __typeof__(*of), look->site_count + 1);
+    for (u32 i = 0; i < look->count; i++)
+        if (!look->chunks[i].allocator) {
+            of[look->site[i]].count++;
+            of[look->site[i]].bytes += look->chunks[i].size;
+        }
+    for (u32 i = 0; i < look->site_count; i++) {
+        if (!of[i].count)
+            continue;
+        String8 name = look->sites[i].name;
+        for (u32 j = i + 1; j < look->site_count; j++) /* (two sites may have one name) */
+            if (of[j].count && Str8Match(look->sites[j].name, name)) {
+                of[i].count += of[j].count;
+                of[i].bytes += of[j].bytes;
+                of[j].count = 0;
+            }
+        String8 id = Str8F(t->arena, "site-%.*s", Str8Expand(name));
+        if (Str8Match(name, Str8Lit("(found)")))
+            name = Str8Lit("not seen being allocated");
+        u32 at =
+            box_add(t, parent, id,
+                    Str8F(t->arena, "%.*s  x%.*s  %.*s", Str8Expand(name),
+                          Str8Expand(number_text(t->arena, of[i].count)), Str8Expand(size_text(t->arena, of[i].bytes))),
+                    Str8Lit("call site"), Str8(0, 0));
+        TypeRow *row = row_of(map, k->lines, Str8Hash(id));
+        row->step = size_step(row->step, of[i].bytes);
+        Item *item = &t->items[at];
+        item->leaf = b_true;
+        item->chunks = of[i].count;
+        item->bytes = item->weighs = of[i].bytes;
+        item_size(item, row->step);
+    }
+    ScratchRelease(s);
+}
+
+/* The types, the rooms and what is C's, as a tree of boxes. item_of_row: each type's. sites: by call site, in this look;
+ * then it is the box of its module, and the lines are in there */
+internal void tree_make(Map *map, Tree *t, TypesKept *k, u32 *item_of_row, Look const *sites) {
     Arena *arena = t->arena;
     u32 root = tree_add(t, (Item){ .id = Str8Lit("."), .what = Str8Lit("program"), .row = -1 });
     /* the outer boxes in the order they stand: the program's own modules come before them */
@@ -766,9 +1019,11 @@ internal void tree_make(Tree *t, TypesKept *k, u32 *item_of_row) {
         THUNKS,
         LIBRARIES,
         RUNTIME,
+        C_SITES,
         REST,
         GONE
     };
+    char const *under = sites ? "made/" : "";
     u32 unknown = 0, thunks = 0, thunks_lib = 0, libraries = 0, runtime = 0, others = 0, gone = 0;
     u64 now = Map_Clock();
 
@@ -778,7 +1033,7 @@ internal void tree_make(Tree *t, TypesKept *k, u32 *item_of_row) {
         b32 own = is->whose == Whose_Own && is->kind != Type_Unknown;
         Shown_In in = shown_in(k, row, now);
         item_of_row[r] = ~0u;
-        if (in == In_None)
+        if (in == In_None || (sites && in == In_Gone))
             continue;
         u32 parent;
         if (in == In_Gone) {
@@ -800,7 +1055,7 @@ internal void tree_make(Tree *t, TypesKept *k, u32 *item_of_row) {
                 t->items[unknown].order = UNKNOWN;
             }
             parent = unknown;
-        } else if (is->whose != Whose_Runtime && is->kind == Type_Thunk) {
+        } else if (is->whose != Whose_Runtime && is->kind == Type_Thunk && !sites) {
             if (!thunks) {
                 thunks = box_add(t, root, Str8Lit("thunks"), Str8Lit("not computed yet"), Str8Lit("put off"),
                                  Str8Lit("What was put off until somebody needs it, by the place in the code that "
@@ -823,7 +1078,9 @@ internal void tree_make(Tree *t, TypesKept *k, u32 *item_of_row) {
                 t->items[others].order = OTHERS;
                 t->items[others].shut = b_true;
             }
-            parent = module_box(t, out ? root : others, Str8Lit("own"), is->module);
+            parent = module_box(t, out ? root : others, Str8F(arena, "%sown", under), is->module);
+            t->items[parent].own = b_true;
+            t->items[parent].big = out;
         } else if (is->whose == Whose_Library) {
             if (!libraries) {
                 libraries =
@@ -835,11 +1092,15 @@ internal void tree_make(Tree *t, TypesKept *k, u32 *item_of_row) {
                                   Str8Lit("The types of the language and its libraries, by module."));
                 t->items[libraries].order = LIBRARIES;
             }
-            parent = module_box(t, libraries, Str8Lit("libraries"), is->module);
+            parent = module_box(t, libraries, Str8F(arena, "%slibraries", under), is->module);
         } else {
             if (!runtime)
                 runtime = box_add(t, root, Str8Lit("runtime"), Str8(0, 0), Str8Lit("runtime"), Str8(0, 0));
             parent = runtime;
+        }
+        if (sites && parent != runtime) {
+            item_of_row[r] = parent;
+            continue;
         }
         u32 at = box_add(t, parent, Str8F(arena, "type/%.*s", Str8Expand(is->key)), type_name(arena, row),
                          kind_word(is->kind), type_label(arena, row, &k->said, k->fresh));
@@ -855,6 +1116,13 @@ internal void tree_make(Tree *t, TypesKept *k, u32 *item_of_row) {
             row->step = size_step(row->step, is->bytes + row->holds);
         item_size(item, in == In_Gone ? 0 : row->step);
         item_of_row[r] = at;
+    }
+
+    if (sites) {
+        u32 *box_of_row = PushArrayNoZero(arena, u32, k->count + 1);
+        for (u32 r = 0; r < k->count; r++) /* (the runtime's own have their boxes) */
+            box_of_row[r] = item_of_row[r] != ~0u && !t->items[item_of_row[r]].leaf ? item_of_row[r] : ~0u;
+        lines_make(map, t, k, box_of_row);
     }
 
     /* (always there: what is C's is in it. Of malloc's own types there is no runtime) */
@@ -886,6 +1154,14 @@ internal void tree_make(Tree *t, TypesKept *k, u32 *item_of_row) {
             : Str8Lit("What is in the program's memory beside that: its file and libraries, and what C code got."));
     t->items[rest].order = REST;
     t->items[rest].shut = b_true;
+    b32 c_apart = sites && k->c_apart && k->c_chunks;
+    if (c_apart) {
+        u32 c = box_add(t, root, Str8Lit("csites"), Str8Lit("what C code got from malloc"), Str8Lit("call sites"),
+                        Str8Lit("By C libraries and by the runtime itself, by the function that asked for it."));
+        t->items[c].order = C_SITES;
+        t->items[c].shut = b_true;
+        c_sites_make(map, t, k, sites, c);
+    }
     struct {
         String8 id, name, note, what;
         u64 bytes;
@@ -911,7 +1187,7 @@ internal void tree_make(Tree *t, TypesKept *k, u32 *item_of_row) {
     RestPart parts[REST_PARTS];
     u32 part_count = rest_parts(arena, k, parts);
     for (u32 i = 0; i < part_count; i++)
-        if (!k->of_malloc || !Str8Match(parts[i].id, Str8Lit("c"))) /* (that is the types) */
+        if (!(k->of_malloc || c_apart) || !Str8Match(parts[i].id, Str8Lit("c"))) /* (that is the types, or apart) */
             ROOM(rest, parts[i].id, parts[i].name, parts[i].note, Str8Lit("memory"), parts[i].bytes);
 #undef ROOM
     for (u32 i = 0; i < room_count; i++) {
@@ -996,6 +1272,13 @@ internal u8 *said_nodes(Arena *arena, Build const *b, Visible const *vis) {
     return said;
 }
 
+/* C's own pages, as of a call site's box */
+internal void chunk_tabs(Out *o, u64 bytes, u64 chunks) {
+    OutF(o, TAB_BYTES "\\t%llu\\t\\tpanel tint parts aside\\n" TAB_VALUES "\\t%llu\\t\\tpanel tint parts\\n",
+         (unsigned long long)Max((bytes + PAGE_BYTES - 1) / PAGE_BYTES, 1ull),
+         (unsigned long long)((chunks + VALUES_ROWS - 1) / VALUES_ROWS));
+}
+
 b32 Types_ViewChanges(Build const *b, Visible const *vis) {
     ArenaTemp t = ScratchGet(0, 0);
     u8 *said = said_nodes(t.arena, b, vis);
@@ -1056,14 +1339,30 @@ internal int number_cmp(void const *a, void const *b, void *ctx) {
     return x < y ? -1 : x > y;
 }
 
-b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
-    u64 t0 = Map_Clock();
+internal TypesKept *types_kept(Map *map) {
     if (!map->types) {
         map->types = PushStruct(map->keep, TypesKept);
+        map->types->lines = PushStruct(map->keep, TypesKept);
         map->types->said_in[0] = ArenaAlloc(GB(4));
         map->types->said_in[1] = ArenaAlloc(GB(4));
     }
-    TypesKept *k = map->types;
+    return map->types;
+}
+
+b32 Types_SitesToo(Map *map, Look const *look, Memory *memory) {
+    /* (a shape is of chunks, and debug info's types are: those have call sites) */
+    u32 allocator;
+    Runtime const *rt = Look_TypesOf(look, &allocator);
+    if (look->reach || !rt || !rt->places)
+        return b_false;
+    TypesKept *k = types_kept(map);
+    types_ask(map, k, look, memory);
+    return !k->never.size && (k->answered || (memory->live && look->alive));
+}
+
+b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by_site) {
+    u64 t0 = Map_Clock();
+    TypesKept *k = types_kept(map);
     types_ask(map, k, look, memory);
 
     Build *prev = &map->builds[map->cur];
@@ -1076,6 +1375,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
     b->arena = arena;
     b->look = Look_Keep(look);
     b->by_type = b_true;
+    b->by_site = by_site;
     b->live_bytes = look->stats.live_bytes;
     ArenaTemp aside = ScratchGet(&arena, 1);
 
@@ -1083,7 +1383,11 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
     Tree tree = { .arena = aside.arena };
     u32 *item_of_row = PushArray(aside.arena, u32, k->count + 1);
     if (k->answered) {
-        tree_make(&tree, k, item_of_row);
+        TypeSource from;
+        if (by_site && memory->live && look->alive && Source_Of(look, memory->live, aside.arena, &from))
+            if (places_ask(&k->all_made, &from, Str8(0, 0), LINES_ASKED) && k->said.counted)
+                places_weigh(k);
+        tree_make(map, &tree, k, item_of_row, by_site ? look : 0);
         own_bigger(k, &tree);
         parts_make(b, k);
     } else {
@@ -1102,7 +1406,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
         String8 parts = parts_text(aside.arena, b);
         if (parts.size)
             tree.items[0].label = Str8F(aside.arena, "%.*s. The number after an x is how many of it there are. %.*s",
-                                        Str8Expand(parts), Str8Expand(k->said.told));
+                                        Str8Expand(parts), Str8Expand(by_site ? k->all_made.told : k->said.told));
     }
 
     /* its nodes: each one's children side by side, in their order */
@@ -1174,7 +1478,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
 
     /* What kind of change each had. By the bytes that outlived a collection: the young ones come and go all the time.
      * One of which only those are others is no news; nor is what came into sight or went out of it */
-    b32 compare = prev->by_type && prev->tree_count && k->since;
+    b32 compare = prev->by_type && prev->by_site == by_site && prev->tree_count && k->since;
     b->marks = PushArray(arena, Mark, count + 1);
     b->sight = PushArrayNoZero(arena, u64, count + 8);
     for (u32 i = 0; i < count; i++) {
@@ -1251,7 +1555,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
         TNode *nd = &nodes[i];
         Item *item = &tree.items[item_of[i]];
         /* (what isn't said goes on being watched) */
-        if (i && !k->fresh && (item->row >= 0 || !item->leaf)) /* (what was just made is no growth) */
+        if (i && !k->fresh && (item->row >= 0 || item->line || !item->leaf)) /* (what was just made is no growth) */
             Grow_Hold(map, &grow, nd->key, weighs[i]);
         if (i && !k->fresh && item->own && item->row >= 0)
             Grow_Hold(map, &grow, nd->key ^ alone, item->bytes);
@@ -1259,10 +1563,14 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
             MapRegion *rg = &b->regions[b->region_count++];
             rg->id = nodes[stands_for(b, i)].id;
             rg->name = nd->name;
-            String8 name = item->row >= 0 ? k->rows[item->row].is.name : item->name;
+            String8 name = item->row >= 0 ? k->rows[item->row].is.name
+                           : item->line   ? k->lines->rows[item->line - 1].is.name
+                                          : item->name;
             rg->short_name = Str8Copy(arena, name.size > 12 ? Str8Prefix(name, 12) : name);
             rg->bytes = item->bytes;
-            rg->chunks = item->row >= 0 ? (u32)Min(k->rows[item->row].is.count, (u64)~0u) : 0;
+            rg->chunks = item->row >= 0 ? (u32)Min(k->rows[item->row].is.count, (u64)~0u)
+                         : item->line   ? (u32)Min(k->lines->rows[item->line - 1].is.count, (u64)~0u)
+                                        : item->chunks;
         }
         if (!said[i])
             continue;
@@ -1297,7 +1605,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
             said_memory++;
         }
         /* (a room is no type: that the runtime keeps more for later is no growth of the program's) */
-        if (item->row >= 0 || !item->leaf) {
+        if (item->row >= 0 || item->line || !item->leaf) {
             u64 gained = grow.known ? Grow_Gained(map, nd->key) : 0;
             if (grow.known && item->own && item->row >= 0)
                 gained = Max(gained, Grow_Gained(map, nd->key ^ alone));
@@ -1306,17 +1614,25 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis) {
                 said_growing++;
             }
         }
+        if (item->line) {
+            OutStr(&o, Str8Lit("a\t"));
+            OutField(&o, nd->id);
+            OutStr(&o, Str8Lit("\ttabs\t" TAB_LINE "\\t1\\t\\ttint\n"));
+        } else if (item->chunks) {
+            OutStr(&o, Str8Lit("a\t"));
+            OutField(&o, nd->id);
+            OutStr(&o, Str8Lit("\ttabs\t"));
+            chunk_tabs(&o, item->bytes, item->chunks);
+            OutStr(&o, Str8Lit("\n"));
+        }
         if (item->row >= 0) {
             OutStr(&o, Str8Lit("a\t"));
             OutField(&o, nd->id);
             HeapType const *is = &k->rows[item->row].is;
             OutStr(&o, Str8Lit("\ttabs\t"));
-            if (is->chunks) { /* C's own pages, as of a call site's box */
-                OutF(&o,
-                     TAB_BYTES "\\t%llu\\t\\tpanel tint parts aside\\n" TAB_VALUES "\\t%llu\\t\\tpanel tint parts\\n",
-                     (unsigned long long)Max((is->bytes + PAGE_BYTES - 1) / PAGE_BYTES, 1ull),
-                     (unsigned long long)((is->chunks + VALUES_ROWS - 1) / VALUES_ROWS));
-            } else if (k->values && is->count && is->kind != Type_Unknown) {
+            if (is->chunks)
+                chunk_tabs(&o, is->bytes, is->chunks);
+            else if (k->values && is->count && is->kind != Type_Unknown) {
                 unsigned long long pages = (is->count + OBJECTS_ROWS - 1) / OBJECTS_ROWS;
                 OutF(&o,
                      TAB_BYTES "\\t%llu\\t\\tpanel tint parts aside\\n" TAB_VALUES "\\t%llu\\t\\tpanel tint parts\\n",
@@ -1486,30 +1802,42 @@ b32 Types_ObjectOf(String8 id, ObjectId *out) {
 }
 
 u32 Types_Places(Map *map, TypeSource const *from, String8 key, HeapPlace const **out, String8 *told) {
-    enum {
-        LEAST_MS = 2000,
-        TIMES = 20 /* not again before so many times as long as it took */
-    };
     TypesKept *kept = map->types;
     *told = Str8(0, 0);
     *out = 0;
     if (!kept || !from->places)
         return 0;
-    u64 of = Str8Hash(key) | 1, now = Map_Clock();
-    if (kept->made.of != of || now - kept->made.asked > Max((u64)LEAST_MS, TIMES * kept->made.took)) {
-        if (!kept->made.in)
-            kept->made.in = ArenaAlloc(GB(4));
-        ArenaClear(kept->made.in);
-        kept->made.places = PushArray(kept->made.in, HeapPlace, PLACES_MOST);
-        kept->made.told = Str8(0, 0);
-        kept->made.all = Source_Places(from, kept->made.in, key, PLACES_MOST, kept->made.places, &kept->made.told);
-        kept->made.of = of;
-        kept->made.asked = Map_Clock();
-        kept->made.took = kept->made.asked - now;
-    }
+    places_ask(&kept->made, from, key, PLACES_MOST);
     *out = kept->made.places;
     *told = kept->made.told;
     return kept->made.all;
+}
+
+b32 Types_Line(Map *map, Arena *arena, String8 id, TypeLine *out) {
+    Build const *b = &map->builds[map->cur];
+    TypesKept const *k = map->types;
+    u32 node = b->by_type && b->by_site && Str8HasPrefix(id, Str8Lit("line/")) ? node_find(b, id) : ~0u;
+    if (node == ~0u || !k)
+        return b_false;
+    *out = (TypeLine){ .told = k->all_made.told, .counted = k->said.counted };
+    out->made = PushArray(arena, HeapPlace, k->all_made.count + 1);
+    out->types = PushArray(arena, HeapType, k->all_made.count + 1);
+    String8 module = b->tree[b->tree[node].parent].id;
+    for (u32 i = 0; i < k->all_made.count; i++) {
+        HeapPlace const *at = &k->all_made.places[i];
+        u64 hash = Str8Hash(at->key);
+        if (!at->count || !at->line || !row_known((TypesKept *)k, hash) || !Str8Match(line_id(arena, module, at), id))
+            continue;
+        TypeRow const *row = &k->rows[*row_slot((TypesKept *)k, hash) - 1];
+        /* (the same line makes types of other modules, too: those are in their modules' boxes) */
+        String8 in = Str8F(arena, "made/%s/%.*s", row->is.whose == Whose_Own ? "own" : "libraries",
+                           Str8Expand(row->is.module.size ? row->is.module : Str8Lit("(no module)")));
+        if (!Str8Match(in, module))
+            continue;
+        out->types[out->count] = row->is;
+        out->made[out->count++] = *at;
+    }
+    return out->count > 0;
 }
 
 void Types_PageKeep(Map *map, String8 id, u64 k, ObjectRow const *rows, u32 count) {
@@ -1555,5 +1883,7 @@ void Types_Release(Map *map) {
     ArenaRelease(map->types->said_in[1]);
     if (map->types->made.in)
         ArenaRelease(map->types->made.in);
+    if (map->types->all_made.in)
+        ArenaRelease(map->types->all_made.in);
     map->types = 0;
 }

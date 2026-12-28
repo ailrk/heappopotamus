@@ -996,7 +996,7 @@ internal void stats_of(Session *s, Arena *arena, Out *o) {
         stat_row(o, by, rg[i].short_name, bytes_short(arena, rg[i].bytes), live ? (f64)rg[i].bytes / (f64)live : 0,
                  rg[i].id,
                  Str8F(arena, "%.*s\n%u %s, %llu bytes: the line is its share of the heap", Str8Expand(rg[i].name),
-                       rg[i].chunks, s->view == View_Type ? "objects" : "chunks", (unsigned long long)rg[i].bytes));
+                       rg[i].chunks, Map_OfObjects(s->map) ? "objects" : "chunks", (unsigned long long)rg[i].bytes));
     for (u32 i = 0; i < hn; i++) {
         OutStr(o, hs[i]);
         OutStr(o, Str8Lit("\n"));
@@ -1257,6 +1257,8 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
                 else if (Str8Match(tab, Str8Lit(TAB_OBJECT)))
                     known = !panel.size && k == 1 &&
                             Map_Object(s->map, s->proc, s->paused, arena, id, k, Str8(0, 0), &text, &spans);
+                else if (Str8Match(tab, Str8Lit(TAB_LINE)))
+                    known = !panel.size && Map_LinePage(s->map, arena, id, k, &text, &spans);
                 else if (Str8Match(tab, Str8Lit(TAB_TYPE)))
                     known = !panel.size && Map_TypePage(s->map, s->proc, arena, id, k, &text, &spans);
                 else if (!values && !Str8Match(tab, Str8Lit(TAB_BYTES)))

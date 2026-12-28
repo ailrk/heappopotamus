@@ -16,7 +16,7 @@ There are seven functions. Only the first is needed.
 | `value_at` | one of them once more | nothing stands beside a row, and an object can't be followed |
 | `held_by` | what points to this object? | the part `held by` says that nothing was found |
 | `value_whole` | a value of which a field shows only the beginning | the beginning is all there is to read |
-| `places` | where in the source are objects of this type made? | the part `source` doesn't say it |
+| `places` | where in the source are objects of this type made? And with an empty key: of all types | the part `source` doesn't say it; by call site all of the runtime's memory is one box |
 | `refs` | which words of these chunks are references? | by call site, by address and in `shape` any word that is an address in a chunk counts as a pointer |
 
 ## When they are asked

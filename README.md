@@ -373,6 +373,14 @@ type:
   got from malloc. They are closed until you go into them, or find something
   in them (`/`).
 
+By call site (`g`, `site`) a Haskell or a Python program has the same modules, and
+in them the lines of the source that made what is there. A Haskell program knows
+them if it is built with `-finfo-table-map -fdistinct-constructor-tables`, a
+Python one if it is started with `PYTHONTRACEMALLOC=10`; without that a module
+has one box, which says so. Something stands in the module of its type, also if a
+line of another module made it: that is known of every program. What C code got
+from malloc is beside them, by the function that asked for it.
+
 The counts are of what outlived a garbage collection. What was made since
 is said apart, as some of it nobody uses any more; the layer `growing`
 leaves it out, and the room the runtime keeps, and what gained less than

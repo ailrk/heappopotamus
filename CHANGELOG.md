@@ -29,6 +29,12 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   Haskell program says it if built with `-finfo-table-map
   -fdistinct-constructor-tables`; Python with `PYTHONTRACEMALLOC=10`, and
   without it the lines that may have made one.
+- **By call site a Haskell or Python program shows its own code**: a box for each
+  module, and in it the lines that made what is there: `grown, Types.hs:24
+  x40,000  1.2 MB`. On a line's tab: what it made, and the source around it. All
+  of it was one box before, `not seen being allocated`. Where the program doesn't
+  say its lines, the same modules stand there with the same sizes, and what
+  would tell the lines: the switches above.
 - **A C program's map by type**, if it is built with debug info (`cc -g`): so
   many of each struct, in the file that declares it, what points to what, and
   each one's fields and who holds it. It is read from the program as it is:
