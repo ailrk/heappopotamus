@@ -1529,7 +1529,11 @@ internal NearNow near_make(TypesKept *k, Build *b, Look const *look, Memory *mem
             ObjectBox const *one = &of->boxes[q];
             TNode *nd = box_node(b, now.node[i], N_Box);
             nd->id = Objects_Id(arena, of, one->serial);
-            nd->name = Str8Copy(arena, one->says.size ? one->says : k->rows[box->type].is.name);
+            /* (all in here are of the type: its name before each would only take the room of what tells them apart) */
+            String8 says = one->says, type = k->rows[box->type].is.name;
+            if (says.size > type.size + 1 && Str8HasPrefix(says, type) && says.str[type.size] == ' ')
+                says = Str8Skip(says, type.size + 1);
+            nd->name = Str8Copy(arena, says.size ? says : type);
             nd->bytes = one->serial;
             place_node(nd, box, &places, one->slot);
         }
