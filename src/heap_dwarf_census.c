@@ -307,6 +307,14 @@ internal u64 believed(Census const *c, KindPtr const *ptrs, u32 count, u32 at, u
     return v;
 }
 
+/* A marked pointer, its marks off, to the beginning of a chunk that isn't as big as its type, nor so many of it: the mark
+ * may be what says that something else is there. Such a one says who holds it, and not what it is */
+internal b32 told_by_mark(Census const *c, u64 v, u32 to) {
+    u32 chunk = v && to != NO_KIND && !c->kinds[to].row ? chunk_of(c, v) : NO_KIND;
+    return chunk != NO_KIND && c->all[chunk].addr == v && !may_be(&c->all[chunk], &c->kinds[to]) &&
+           !fits_many(&c->all[chunk], c->kinds[to].size);
+}
+
 b32 Known_Lives(Model *model, Known const *k) {
     Chunk of = { .addr = k->addr, .size = k->size, .born_ns = k->born };
     return !model || Model_Lives(model, &of);
@@ -683,6 +691,17 @@ internal b32 mostly_otherwise(Census const *c, Known const *k, u32 kind) {
     return so * 2 < all;
 }
 
+/* All pointers to a chunk are to such a one, and it is bigger than that: they say how it begins. If who made it says
+ * otherwise, the pointers are declared to what isn't there (a table of entries that has other things in it, too, told apart
+ * by a mark in the pointer): it is what was made, if that is sure, or else nobody can say */
+internal Verdict begins_or_made(Census *c, DwState *s, Evidence const *e, u32 kind) {
+    u32 by = e->made != NO_KIND ? e->made : e->weak_several ? NO_KIND : e->weak;
+    if (by == NO_KIND || c->kinds[by].row || one_of_two(c, s, by, kind))
+        return with_tail(c, kind);
+    return e->made != NO_KIND && e->made_sure && fits_inside(c, s, e, by) ? (Verdict){ by, 1, 0 }
+                                                                          : (Verdict){ NO_KIND, 0, 0 };
+}
+
 internal Verdict judged(Census *c, DwState *s, u32 chunk) {
     Known const *k = &c->all[chunk];
     Evidence const *e = &c->said[chunk];
@@ -726,7 +745,7 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
         u64 many = k->size / c->kinds[kind].size;
         if (fits_many(k, c->kinds[kind].size) && !c->kinds[kind].header)
             return (Verdict){ kind, (u32)Min(many, (u64)0xffffffff), 0 };
-        return with_tail(c, kind);
+        return begins_or_made(c, s, e, kind);
     }
     /* No struct lies in a text; and one that a `char *` leads to is none if others that were made there are structs: then it
      * may be one, too, handed on as letters */
@@ -867,8 +886,11 @@ internal void read_all(Census *c, DwState *s, Proc *p, Follow const *items, u32 
         for (u32 e = 0; e < many && e * size < got[i]; e++)
             for (u32 q = 0; q < ptr_count; q++) {
                 u64 at = e * size + ptrs[q].off, v = at + 8 <= got[i] ? GetLE(dst[i] + at, 8) : 0;
+                u64 read = v;
                 if (v)
                     v = believed(c, ptrs, ptr_count, q, v);
+                if (v != read && meet == meet_said && told_by_mark(c, v, ptrs[q].to))
+                    continue;
                 if (v && !gone) {
                     meet(c, s, v, ptrs[q].to, from);
                 } else if (v && ptrs[q].to != NO_KIND) {
