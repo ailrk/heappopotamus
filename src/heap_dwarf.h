@@ -9,7 +9,6 @@
 #include "heap_elf.h"
 #include "heap_lines.h"
 #include "heap_rt.h"
-#include "heap_unwind.h"
 
 /* the tags of entries (DW_TAG_*) */
 enum {
@@ -121,10 +120,6 @@ typedef struct {
     RtCache typed;  /* a chunk's address -> what it was typed: (file << 48) | (count << 32) | die */
     RtCache inside; /* addresses inside chunks followed from (once each) */
     u64 walked_ms;  /* when the chunks were last typed by pointers (not again for a while) */
-    /* the files' unwind tables, each read when a frame of its code is first asked for (Dwarf_FrameBase) */
-    String8 unwind_path[DW_FILES];
-    UnwindTables unwind[DW_FILES];
-    u32 unwind_count;
     Choice *choices;
     u32 choice_count, choice_cap;
 } DwState;

@@ -8,6 +8,8 @@
 #define _GNU_SOURCE
 #include "arch.h"
 #include "heap.h"
+#include "heap_elf.h"
+#include "heap_unwind.h"
 
 #include <elf.h>
 #include <errno.h>
@@ -47,6 +49,7 @@ struct Module {
     b32 fixed; /* loaded where it says (not position-independent) */
     Load *loads;
     u32 load_count;
+    UnwindTables *unwind; /* read when first asked for (Proc_Unwind) */
 };
 
 struct Proc {
@@ -1081,6 +1084,31 @@ b32 Proc_InFile(Proc *p, Mappings maps, u64 addr, String8 *path) {
             return b_true;
     }
     return b_false;
+}
+
+UnwindTables const *Proc_Unwind(Proc *p, Mappings maps, u64 pc, u64 *vaddr) {
+    String8 path;
+    Mapping *m = mapping_of_file(maps, pc);
+    if (!m || !Proc_FileAddress(p, maps, pc, &path, vaddr))
+        return 0;
+    Module *mod = module_of(p, m);
+    if (!mod->unwind) {
+        mod->unwind = PushStruct(p->arena, UnwindTables);
+        ArenaTemp t = ScratchGet(&p->arena, 1);
+        ElfFile f = Elf_ReadAndClose(t.arena, Proc_OpenFile(p, m));
+        if (f.bytes.size) {
+            String8 section = Str8Copy(p->arena, Elf_Section(t.arena, &f, ".eh_frame"));
+            *mod->unwind = Unwind_Read(p->arena, section, Elf_SectionAddress(&f, ".eh_frame"));
+        }
+        ScratchRelease(t);
+    }
+    return mod->unwind;
+}
+
+b32 Proc_FunctionStart(Proc *p, Mappings maps, u64 pc, u64 *vaddr) {
+    u64 at;
+    UnwindTables const *t = Proc_Unwind(p, maps, pc, &at);
+    return t && Unwind_Function(t, at, vaddr);
 }
 
 u64 Proc_RuntimeAddress(Proc *p, Mappings maps, String8 path, u64 vaddr) {

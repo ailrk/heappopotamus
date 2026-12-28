@@ -183,6 +183,11 @@ int Proc_OpenFile(Proc *p, Mapping const *m);
 /* where an address of the program's is in its file: the file's path and the address the file gives it
  * (its symbols', its debug info's); false if in no file */
 b32 Proc_FileAddress(Proc *p, Mappings maps, u64 addr, String8 *path, u64 *vaddr);
+/* The unwind tables of the file whose code pc is in (heap_unwind.h), read when first asked for, and pc as the file has it; 0: it is
+ * in no file */
+struct UnwindTables const *Proc_Unwind(Proc *p, Mappings maps, u64 pc, u64 *vaddr);
+/* where the function around pc begins, as its file has it: by those, so also of one without symbols. false: not said */
+b32 Proc_FunctionStart(Proc *p, Mappings maps, u64 pc, u64 *vaddr);
 /* is it in a page that a file's code or variables have, those of zeros, too? By the file's own headers: that a mapping lies
  * right behind the file's doesn't say so. *path: the file */
 b32 Proc_InFile(Proc *p, Mappings maps, u64 addr, String8 *path);
@@ -646,8 +651,6 @@ b32 Dwarf_Line(Proc *p, Mappings maps, u64 pc, Arena *arena, String8 *file, u32 
 /* a frame's canonical address, where it ends (its caller's begins there), from its frame pointer: fixed by the
  * machine, or by its file's unwind tables. pc: where the function is, in the call it waits for. false: not said */
 b32 Dwarf_FrameBase(Proc *p, Mappings maps, u64 pc, u64 fp, u64 *base);
-/* where the function around pc begins, as its file has it, by the file's unwind tables: also of a stripped one. false: not said */
-b32 Dwarf_FunctionStart(Proc *p, Mappings maps, u64 pc, u64 *in_file);
 
 /* the variables of a function's frame on a thread's stack, by its debug info: pc an address in the
  * function (where it is, in that frame), fp its frame pointer (the address of its saved one), frame the

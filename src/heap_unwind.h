@@ -12,7 +12,7 @@ typedef struct {
     u64 at;       /* its entry in the section */
 } UnwindRange;
 
-typedef struct {
+typedef struct UnwindTables {
     String8 section;     /* .eh_frame */
     u64 address;         /* where it is, as the file has it */
     UnwindRange *ranges; /* by `from` */

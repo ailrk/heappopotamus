@@ -534,7 +534,7 @@ String8 Look_Unnamed(Proc *p, Mappings maps, Arena *arena, String8 module, u64 p
     u64 in_file;
     /* (by its function, as one with symbols: two calls in one function are one call site there, too. pc is where the call
      * returns to, which may be behind the function's end) */
-    if (!Dwarf_FunctionStart(p, maps, pc - 1, &in_file) && !Proc_FileAddress(p, maps, pc, &path, &in_file))
+    if (!Proc_FunctionStart(p, maps, pc - 1, &in_file) && !Proc_FileAddress(p, maps, pc, &path, &in_file))
         in_file = pc;
     return Str8F(arena, "%.*s+%llx", Str8Expand(module), (unsigned long long)in_file);
 }

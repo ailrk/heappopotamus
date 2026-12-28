@@ -20,6 +20,7 @@
 #define _GNU_SOURCE
 #include "heap_dwarf.h"
 #include "arch.h"
+#include "heap_unwind.h"
 
 i64 Dw_Function(DwFile *df, u64 vaddr) {
     u32 lo = 0, hi = df->fn_count;
@@ -326,43 +327,14 @@ b32 Dwarf_Line(Proc *p, Mappings maps, u64 pc, Arena *arena, String8 *file, u32 
 
 /* ---- a frame's variables ---- */
 
-/* a file's unwind tables, read once (empty: it has none) */
-internal UnwindTables const *dw_unwind(Proc *p, String8 path) {
-    DwState *s = Dw_State(p);
-    for (u32 i = 0; i < s->unwind_count; i++)
-        if (Str8Match(s->unwind_path[i], path))
-            return &s->unwind[i];
-    if (s->unwind_count == DW_FILES)
-        return 0;
-    Arena *kept = Rt_KeptArena(p);
-    UnwindTables *t = &s->unwind[s->unwind_count];
-    s->unwind_path[s->unwind_count++] = Str8Copy(kept, path);
-    ArenaTemp temp = ScratchGet(&kept, 1);
-    ElfFile f = Dw_Open(temp.arena, p, path);
-    if (f.bytes.size) {
-        String8 section = Str8Copy(kept, Elf_Section(temp.arena, &f, ".eh_frame"));
-        *t = Unwind_Read(kept, section, Elf_SectionAddress(&f, ".eh_frame"));
-    }
-    ScratchRelease(temp);
-    return t;
-}
-
-b32 Dwarf_FunctionStart(Proc *p, Mappings maps, u64 pc, u64 *in_file) {
-    String8 path;
-    u64 vaddr;
-    UnwindTables const *t = Proc_FileAddress(p, maps, pc, &path, &vaddr) ? dw_unwind(p, path) : 0;
-    return t && Unwind_Function(t, vaddr, in_file);
-}
-
 b32 Dwarf_FrameBase(Proc *p, Mappings maps, u64 pc, u64 fp, u64 *base) {
     if (Arch_FrameBase(Arch_Here(), fp, base))
         return b_true;
     /* where the frame pointer points is where the caller's is saved: the unwind tables say how far under the
      * canonical address that is */
-    String8 path;
     u64 vaddr;
     i64 offset;
-    UnwindTables const *t = Proc_FileAddress(p, maps, pc, &path, &vaddr) ? dw_unwind(p, path) : 0;
+    UnwindTables const *t = Proc_Unwind(p, maps, pc, &vaddr);
     if (!t || !Unwind_Saved(t, vaddr, Arch_Here()->dwarf_fp, &offset) || offset >= 0)
         return b_false;
     *base = fp - (u64)offset;
