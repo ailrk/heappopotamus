@@ -12,6 +12,9 @@ hp, how, programs = sys.argv[1], sys.argv[2], sys.argv[3:]
 
 def values(program, name):
     out = subprocess.run([hp, "index", "--after", "700", "--values", name, program], capture_output=True, text=True, errors="replace").stdout
+    if name.endswith("[]"):  # (one of a row is a field of it)
+        each = [line.split("\t")[2] for line in out.split("\n") if line.startswith("field\t")]
+        return [", ".join(each)] if each else []
     return [line.split("\t")[1].replace("\\", "").strip('{}"') for line in out.split("\n") if line.startswith("value\t")]
 
 
@@ -24,14 +27,14 @@ for program in programs:
         truth.append(line.rstrip("\n").split("\t"))
     run.kill()
     run.wait()
-    if len(truth) < 14:
+    if len(truth) < 15:
         print(f"{program}: it says only {len(truth)} lists")
     with ThreadPoolExecutor(4) as four:
         said = list(four.map(lambda t: values(program, t[0]), truth))
         room = list(four.map(lambda t: values(program, "room for " + t[0]), truth))
     for (name, want), got, only_room in zip(truth, said, room):
         unsure = want.startswith("?")
-        right = [want] if name == "Words" else want.lstrip("? ").split()
+        right = [want] if name in ("Words", "char[]") else want.lstrip("? ").split()
         if got and got != right:
             print(f"{program}: {name}: {got}, and there are {right}")
         elif not got and not only_room and how == "all":

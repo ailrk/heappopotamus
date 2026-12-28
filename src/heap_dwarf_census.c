@@ -128,7 +128,8 @@ internal u32 kind_of(Census *c, DwState *s, u32 file, u32 type) {
                          (u32)shape_of(all, is) ^ other);
     } else {
         made.row = b_true;
-        made.kind = is->kind == DwType_Letter ? Type_Bytes : Type_Array;
+        made.kind =
+            is->kind == DwType_Letter && is->size == 1 ? Type_Bytes : Type_Array; /* (wider ones are no bytes) */
         name = Str8F(c->data, "%.*s[]", Str8Expand(name));
         made.key = Str8F(c->data, "%.*s/%llu", Str8Expand(name), (unsigned long long)is->size);
         if (other)

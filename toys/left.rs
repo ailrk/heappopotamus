@@ -60,9 +60,11 @@ fn main() {
     let mut queue: std::collections::VecDeque<Queue> = vec![Queue(121), Queue(122), Queue(123), Queue(124)].into();
     queue.pop_front();
     say!("Queue", queue);
+    let letters: Vec<char> = "h\u{e9}y \u{732b}".chars().collect();
+    println!("char[]\t{}", letters.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>().join(", "));
     println!("there");
     loop {
-        black_box((&full, &short, &drained, &emptied, &eaten, &last, &words, &boxed, &unboxed, &kept, &to, &using, &queue));
+        black_box((&full, &short, &drained, &emptied, &eaten, &last, &words, &boxed, &unboxed, &kept, &to, &using, &queue, &letters));
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
