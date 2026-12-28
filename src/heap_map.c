@@ -2113,15 +2113,24 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         nodes[0].name =
             Str8F(arena, "%.*s (pid %d%.*s)  %.*s, %u %s", Str8Expand(look->name), look->pid, Str8Expand(how),
                   Str8Expand(Map_SizeText(arena, stats.live_bytes)), n, n == 1 ? "chunk" : "chunks");
-        /* (a language whose objects are no chunks here: it isn't that there are none) */
-        u32 allocator = 0;
-        Runtime const *types = view == View_Site ? Look_TypesOf(look, &allocator) : 0;
+        /* (a language whose objects are no chunks here: it isn't that there are none, nor are these all there is) */
+        u32 allocator = 0, of_c = 0;
+        Runtime const *types = look->reach ? 0 : Look_TypesOf(look, &allocator);
         b32 walked = !types || types->also_malloc;
-        for (u32 i = 0; i < n && !walked; i++)
+        for (u32 i = 0; i < n && !walked; i++) {
             walked = chunks[i].allocator == allocator;
-        if (!walked && types->language)
-            nodes[0].name = Str8F(arena, "%.*s of C code; what %s made is told by type (g)", Str8Expand(nodes[0].name),
-                                  types->language);
+            of_c += !chunks[i].allocator;
+        }
+        if (!walked && n) {
+            String8 never = Types_Unwalked(map, look, memory);
+            nodes[0].name =
+                Str8F(arena, "%.*s of %s; ", Str8Expand(nodes[0].name), of_c ? "C code and stacks" : "stacks");
+            if (never.size)
+                nodes[0].name = Str8Cat2(arena, nodes[0].name, never);
+            else if (types->language)
+                nodes[0].name =
+                    Str8F(arena, "%.*swhat %s made is told by type (g)", Str8Expand(nodes[0].name), types->language);
+        }
         if (look->note.size)
             nodes[0].name = Str8F(arena, "%.*s  %.*s", Str8Expand(nodes[0].name), Str8Expand(look->note));
     }

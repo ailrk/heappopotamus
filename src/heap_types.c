@@ -1352,6 +1352,19 @@ internal TypesKept *types_kept(Map *map) {
     return map->types;
 }
 
+String8 Types_Unwalked(Map *map, Look const *look, Memory *memory) {
+    u32 allocator;
+    Runtime const *rt = Look_TypesOf(look, &allocator);
+    if (!rt || !rt->walk || rt->also_malloc)
+        return Str8(0, 0);
+    for (u32 i = 0; i < look->count; i++)
+        if (look->chunks[i].allocator == allocator)
+            return Str8(0, 0);
+    TypesKept *k = types_kept(map);
+    types_ask(map, k, look, memory);
+    return k->never;
+}
+
 b32 Types_SitesToo(Map *map, Look const *look, Memory *memory) {
     /* (a shape is of chunks, and debug info's types are: those have call sites) */
     u32 allocator;

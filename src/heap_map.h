@@ -275,6 +275,8 @@ void Map_RootTabs(Map const *map, Out *o); /* the program's own box: its tabs */
 /* ---- by type (heap_types.c) ---- */
 
 b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by_site);
+/* Why a language's heap can't be read, if a runtime that shows its objects as chunks shows none in this look; else empty */
+String8 Types_Unwalked(Map *map, Look const *look, Memory *memory);
 /* by call site: does the runtime say who made its objects, so that Types_Build makes that map, too? */
 b32 Types_SitesToo(Map *map, Look const *look, Memory *memory);
 /* a line's box: what it made of its module's types, the most first */

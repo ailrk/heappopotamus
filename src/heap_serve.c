@@ -524,7 +524,8 @@ internal b32 texts_step(Session *s) {
             (u32)Min((Search_Now(s->texts.done).texts + TEXTS_ROWS - 1) / TEXTS_ROWS, (u64)SEARCH_LISTED / TEXTS_ROWS);
         if (pages != Map_TextsPages(s->map)) {
             Map_SetTextsPages(s->map, Max(pages, 1u));
-            s->version = 0; /* (the tab says how many pages it has) */
+            s->version = 0;       /* (the tab says how many pages it has) */
+            s->view_new = b_true; /* (also of a program that does nothing) */
         }
     }
     return b_true;
