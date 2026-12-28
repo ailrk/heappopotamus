@@ -2382,7 +2382,11 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
             String8 ago = look->unheld_age_ms >= 2000
                               ? Str8F(arena, ", %llu s ago", (unsigned long long)(look->unheld_age_ms / 1000))
                               : Str8(0, 0);
-            if (lost && look->unheld_partial)
+            if (lost && look->unheld_swap)
+                gn->name = Str8F(
+                    arena, "%.*s  (what points to it: not known, %.*s of the memory is in swap and was left there)",
+                    Str8Expand(gn->name), Str8Expand(Map_SizeText(arena, look->unheld_swap)));
+            else if (lost && look->unheld_partial)
                 gn->name =
                     Str8F(arena, "%.*s  (what points to it: not known, not all memory was read)", Str8Expand(gn->name));
             else if (lost && lost == gr->count)

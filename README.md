@@ -90,7 +90,11 @@ leaves the program running.
 attach: every thread is stopped, then started again. For a million
 chunks of the C library's that is about 0.15 s; it grows with the heap,
 and a runtime's own heap (Go, the JVM) is walked in that time as well.
-Know this before you attach to a server that is at work. A program
+Know this before you attach to a server that is at work. What the system
+has moved to swap stays there, but for the pages with small chunks: each has
+malloc's own notes in it, so they come back once, as you attach, and
+heappopotamus says how much that was. `by type`, `shape` and a runtime's own
+heap bring back what they read. A program
 running in a terminal is stopped as Ctrl-Z would stop it, so its shell
 may put it in the background, where Ctrl-C no longer reaches it and it
 waits if it reads the terminal: `fg` there brings it back. The same
