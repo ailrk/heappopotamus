@@ -78,7 +78,8 @@ typedef struct {
     b32 typed;       /* all that is needed for it was found */
     b32 described;   /* its classes are, whatever its collector */
     u64 heap;        /* the CollectedHeap */
-    u32 collections; /* CollectedHeap::_total_collections */
+    u32 collections; /* CollectedHeap::_total_collections: raised when one begins */
+    u32 running;     /* and whether one is, a byte; 0: not told */
     u32 k_mirror, k_loader, k_vtable, ik_itable, ik_oop_maps, ik_size, cld_loader, cld_klasses, k_next, element_klass;
     u32 mirror_size, mirror_klass,
         mirror_statics; /* in a java.lang.Class: how big it is, how many static references are at its end */
@@ -294,6 +295,8 @@ internal void jvm_typed_of(Proc *p, Jvm *j, VmTables *v, u64 heap) {
     } while (0)
     j->heap = heap;
     FIELD(j->collections, "CollectedHeap::_total_collections");
+    j->running = (u32)vm_struct(v, NAMES("CollectedHeap::_is_stw_gc_active", "CollectedHeap::_is_gc_active"), &f);
+    j->running = f ? j->running : 0;
     FIELD(j->k_mirror, "Klass::_java_mirror");
     FIELD(j->k_loader, "Klass::_class_loader_data");
     FIELD(j->k_vtable, "Klass::_vtable_len");
@@ -1083,6 +1086,9 @@ internal b32 moves_now(Proc *p, Jvm *j, Arena *arena) {
         CHOSEN = 6, /* ShenandoahHeapRegion::RegionState, the same in 17 to 25 */
         CHOSEN_PINNED = 8
     };
+    u8 running[1] = { 0 };
+    if (j->running && (!read_to(p, j->heap + j->running, running, 1) || running[0]))
+        return b_true; /* (what was moved already stands at both places) */
     if (j->collector != Gc_Shenandoah)
         return b_false;
     b32 ok, chosen = b_false;
@@ -1780,12 +1786,11 @@ internal void type_count(JvmCensus *c, u32 of, u64 size, b32 young) {
 
 /* All of the heap as it is now, and what of it is in use; false: a collection came between, or it is too big to be held.
  * (All is read before any is looked at: the less time between, the less moves.) data: the reader's to let go */
-internal b32 heap_read(Proc *p, Jvm *j, JvmSpaceList spaces, Arena *data, JvmRead *r) {
+internal b32 heap_read(Proc *p, Jvm *j, JvmSpaceList spaces, u32 collections, Arena *data, JvmRead *r) {
     enum {
         STEP = 32 << 20
     };
-    u32 collections = jvm_collections(p, j);
-    if (moves_now(p, j, data))
+    if (jvm_collections(p, j) != collections || moves_now(p, j, data))
         return b_false;
     *r = (JvmRead){ .spaces = spaces.items, .count = spaces.count };
     r->bytes = PushArray(data, u8 *, spaces.count + 1);
@@ -1948,13 +1953,13 @@ internal b32 jvm_count(Proc *p, Jvm *j, Arena *arena, HeapTypes *out) {
     if (total <= JVM_HELD) {
         Arena *data = ArenaAlloc(total * 2 + GB(4));
         JvmRead read;
-        whole = heap_read(p, j, spaces, data, &read);
+        whole = heap_read(p, j, spaces, collections, data, &read);
         if (whole)
             count_held(p, j, c, &read, arena, out);
         ArenaRelease(data);
     } else {
         count_by_space(p, j, c, spaces, out);
-        whole = jvm_collections(p, j) == collections;
+        whole = jvm_collections(p, j) == collections && !moves_now(p, j, arena);
     }
     ScratchRelease(t);
     if (!whole)
@@ -2239,9 +2244,9 @@ internal String8 value_says(JvmTeller const *t, JvmObject const *x) {
         return Str8F(a, "%lld%.*s s", (long long)v[0], Str8Expand(nanos_say(a, v[1])));
     if (is_java(x->k, "java.util.UUID") && whole_in(t, x, "mostSigBits", v) && whole_in(t, x, "leastSigBits", v + 1)) {
         u64 hi = (u64)v[0], lo = (u64)v[1];
-        return Str8F(a, "%08llx-%04llx-%04llx-%04llx-%012llx", (unsigned long long)(hi >> 32),
-                     (unsigned long long)(hi >> 16 & 0xffff), (unsigned long long)(hi & 0xffff),
-                     (unsigned long long)(lo >> 48), (unsigned long long)(lo << 16 >> 16));
+        u32 parts[4] = { (u32)(hi >> 32), (u32)hi, (u32)(lo >> 32), (u32)lo };
+        return Str8F(a, "%08x-%04x-%04x-%04x-%04x%08x", parts[0], parts[1] >> 16, parts[1] & 0xffff, parts[2] >> 16,
+                     parts[2] & 0xffff, parts[3]);
     }
     b32 truth = is_java(x->k, "java.util.concurrent.atomic.AtomicBoolean");
     if ((truth || is_java(x->k, "java.util.concurrent.atomic.AtomicInteger") ||
@@ -2571,6 +2576,7 @@ internal b32 teller_open(Proc *p, Arena *arena, JvmTeller *t, Arena **data) {
     *t = (JvmTeller){ .p = p, .j = j, .c = jvm_census(p, j), .arena = arena };
     for (u32 i = 0; i < 4; i++) {
         ArenaTemp scratch = ScratchGet(&arena, 1);
+        u32 collections = jvm_collections(p, j); /* (before the spaces: they are of this moment, too) */
         JvmSpaceList now = jvm_spaces(p, j, scratch.arena);
         u64 total = spaces_size(now);
         if (total > JVM_HELD) {
@@ -2581,7 +2587,7 @@ internal b32 teller_open(Proc *p, Arena *arena, JvmTeller *t, Arena **data) {
         JvmSpaceList kept = { PushArrayNoZero(*data, JvmSpace, now.count + 1), now.count };
         MemCopy(kept.items, now.items, now.count * sizeof(JvmSpace));
         ScratchRelease(scratch);
-        if (heap_read(p, j, kept, *data, &t->read))
+        if (heap_read(p, j, kept, collections, *data, &t->read))
             return b_true;
         ArenaRelease(*data);
     }
