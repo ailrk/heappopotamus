@@ -62,9 +62,9 @@ typedef struct {
     u32 off;  /* of a row: where in the chunk it begins, behind a header */
     u32 name; /* who made it, in Census.names */
     u32 from; /* and from where malloc was called: that address, hashed */
-    u32 const *
-        slots; /* a table's: which of its places have one; or a queue's that goes round its end, from its first on; 0: they
-                       * lie one behind the other */
+    /* a table's: which of its places have one; or a queue's that goes round its end, from its first on; 0: they lie one behind
+     * the other */
+    u32 const *slots;
     b32 marked; /* it is a table's, and its marks say which are filled now */
 } Known;
 

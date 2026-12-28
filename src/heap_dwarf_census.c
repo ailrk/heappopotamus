@@ -1024,8 +1024,9 @@ internal void list_met(Census *c, u64 v, u32 to, u64 items, u64 first, u64 cap, 
         return;
     /* (what may not have been written yet may be an old owner's: it counts until one is met that is there for certain) */
     b32 known = e->counted == 2 || (e->counted && maybe), twice = first + items > (cap ? cap : room);
-    if (known || items > room || first > room || cap > room || (twice && (!cap || first >= cap || c->kinds[to].row)) ||
-        items > 0xffffffff || (maybe && !e->list))
+    if (known || items > room || first > room || cap > room ||
+        (twice && (!cap || first >= cap || items > cap || c->kinds[to].row)) || items > 0xffffffff ||
+        (maybe && !e->list))
         return;
     e->made = to;
     e->chosen = e->list = 1;
