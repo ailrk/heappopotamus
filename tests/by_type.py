@@ -76,7 +76,7 @@ class Session:
 
 say(0)
 s = Session("")
-expect("the grain is offered, first", s.opened[-1] == "type site address shape", s.opened)
+expect("the grain is offered, first", s.opened[3] == "type site address shape", s.opened)
 s.look()
 name = lambda i: s.nodes.get(i, ("", ""))[1]
 expect("it opens by type without being asked to", name("own/Main") == "Main  1.8 MB, holds 6.0 MB", s.nodes)
@@ -492,7 +492,7 @@ open(program, "w").write(f"#!/bin/sh\nwhile ! [ -e {go} ]; do sleep 0.1; done\ne
 os.chmod(program, 0o755)
 for grain in ["", "type", "site"]:
     s = Session(grain)
-    expect(f"a wrapper, opened by {grain!r}: by type is offered", s.opened[-1] == "type site address shape", s.opened)
+    expect(f"a wrapper, opened by {grain!r}: by type is offered", s.opened[3] == "type site address shape", s.opened)
     s.look()
     expect(f"a wrapper, {grain!r}: no types before there is a runtime", "own/Main" not in s.nodes, list(s.nodes)[:9])
     open(go, "w").close()
@@ -562,7 +562,7 @@ real, state = state, tempfile.mkdtemp()  # (no runtime is found there)
 # where there is no runtime, debug info says the types
 s = Session("type")
 s.look()
-expect("by type is offered of one with debug info", s.opened[-1] == "type site address shape", s.opened)
+expect("by type is offered of one with debug info", s.opened[3] == "type site address shape", s.opened)
 expect("by type of a program with debug info", any(n.startswith("own/") for n in s.nodes) and "typeless" in s.nodes and "runtime" not in s.nodes, list(s.nodes)[:9])
 s.end()
 # asked for by type where nobody can say it: not an empty map, but by call site, and why

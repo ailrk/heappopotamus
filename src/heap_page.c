@@ -968,6 +968,48 @@ internal b32 block_find(Build *b, Proc *p, Arena *arena, String8 id, Block *out)
     return out->count > 0;
 }
 
+internal int lit_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u32 x = *(u32 const *)a, y = *(u32 const *)b;
+    return x < y ? -1 : x > y;
+}
+
+MapLit Map_Chosen(Map *map, Proc *p, Arena *arena, String8 id) {
+    Build *b = &map->builds[map->cur];
+    MapLit lit = { 0 };
+    if (!b->look || !id.size || Str8Match(id, Str8Lit(".")))
+        return lit;
+    u32 *its = PushArrayNoZero(arena, u32, b->look->count + 1), count = 0;
+    Block block;
+    Paged one;
+    if (paged_find(b, id, &one)) {
+        if (one.chunk >= 0)
+            its[count++] = (u32)one.chunk;
+    } else if (block_find(b, p, arena, id, &block)) {
+        MemCopy(its, block.chunks, block.count * sizeof(u32));
+        count = block.count;
+    } else if (b->by_type) { /* a box of types, or of call sites: what is in those */
+        u8 *under = PushArray(arena, u8, b->tree_count + 1);
+        for (u32 i = 1; i < b->tree_count; i++) { /* (a box stands before those in it) */
+            under[i] = Str8Match(b->tree[i].id, id) || under[b->tree[i].parent];
+            if (!under[i] || b->tree[i].kind != N_Type || !block_find(b, p, arena, b->tree[i].id, &block))
+                continue;
+            block.count = Min(block.count, b->look->count - count); /* (a chunk is of one type) */
+            MemCopy(its + count, block.chunks, block.count * sizeof(u32));
+            count += block.count;
+        }
+        Sort(its, count, sizeof(u32), lit_cmp, 0);
+    }
+    lit.addrs = PushArrayNoZero(arena, u64, count + 1);
+    lit.borns = PushArrayNoZero(arena, u64, count + 1);
+    lit.count = count;
+    for (u32 i = 0; i < count; i++) {
+        lit.addrs[i] = b->look->chunks[its[i]].addr;
+        lit.borns[i] = b->look->chunks[its[i]].born_ns;
+    }
+    return lit;
+}
+
 /* the last of its chunks that begins at `at` of the row or before */
 internal u32 block_at(Block const *block, u64 at) {
     u32 after = SortedAfterKeys(block->starts, block->count, at);
