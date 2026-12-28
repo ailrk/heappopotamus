@@ -137,6 +137,7 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
 - Of a Python program you attach to, all objects are counted: 64 KB of them could
   be taken for one big block of malloc's.
 - On Linux 6.6 a Go program you open is read. It was said to have no symbols.
+  There a C program's variables that begin as zero can be changed now, too.
 - An OCaml program without its symbols has its young heap on the map, too.
 - A Go program without its symbols (`-ldflags=-s`, or stripped, as docker's
   are) is known as one, and why its heap can't be read is said: it was said
