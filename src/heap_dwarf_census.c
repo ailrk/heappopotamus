@@ -951,8 +951,8 @@ internal void judge_all(Census *c, DwState *s) {
         k->slots = v.kind != NO_KIND && !c->kinds[v.kind].is_vacant ? c->said[i].slots : 0;
         k->marked = k->slots && c->said[i].marked;
         Evidence *e = &c->said[i];
-        if (v.kind == NO_KIND || e->followed >= v.many)
-            continue;
+        if (v.kind == NO_KIND || c->kinds[v.kind].is_vacant || e->followed >= v.many)
+            continue; /* (of room for some none is gone through: how many they are may be said later) */
         for (u32 o = e->followed, run; o < v.many; o += run) {
             u64 at;
             run = Known_Run(k, c->kinds[v.kind].size, o, &at);
