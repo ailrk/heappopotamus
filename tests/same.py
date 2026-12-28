@@ -126,7 +126,7 @@ def talk_with(hp, grain):
     ask("hello", "3")
     opened = ask("open", T.join([program[0], grain] + program[1:]))
     said.append(opened)
-    if grain == "type" and "type" not in opened.split(T)[-1].split(" "):
+    if grain == "type" and "type" not in opened.split(T)[3].split(" "):
         p.stdin.close()
         p.wait(20)
         return []
