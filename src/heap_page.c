@@ -3479,7 +3479,7 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
     if (gone || closed) {
         Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
         pen_line(&pen,
-                 closed ? Str8Lit("its type doesn't show its objects now: go near it, and choose one again")
+                 closed ? Str8Lit("its type doesn't show its objects now: move near it, and choose one again")
                         : Str8Lit("this one is gone, or it can't be told any more which one it is: nothing in it tells "
                                   "it from others for sure"),
                  Paint_Comment);
