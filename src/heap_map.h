@@ -281,8 +281,8 @@ typedef struct {
 } TypeEnd;
 typedef struct {
     HeapType type;
-    u64 holds;                /* bytes of the libraries' types that are held through it */
-    b32 counted, holds_known; /* as in HeapTypes */
+    u64 holds;                         /* bytes of the libraries' types that are held through it */
+    b32 counted, holds_known, by_file; /* as in HeapTypes */
     String8 values_told;
     TypeEnd *from, *to; /* what points to it, and what it points to: the most first */
     u32 from_count, to_count;
@@ -291,8 +291,6 @@ b32 Types_About(Map *map, Arena *arena, String8 id, TypeAbout *out); /* false: n
 String8 Types_Size(Arena *arena, u64 bytes);                         /* `1.2 MB` */
 String8 Types_Number(Arena *arena, u64 n);                           /* `40,000` */
 void Types_Release(Map *map);
-/* the runtime that says the heap by type, and the chunks it is asked with, for its single objects; 0: none */
-Runtime const *Types_Runtime(Arena *arena, Look const *look, Chunk **chunks, u32 *count);
 /* an object as a node, `object/ADDR.MARK.WHEN/KEY` (hex): there while the reader is with it, in its type's box */
 typedef struct {
     u64 addr, mark, when; /* as in HeapObject */
@@ -306,11 +304,10 @@ typedef struct {
     u64 addr, mark, when;
     u32 twin; /* the how manyeth of its mark on the page */
 } ObjectRow;
-/* The places that make the objects of a type (Runtime.places), the first PLACES_MOST; asked anew only now and then. Good until
+/* The places that make the objects of a type (Source_Places), the first PLACES_MOST; asked anew only now and then. Good until
  * the next call. Returns how many there are */
 #define PLACES_MOST 30
-u32 Types_Places(Map *map, Proc *p, Runtime const *rt, Chunk const *chunks, u32 n, String8 key, HeapPlace const **out,
-                 String8 *told);
+u32 Types_Places(Map *map, TypeSource const *from, String8 key, HeapPlace const **out, String8 *told);
 void Types_PageKeep(Map *map, String8 id, u64 k, ObjectRow const *rows, u32 count);
 ObjectRow const *Types_PageRow(Map *map, String8 id, u64 k, u64 mark, u32 twin); /* 0: not on that page */
 void Types_ObjectSays(Map *map, String8 id, String8 says); /* what it is called from the next build on */
