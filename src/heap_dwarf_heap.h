@@ -22,7 +22,8 @@ typedef struct {
     struct PtrIf const *when; /* it is one only then; 0: always */
     u32 len_at,
         head_at; /* to a list: where, in the same object, is how many are in it, and which is the first; + 1, 0: not said */
-    b32 table; /* that list is a hash table, the pointer to its middle; head_at: its places less one */
+    u32 cap_at; /* and for how many it has room, + 1: a queue may go round its end; 0: not said */
+    b32 table;  /* that list is a hash table, the pointer to its middle; head_at: its places less one */
 } KindPtr;
 
 /* something else in the object that has to be so for a pointer in it to be one */
@@ -56,12 +57,15 @@ typedef struct {
 
 typedef struct {
     u64 addr, size, born;
-    u32 kind;         /* NO_KIND: not known */
-    u32 many;         /* so many objects (of a row: elements) */
-    u32 off;          /* of a row: where in the chunk it begins, behind a header */
-    u32 name;         /* who made it, in Census.names */
-    u32 from;         /* and from where malloc was called: that address, hashed */
-    u32 const *slots; /* a table's: which of its places have one, in their order; 0: they lie one behind the other */
+    u32 kind; /* NO_KIND: not known */
+    u32 many; /* so many objects (of a row: elements) */
+    u32 off;  /* of a row: where in the chunk it begins, behind a header */
+    u32 name; /* who made it, in Census.names */
+    u32 from; /* and from where malloc was called: that address, hashed */
+    u32 const *
+        slots; /* a table's: which of its places have one; or a queue's that goes round its end, from its first on; 0: they
+                       * lie one behind the other */
+    b32 marked; /* it is a table's, and its marks say which are filled now */
 } Known;
 
 /* what is said of a chunk, by whoever says something: which type that makes, is judged once all is heard */
@@ -79,6 +83,7 @@ typedef struct {
     u8 counted;          /* and its owner says how many are in it: 1 if it may be an old one, */
     u32 items, items_at; /* and from where in it, in bytes */
     u32 const *slots;    /* Known.slots */
+    b32 marked;          /* Known.marked */
 } Evidence;
 
 /* memory to go on from: a chunk's object, a variable, a place in a chunk */

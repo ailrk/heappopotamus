@@ -231,9 +231,12 @@ internal void ptrs_add(PtrsOf *o, u32 type, u64 off, u32 depth, b32 maybe, PtrIf
             o->out[i].to = to;
     } else if (len && (Str8HasPrefix(is.name, Str8Lit("Vec<")) || Str8HasPrefix(is.name, Str8Lit("VecDeque<")))) {
         DwField const *head = field_of(&is, "head");
+        u64 cap = 0;
+        b32 has_cap = head && Rust_CapAt(&o->s->files[o->file], c->trees[o->file].die_of[bare], &cap);
         for (u32 i = before; i < o->count; i++) {
             o->out[i].len_at = (u32)(off + len->off) + 1;
             o->out[i].head_at = head ? (u32)(off + head->off) + 1 : 0;
+            o->out[i].cap_at = has_cap ? (u32)(off + cap) + 1 : 0;
         }
     } else if (Str8HasPrefix(is.name, Str8Lit("RawTable<")) && field_of(&is, "table")) {
         /* a hash table: its pointer is to the marks of its places, and the items lie before those, the first last */
@@ -946,6 +949,7 @@ internal void judge_all(Census *c, DwState *s) {
         k->many = v.many;
         k->off = v.off;
         k->slots = v.kind != NO_KIND && !c->kinds[v.kind].is_vacant ? c->said[i].slots : 0;
+        k->marked = k->slots && c->said[i].marked;
         Evidence *e = &c->said[i];
         if (v.kind == NO_KIND || e->followed >= v.many)
             continue;
@@ -999,6 +1003,7 @@ internal void siblings_take(Census *c) {
         Kind const *its = &c->kinds[kind];
         k->kind = (u32)kind;
         k->slots = 0;
+        k->marked = b_false;
         k->many = its->begins || its->open_end ? 1 : (u32)Min(Max(k->size / its->size, 1ull), 0xffffffffull);
     }
     ScratchRelease(t);
@@ -1007,8 +1012,9 @@ internal void siblings_take(Census *c) {
 /* ---- going on ---- */
 
 /* A list's owner was read: how many are in it, from where. It is that owner's word that counts, too, if the room was made for
- * another type: Rust turns one list into another without asking for new memory */
-internal void list_met(Census *c, u64 v, u32 to, u64 items, u64 first, b32 maybe) {
+ * another type: Rust turns one list into another without asking for new memory. A queue may go round the end of its room (`cap`,
+ * 0: not known): what doesn't fit behind the first is at the beginning */
+internal void list_met(Census *c, u64 v, u32 to, u64 items, u64 first, u64 cap, b32 maybe) {
     u32 chunk = to == NO_KIND ? NO_KIND : chunk_of(c, v);
     if (chunk == NO_KIND || c->all[chunk].addr != v || !Known_Lives(c->model, &c->all[chunk]))
         return;
@@ -1017,15 +1023,20 @@ internal void list_met(Census *c, u64 v, u32 to, u64 items, u64 first, b32 maybe
     if (e->chosen && !e->list)
         return;
     /* (what may not have been written yet may be an old owner's: it counts until one is met that is there for certain) */
-    b32 known = e->counted == 2 || (e->counted && maybe), twice = first + items > room; /* (it goes round its end) */
-    if (known || items > room || first > room || twice || items > 0xffffffff || (maybe && !e->list))
+    b32 known = e->counted == 2 || (e->counted && maybe), twice = first + items > (cap ? cap : room);
+    if (known || items > room || first > room || cap > room || (twice && (!cap || first >= cap || c->kinds[to].row)) ||
+        items > 0xffffffff || (maybe && !e->list))
         return;
     e->made = to;
     e->chosen = e->list = 1;
     e->counted = maybe ? 1 : 2;
     e->items = (u32)items;
-    e->items_at = (u32)(first * each);
-    e->slots = 0;
+    e->items_at = twice ? 0 : (u32)(first * each);
+    u32 *slots = twice ? PushArrayNoZero(c->data, u32, items) : 0;
+    for (u64 i = 0; slots && i < items; i++)
+        slots[i] = (u32)((first + i) % cap);
+    e->slots = slots;
+    e->marked = b_false;
 }
 
 /* A hash table's owner was read. `v` is the marks of its places, a byte each, its highest bit set if nothing is there; the
@@ -1062,6 +1073,7 @@ internal void table_met(Census *c, Proc *p, u64 v, u32 to, u64 items, u64 mask, 
         e->items = count;
         e->items_at = (u32)(before - places * each);
         e->slots = slots;
+        e->marked = b_true;
     }
     ScratchRelease(t);
 }
@@ -1103,10 +1115,12 @@ internal void read_all(Census *c, DwState *s, Proc *p, Follow const *items, u32 
                     if (gone || len_at + 8 > got[i] || (ptrs[q].head_at && head_at + 8 > got[i]))
                         continue;
                     u64 filled = GetLE(dst[i] + len_at, 8), first = ptrs[q].head_at ? GetLE(dst[i] + head_at, 8) : 0;
+                    u64 cap_at = e * size + ptrs[q].cap_at - 1;
+                    u64 cap = ptrs[q].cap_at && cap_at + 8 <= got[i] ? GetLE(dst[i] + cap_at, 8) : 0;
                     if (ptrs[q].table)
                         table_met(c, p, v, ptrs[q].to, filled, first, ptrs[q].maybe);
                     else
-                        list_met(c, v, ptrs[q].to, filled, first, ptrs[q].maybe);
+                        list_met(c, v, ptrs[q].to, filled, first, cap, ptrs[q].maybe);
                     continue;
                 }
                 if (v && ptrs[q].len_at && !gone) { /* the owner of what is in it, if that is what was found there */

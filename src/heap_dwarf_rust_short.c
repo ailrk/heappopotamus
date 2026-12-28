@@ -67,6 +67,12 @@ internal i64 named(DwFile *df, i64 t, char const *name, u64 *off, u32 deep) {
     return found;
 }
 
+b32 Rust_CapAt(DwFile *df, i64 core, u64 *off) {
+    *off = 0;
+    i64 raw = member(df, core, "buf", off), cap = raw >= 0 ? named(df, raw, "cap", off, 0) : -1;
+    return cap >= 0 && Dw_Size(df, cap) == 8;
+}
+
 /* a number of 8 bytes that a member is, itself or wrapped */
 internal b32 number(DwFile *df, i64 t, char const *name, u8 const *b, u64 size, u64 *out) {
     u64 off = 0;

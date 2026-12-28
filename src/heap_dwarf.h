@@ -347,6 +347,8 @@ enum {
 i64 Rust_VariantOf(DwFile *df, i64 core, u8 const *b, u64 size, u64 *off, u32 *len);
 /* what a type of the library only wraps, Cell<T>, Mutex<T>, and where in it that is; -1: it is another */
 i64 Rust_Around(DwFile *df, i64 core, u64 *off);
+/* where in a Vec or a VecDeque is for how many it has room; false: it has no such member */
+b32 Rust_CapAt(DwFile *df, i64 core, u64 *off);
 /* has a struct no names for its fields? *count: how many it has */
 b32 Rust_IsTuple(DwFile *df, i64 t, u32 *count);
 

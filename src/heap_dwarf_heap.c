@@ -268,8 +268,11 @@ internal u64 table_places(Known const *k, Kind const *kind, u64 *marks) {
 /* Is there an object at a place in a chunk now? In a hash table a place may be empty, and one that was taken out leaves its bytes
  * there: only its mark says so, the last place's first */
 internal b32 is_filled(DwHeap const *heap, Known const *k, Kind const *kind, u64 begin) {
-    if (!k->slots)
-        return b_true;
+    if (!k->marked) {
+        /* (a queue round its end: from the first on, or from the beginning up to the last) */
+        u64 at = begin < k->off ? 0 : (begin - k->off) / kind->size;
+        return !k->slots || at >= k->slots[0] || at <= k->slots[k->many - 1];
+    }
     u64 marks, places = table_places(k, kind, &marks);
     u64 place = begin < k->off ? places : (begin - k->off) / kind->size;
     if (place >= places)
@@ -378,7 +381,7 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
             Kind const *its = &c->kinds[c->all[in].kind];
             u64 first = object_begin(&c->all[in], its, to - c->all[in].addr);
             u64 marks;
-            if (c->all[in].slots && table_places(&c->all[in], its, &marks) && to == c->all[in].addr + marks)
+            if (c->all[in].marked && table_places(&c->all[in], its, &marks) && to == c->all[in].addr + marks)
                 first = c->all[in].off + object_at(&c->all[in], its, 0); /* (a map's own pointer: its first item) */
             b32 there = is_filled(heap, &c->all[in], its, first);
             f->to = there ? c->all[in].addr + first : 0;
