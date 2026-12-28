@@ -1154,8 +1154,10 @@ if [ -n "$fp" ] && command -v readelf > /dev/null && command -v objcopy > /dev/n
             fde && NF >= 2 && $1 ~ /^[0-9a-f]+$/ && length($1) == 16 && $2 !~ /^[0-9a-f]+$/ {
                 v = col ? $col : "u"; print $1, (v ~ /^c[-+]/ ? substr(v, 2) : "-") }' > "$t/saved"
         cut -d' ' -f2 "$t/saved" > "$t/theirs"
+        began=$(date +%s)
         cut -d' ' -f1 "$t/saved" | "$t/unwind" "$t/eh_frame" "$at" "${fp% *}" 100 > "$t/ours" 2> "$t/unwind.err"
-        check "unwind: where $(basename "$program")'s functions save the frame pointer, as readelf says ($(diff "$t/ours" "$t/theirs" | grep -c '^<') of $(wc -l < "$t/theirs") differ, $(grep -vc '^-$' "$t/theirs") saved; $(head -c 200 "$t/unwind.err"))" \
+        ended="exit $?, $(wc -l < "$t/ours") lines in $(($(date +%s) - began)) s" # (142: its own clock of 60 s ended it)
+        check "unwind: where $(basename "$program")'s functions save the frame pointer, as readelf says ($(diff "$t/ours" "$t/theirs" | grep -c '^<') of $(wc -l < "$t/theirs") differ, $(grep -vc '^-$' "$t/theirs") saved; $ended; $(cmp "$t/ours" "$t/theirs" 2>&1 | sed "s|$t/||g") $(head -c 200 "$t/unwind.err"))" \
             '[ "$(grep -vc "^-$" "$t/theirs")" -gt 5 ] && cmp -s "$t/ours" "$t/theirs"'
         # and where the caller's frame begins: so much above the stack pointer, or the frame pointer
         readelf --debug-dump=frames-interp -W "$program" 2> /dev/null | awk '
