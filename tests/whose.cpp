@@ -13,6 +13,14 @@ struct Dog : Animal {
     struct {
         char code[16];
     };
+    union {
+        long number;
+        char either[16];
+    };
+    union {
+        double weight;
+        char words[24];
+    } said;
 };
 template <class T, class Another> struct Box {
     long count;
@@ -29,6 +37,8 @@ int main() {
     kennel->dog->name = "quartz-name";
     snprintf(kennel->dog->chip, sizeof kennel->dog->chip, "quartz-chip");
     snprintf(kennel->dog->code, sizeof kennel->dog->code, "quartz-code");
+    snprintf(kennel->dog->either, sizeof kennel->dog->either, "quartz-either");
+    snprintf(kennel->dog->said.words, sizeof kennel->dog->said.words, "quartz-words");
     for (;;)
         sleep(1);
 }

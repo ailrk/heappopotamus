@@ -279,6 +279,49 @@ String8 Dw_FullName(Arena *arena, DwFile const *df, i64 i, b32 without_outermost
     return name;
 }
 
+internal b32 in_union(DwFile *df, Arena *arena, i64 type, u64 at, String8 path, u32 depth, String8 *around) {
+    i64 core = depth > 12 ? -1 : Dw_Strip(df, type);
+    if (core < 0)
+        return b_false;
+    Die *d = &df->dies[core];
+    if (d->tag == T_array) {
+        i64 el = d->type ? Dw_At(df, d->type) : -1;
+        u64 each = el >= 0 ? Dw_Size(df, el) : 0;
+        return each && in_union(df, arena, el, at % each, Str8F(arena, "%.*s[]", Str8Expand(path)), depth + 1, around);
+    }
+    if (d->tag != T_struct && d->tag != T_class && d->tag != T_union)
+        return b_false;
+    i64 only = -1;
+    for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth; k++) {
+        Die *m = &df->dies[k];
+        if ((m->tag != T_member && m->tag != T_inheritance) || m->depth != d->depth + 1 || !m->type || m->decl)
+            continue;
+        i64 its = Dw_At(df, m->type), place = d->tag == T_union ? 0 : m->value;
+        u64 size = its >= 0 ? Dw_Size(df, its) : 0;
+        if (d->tag == T_union && size && only >= 0) {
+            *around = path;
+            return b_true;
+        }
+        if (d->tag == T_union && size)
+            only = its;
+        /* (each that has the place: an empty base may lie where the first member does) */
+        if (d->tag == T_union || place < 0 || at < (u64)place || at - (u64)place >= size)
+            continue;
+        String8 name = m->name.size ? m->name : Str8Lit("(anonymous)");
+        String8 to = m->tag == T_inheritance ? path
+                     : path.size             ? Str8F(arena, "%.*s.%.*s", Str8Expand(path), Str8Expand(name))
+                                             : name;
+        if (in_union(df, arena, its, at - (u64)place, to, depth + 1, around))
+            return b_true;
+    }
+    return only >= 0 && in_union(df, arena, only, at, path, depth + 1, around); /* (a union of one: as that) */
+}
+
+b32 Dw_InUnion(DwFile *df, Arena *arena, i64 type, u64 at, String8 *around) {
+    *around = Str8(0, 0);
+    return in_union(df, arena, type, at, Str8(0, 0), 0, around);
+}
+
 String8 Dw_Name(Arena *arena, DwFile *df, i64 i) {
     for (u32 guard = 0; i >= 0 && guard < 16; guard++) {
         Die *d = &df->dies[i];
