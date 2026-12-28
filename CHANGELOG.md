@@ -139,6 +139,8 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   and keep nothing where another thread could write over it.
 - Attached to a program, no living block is missing from the map any more. Many alike,
   with the same text in each, were taken for freed ones that malloc keeps.
+- Attached to a program that makes and frees all the time, a block that had
+  just changed hands is no longer given the type of what was there before.
 - Of a Python program you attach to, all objects are counted: 64 KB of them could
   be taken for one big block of malloc's.
 - On Linux 6.6 a Go program you open is read. It was said to have no symbols.
