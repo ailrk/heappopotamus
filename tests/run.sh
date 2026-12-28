@@ -403,11 +403,17 @@ if command -v go > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/toy-go" 
         'grep -q "is a Go program: .* walked" "$t/goerr" && grep -q "${tab}Go heap: small objects (512 B or less)  " "$t/go" &&
          [ "$(awk -F"$tab" "\$1 == \"n\" && \$4 == \"chunk\" && \$8 == \"main.Record\"" "$t/go" | wc -l)" -eq 50 ] &&
          grep -q "${tab}\[\]\*main.Person (room for [0-9]*)$" "$t/go"'
-    (cd toys/go && GOFLAGS= go build -ldflags='-s -w' -o "$t/toy-go-bare" toy.go) 2> /dev/null
-    "$hp" allocators "$t/toy-go-bare" > "$t/go-bare" 2>&1
-    out=$("$hp" index --after 500 "$t/toy-go-bare" 2>&1 > /dev/null | grep -c "is a Go program: .*symbols")
-    check "go: known as Go without its symbols, too, by a section of its file" \
-        'grep -q "toy-go-bare: go;" "$t/go-bare" && [ "$out" -eq 1 ]'
+    # without its symbols, bound to the C library (as docker is) and not: known as Go all the same, and nothing
+    # says that its heap is read
+    for kind in exe pie; do
+        (cd toys/go && GOFLAGS= go build -buildmode=$kind -ldflags='-s -w' -o "$t/toy-go-$kind" toy.go) 2> /dev/null
+        "$hp" allocators "$t/toy-go-$kind" > "$t/go-bare" 2>&1
+        "$hp" index --after 500 --types "$t/toy-go-$kind" > "$t/go-bare-types" 2> "$t/go-bare-err"
+        out=$(grep "is a Go program" "$t/go-bare-err" | grep -v "without them .* can't be read")
+        check "go ($kind): known as Go without its symbols, too, and why its heap isn't read ($out)" \
+            'grep -q "toy-go-$kind: go;" "$t/go-bare" && [ -z "$out" ] &&
+             grep -q "^types: Go.s heap is not read without the program.s symbols" "$t/go-bare-types"'
+    done
     "$hp" index --after 1000 --fields main.Record --fields 'pointers, no type said' "$t/toy-go" > "$t/go-fields" 2>/dev/null
     out=$(has_all "$t/go-fields" 'type header: main\.Record' 'main\.Record\.Label = "record-[0-9]+" \(string' \
         'main\.Record\.Next \(\*main\.Record\) -> pointer to' 'main\.Person\.Name = "person-[0-9]+"' \
