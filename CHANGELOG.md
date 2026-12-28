@@ -183,6 +183,9 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   had come to its place. What isn't known for sure is `?` now; with `--nonmoving-gc` that is so for all that a field points to.
 - By type, a row of a Python program that replaces its objects all the time could show the number of one object and the name
   of another. All that a row says is of one moment now; a value that changes too fast for that is `?`.
+- By type, a Go program that allocates without a pause was never shown: it collects hundreds of times a second, and the map
+  said "its heap is being read: 1 %" for ever. It is there at the first look now, and what is said of an object is of the
+  time when it was counted, if a collection came since.
 - With the rights for probes (`just caps`), a Rust program's memory is on the map once: Rust's allocator and the malloc
   under it both reported it, and by type the map was empty. Opened, it is seen by the tap now, as without the rights, if it
   uses malloc; its call sites are the program's own again. A spec can say so: `over another`, `malloc SYMBOL`.

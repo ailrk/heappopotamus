@@ -1,40 +1,16 @@
 #!/usr/bin/env python3
-"""py_moment.py HEAPPOPOTAMUS PYTHON [SECONDS]: a Python program whose threads replace objects without a pause: no row of a
-type's page may mix two objects. All that an object here refers to says its number. Prints what is wrong, then how many
-values were right."""
+"""moment.py HEAPPOPOTAMUS SECONDS PROGRAM [ARGS]: a program whose threads replace objects without a pause (toys/churn.py,
+toys/go/churn.go): no row of a type's page may mix two objects, or be of another type. All that an object here has in it says
+its number, and its name the type, too. Prints what is wrong, then how many values were right."""
 import os, random, re, subprocess, sys, tempfile, time
 
-PROGRAM = '''import sys, threading
-sys.setswitchinterval(0.0005)
-class Session:
-    def __init__(self, n):
-        self.num = n; self.name = "n%d" % n; self.half = n + 0.5; self.pair = (n, "p%d" % n)
-class Slotted:
-    __slots__ = ("num", "name", "half")
-    def __init__(self, n):
-        self.num = n; self.name = "n%d" % n; self.half = n + 0.5
-class Loose:
-    def __init__(self, n):
-        self.__dict__ = {"num": n, "name": "n%d" % n, "half": n + 0.5}
-def churn(first):
-    kept = [None] * 10000
-    n = first
-    while True:
-        for i in range(len(kept)):
-            n += 1
-            kept[i] = (Session, Slotted, Loose)[i % 3](n)
-for k in range(1, 5):
-    threading.Thread(target=churn, args=(k * 100000000,)).start()
-'''
-hp, python = sys.argv[1:3]
-seconds = float((sys.argv[3:] or ["20"])[0])
+hp, seconds, program = sys.argv[1], float(sys.argv[2]), sys.argv[3:]
 home = tempfile.mkdtemp()
-open(home + "/main.py", "w").write(PROGRAM)
 serve = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                          env=dict(os.environ, XDG_STATE_HOME=home, XDG_CACHE_HOME=home, XDG_CONFIG_HOME=home,
                                   PYTHONDONTWRITEBYTECODE="1"))
 unescape = lambda s: re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m[1], m[1]), s)
-CLASSES = "Session", "Slotted", "Loose", "tuple"
+CLASSES = {"Session": "s", "Slotted": "l", "Loose": "o"}
 
 
 def ask(word, body=""):
@@ -48,10 +24,10 @@ def boxes():
     """the classes' boxes, those the map has by now"""
     ask("refresh", "\n" + "\t".join(["0", "0", "300000", "300000", "9", "", "150"]))
     said = [line.split("\t") for line in ask("index-delta", "0").split("\n")]
-    return {c: f[1] for f in said for c in CLASSES if f[0] == "n" and unescape(f[1]).endswith("." + c)}
+    return {c: f[1] for f in said for c in CLASSES if f[0] == "n" and re.search(r"(^|[:/])[\w.:]*[.]" + c + "$", unescape(f[1]))}
 
 
-ask("open", "\t".join([python, "type", home + "/main.py"]))
+ask("open", "\t".join([program[0], "type", *program[1:]]))
 box, right, unknown, wrong, rng, looks = {}, dict.fromkeys(CLASSES, 0), 0, [], random.Random(2), 0
 end = time.time() + 40 + seconds
 while time.time() < end:
@@ -72,15 +48,16 @@ while time.time() < end:
         if len(f) > 5 and f[4][:1] == "f":
             rows.setdefault(f[0], []).append(f[5])
     for row in rows.values():
-        told = {}
+        told, other = {}, False
         for value in row:
             name, _, says = value.partition(" = ")
             says = says.split(", made by")[0]
-            number = re.fullmatch(r'"?[np]?(\d{9,})(?:\.5)?"?', says)
+            number = re.fullmatch(r'(?:"([slop]))?(\d{9,})(?:\.5)?"?', says)
             if number:
-                told[name] = number[1]
+                told[name] = number[2]
+                other = other or name == "name" and number[1] != CLASSES[of]
             unknown += says == "?"
-        if len(set(told.values())) > 1:
+        if other or len(set(told.values())) > 1:
             wrong.append(f"{of}: {'; '.join(row)[:160]}")
         elif len(told) > 1:
             right[of] += len(told) - 1
@@ -89,6 +66,6 @@ serve.wait(20)
 for w in wrong[:6]:
     print(w)
 if wrong:
-    print(f"{len(wrong)} rows of two objects,", end=" ")
+    print(f"{len(wrong)} rows of two objects, or of another type,", end=" ")
 print(f"{sum(right.values())} right ({', '.join(f'{c} {n}' for c, n in right.items())}), {unknown} unknown, {looks} looks")
-sys.exit(bool(wrong) or min(right[c] for c in CLASSES[:3]) < 100)
+sys.exit(bool(wrong) or min(right.values()) < 100)

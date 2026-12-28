@@ -519,6 +519,22 @@ if command -v go > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/toy-go" 
     # by type: so many of each, single ones with their fields, what holds them; what `append` left behind said apart
     out=$(python3 tests/go_types.py "$hp" "$t/toy-go" "$t/toy-go-nodwarf" 2>&1)
     check "go: the heap by type ($out)" '[ -z "$out" ]'
+    # one that collects hundreds of times a second: found at a first look, and each number right, whatever came or went
+    # meanwhile. (With the runtime as it is given out: with the sanitizers it is ten times too slow for that)
+    mkdir -p "$t/quick"
+    if (cd toys/go && GOFLAGS= go build -o "$t/toy-go-churn" churn.go) 2> "$t/go.log" && command -v python3 > /dev/null &&
+        ${CC:-cc} -std=c11 -O2 -fPIC -shared -fvisibility=hidden -Isrc runtimes/go.c -o "$t/quick/go.so" 2>> "$t/go.log"; then
+        out=$(for look in 1 2 3 4 5 6; do
+            HEAPPOPOTAMUS_RUNTIMES="$t/quick" "$hp" index --after 700 --types "$t/toy-go-churn" 2> /dev/null |
+                awk -F"$tab" '$1 == "type" && $8 == "main" && $9 == "Slotted" { print $4 }'
+        done | awk '$1 > 18000 && $1 <= 20000 { n++ } END { print n + 0 }')
+        check "go: by type, a program that collects all the time ($out of 6 looks)" '[ "$out" -ge 5 ]'
+        out=$(HEAPPOPOTAMUS_RUNTIMES="$t/quick" python3 tests/moment.py "$hp" 10 "$t/toy-go-churn" 2>&1)
+        code=$?
+        check "go: no row is of two objects, or of another type, in such a program ($(echo "$out" | tr '\n' ' '))" '[ $code = 0 ]'
+    else
+        skip "go: a program that collects all the time ($(head -1 "$t/go.log"))"
+    fi
 else
     skip "go: no Go toolchain (or the toy did not build)"
 fi
@@ -1420,7 +1436,7 @@ if command -v python3 > /dev/null && python3 -c 'import sys; sys.exit(not (3, 12
     out=$(python3 tests/py_edit.py "$hp" "$(command -v python3)" 2>&1)
     check "python by type: what is changed on a page is seen at the next question ($out)" '[ -z "$out" ]'
     # its threads replace the objects while they are read
-    out=$(python3 tests/py_moment.py "$hp" "$(command -v python3)" 10 2>&1)
+    out=$(python3 tests/moment.py "$hp" 10 "$(command -v python3)" toys/churn.py 2>&1)
     code=$?
     check "python: no row mixes two objects, in a program that replaces them all the time ($(echo "$out" | tr '\n' ' '))" '[ $code = 0 ]'
     # and against Python's own word on what is there and what refers to what (tests/python_rt.c writes ours down)

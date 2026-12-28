@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include <pthread.h>
 #include "arch.h"
 #include "heap_rt.h"
 
@@ -130,8 +131,7 @@ typedef struct {
     String8 program;
     u64 mheap;
     i64 allspans, sweepgen; /* in mheap */
-    b32 overtaken;          /* the last reading, by a collection: another may do */
-    u32 walk_gen;           /* the collections there had been when it was walked (counted by two); 0: not known */
+    u32 walk_gen;           /* the collections there had been when it was walked (counted by two), or GO_NO_GEN */
     u32 span_size;
     i64 off[S_COUNT];
     u32 width[S_COUNT];
@@ -346,7 +346,8 @@ internal GoType *go_type(Proc *p, Go *g, u64 addr) {
 
 typedef struct {
     u64 start, npages, elemsize, nelems, freeindex, bits, large;
-    u64 at; /* where it was read */
+    u64 at;   /* where it was read */
+    u8 *used; /* by object, a bit: is it in use? */
     b32 unswept;
     u8 spanclass;
 } GoSpan;
@@ -357,95 +358,288 @@ internal int go_span_cmp(void const *a, void const *b, void *ctx) {
     return x < y ? -1 : x > y;
 }
 
-/* is it what it was when it was read? buf: room for one */
-internal b32 go_span_still(Proc *p, Go *g, GoSpan const *was, u8 *buf) {
-    u64 src = was->at;
-    u32 len = g->span_size, got = 0;
-    Proc_ReadMany(p, &src, &buf, &len, &got, 1);
-    return got == len && go_field(g, buf, S_STATE) == GO_SPAN_INUSE && go_field(g, buf, S_START) == was->start &&
-           go_field(g, buf, S_NPAGES) == was->npages && go_field(g, buf, S_ELEMSIZE) == was->elemsize;
+/* is what was read of it now still the span it was? */
+internal b32 go_is_span(Go *g, u8 const *s, GoSpan const *was) {
+    return go_field(g, s, S_STATE) == GO_SPAN_INUSE && go_field(g, s, S_START) == was->start &&
+           go_field(g, s, S_NPAGES) == was->npages && go_field(g, s, S_ELEMSIZE) == was->elemsize &&
+           (u8)go_field(g, s, S_SPANCLASS) == was->spanclass;
 }
 
-internal Chunk *go_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
+#define GO_NO_GEN 0xffffffffu /* not known */
+
+/* how many collections there were, counted by two */
+internal u32 go_gen(Proc *p, Go const *g) {
+    b32 ok = b_false;
+    u32 gen = g->sweepgen >= 0 ? (u32)Rt_ReadWord(p, g->mheap + (u64)g->sweepgen, &ok) : 0;
+    return ok ? gen : GO_NO_GEN;
+}
+
+enum {
+    GO_BATCH = 4096
+};
+
+/* Proc_ReadMany by several threads, if it is much: a big heap has to be copied, and looked through again, in the time between
+ * two collections */
+typedef struct {
+    Proc *p;
+    u64 const *src;
+    u8 **dst;
+    u32 const *want;
+    u32 *got, n;
+} GoRead;
+
+internal void *go_read_some(void *arg) {
+    GoRead const *r = arg;
+    Proc_ReadMany(r->p, r->src, r->dst, r->want, r->got, r->n);
+    return 0;
+}
+
+internal void go_read_many(Proc *p, u64 const *src, u8 **dst, u32 const *want, u32 *got, u32 n) {
+    enum {
+        THREADS = 6,
+        PIECES = 1500, /* so many, or so many bytes, are worth a thread */
+        BYTES = KB(512)
+    };
+    u64 bytes = 0;
+    for (u32 i = 0; i < n; i++)
+        bytes += want[i];
+    u32 parts = (u32)Min(Max((u64)n / PIECES, bytes / BYTES), (u64)THREADS);
+    pthread_t threads[THREADS];
+    GoRead each[THREADS];
+    b32 begun[THREADS];
+    for (u32 k = 0, at = 0; k < parts; k++) {
+        /* (as many bytes for each, and as many pieces, half and half) */
+        u32 from = at;
+        for (u64 some = 0; at < n && (k + 1 == parts || some * 2 * parts < bytes + bytes / Max(n, 1u) * n); at++)
+            some += want[at] + bytes / Max(n, 1u);
+        each[k] = (GoRead){ p, src + from, dst + from, want + from, got + from, at - from };
+        begun[k] = k && !pthread_create(&threads[k], 0, go_read_some, &each[k]);
+    }
+    if (!parts)
+        Proc_ReadMany(p, src, dst, want, got, n);
+    for (u32 k = 0; k < parts; k++)
+        if (!begun[k])
+            (void)go_read_some(&each[k]);
+    for (u32 k = 0; k < parts; k++)
+        if (begun[k])
+            pthread_join(threads[k], 0);
+}
+
+/* many small pieces, of which most lie close to one another: read by what they lie in, as each piece by itself takes the
+ * system as long as a page. A program that collects hundreds of times a second leaves no time for that */
+typedef struct {
+    u64 src;
+    u32 which;
+} GoPiece;
+
+internal int go_piece_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = ((GoPiece const *)a)->src, y = ((GoPiece const *)b)->src;
+    return x < y ? -1 : x > y;
+}
+
+internal void go_read_near(Proc *p, u64 const *src, u8 *const *dst, u32 const *want, u32 *got, u32 n) {
+    enum {
+        GAP = 1024,
+        RUN = KB(64)
+    };
+    ArenaTemp t = ScratchGet(0, 0);
+    GoPiece *by = PushArrayNoZero(t.arena, GoPiece, n + 1);
+    u64 *from = PushArrayNoZero(t.arena, u64, n + 1);
+    u8 **to = PushArrayNoZero(t.arena, u8 *, n + 1);
+    u32 *len = PushArrayNoZero(t.arena, u32, n + 1), *came = PushArray(t.arena, u32, n + 1),
+        *in = PushArrayNoZero(t.arena, u32, n + 1), count = 0, runs = 0;
+    for (u32 i = 0; i < n; i++) {
+        got[i] = 0;
+        if (want[i])
+            by[count++] = (GoPiece){ src[i], i };
+    }
+    Sort(by, count, sizeof(GoPiece), go_piece_cmp, 0);
+    for (u32 i = 0; i < count; i++) {
+        u64 at = by[i].src, end = at + want[by[i].which];
+        if (runs && at <= from[runs - 1] + len[runs - 1] + GAP && end - from[runs - 1] <= RUN) {
+            len[runs - 1] = (u32)Max((u64)len[runs - 1], end - from[runs - 1]);
+        } else {
+            from[runs] = at;
+            len[runs++] = (u32)(end - at);
+        }
+        in[i] = runs - 1;
+    }
+    for (u32 i = 0; i < runs; i++)
+        to[i] = PushArrayNoZero(t.arena, u8, len[i]);
+    go_read_many(p, from, to, len, came, runs);
+    for (u32 i = 0; i < count; i++) {
+        u32 w = by[i].which, off = (u32)(by[i].src - from[in[i]]);
+        got[w] = off < came[in[i]] ? Min(want[w], came[in[i]] - off) : 0;
+        MemCopy(dst[w], to[in[i]] + off, got[w]);
+    }
+    ScratchRelease(t);
+}
+
+/* the spans at so many addresses (GO_BATCH at most), into buf one after another; ok: 0 of one that can't be read. One that
+ * is being swept just now is of two halves: it is read again */
+internal void go_spans_at(Proc *p, Go *g, u64 const *at, u32 n, u32 gen, u8 *buf, b32 *ok) {
+    enum {
+        AGAIN = 20
+    };
+    ArenaTemp t = ScratchGet(0, 0);
+    u64 *src = PushArrayNoZero(t.arena, u64, n + 1);
+    u8 **dst = PushArrayNoZero(t.arena, u8 *, n + 1);
+    u32 *want = PushArrayNoZero(t.arena, u32, n + 1), *got = PushArrayNoZero(t.arena, u32, n + 1),
+        *which = PushArrayNoZero(t.arena, u32, n + 1), left = 0;
+    for (u32 i = 0; i < n; i++) {
+        ok[i] = b_false;
+        if (at[i])
+            which[left++] = i;
+    }
+    for (u32 turn = 0; turn < AGAIN && left; turn++) {
+        for (u32 i = 0; i < left; i++) {
+            src[i] = at[which[i]];
+            dst[i] = buf + (u64)which[i] * g->span_size;
+            want[i] = g->span_size;
+            got[i] = 0;
+        }
+        go_read_near(p, src, dst, want, got, left);
+        u32 again = 0;
+        for (u32 i = 0; i < left; i++) {
+            ok[which[i]] = got[i] == want[i];
+            if (ok[which[i]] && gen != GO_NO_GEN && go_field(g, dst[i], S_STATE) == GO_SPAN_INUSE &&
+                gen - (u32)go_field(g, dst[i], S_SWEEPGEN) == 1)
+                which[again++] = which[i];
+        }
+        left = again;
+    }
+    ScratchRelease(t);
+}
+
+/* What each of these spans (GO_BATCH at most) says is in use, by their `bits`: of one that isn't swept yet what the
+ * collection marked. Go 1.26's collector marks small objects at the end of their page, and a sweep moves that to the other
+ * marks: so these are read first */
+internal void go_bits_read(Proc *p, GoSpan const *spans, u32 n, u8 *const *out) {
+    ArenaTemp t = ScratchGet(0, 0);
+    u8 *marks = PushArray(t.arena, u8, (u64)n * GO_MARKS);
+    u64 *src = PushArrayNoZero(t.arena, u64, n + 1);
+    u8 **dst = PushArrayNoZero(t.arena, u8 *, n + 1);
+    u32 *want = PushArrayNoZero(t.arena, u32, n + 1), *got = PushArrayNoZero(t.arena, u32, n + 1);
+    for (u32 j = 0; j < n; j++) {
+        GoSpan const *sp = &spans[j];
+        src[j] = sp->start + GO_PAGE - GO_MARKS;
+        dst[j] = marks + (u64)j * GO_MARKS;
+        want[j] = sp->unswept && sp->npages == 1 && sp->elemsize >= 16 && sp->elemsize <= GO_HEADER_MIN ? GO_MARKS : 0;
+        got[j] = 0;
+    }
+    go_read_many(p, src, dst, want, got, n);
+    for (u32 j = 0; j < n; j++) /* (its last byte is the span's class, where there are such) */
+        if (got[j] != GO_MARKS || marks[(u64)j * GO_MARKS + GO_MARKS - 1] != spans[j].spanclass)
+            MemZero(marks + (u64)j * GO_MARKS, GO_MARKS);
+    for (u32 j = 0; j < n; j++) {
+        src[j] = spans[j].bits;
+        dst[j] = out[j];
+        want[j] = (u32)((spans[j].nelems + 7) / 8);
+        got[j] = 0;
+    }
+    go_read_near(p, src, dst, want, got, n);
+    for (u32 j = 0; j < n; j++) {
+        if (got[j] < want[j])
+            MemZero(out[j] + got[j], want[j] - got[j]);
+        for (u32 k = 0; k < Min(want[j], (u32)GO_MARKS - 1); k++)
+            out[j][k] |= marks[(u64)j * GO_MARKS + k];
+    }
+    ScratchRelease(t);
+}
+
+/* A collection is over, and this span isn't swept yet: its bits are still those of before, and much of what they say is in
+ * use is dead, with what it points to given out again elsewhere. What lives the collection has marked */
+internal b32 go_is_unswept(Go *g, u8 const *s, u32 gen) {
+    u32 behind = gen - (u32)go_field(g, s, S_SWEEPGEN);
+    return gen != GO_NO_GEN && (behind == 2 || behind == 1 || behind == ~0u);
+}
+
+/* the spans in use, by address, and what in each is */
+internal GoSpan *go_spans(Proc *p, Go *g, Arena *arena, u32 *count) {
     *count = 0;
-    Go *g = go_ctx(p, &maps, arena);
-    if (!g)
-        return 0;
-    ArenaClear(g->walk_arena);
-    g->large_count = 0;
-    g->slots_free = g->stacks = 0;
+    g->stacks = 0;
     b32 ok;
     u64 list = Rt_ReadWord(p, g->mheap + (u64)g->allspans, &ok);
     u64 nspans = ok ? Rt_ReadWord(p, g->mheap + (u64)g->allspans + 8, &ok) : 0;
-    u32 heap_gen = ok && g->sweepgen >= 0 ? (u32)Rt_ReadWord(p, g->mheap + (u64)g->sweepgen, &ok) : 0;
-    if (!ok || !list || nspans > (1u << 22))
+    u32 gen = go_gen(p, g);
+    if (!ok || !list || nspans > (1u << 22) || (gen == GO_NO_GEN && g->sweepgen >= 0))
         return 0;
-    g->walk_gen = heap_gen;
+    g->walk_gen = gen;
     u8 *ptrs = Rt_ReadBytes(p, arena, list, (u32)(nspans * 8));
     if (!ptrs)
         return 0;
-    /* the spans in use, read a batch at a time */
+    /* read a batch at a time */
     GoSpan *spans = PushArrayNoZero(arena, GoSpan, nspans + 1);
     u32 nuse = 0;
-    enum {
-        BATCH = 512
-    };
-    u8 *buf = PushArrayNoZero(arena, u8, (u64)BATCH * g->span_size);
-    u64 src[BATCH];
-    u8 *dst[BATCH];
-    u32 want[BATCH], got[BATCH];
-    for (u64 at = 0; at < nspans; at += BATCH) {
-        u32 k = (u32)Min((u64)BATCH, nspans - at);
-        for (u32 j = 0; j < k; j++) {
+    u8 *buf = PushArrayNoZero(arena, u8, (u64)GO_BATCH * g->span_size);
+    u64 *src = PushArrayNoZero(arena, u64, GO_BATCH);
+    b32 *there = PushArrayNoZero(arena, b32, GO_BATCH);
+    for (u64 at = 0; at < nspans; at += GO_BATCH) {
+        u32 k = (u32)Min((u64)GO_BATCH, nspans - at);
+        for (u32 j = 0; j < k; j++)
             src[j] = GetLE(ptrs + (at + j) * 8, 8);
-            dst[j] = buf + (u64)j * g->span_size;
-            want[j] = src[j] ? g->span_size : 0;
-            got[j] = 0;
-        }
-        Proc_ReadMany(p, src, dst, want, got, k);
+        go_spans_at(p, g, src, k, gen, buf, there);
         for (u32 j = 0; j < k; j++) {
-            u8 const *s = dst[j];
-            u64 state = want[j] && got[j] == g->span_size ? go_field(g, s, S_STATE) : 0;
+            u8 const *s = buf + (u64)j * g->span_size;
+            u64 state = there[j] ? go_field(g, s, S_STATE) : 0;
             if (state == GO_SPAN_MANUAL)
                 g->stacks += go_field(g, s, S_NPAGES) * GO_PAGE;
             if (state != GO_SPAN_INUSE)
                 continue;
-            GoSpan sp = { go_field(g, s, S_START),
-                          go_field(g, s, S_NPAGES),
-                          go_field(g, s, S_ELEMSIZE),
-                          go_field(g, s, S_NELEMS),
-                          go_field(g, s, S_FREEINDEX),
-                          go_field(g, s, S_ALLOCBITS),
-                          go_field(g, s, S_LARGETYPE),
-                          src[j],
-                          b_false,
-                          (u8)go_field(g, s, S_SPANCLASS) };
-            /* A collection is over, and this span isn't swept yet: its bits are still those of before, and much of what they
-             * say is in use is dead, with what it points to given out again elsewhere. What lives the collection has marked */
-            u32 behind = heap_gen - (u32)go_field(g, s, S_SWEEPGEN);
-            sp.unswept = heap_gen && (behind == 2 || behind == 1 || behind == ~0u);
+            GoSpan sp = { .start = go_field(g, s, S_START),
+                          .npages = go_field(g, s, S_NPAGES),
+                          .elemsize = go_field(g, s, S_ELEMSIZE),
+                          .nelems = go_field(g, s, S_NELEMS),
+                          .freeindex = go_field(g, s, S_FREEINDEX),
+                          .bits = go_field(g, s, S_ALLOCBITS),
+                          .large = go_field(g, s, S_LARGETYPE),
+                          .at = src[j],
+                          .unswept = go_is_unswept(g, s, gen),
+                          .spanclass = (u8)go_field(g, s, S_SPANCLASS) };
             if (sp.unswept) {
                 sp.bits = go_field(g, s, S_MARKBITS);
                 sp.freeindex = 0;
             }
             /* checked: a span's objects fit in its pages, its pages are where they are said to be */
             if (!sp.start || (sp.start & (GO_PAGE - 1)) || !sp.npages || sp.npages > (1u << 20) || !sp.elemsize ||
-                !sp.nelems || sp.nelems * sp.elemsize > sp.npages * GO_PAGE || sp.freeindex > sp.nelems || !sp.bits)
+                !sp.nelems || sp.nelems * sp.elemsize > sp.npages * GO_PAGE || sp.freeindex > sp.nelems || !sp.bits ||
+                sp.nelems > GO_PAGE)
                 continue;
             spans[nuse++] = sp;
         }
+    }
+    /* what in them is in use: soon after, as a collection frees and marks anew */
+    for (u32 at = 0; at < nuse; at += GO_BATCH) {
+        u32 k = Min((u32)GO_BATCH, nuse - at);
+        u8 **out = PushArrayNoZero(arena, u8 *, k);
+        for (u32 j = 0; j < k; j++)
+            out[j] = spans[at + j].used = PushArrayNoZero(arena, u8, (spans[at + j].nelems + 7) / 8);
+        go_bits_read(p, spans + at, k, out);
+        for (u32 j = 0; j < k; j++)
+            for (u64 i = 0; i < spans[at + j].freeindex; i++)
+                out[j][i / 8] |= (u8)(1u << (i % 8));
     }
     /* by address, so their objects are too (the map wants them so) */
     Sort(spans, nuse, sizeof(GoSpan), go_span_cmp, 0);
     /* they are read while the program takes them back and hands them out anew, so two may lie over each other, of which one
      * is no more. Those are read once more: the one that is still in use there stays */
     u64 end = 0;
+    u32 *over = PushArrayNoZero(arena, u32, nuse + 1), overs = 0;
     for (u32 i = 0; i < nuse; i++) {
         u64 to = spans[i].start + spans[i].npages * GO_PAGE;
-        b32 over = spans[i].start < end || (i + 1 < nuse && spans[i + 1].start < to);
+        if (spans[i].start < end || (i + 1 < nuse && spans[i + 1].start < to))
+            over[overs++] = i;
         end = Max(end, to);
-        if (over && !go_span_still(p, g, &spans[i], buf))
-            spans[i].npages = 0;
+    }
+    for (u32 at = 0; at < overs; at += GO_BATCH) {
+        u32 k = Min((u32)GO_BATCH, overs - at);
+        for (u32 j = 0; j < k; j++)
+            src[j] = spans[over[at + j]].at;
+        go_spans_at(p, g, src, k, gen, buf, there);
+        for (u32 j = 0; j < k; j++)
+            if (!there[j] || !go_is_span(g, buf + (u64)j * g->span_size, &spans[over[at + j]]))
+                spans[over[at + j]].npages = 0;
     }
     u32 apart = 0;
     end = 0;
@@ -455,57 +649,39 @@ internal Chunk *go_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
         end = spans[i].start + spans[i].npages * GO_PAGE;
         spans[apart++] = spans[i];
     }
-    nuse = apart;
-    /* their allocBits, and their objects in use */
+    *count = apart;
+    return spans;
+}
+
+internal u16 go_class(GoSpan const *sp) {
+    b32 noscan = sp->spanclass & 1, large = (sp->spanclass >> 1) == 0;
+    return large                          ? (noscan ? GO_LARGE_NOSCAN : GO_LARGE)
+           : sp->elemsize > GO_HEADER_MIN ? (noscan ? GO_MEDIUM : GO_HEADER)
+                                          : (noscan ? GO_SMALL : GO_SMALLP);
+}
+
+/* their objects in use, by address */
+internal Chunk *go_objects(Go *g, GoSpan const *spans, u32 nuse, u32 allocator, Arena *arena, u32 *count) {
+    ArenaClear(g->walk_arena);
+    g->large_count = 0;
+    g->slots_free = 0;
     RtChunks out = { 0 };
-    u8 *bits_buf = PushArrayNoZero(arena, u8, (u64)BATCH * 1024);
-    u8 *marks = PushArrayNoZero(arena, u8, (u64)BATCH * GO_MARKS);
     u64 *large_addr = PushArrayNoZero(g->walk_arena, u64, nuse + 1),
         *large_type = PushArrayNoZero(g->walk_arena, u64, nuse + 1);
-    for (u32 at = 0; at < nuse; at += BATCH) {
-        u32 k = Min((u32)BATCH, nuse - at);
-        /* Go 1.26's collector marks small objects at the end of their page, and a sweep moves that to the other marks: so
-         * these are read first */
-        for (u32 j = 0; j < k; j++) {
-            GoSpan const *sp = &spans[at + j];
-            src[j] = sp->start + GO_PAGE - GO_MARKS;
-            dst[j] = marks + (u64)j * GO_MARKS;
-            want[j] =
-                sp->unswept && sp->npages == 1 && sp->elemsize >= 16 && sp->elemsize <= GO_HEADER_MIN ? GO_MARKS : 0;
-            got[j] = 0;
+    for (u32 at = 0; at < nuse; at++) {
+        GoSpan const *sp = &spans[at];
+        u16 cls = go_class(sp);
+        if (cls == GO_LARGE && sp->large) {
+            large_addr[g->large_count] = sp->start;
+            large_type[g->large_count++] = sp->large;
         }
-        Proc_ReadMany(p, src, dst, want, got, k);
-        for (u32 j = 0; j < k; j++) /* (its last byte is the span's class, where there are such) */
-            if (got[j] != GO_MARKS || marks[(u64)j * GO_MARKS + GO_MARKS - 1] != spans[at + j].spanclass)
-                MemZero(marks + (u64)j * GO_MARKS, GO_MARKS);
-        for (u32 j = 0; j < k; j++) {
-            src[j] = spans[at + j].bits;
-            dst[j] = bits_buf + (u64)j * 1024;
-            want[j] = (u32)Min((spans[at + j].nelems + 7) / 8, 1024ull);
-            got[j] = 0;
-        }
-        Proc_ReadMany(p, src, dst, want, got, k);
-        for (u32 j = 0; j < k; j++) {
-            GoSpan *sp = &spans[at + j];
-            b32 noscan = sp->spanclass & 1, large = (sp->spanclass >> 1) == 0;
-            u16 cls = large                          ? (noscan ? GO_LARGE_NOSCAN : GO_LARGE)
-                      : sp->elemsize > GO_HEADER_MIN ? (noscan ? GO_MEDIUM : GO_HEADER)
-                                                     : (noscan ? GO_SMALL : GO_SMALLP);
-            if (large && !noscan && sp->large) {
-                large_addr[g->large_count] = sp->start;
-                large_type[g->large_count++] = sp->large;
-            }
-            g->slots_free += sp->npages * GO_PAGE;
-            for (u64 i = 0; i < sp->nelems; i++) {
-                b32 used = i < sp->freeindex || (i / 8 < got[j] && (dst[j][i / 8] >> (i % 8) & 1)) ||
-                           (sp->unswept && i / 8 < GO_MARKS - 1 && (marks[j * GO_MARKS + i / 8] >> (i % 8) & 1));
-                if (!used)
-                    continue;
-                g->slots_free -= sp->elemsize;
-                Rt_ChunkAdd(
-                    &out, arena,
-                    (Chunk){ sp->start + i * sp->elemsize, sp->elemsize, BORN_BEFORE, 0, (u16)allocator, cls, 0 });
-            }
+        g->slots_free += sp->npages * GO_PAGE;
+        for (u64 i = 0; i < sp->nelems; i++) {
+            if (!(sp->used[i / 8] >> (i % 8) & 1))
+                continue;
+            g->slots_free -= sp->elemsize;
+            Rt_ChunkAdd(&out, arena,
+                        (Chunk){ sp->start + i * sp->elemsize, sp->elemsize, BORN_BEFORE, 0, (u16)allocator, cls, 0 });
         }
     }
     /* the big objects, by address as their spans are: for their types */
@@ -513,6 +689,14 @@ internal Chunk *go_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
     g->large_type = large_type;
     *count = out.count;
     return out.items;
+}
+
+internal Chunk *go_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
+    *count = 0;
+    Go *g = go_ctx(p, &maps, arena);
+    u32 n = 0;
+    GoSpan *spans = g ? go_spans(p, g, arena, &n) : 0;
+    return spans ? go_objects(g, spans, n, allocator, arena, count) : 0;
 }
 
 internal String8 go_region(u32 cls, Arena *arena, String8 *name) {
@@ -961,12 +1145,12 @@ typedef enum {
     GO_BLOCK, /* of several, each less than 16 bytes and without a pointer (GoTiny) */
 } GoWhat;
 
-/* The objects of a page are of one size: where one begins there says where all do, and which is which is looked up */
+/* The objects of a span are of one size: where one begins there says where all do, and which is which is looked up */
 typedef struct {
-    u32 first; /* its place in `at_slot` */
-    u32 size;  /* of its objects; 0: none is in it */
-    u32 lead;  /* how far into the page the first begins, less than a size; one before it is of slot 0 */
-} GoPage;
+    u64 start, size; /* of each */
+    u32 first, count;
+    u16 cls;
+} GoRow;
 
 /* an object, as the walk gave it */
 typedef struct {
@@ -998,6 +1182,11 @@ struct GoCount {
     Proc *p;
     Go *g;
     Arena *arena, *own; /* the one of what is made, let go once it is told */
+    Arena *heap;        /* and `data`'s: single objects are said from it (go_keep) */
+    u32 gen;            /* the collections there had been when it was read, or GO_NO_GEN */
+    b32 texts;          /* what has no pointers is in `data`, too */
+    u64 copied;         /* so much of it is read */
+    GoSpan *spans;      /* as many as `rows` */
     Mappings maps;
     GoStep step;
     u32 at;       /* how far in it, where it goes by the objects */
@@ -1008,11 +1197,15 @@ struct GoCount {
     u32 linked;
     struct GoLinks *links;
     struct GoRoot *roots;
-    u32 n;
+    u32 n, room, most; /* so many places the spans have; and for so many chunks there is room */
+    RtCache new_at;    /* go_chunk_new's, by address */
     u64 lo, hi;
-    u8 *data;     /* lo..hi as it was read, where there are objects with pointers; untouched elsewhere */
-    GoPage *page; /* by page of 8 KB, from lo */
-    u32 *at_slot; /* its objects: their chunks, and 1; 0: none is in use there */
+    u8 *data; /* lo..hi as it was read, where there are objects with pointers (or any: `texts`); untouched elsewhere */
+    GoRow *rows; /* the spans */
+    u32 row_count;
+    u32 *page;    /* by page of 8 KB, from lo: its span, and 1 */
+    u32 *at_slot; /* a span's objects, from its `first` on: their chunks, and 1; 0: none is in use there */
+    u32 later;    /* behind the n chunks: those that came since the heap was walked (go_chunk_to) */
     u32 *of;      /* by chunk: its type in `types`, and 1; 0: not known yet */
     u8 *what;     /* GoWhat */
     GoType **by;  /* the type it was given, for one that contains it */
@@ -1030,54 +1223,6 @@ struct GoCount {
     u32 count, cap;
 };
 
-internal u32 go_chunk_at(GoCount const *c, u64 addr) {
-    if (addr < c->lo || addr >= c->hi)
-        return ~0u;
-    GoPage const *page = &c->page[(addr - c->lo) / GO_PAGE];
-    if (!page->size)
-        return ~0u;
-    u32 off = (u32)(addr & (GO_PAGE - 1)) + page->size - page->lead;
-    return c->at_slot[page->first + off / page->size] - 1; /* (0, none there, becomes ~0) */
-}
-
-internal void go_index(GoCount *c) {
-    u64 slots = 0;
-    for (u32 i = 0; i < c->n; i++) { /* the sizes, and where the first begins */
-        GoObject const *k = &c->chunks[i];
-        u64 size = Min((u64)k->size, (u64)GB(2)), from = (k->addr - c->lo) / GO_PAGE,
-            to = (k->addr + k->size - 1 - c->lo) / GO_PAGE;
-        for (u64 at = from; at <= to; at++) {
-            GoPage *page = &c->page[at];
-            if (page->size)
-                continue;
-            u64 begin = c->lo + at * GO_PAGE;
-            u64 lead = k->addr >= begin ? (k->addr - begin) % size : (size - (begin - k->addr) % size) % size;
-            *page = (GoPage){ (u32)slots, (u32)size, (u32)lead };
-            slots += GO_PAGE / size + 3;
-        }
-    }
-    c->at_slot = PushArray(c->own, u32, slots + 1);
-    for (u32 i = 0; i < c->n; i++) {
-        GoObject const *k = &c->chunks[i];
-        u64 from = (k->addr - c->lo) / GO_PAGE, to = (k->addr + k->size - 1 - c->lo) / GO_PAGE;
-        for (u64 at = from; at <= to; at++) {
-            GoPage const *page = &c->page[at];
-            u64 begin = c->lo + at * GO_PAGE;
-            u32 off = (u32)(k->addr > begin ? k->addr - begin : 0) + page->size - page->lead;
-            c->at_slot[page->first + off / page->size] = i + 1;
-        }
-    }
-}
-
-internal b32 go_has_pointers(GoObject const *k) {
-    u32 cls = k->cls;
-    return cls == GO_SMALLP || cls == GO_HEADER || cls == GO_LARGE;
-}
-
-internal u64 go_header(GoObject const *k) {
-    return k->cls == GO_HEADER ? 8 : 0;
-}
-
 /* the size an object of so many bytes gets */
 internal u64 go_size_class(Go const *g, u64 size, b32 pointers) {
     size += pointers && size > GO_HEADER_MIN ? 8 : 0;
@@ -1093,6 +1238,107 @@ internal u64 go_size_class(Go const *g, u64 size, b32 pointers) {
             return g->class_size[lo];
     }
     return (size - (pointers ? 8 : 0) + GO_PAGE - 1) & ~(u64)(GO_PAGE - 1); /* a span of its own: no header in it */
+}
+
+internal void go_let_go(GoCount *c) {
+    if (c->heap)
+        ArenaRelease(c->heap);
+    ArenaRelease(c->own);
+}
+
+internal u32 *go_slot_at(GoCount const *c, u64 addr, GoRow const **row) {
+    u32 in = addr < c->lo || addr >= c->hi ? 0 : c->page[(addr - c->lo) / GO_PAGE];
+    if (!in)
+        return 0;
+    *row = &c->rows[in - 1];
+    u64 at = (addr - (*row)->start) / (*row)->size;
+    return at < (*row)->count ? &c->at_slot[(*row)->first + at] : 0;
+}
+
+internal u32 go_chunk_at(GoCount const *c, u64 addr) {
+    GoRow const *row;
+    u32 const *slot = go_slot_at(c, addr, &row);
+    return slot ? *slot - 1 : ~0u; /* (0, none there, becomes ~0) */
+}
+
+/* in Go's own memory, or where more of it may have come (it takes 64 MB at a time) */
+internal b32 go_in_heap(GoCount const *c, u64 addr) {
+    return addr >= (c->lo & ~(u64)(MB(64) - 1)) && addr < ((c->hi + MB(64) - 1) & ~(u64)(MB(64) - 1));
+}
+
+/* The same for what something of the program's leads to, by its type. If no object was there when the heap was walked, or not
+ * all the time since, then one came meanwhile: it is counted. But what it has in it may have been read before it came, or
+ * after it went, and isn't looked at */
+internal u32 go_chunk_to(GoCount *c, u64 addr) {
+    GoRow const *row;
+    u32 *slot = go_slot_at(c, addr, &row);
+    if (!slot || *slot || c->gen == GO_NO_GEN)
+        return slot ? *slot - 1 : ~0u;
+    u32 at = c->n + c->later++;
+    c->chunks[at] = (GoObject){ row->start + (u64)(slot - c->at_slot - row->first) * row->size, row->size, row->cls };
+    c->reached[at] = 1;
+    *slot = at + 1;
+    return at;
+}
+
+/* the same of one whose span came since, too, or was given to others: how big it is its type says alone */
+internal u32 go_chunk_new(GoCount *c, u64 addr, u64 size, b32 pointers) {
+    if (c->gen == GO_NO_GEN || !go_in_heap(c, addr) || (addr & 7) || size > KB(32) - 8)
+        return ~0u;
+    b32 found;
+    u64 *slot = Rt_CacheSlot(&c->new_at, addr, &found);
+    if (!slot || found)
+        return slot ? (u32)*slot - 1 : ~0u;
+    if (c->n + c->later >= c->most) {
+        *slot = 0;
+        return ~0u;
+    }
+    u64 class = go_size_class(c->g, size, pointers), head = pointers && size > GO_HEADER_MIN ? 8 : 0;
+    u32 at = c->n + c->later++;
+    c->chunks[at] = (GoObject){ addr - head, class,
+                                (u16)(!pointers ? (class > GO_HEADER_MIN ? GO_MEDIUM : GO_SMALL)
+                                      : head    ? GO_HEADER
+                                                : GO_SMALLP) };
+    c->reached[at] = 1;
+    *slot = at + 1;
+    return at;
+}
+
+/* was it there all the time? */
+internal b32 go_stayed(GoCount const *c, u32 at) {
+    return at < c->n;
+}
+
+internal void go_index(GoCount *c, GoSpan const *spans, u32 n) {
+    c->rows = PushArrayNoZero(c->own, GoRow, n);
+    c->row_count = n;
+    c->page = PushArray(c->own, u32, (c->hi - c->lo) / GO_PAGE + 1);
+    u32 slots = 0;
+    for (u32 i = 0; i < n; i++) {
+        GoSpan const *sp = &spans[i];
+        c->rows[i] = (GoRow){ sp->start, sp->elemsize, slots, (u32)sp->nelems, go_class(sp) };
+        slots += (u32)sp->nelems;
+        for (u64 at = 0; at < sp->npages; at++)
+            c->page[(sp->start - c->lo) / GO_PAGE + at] = i + 1;
+    }
+    c->at_slot = PushArray(c->own, u32, slots + 1);
+    c->room = slots;
+}
+
+/* where each chunk is, by its span */
+internal void go_place_all(GoCount *c) {
+    GoRow const *row;
+    for (u32 i = 0; i < c->n; i++)
+        *go_slot_at(c, c->chunks[i].addr, &row) = i + 1;
+}
+
+internal b32 go_has_pointers(GoObject const *k) {
+    u32 cls = k->cls;
+    return cls == GO_SMALLP || cls == GO_HEADER || cls == GO_LARGE;
+}
+
+internal u64 go_header(GoObject const *k) {
+    return k->cls == GO_HEADER ? 8 : 0;
 }
 
 /* does the collector see a pointer in word w of this small object? */
@@ -1116,7 +1362,7 @@ internal b32 go_fits(GoCount const *c, u32 at, GoType const *t, u64 count, b32 s
         return b_false;
     if (!slack && go_size_class(c->g, t->size * count, pointers) != k->size)
         return b_false;
-    if (!pointers || k->cls != GO_SMALLP)
+    if (!pointers || k->cls != GO_SMALLP || !go_stayed(c, at))
         return b_true;
     u64 bits = go_bits(c, k), want = 0;
     for (u64 i = 0; i < count; i++)
@@ -1278,7 +1524,7 @@ internal void go_give(GoCount *c, u32 at, GoType *t, GoWhat what) {
     c->what[at] = (u8)what;
     c->by[at] = t;
     /* what is dropped is counted, but not followed: what it points to may be freed, and somebody else's by now */
-    if (c->reached[at] && go_has_pointers(&c->chunks[at]) && c->queued < c->queue_cap)
+    if (c->reached[at] && go_stayed(c, at) && go_has_pointers(&c->chunks[at]) && c->queued < c->queue_cap)
         c->queue[c->queued++] = at;
 }
 
@@ -1339,7 +1585,7 @@ internal GoType *go_node(GoCount *c, u64 addr, GoType *t) {
         !Str8Match(t->package, Str8Lit("internal/sync")))
         return t;
     u32 at = go_chunk_at(c, addr);
-    if (at == ~0u || !go_has_pointers(&c->chunks[at]))
+    if (at == ~0u || !go_stayed(c, at) || !go_has_pointers(&c->chunks[at]))
         return t;
     if (!c->data[addr - c->lo]) {
         for (u32 i = 0; i < g->type_count && !g->sync_branch; i++)
@@ -1399,9 +1645,13 @@ internal void go_point(GoCount *c, u64 addr, GoType *t, u64 count, b32 slice, Go
     if (!slice)
         t = go_node(c, addr, t);
     go_slots(c->p, c->g, t);
-    u32 at = go_chunk_at(c, addr);
+    u32 at = go_chunk_to(c, addr);
+    /* (one object is of the size of its type; if that isn't the span's, it was given to others) */
+    if (!slice && (at == ~0u || (!go_stayed(c, at) && !c->of[at] &&
+                                 c->chunks[at].size != go_size_class(c->g, t->size, t->ptrbytes != 0))))
+        at = go_chunk_new(c, addr, t->size, t->ptrbytes != 0);
     if (at == ~0u) {
-        if (addr < c->lo || addr >= c->hi) /* (a free place of the heap has nothing to say) */
+        if (!go_in_heap(c, addr)) /* (a free place of the heap has nothing to say) */
             go_place(c, addr, t, count);
         return;
     }
@@ -1424,16 +1674,22 @@ internal void go_point(GoCount *c, u64 addr, GoType *t, u64 count, b32 slice, Go
         if (go_fits(c, at, t, all, b_false) || (!off && go_fits(c, at, t, all, b_true)))
             go_give(c, at, t, what == GO_ONE ? GO_ARRAY : what);
     }
-    if (!c->of[at])
+    if (!c->of[at] && go_stayed(c, at))
         go_place(c, addr, t, count);
 }
 
-/* what is at an address now: from what was read at once, else read for itself */
+internal u8 const *go_root_at(struct GoRoot const *roots, u64 addr, u64 len);
+
+/* what is at an address: from what was read at once, else read for itself */
 internal u8 const *go_at(GoCount *c, Arena *arena, u64 addr, u64 len) {
     u32 at = go_chunk_at(c, addr);
+    if (go_in_heap(c, addr) && (at == ~0u || !go_stayed(c, at)))
+        return 0;
     if (at != ~0u && go_has_pointers(&c->chunks[at]))
         return addr + len <= c->chunks[at].addr + c->chunks[at].size ? c->data + (addr - c->lo) : 0;
-    return len <= MB(64) ? Rt_ReadBytes(c->p, arena, addr, (u32)len) : 0;
+    /* (a variable's was read with the heap: what it leads to now may be another object's place) */
+    u8 const *root = go_root_at(c->roots, addr, len);
+    return root ? root : len <= MB(64) ? Rt_ReadBytes(c->p, arena, addr, (u32)len) : 0;
 }
 
 /* a map (internal/runtime/maps.Map): how it is, its one group or its tables' */
@@ -1441,7 +1697,7 @@ internal void go_follow_map(GoCount *c, u64 addr, GoType *t) {
     GoType *group = go_type(c->p, c->g, t->group);
     if (!addr || !group || !group->size)
         return;
-    u32 at = go_chunk_at(c, addr);
+    u32 at = go_chunk_to(c, addr);
     if (at != ~0u) {
         if (c->of[at] || c->chunks[at].addr != addr || c->chunks[at].size != 48)
             return;
@@ -1480,7 +1736,7 @@ internal void go_follow_map(GoCount *c, u64 addr, GoType *t) {
 
 /* a channel (runtime.hchan): the type of its items is in it */
 internal void go_follow_channel(GoCount *c, u64 addr) {
-    u32 at = go_chunk_at(c, addr);
+    u32 at = go_chunk_to(c, addr);
     if (at == ~0u || c->of[at] || c->chunks[at].addr + go_header(&c->chunks[at]) != addr)
         return;
     ArenaTemp t = ScratchGet(&c->own, 1);
@@ -1497,7 +1753,7 @@ internal void go_follow_channel(GoCount *c, u64 addr) {
 
 /* a closure: the function's address, then what it holds */
 internal void go_follow_closure(GoCount *c, u64 addr) {
-    u32 at = go_chunk_at(c, addr);
+    u32 at = go_chunk_to(c, addr);
     if (at == ~0u || c->of[at] || c->chunks[at].addr + go_header(&c->chunks[at]) != addr)
         return;
     ArenaTemp t = ScratchGet(&c->own, 1);
@@ -1533,7 +1789,7 @@ internal void go_follow_closure(GoCount *c, u64 addr) {
         if (held && held->size <= c->chunks[at].size - go_header(&c->chunks[at])) {
             go_slots(c->p, c->g, held);
             c->by[at] = held;
-            if (held->slot_count && go_has_pointers(&c->chunks[at]) && c->queued < c->queue_cap)
+            if (held->slot_count && go_stayed(c, at) && go_has_pointers(&c->chunks[at]) && c->queued < c->queue_cap)
                 c->queue[c->queued++] = at;
         }
     }
@@ -1577,7 +1833,7 @@ internal void go_follow(GoCount *c, u8 const *b, u64 len, GoType *t, u64 count) 
                 go_point(c, to, slot->type, GetLE(at + 16, 8), b_true, GO_ONE);
                 break;
             case SLOT_STRING: {
-                u32 k = go_chunk_at(c, to);
+                u32 k = go_chunk_to(c, to);
                 /* (one of no length may have any address) */
                 u64 length = GetLE(at + 8, 8);
                 if (k != ~0u && length && !go_has_pointers(&c->chunks[k]) && (!c->of[k] || c->what[k] == GO_BLOCK)) {
@@ -1691,20 +1947,86 @@ internal void go_reach_words(GoCount *c, u8 const *b, u64 len) {
 /* what the program holds on to by itself, as it was read together with the heap */
 typedef struct GoRoot {
     struct GoRoot *next;
+    u64 from, len;
     u8 *bytes;
-    u64 len;
 } GoRoot;
 
-internal void go_root(GoCount *c, u64 from, u64 to) {
+internal u8 const *go_root_at(GoRoot const *roots, u64 addr, u64 len) {
+    for (GoRoot const *r = roots; r; r = r->next)
+        if (addr >= r->from && len <= r->len && addr - r->from <= r->len - len)
+            return r->bytes + (addr - r->from);
+    return 0;
+}
+
+/* The heap takes longer to be copied than there is time between two collections, in a program that allocates all the time. An
+ * object isn't freed but by one, though, and what one leaves it has marked. So the marks of each that comes meanwhile are
+ * asked for: what all of them left is what it was all the time, wherever and whenever it was read. The rest is let go: it is
+ * dropped, or came since. false: one came that wasn't seen, and nothing is known */
+typedef struct {
+    Proc *p;
+    Go *g;
+    GoSpan *spans;
+    u32 n, gen;
+    b32 lost;
+} GoWatch;
+
+internal b32 go_watch(GoWatch *w) {
+    u32 now = w->gen == GO_NO_GEN ? w->gen : go_gen(w->p, w->g);
+    if (w->lost || now == w->gen)
+        return !w->lost;
+    if (now != w->gen + 2) {
+        w->lost = b_true;
+        return b_false;
+    }
+    Go *g = w->g;
+    ArenaTemp t = ScratchGet(0, 0);
+    u8 *buf = PushArrayNoZero(t.arena, u8, (u64)GO_BATCH * g->span_size);
+    GoSpan *as = PushArrayNoZero(t.arena, GoSpan, GO_BATCH);
+    for (u32 at = 0; at < w->n; at += GO_BATCH) {
+        ArenaTemp one = ArenaTempBegin(t.arena);
+        u32 k = Min((u32)GO_BATCH, w->n - at);
+        u64 *src = PushArrayNoZero(t.arena, u64, k);
+        b32 *there = PushArrayNoZero(t.arena, b32, k);
+        u8 **left = PushArrayNoZero(t.arena, u8 *, k);
+        for (u32 j = 0; j < k; j++) {
+            src[j] = w->spans[at + j].at;
+            left[j] = PushArray(t.arena, u8, (w->spans[at + j].nelems + 7) / 8);
+        }
+        go_spans_at(w->p, g, src, k, now, buf, there);
+        for (u32 j = 0; j < k; j++) {
+            GoSpan const *was = &w->spans[at + j];
+            u8 const *s = buf + (u64)j * g->span_size;
+            as[j] = *was;
+            there[j] = there[j] && go_is_span(g, s, was);
+            as[j].unswept = there[j] && go_is_unswept(g, s, now);
+            as[j].bits = there[j] ? go_field(g, s, as[j].unswept ? S_MARKBITS : S_ALLOCBITS) : 0;
+        }
+        go_bits_read(w->p, as, k, left);
+        for (u32 j = 0; j < k; j++)
+            for (u64 i = 0; i < (as[j].nelems + 7) / 8; i++)
+                w->spans[at + j].used[i] &= there[j] ? left[j][i] : 0;
+        ArenaTempEnd(one);
+    }
+    ScratchRelease(t);
+    w->gen = now;
+    w->lost = go_gen(w->p, g) != now;
+    return !w->lost;
+}
+
+internal void go_root(GoCount *c, GoWatch *w, u64 from, u64 to) {
     from = (from + 7) & ~7ull;
-    for (; from && from < to; from += MB(1)) {
-        u32 len = (u32)Min(to - from, (u64)MB(1));
-        u8 *b = Rt_ReadBytes(c->p, c->own, from, len);
-        if (!b)
-            continue;
-        GoRoot *r = PushStruct(c->own, GoRoot);
-        *r = (GoRoot){ c->roots, b, len };
-        c->roots = r;
+    if (!from || from >= to || w->lost)
+        return;
+    GoRoot *r = PushStruct(c->heap, GoRoot);
+    *r = (GoRoot){ c->roots, from, to - from, PushArray(c->heap, u8, to - from) };
+    c->roots = r;
+    for (u64 at = 0; at < r->len && !w->lost; at += MB(1)) {
+        u64 src = from + at;
+        u8 *dst = r->bytes + at;
+        u32 len = (u32)Min(r->len - at, (u64)MB(1)), got = 0;
+        Proc_ReadMany(c->p, &src, &dst, &len, &got, 1);
+        if (at)
+            (void)go_watch(w);
     }
 }
 
@@ -1714,7 +2036,8 @@ typedef struct {
     b32 whole; /* it runs, and where it is on its stack isn't said anywhere: so this is all of it, with what is left over */
 } GoStack;
 
-internal u32 go_stacks(Proc *p, Go *g, Arena *arena, GoStack **out) {
+/* w: or 0 */
+internal u32 go_stacks(Proc *p, Go *g, GoWatch *w, Arena *arena, GoStack **out) {
     enum {
         RUNNING = 2,
         SYSCALL = 3,
@@ -1729,6 +2052,8 @@ internal u32 go_stacks(Proc *p, Go *g, Arena *arena, GoStack **out) {
     *out = PushArray(arena, GoStack, gs ? count + 1 : 1);
     u8 *b = PushArrayNoZero(arena, u8, G_READ);
     for (u64 i = 0; gs && i < count; i++) {
+        if (w && i % 64 == 63 && !go_watch(w))
+            return 0;
         u64 src = GetLE(gs + i * 8, 8);
         u32 len = G_READ, got = 0;
         Proc_ReadMany(p, &src, &b, &len, &got, 1);
@@ -1745,16 +2070,16 @@ internal u32 go_stacks(Proc *p, Go *g, Arena *arena, GoStack **out) {
 }
 
 /* the program's variables, and what the goroutines have on their stacks */
-internal void go_roots(GoCount *c) {
+internal void go_roots(GoCount *c, GoWatch *w) {
     Proc *p = c->p;
     Go *g = c->g;
-    go_root(c, Proc_SymbolAddress(p, Str8Lit("runtime.data")), Proc_SymbolAddress(p, Str8Lit("runtime.edata")));
-    go_root(c, Proc_SymbolAddress(p, Str8Lit("runtime.bss")), Proc_SymbolAddress(p, Str8Lit("runtime.ebss")));
+    go_root(c, w, Proc_SymbolAddress(p, Str8Lit("runtime.data")), Proc_SymbolAddress(p, Str8Lit("runtime.edata")));
+    go_root(c, w, Proc_SymbolAddress(p, Str8Lit("runtime.bss")), Proc_SymbolAddress(p, Str8Lit("runtime.ebss")));
     ArenaTemp t = ScratchGet(&c->own, 1);
     GoStack *stacks;
-    u32 count = go_stacks(p, g, t.arena, &stacks);
-    for (u32 i = 0; i < count; i++)
-        go_root(c, stacks[i].lo, stacks[i].hi);
+    u32 count = go_stacks(p, g, w, t.arena, &stacks);
+    for (u32 i = 0; i < count && (i % 16 || go_watch(w)); i++)
+        go_root(c, w, stacks[i].lo, stacks[i].hi);
     ScratchRelease(t);
 }
 
@@ -1825,48 +2150,47 @@ internal void go_module(Proc *p, Go *g) {
     ScratchRelease(t);
 }
 
-/* read where there are pointers, a run of pages at a time */
-internal b32 go_read_heap(GoCount *c) {
+/* Their pages, those with pointers in them or the others, some at a time. false: not all could be read, or be watched */
+internal b32 go_read_heap(GoCount *c, GoWatch *w, b32 noscan) {
     enum {
-        RUN = 1 << 20,
-        BATCH = 256
+        RUN = MB(2), /* between two looks whether a collection came */
+        PIECE = KB(256),
+        BATCH = 1024
     };
-    u64 src[BATCH];
+    u64 src[BATCH], room = 0;
     u8 *dst[BATCH];
     u32 len[BATCH], got[BATCH], n = 0;
-    b32 all = b_true;
-    u64 done = c->lo;
-    for (u32 i = 0; i <= c->n; i++) {
-        u64 from = 0, to = 0;
-        if (i < c->n) {
-            if (!go_has_pointers(&c->chunks[i]))
-                continue;
-            from = Max(c->chunks[i].addr & ~(u64)(GO_PAGE - 1), done);
-            to = (c->chunks[i].addr + c->chunks[i].size + GO_PAGE - 1) & ~(u64)(GO_PAGE - 1);
-        }
-        while (from < to || (i == c->n && n)) {
-            if (from < to && n && src[n - 1] + len[n - 1] == from && len[n - 1] < RUN) {
-                u32 more = (u32)Min(to - from, (u64)RUN - len[n - 1]);
-                len[n - 1] += more;
-                from = done = from + more;
-                continue;
-            }
-            if (n == BATCH || i == c->n) {
-                Proc_ReadMany(c->p, src, dst, len, got, n);
+    for (u32 i = 0; i <= w->n; i++) {
+        b32 last = i == w->n;
+        if (!last && (w->spans[i].spanclass & 1) != noscan)
+            continue;
+        u64 from = last ? 0 : w->spans[i].start, to = last ? 0 : from + w->spans[i].npages * GO_PAGE;
+        while (from < to || (last && n)) {
+            if (n == BATCH || room >= RUN || last) {
+                go_read_many(c->p, src, dst, len, got, n);
                 for (u32 k = 0; k < n; k++)
-                    all = all && got[k] == len[k];
+                    if (got[k] != len[k])
+                        return b_false;
                 n = 0;
-                if (i == c->n)
+                room = 0;
+                if (!go_watch(w))
+                    return b_false;
+                if (last)
                     break;
             }
-            u32 take = (u32)Min(to - from, (u64)RUN);
-            src[n] = from;
-            dst[n] = c->data + (from - c->lo);
-            len[n++] = take;
-            from = done = from + take;
+            u32 take = (u32)Min(Min(to - from, (u64)PIECE), (u64)RUN - room);
+            if (n && src[n - 1] + len[n - 1] == from && len[n - 1] + take <= PIECE) {
+                len[n - 1] += take;
+            } else {
+                src[n] = from;
+                dst[n] = c->data + (from - c->lo);
+                len[n++] = take;
+            }
+            room += take;
+            from += take;
         }
     }
-    return all;
+    return b_true;
 }
 
 /* does the collector keep its marks at the end of a span? The span's class is the last byte there then */
@@ -1949,44 +2273,68 @@ internal void go_goroutine_layout(Proc *p, Go *g) {
         *to[i] = said && off[i] >= 0 && off[i] < 500 ? off[i] : known[i];
 }
 
-/* The heap walked, what is in it, and what the program holds on to: three readings, and it runs meanwhile. If a collection
- * ended between the first and the last, objects were freed and others are where they were: what was read there would be
- * taken for what it isn't. 0 then */
+/* The heap walked, what is in it, and what the program holds on to: read one after the other while it runs (GoWatch). 0: not
+ * now */
 internal GoCount *go_read_all(Proc *p, Go *g, u32 allocator, Arena *arena) {
+    enum {
+        ASIDE = MB(128) /* what has no pointers is copied, too, up to so much: for the texts */
+    };
     Mappings maps = Proc_Maps(p, arena);
+    GoWatch w = { .p = p, .g = g };
+    w.spans = go_spans(p, g, arena, &w.n);
+    if (!w.n)
+        return 0;
+    u32 w_begun = w.gen = g->walk_gen;
+    u64 lo = w.spans[0].start, hi = w.spans[w.n - 1].start + w.spans[w.n - 1].npages * GO_PAGE, copied = 0, texts = 0;
     u32 n = 0;
-    Chunk *chunks = go_walk(p, maps, allocator, arena, &n);
+    u64 room = 0;
+    for (u32 i = 0; i < w.n; i++) {
+        room += w.spans[i].nelems;
+        *(w.spans[i].spanclass & 1 ? &texts : &copied) += w.spans[i].npages * GO_PAGE;
+        for (u64 k = 0; k < (w.spans[i].nelems + 7) / 8; k++)
+            n += (u32)__builtin_popcount(w.spans[i].used[k]);
+    }
     if (!n)
         return 0;
-    u32 gen = g->walk_gen;
-    u64 lo = chunks[0].addr & ~(u64)(GO_PAGE - 1), hi = chunks[n - 1].addr + chunks[n - 1].size, copied = 0;
-    hi = (hi + GO_PAGE - 1) & ~(u64)(GO_PAGE - 1);
-    for (u32 i = 0; i < n; i++)
-        copied += chunks[i].cls == GO_SMALLP || chunks[i].cls == GO_HEADER || chunks[i].cls == GO_LARGE
-                      ? (u64)chunks[i].size
-                      : 0;
     /* the copy lies on the machine of whoever looks: no more than a quarter of what is left */
     u64 left = go_memory_left();
-    if (hi - lo > GB(256) || (left && copied + (u64)n * GO_PER_OBJECT > left / 4))
+    if (hi - lo > GB(256) || (left && copied + 2 * room * GO_PER_OBJECT > left / 4) || room >> 31)
         return 0;
 
-    Arena *own = ArenaAlloc((hi - lo) + GB(4) + (u64)n * GO_PER_OBJECT);
+    Arena *own = ArenaAlloc(GB(4) + 2 * room * GO_PER_OBJECT + (hi - lo) / 1024), *heap = ArenaAlloc(hi - lo + GB(4));
     GoCount *c = PushStruct(own, GoCount);
-    *c = (GoCount){ .p = p, .g = g, .arena = own, .own = own, .n = n, .lo = lo, .hi = hi, .maps = maps };
-    c->chunks = PushArrayNoZero(own, GoObject, n);
-    for (u32 i = 0; i < n; i++)
-        c->chunks[i] = (GoObject){ chunks[i].addr, chunks[i].size, chunks[i].cls };
-    c->data = PushArrayNoZero(own, u8, hi - lo);
-    b32 whole = go_read_heap(c), ok = b_true;
-    go_roots(c);
-    u32 now = gen ? (u32)Rt_ReadWord(p, g->mheap + (u64)g->sweepgen, &ok) : 0;
-    if (!whole || !ok || now != gen) {
-        g->overtaken = ok;
-        ArenaRelease(own);
+    *c = (GoCount){ .p = p, .g = g, .arena = own, .own = own, .heap = heap, .lo = lo, .hi = hi, .maps = maps };
+    c->data = PushArrayNoZero(heap, u8, hi - lo);
+    b32 whole = go_read_heap(c, &w, b_false);
+    if (whole)
+        go_roots(c, &w);
+    whole = whole && go_watch(&w);
+    if (whole && w.gen != GO_NO_GEN && texts <= ASIDE && (!left || copied + texts < left / 4)) {
+        whole = go_read_heap(c, &w, b_true) && go_watch(&w);
+        c->texts = b_true;
+    }
+    Chunk *chunks = whole ? go_objects(g, w.spans, w.n, allocator, arena, &n) : 0;
+    if (!chunks || !n) {
+        go_let_go(c);
         return 0;
     }
+    c->n = n;
+    c->gen = w.gen;
+    c->copied = copied + (c->texts ? texts : 0);
+    c->spans = PushArrayNoZero(heap, GoSpan, w.n);
+    MemCopy(c->spans, w.spans, w.n * sizeof(GoSpan));
+    go_index(c, w.spans, w.n);
+    c->most = c->room + (c->gen == w_begun ? 0 : c->room);
+    u32 new_cap = 1 << 16;
+    while (c->most > c->room && new_cap < 2 * c->room && new_cap < 1u << 22)
+        new_cap *= 2;
+    c->new_at = Rt_CacheMake(own, new_cap);
+    c->chunks = PushArrayNoZero(own, GoObject, c->most);
+    for (u32 i = 0; i < n; i++)
+        c->chunks[i] = (GoObject){ chunks[i].addr, chunks[i].size, chunks[i].cls };
+    go_place_all(c);
     /* what says its type itself: a big one's is in its span, and that is of this walk */
-    c->by = PushArray(own, GoType *, n);
+    c->by = PushArray(own, GoType *, c->most);
     for (u32 i = 0; i < n; i++) {
         if (chunks[i].cls != GO_HEADER && chunks[i].cls != GO_LARGE)
             continue;
@@ -2003,7 +2351,9 @@ internal GoCount *go_read_all(Proc *p, Go *g, u32 allocator, Arena *arena) {
 /* all that is needed to work on it. 0: not now */
 internal GoCount *go_begin(Proc *p, Go *g, u32 allocator, Arena *arena) {
     enum {
-        TRIES = 3
+        TRIES = 3,
+        MOST = 12, /* as long as they take no longer than TRY_MS together: of a small heap */
+        TRY_MS = 100
     };
     if (!g->class_size[1]) {
         go_size_classes(p, g);
@@ -2017,8 +2367,8 @@ internal GoCount *go_begin(Proc *p, Go *g, u32 allocator, Arena *arena) {
         go_dw_types(p, g);
     }
     GoCount *c = 0;
-    g->overtaken = b_false;
-    for (u32 i = 0; i < TRIES && !c; i++) {
+    u64 since = OS_NowMs();
+    for (u32 i = 0; !c && (i < TRIES || (i < MOST && OS_NowMs() - since < TRY_MS)); i++) {
         ArenaTemp t = ArenaTempBegin(arena);
         c = go_read_all(p, g, allocator, arena);
         ArenaTempEnd(t);
@@ -2027,11 +2377,9 @@ internal GoCount *go_begin(Proc *p, Go *g, u32 allocator, Arena *arena) {
         return 0;
     Arena *own = c->own;
     u32 n = c->n;
-    c->page = PushArray(own, GoPage, (c->hi - c->lo) / GO_PAGE + 1);
-    go_index(c);
-    c->reached = PushArray(own, u8, n);
-    c->of = PushArray(own, u32, n);
-    c->what = PushArray(own, u8, n);
+    c->reached = PushArray(own, u8, c->most);
+    c->of = PushArray(own, u32, c->most);
+    c->what = PushArray(own, u8, c->most);
     c->queue_cap = 2 * n + 16;
     c->queue = PushArrayNoZero(own, u32, c->queue_cap);
     c->place_cap = GO_CARRIED;
@@ -2039,10 +2387,10 @@ internal GoCount *go_begin(Proc *p, Go *g, u32 allocator, Arena *arena) {
     c->seen = Rt_CacheMake(own, 2 * GO_CARRIED);
     c->tables = Rt_CacheMake(own, 1 << 17);
     c->types_at = Rt_CacheMake(own, 1 << 17);
-    for (u32 i = 0; i < n; i++)
-        c->tiny_cap += c->chunks[i].size == GO_TINY_BLOCK && !go_has_pointers(&c->chunks[i]) ? 4 : 0;
+    for (u32 i = 0; i < c->row_count; i++)
+        c->tiny_cap += c->rows[i].size == GO_TINY_BLOCK && c->rows[i].cls == GO_SMALL ? 4 * c->rows[i].count : 0;
     c->tiny = PushArrayNoZero(own, GoTiny, c->tiny_cap + 1);
-    c->in_block = PushArray(own, u32, n);
+    c->in_block = PushArray(own, u32, c->most);
     c->cap = 1 << 16;
     c->types = PushArrayNoZero(own, HeapType, c->cap);
     c->links = PushStruct(own, GoLinks);
@@ -2128,7 +2476,9 @@ internal u32 go_done(GoCount const *c) {
     }
 }
 
-/* what a count leaves for whoever asks for single objects: which are of what type. Not what is in them, that is read anew */
+/* What a count leaves for whoever asks for single objects: which are of what type. What is in them is read anew, as long as no
+ * collection came since: none is freed but by one. After that another may be where one was, and they are said as they were
+ * when they were counted, all of one time, from what was read then */
 struct GoKnown {
     Arena *own;
     u32 n, count;
@@ -2137,16 +2487,34 @@ struct GoKnown {
     u8 *what;
     GoType **by;
     String8 *keys; /* by type */
+    Arena *heap;   /* of what was read: 0: it isn't kept, it was too much */
+    u8 *data;      /* lo..hi */
+    u64 lo, hi;
+    struct GoRoot *roots;
+    GoSpan *spans;
+    u32 span_count, gen;
+    b32 texts;
 };
 
-internal void go_keep(GoCount const *c) {
+internal void go_keep(GoCount *c) {
     Go *g = c->g;
+    if (g->known && g->known->heap)
+        ArenaRelease(g->known->heap);
     if (g->known)
         ArenaRelease(g->known->own);
     u64 most = (u64)c->n + c->tinies;
-    Arena *own = ArenaAlloc(most * 40 + MB(64));
+    Arena *own = ArenaAlloc(most * 40 + MB(64) + c->row_count * sizeof(GoSpan));
     GoKnown *k = g->known = PushStruct(own, GoKnown);
-    *k = (GoKnown){ .own = own, .count = c->count };
+    *k = (GoKnown){ .own = own, .count = c->count, .lo = c->lo, .hi = c->hi, .gen = c->gen, .texts = c->texts };
+    k->span_count = c->row_count;
+    k->spans = PushArrayNoZero(own, GoSpan, k->span_count);
+    MemCopy(k->spans, c->spans, k->span_count * sizeof(GoSpan));
+    if (c->gen != GO_NO_GEN && c->copied <= MB(512)) {
+        k->heap = c->heap;
+        k->data = c->data;
+        k->roots = c->roots;
+        c->heap = 0;
+    }
     k->objects = PushArrayNoZero(own, GoObject, most);
     k->of = PushArrayNoZero(own, u32, most);
     k->what = PushArrayNoZero(own, u8, most);
@@ -2197,10 +2565,8 @@ internal b32 go_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTyp
     if (!g->going && n)
         g->going = go_begin(p, g, chunks[0].allocator, arena);
     GoCount *c = g->going;
-    if (!c) { /* collections one after the other: at the next look then; or no room for the copy */
-        out->working = g->overtaken ? 1 : 0;
+    if (!c) /* collections one after the other: at the next look then; or no room for the copy */
         return b_false;
-    }
     if (!go_go_on(c)) {
         out->working = Max(go_done(c), 1u);
         return b_false;
@@ -2208,7 +2574,7 @@ internal b32 go_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTyp
 
     u64 dropped = 0, rest = 0;                         /* rest: of blocks of 16 bytes, what nothing known points to */
     u32 *parts = PushArray(c->own, u32, c->count + 1); /* those that are part of one, by type */
-    for (u32 i = 0; i < c->n; i++) {
+    for (u32 i = 0; i < c->n + c->later; i++) {
         if (!c->of[i]) { /* what nobody said the type of; if it is dropped, too, nobody asks */
             *(c->reached[i] ? &out->unread : &dropped) += c->chunks[i].size;
             continue;
@@ -2278,16 +2644,22 @@ internal b32 go_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTyp
                 Str8Lit("for what comes next; after a while it gives them back (debug.FreeOSMemory at once)"), bytes
             };
     }
+    String8 later = !c->later ? Str8(0, 0)
+                              : Str8F(arena,
+                                      ". %u of the objects came while the heap was read: what only they lead to isn't "
+                                      "counted",
+                                      c->later);
     out->told =
         Str8F(arena,
               "the program's own: the package main%s%.*s. What nothing leads to any more, and no collection has "
-              "taken yet, is said apart%s",
+              "taken yet, is said apart%s%.*s",
               g->own.size ? ", and those of its module, " : "", Str8Expand(g->own),
               g->vars.global_count ? ""
                                    : ". Without debug info (-ldflags=-w leaves it out) the types of the program's "
-                                     "variables aren't known: what only they lead to is \"in use, not read\"");
+                                     "variables aren't known: what only they lead to is \"in use, not read\"",
+              Str8Expand(later));
     go_keep(c);
-    ArenaRelease(c->own);
+    go_let_go(c);
     g->going = 0;
     return b_true;
 }
@@ -2312,6 +2684,7 @@ typedef struct {
     u32 which;
     u64 most, all;
     String8 whole;
+    b32 then; /* as it was when it was counted */
 } GoSaying;
 
 internal u32 go_known_at(GoKnown const *k, u64 addr) {
@@ -2330,10 +2703,31 @@ internal String8 go_known_key(GoKnown const *k, u32 at) {
     return at != ~0u && k->of[at] ? k->keys[k->of[at] - 1] : Str8(0, 0);
 }
 
+/* is it in Go's own memory? */
+internal b32 go_known_heap(GoKnown const *k, u64 addr) {
+    return addr >= (k->lo & ~(u64)(MB(64) - 1)) && addr < ((k->hi + MB(64) - 1) & ~(u64)(MB(64) - 1));
+}
+
+/* of an object, as it was read when it was counted; 0: not known */
+internal u8 *go_bytes_then(GoKnown const *k, u64 addr, u64 len) {
+    u32 at = k->data ? go_known_at(k, addr) : ~0u;
+    if (at == ~0u || (!k->texts && !go_has_pointers(&k->objects[at])))
+        return 0;
+    /* (in a block of 16 of several each is known by itself) */
+    u64 end = k->objects[at].addr + k->objects[at].size;
+    return addr + len <= end ? k->data + (addr - k->lo) : 0;
+}
+
+internal u8 *go_bytes(GoSaying *y, u64 addr, u32 len) {
+    if (y->then && go_known_heap(y->k, addr))
+        return go_bytes_then(y->k, addr, len);
+    return Rt_ReadBytes(y->p, y->arena, addr, len);
+}
+
 /* a text in quotes, or how long it is if it can't be read */
 internal String8 go_quoted(GoSaying *y, u64 ptr, u64 len) {
     u32 want = (u32)Min(len, (u64)GO_SAID_MOST - 8);
-    u8 *b = ptr && want ? Rt_ReadBytes(y->p, y->arena, ptr, want) : 0;
+    u8 *b = ptr && want ? go_bytes(y, ptr, want) : 0;
     y->full = len > want ? len : 0;
     if (len && !b)
         return Str8F(y->arena, "%llu bytes", (unsigned long long)len);
@@ -2342,9 +2736,9 @@ internal String8 go_quoted(GoSaying *y, u64 ptr, u64 len) {
 
 /* a map's entries: `used` is its first word */
 internal String8 go_entries(GoSaying *y, u64 addr) {
-    b32 ok;
-    u64 used = Rt_ReadWord(y->p, addr, &ok);
-    return ok ? Str8F(y->arena, "%llu entr%s", (unsigned long long)used, used == 1 ? "y" : "ies") : Str8(0, 0);
+    u8 const *b = go_bytes(y, addr, 8);
+    u64 used = b ? GetLE(b, 8) : 0;
+    return b ? Str8F(y->arena, "%llu entr%s", (unsigned long long)used, used == 1 ? "y" : "ies") : Str8(0, 0);
 }
 
 /* a value of this type, in a few words; and if it leads to an object, to which (*to). Empty: it is one of many parts */
@@ -2390,7 +2784,7 @@ internal String8 go_say(GoSaying *y, GoType const *t, u8 const *b, u64 *to) {
             return Str8(0, 0);
         if (!is->direct && is->size && is->size <= 64 && is->kind != K_STRUCT && is->kind != K_ARRAY) {
             u64 unused; /* a number or a text says itself */
-            u8 *v = Rt_ReadBytes(y->p, a, value, (u32)is->size);
+            u8 *v = go_bytes(y, value, (u32)is->size);
             String8 says = v ? go_say(y, is, v, &unused) : Str8(0, 0);
             return Str8F(a, "%.*s %.*s", Str8Expand(is->name), Str8Expand(says));
         }
@@ -2401,7 +2795,7 @@ internal String8 go_say(GoSaying *y, GoType const *t, u8 const *b, u64 *to) {
         return w ? go_entries(y, w) : Str8Lit("nil");
     case K_CHAN: {
         *to = w;
-        u8 *h = w ? Rt_ReadBytes(y->p, a, w, 16) : 0;
+        u8 *h = w ? go_bytes(y, w, 16) : 0;
         return !w  ? Str8Lit("nil")
                : h ? Str8F(a, "%llu waiting, room for %llu", (unsigned long long)GetLE(h, 8),
                            (unsigned long long)GetLE(h + 8, 8))
@@ -2441,7 +2835,7 @@ internal String8 go_say_time(Arena *arena, u8 const *b) {
 /* so many bytes of text as they are, cut between two letters; empty if they are none */
 internal String8 go_text(GoSaying *y, u64 ptr, u64 len) {
     u64 want = Min(len, Min(y->most * 4, (u64)MB(16))), letters = 0, end = 0;
-    u8 *b = ptr && want ? Rt_ReadBytes(y->p, y->arena, ptr, (u32)want) : 0;
+    u8 *b = ptr && want ? go_bytes(y, ptr, (u32)want) : 0;
     while (b && end < want && letters < y->most) {
         u8 c = b[end];
         u32 n = c < 0x80 ? 1 : (c & 0xe0) == 0xc0 ? 2 : (c & 0xf0) == 0xe0 ? 3 : (c & 0xf8) == 0xf0 ? 4 : 0;
@@ -2477,7 +2871,7 @@ internal void go_say_whole(GoSaying *y, GoType const *t, u8 const *b) {
         return;
     }
     u64 n = Min(len, (u64)ITEMS), unused;
-    u8 *items = n ? Rt_ReadBytes(y->p, y->arena, ptr, (u32)(n * el->size)) : 0;
+    u8 *items = n ? go_bytes(y, ptr, (u32)(n * el->size)) : 0;
     String8List said = { 0 };
     for (u64 i = 0, letters = 0; items && i < n && letters < y->most; i++) {
         String8 one = go_say(y, el, items + i * el->size, &unused);
@@ -2538,9 +2932,7 @@ internal void go_say_field(GoSaying *y, GoType const *t, u8 const *b, u64 off, S
 internal void go_say_group(GoSaying *y, GoType *group, u64 addr) {
     GoType *slots = group && group->field_count == 2 ? go_type(y->p, y->g, group->fields[1].type) : 0;
     GoType *slot = slots && slots->kind == K_ARRAY && slots->len == 8 ? go_type(y->p, y->g, slots->elem) : 0;
-    u8 *b = slot && slot->field_count == 2 && group->size <= KB(64)
-                ? Rt_ReadBytes(y->p, y->arena, addr, (u32)group->size)
-                : 0;
+    u8 *b = slot && slot->field_count == 2 && group->size <= KB(64) ? go_bytes(y, addr, (u32)group->size) : 0;
     for (u32 i = 0; b && i < 8 && y->count < GO_ITEMS_SHOWN; i++) {
         if (b[i] & 0x80)
             continue;
@@ -2567,28 +2959,31 @@ internal void go_say_map(GoSaying *y, GoType *group, u8 const *b) {
         go_say_group(y, group, dir);
         return;
     }
-    u8 *list = Rt_ReadBytes(y->p, y->arena, dir, (u32)Min(tables, 64ull) * 8);
+    u8 *list = go_bytes(y, dir, (u32)Min(tables, 64ull) * 8);
     for (u64 i = 0; list && i < Min(tables, 64ull) && y->count < GO_ITEMS_SHOWN; i++) {
         u64 table = GetLE(list + i * 8, 8);
         if (i && table == GetLE(list + i * 8 - 8, 8))
             continue;
-        u8 *t = Rt_ReadBytes(y->p, y->arena, table, 32);
+        u8 *t = go_bytes(y, table, 32);
         for (u64 k = 0; t && k <= Min(GetLE(t + 24, 8), 63ull) && y->count < GO_ITEMS_SHOWN; k++)
             go_say_group(y, group, GetLE(t + 16, 8) + k * group->size);
     }
 }
 
-/* the object, read now; false: something else is there by now, as far as can be told */
-internal b32 go_object(Proc *p, Go *g, GoKnown const *k, u32 at, Arena *arena, HeapObject *out, GoSaying *whole) {
+/* false: something else is there by now, as far as can be told. then: as it was when it was counted */
+internal b32 go_object_read(Proc *p, Go *g, GoKnown const *k, u32 at, b32 then, Arena *arena, HeapObject *out,
+                            GoSaying *whole) {
     GoObject const *o = &k->objects[at];
     GoType *t = k->by[at];
     u32 len = (u32)Min((u64)o->size, (u64)KB(64)), head = o->cls == GO_HEADER ? 8 : 0;
-    u8 *b = Rt_ReadBytes(p, arena, o->addr, len);
+    GoSaying y = { p, g, k, arena, .fields = PushArray(arena, ObjectField, GO_FIELDS_SHOWN + 1), .which = ~0u };
+    y.then = then;
+    u8 *b = go_bytes(&y, o->addr, len);
     if (!b)
         return b_false;
     if (head && k->what[at] <= GO_ARRAY && GetLE(b, 8) != t->addr)
         return b_false;
-    if (o->cls == GO_SMALLP && t &&
+    if (!then && o->cls == GO_SMALLP && t &&
         (k->what[at] == GO_ONE || k->what[at] == GO_CLOSURE)) { /* pointers where its type has some? */
         u64 page = o->addr & ~(u64)(GO_PAGE - 1);
         u8 *end = Rt_ReadBytes(p, arena, page + GO_PAGE - 256, 256);
@@ -2599,7 +2994,6 @@ internal b32 go_object(Proc *p, Go *g, GoKnown const *k, u32 at, Arena *arena, H
                 return b_false;
         }
     }
-    GoSaying y = { p, g, k, arena, .fields = PushArray(arena, ObjectField, GO_FIELDS_SHOWN + 1), .which = ~0u };
     if (whole)
         y.which = whole->which, y.most = whole->most;
     *out = (HeapObject){ .addr = o->addr, .size = (u32)Min((u64)o->size, 0xffffffffull), .key = go_known_key(k, at) };
@@ -2653,6 +3047,41 @@ internal b32 go_object(Proc *p, Go *g, GoKnown const *k, u32 at, Arena *arena, H
     if (whole)
         *whole = y;
     return b_true;
+}
+
+/* The object as it is now, if it is still the one that was counted; or as it was then; false: that isn't known */
+internal b32 go_object(Proc *p, Go *g, GoKnown const *k, u32 at, Arena *arena, HeapObject *out, GoSaying *whole) {
+    GoSaying asked = whole ? *whole : (GoSaying){ 0 };
+    if (k->gen == GO_NO_GEN || go_gen(p, g) == k->gen) {
+        b32 there = go_object_read(p, g, k, at, b_false, arena, out, whole);
+        if (k->gen == GO_NO_GEN || go_gen(p, g) == k->gen)
+            return there;
+        if (whole)
+            *whole = asked;
+    }
+    if (k->data)
+        return go_object_read(p, g, k, at, b_true, arena, out, whole);
+    /* one collection later: did it leave this one? (What it leads to is what it left, then, too) */
+    u32 lo = 0, hi = k->span_count;
+    while (lo < hi) {
+        u32 mid = lo + (hi - lo) / 2;
+        if (k->spans[mid].start <= k->objects[at].addr)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (!lo)
+        return b_false;
+    GoSpan its = k->spans[lo - 1];
+    u64 nth = (k->objects[at].addr - its.start) / its.elemsize;
+    if (nth >= its.nelems)
+        return b_false;
+    its.used = PushArray(arena, u8, (its.nelems + 7) / 8);
+    its.used[nth / 8] = (u8)(1u << (nth % 8));
+    GoWatch w = { .p = p, .g = g, .spans = &its, .n = 1, .gen = k->gen };
+    if (!go_watch(&w) || !its.used[nth / 8] || !go_object_read(p, g, k, at, b_false, arena, out, whole))
+        return b_false;
+    return go_gen(p, g) == w.gen;
 }
 
 /* is it counted as one of this type, by itself? (a map's entries are part of the map) */
@@ -2750,6 +3179,9 @@ internal u32 go_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 a
     if (target == ~0u)
         return 0;
     u64 lo = k->objects[target].addr, hi = lo + k->objects[target].size;
+    b32 then = k->data && go_gen(p, g) != k->gen;
+again:
+    count = 0;
     ArenaTemp t = ScratchGet(&arena, 1);
     for (u32 i = 0; i < k->n;) {
         ArenaTemp now = ArenaTempBegin(t.arena);
@@ -2762,11 +3194,13 @@ internal u32 go_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 a
                 continue;
             src[b] = k->objects[i].addr;
             len[b] = (u32)Min((u64)k->objects[i].size, (u64)MB(256));
-            dst[b] = PushArrayNoZero(t.arena, u8, len[b]);
+            dst[b] = then ? k->data + (src[b] - k->lo) : PushArrayNoZero(t.arena, u8, len[b]);
+            got[b] = len[b];
             room += len[b];
             which[b++] = i;
         }
-        Proc_ReadMany(p, src, dst, len, got, b);
+        if (!then)
+            Proc_ReadMany(p, src, dst, len, got, b);
         for (u32 j = 0; j < b; j++) {
             u32 at = which[j], head = k->objects[at].cls == GO_HEADER ? 8 : 0;
             GoType *type = k->by[at];
@@ -2809,7 +3243,11 @@ internal u32 go_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 a
     char const *const sections[][2] = { { "runtime.data", "runtime.edata" }, { "runtime.bss", "runtime.ebss" } };
     for (u32 s = 0; s < 2; s++) {
         u64 from = Proc_SymbolAddress(p, Str8C(sections[s][0])), to = Proc_SymbolAddress(p, Str8C(sections[s][1]));
-        u8 *b = from && to > from && to - from < MB(256) ? Rt_ReadBytes(p, arena, from, (u32)(to - from)) : 0;
+        u8 const *b =
+            then && from && to > from ? go_root_at(k->roots, (from + 7) & ~7ull, to - ((from + 7) & ~7ull)) : 0;
+        from = b ? (from + 7) & ~7ull : from;
+        if (!then && from && to > from && to - from < MB(256))
+            b = Rt_ReadBytes(p, arena, from, (u32)(to - from));
         for (u64 o = 0; b && o + 8 <= to - from; o += 8) {
             if (GetLE(b + o, 8) - lo >= hi - lo || count++ >= max)
                 continue;
@@ -2822,10 +3260,12 @@ internal u32 go_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 a
     }
     /* a goroutine's stack: any word there that could be it */
     GoStack *stacks;
-    u32 all = go_stacks(p, g, arena, &stacks);
+    u32 all = go_stacks(p, g, 0, arena, &stacks);
     for (u32 i = 0; i < all; i++) {
         u64 len = stacks[i].hi - (stacks[i].lo & ~7ull), from = stacks[i].lo & ~7ull;
-        u8 *b = len <= MB(64) ? Rt_ReadBytes(p, arena, from, (u32)len) : 0;
+        u8 const *b = then            ? go_root_at(k->roots, from, len)
+                      : len <= MB(64) ? Rt_ReadBytes(p, arena, from, (u32)len)
+                                      : 0;
         u64 at = 0;
         while (b && at + 8 <= len && GetLE(b + at, 8) - lo >= hi - lo)
             at += 8;
@@ -2835,6 +3275,11 @@ internal u32 go_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 a
                              stacks[i].whole ? ", or what is left over there" : "");
         out[count - 1] = (HeapObject){ .addr = from + at, .says = says };
         field_of[count - 1] = (ObjectField){ .len = 8, .to = lo, .to_key = go_known_key(k, target) };
+    }
+    /* (a collection came meanwhile: it is another moment now) */
+    if (!then && k->data && go_gen(p, g) != k->gen) {
+        then = b_true;
+        goto again;
     }
     return count;
 }
