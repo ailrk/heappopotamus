@@ -3136,6 +3136,7 @@ internal u32 py_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 a
  */
 typedef struct {
     Proc *p;
+    i32 pid; /* (the next program may lie where the last one did) */
     Arena *arena;
     PyCensus c; /* of it only what is known of classes: no blocks */
     u64 at_ms;
@@ -3149,11 +3150,12 @@ internal PyCensus *py_known(Proc *p) {
         KNOWN_MS = 10000 /* (a class may go, and another come to its place) */
     };
     PyKnown *k = &Py_Known;
-    if (!p || (k->arena && k->p == p && OS_NowMs() - k->at_ms < KNOWN_MS))
+    if (!p || (k->arena && k->p == p && k->pid == Proc_Pid(p) && OS_NowMs() - k->at_ms < KNOWN_MS))
         return k->arena && (!p || k->p == p) && k->c.l.version && !py_never(k->arena, &k->c.l).size ? &k->c : 0;
     if (k->arena)
         ArenaRelease(k->arena);
     k->p = p;
+    k->pid = Proc_Pid(p);
     k->arena = ArenaAlloc(GB(1));
     k->c = (PyCensus){ .p = p, .arena = k->arena, .l = py_layout(p, k->arena) };
     k->c.pool_table_cap = 64;
