@@ -73,9 +73,9 @@ for k in range(1, 5):
     ask("index-delta", "0")
 at = [int(r.split()[0], 16) for r in all_rows]
 expect("each place once", len(at) == 324 == len(set(at)), len(at))
-tail = [r.split("  ")[-1].strip() for r in all_rows[-5:]]
+where = [r[16 : 16 + 32].strip() for r in all_rows]  # (whose it is stands before the text)
+tail = where[-5:]
 expect("what is somebody's first, what is freed last, each by address", tail == ["not known"] * 2 + ["freed"] * 3 and at[:319] == sorted(at[:319]) and at[319:321] == sorted(at[319:321]) and at[321:] == sorted(at[321:]), tail)
-where = [r[17 + 50 + 17 - 1:] for r in all_rows]
 expect("each says what it is in", sum(w == "parse_row, 160 B, +64" for w in where) == 293 and sum(w.startswith("variable, in ") for w in where) == 3 and sum(w == "keep_name, 48 B, +0" for w in where) == 20, where[-12:])
 
 
@@ -89,19 +89,19 @@ def looked_for(word):
 # what lives is never called freed, though malloc's headers would do for it: only glibc's own mark, or both ends of a free one, say so
 for word in ("nobody-saw ", "right-behind "):
     told = looked_for(word)
-    ends = [r.split("  ")[-1].strip() for r in told.split(NL) if re.match(rf"0x\S+  {word}\d", r)]
-    expect(f"{word.strip()}: living, and nobody knows whose", ends.count("not known") == 20 and "freed" not in ends, told[:600])
+    whose = re.findall(rf"^0x\S+  (\S.*?)  +{word}\d", told, re.M)
+    expect(f"{word.strip()}: living, and nobody knows whose", whose == ["not known"] * 20, told[:600])
 
 # who holds something, by its address; and bytes, which may be meant as text
 marked = looked_for("".join(chr(ord("a") + (k * 7 + 1) % 26) for k in range(20)))
-where = re.search(r"^(0x\S+)  .* held_new, 80 B, \+0$", marked, re.M)
+where = re.search(r"^(0x\S+)  held_new, 80 B, \+0  ", marked, re.M)
 expect("the one that is held", where, marked)
 if where:
     for typed in (where[1], where[1][2:]):
         told = looked_for(typed)
         whose = counted(told.split(NL)[2].removeprefix("in  "))
         expect("who holds an address: five chunks and a variable, and not the one that has its middle", told.startswith(f'"{typed}"  held at ') and whose.get("hold_new") == 5
-               and len(re.findall(rf"^0x\S+  {where[1]} .* hold_new, 32 B, \+8$", told, re.M)) == 5 and f"holder, in {os.path.basename(program)}'s data" in told, told)
+               and len(re.findall(rf"^0x\S+  hold_new, 32 B, \+8 +{where[1]} ", told, re.M)) == 5 and f"holder, in {os.path.basename(program)}'s data" in told, told)
 told = looked_for("46 51 42 4d 58 49 54 45")
 expect("bytes are told as bytes, and as text", told.split(NL)[0].endswith("  0 times as text, in capitals or not, 324 times as bytes") and "46 51 42 4d 58 49 54 45  50 41 4c 57 48 53 44 4f" in told, told[:600])
 
@@ -117,11 +117,11 @@ for _ in range(3):
     ask("refresh", NL + T.join(["0", "0", "3000", "3000", ".1", "", "150"]))
     ask("index-delta", "0")
 told = looked_for("whoever-")
-expect("by type a place is told by the thing and its field", len(re.findall(r"^0x\S+  whoever-\d+ .* Order\.who, 48 B, \+8$", told, re.M)) == 30, told[:900])
+expect("by type a place is told by the thing and its field", len(re.findall(r"^0x\S+  Order\.who, 48 B, \+8 +whoever-\d+ ", told, re.M)) == 30, told[:900])
 noted = looked_for("noted-down")
-expect("one in a row of letters is told by the row", len(re.findall(r" u?char\[\], 40 B, \+0$", noted, re.M)) == 30, noted[:600])
+expect("one in a row of letters is told by the row, and who made it", len(re.findall(r"^0x\S+  char\[\] of order_new, 40 B, \+0 +noted-down \d+ ", noted, re.M)) == 30, noted[:600])
 _, spans = page("1", "found")
-key = next((x[4] for x in spans if len(x) > 4 and x[4] and noted.split(NL)[int(x[0]) - 1].endswith("40 B, +0")), "")
+key = next((x[4] for x in spans if len(x) > 4 and x[4] and noted.split(NL)[int(x[0]) - 1].find("40 B, +0") > 0), "")
 side = page("1", "found", "panel", key)[0]
 expect("beside it who holds it, by which field", re.search(r"held by\n.*\nOrder +note +\{", side), (key, side, noted[:400]))
 
@@ -134,8 +134,8 @@ if cpp:
         ask("refresh", NL + T.join(["0", "0", "3000", "3000", ".1", "", "150"]))
         ask("index-delta", "0")
     told = looked_for("quartz-")
-    heap = dict(re.findall(r"^0x\S+ +quartz-(\w+) .*  (\S.*), [\d.]+ K?B, \+\d+$", told, re.M))
-    expect("in C++ a place is told by the field as it was written", heap == {"name": "Dog.name", "chip": "Dog.chip", "code": "Dog.code", "either": "Dog", "words": "Dog.said", "value": "Box<std::string, std::string>.value", "more": "Box<std::string, std::string>.more"}, (heap, told[:1500]))
+    heap = dict((m[1], m[0]) for m in re.findall(r"^0x\S+  (\S.*), [\d.]+ K?B, \+\d+ +quartz-(\w+) ", told, re.M))
+    expect("in C++ a place is told by the field as it was written", heap == {"name": "Dog.name", "chip": "Dog.chip", "code": "Dog.code", "either": "Dog", "words": "Dog.said", "value": "Box<...>.value", "more": "Box<...>.more"}, (heap, told[:1500]))
 p.stdin.write(b"quit\t0\n")
 p.stdin.close()
 expect("it ends as it should", p.wait(20) == 0)

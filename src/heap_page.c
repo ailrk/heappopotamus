@@ -4000,8 +4000,8 @@ internal String8 without_arguments(Arena *arena, String8 type) {
 }
 
 /* The thing a place is in, by debug info: `Order.who`, or `Order` if it is in no field that is known. Empty: not said. *it: the
- * thing itself */
-internal String8 thing_at(Places const *of, Arena *arena, u64 addr, HeapObject *it) {
+ * thing itself. room: where it is longer, what a type is made of is left out */
+internal String8 thing_at(Places const *of, Arena *arena, u64 addr, usize room, HeapObject *it) {
     HeapObject there;
     if (!of->things || !Source_ObjectAt(&of->from, arena, addr, &there) || !there.key.size ||
         !Source_ValueAt(&of->from, arena, there.key, there.addr, there.mark, there.when, it))
@@ -4018,7 +4018,7 @@ internal String8 thing_at(Places const *of, Arena *arena, u64 addr, HeapObject *
     if (Source_InUnion(&of->from, arena, addr, &around))
         field = around;
     field = field_told(arena, field);
-    if (name.size + field.size >= PLACE_IN)
+    if (name.size + field.size >= room)
         name = without_arguments(arena, name);
     return field.size ? Str8F(arena, "%.*s.%.*s", Str8Expand(name), Str8Expand(field)) : name;
 }
@@ -4040,25 +4040,32 @@ internal String8 chunk_kind(Places const *of, Arena *arena, Chunk const *c) {
     return many ? Str8(0, 0) : is.kind;
 }
 
-/* what a place is in, in a few words: `parse_row, 96 B, +8`; by type the thing it is in, if that is known; a variable by its
- * name; else whose it is */
-internal String8 place_in(Places const *of, Arena *arena, u64 addr) {
+/* what a place is in, in a few words: `parse_row, 96 B, +8`; by type the thing it is in, if that is known, and of a row of
+ * letters, whose type says nothing, who made it, too; a variable by its name; else whose it is. In at most `room` places: of a long
+ * name the end goes, and not how big it is and how far in it one is. 0: as long as it is */
+internal String8 place_in(Places const *of, Arena *arena, u64 addr, u32 room) {
     Look const *look = of->map->builds[of->map->cur].look;
-    String8 name = Whose_Name(of->whose, Whose_At(of->whose, addr));
+    String8 name = Whose_Name(of->whose, Whose_At(of->whose, addr)), behind = Str8(0, 0);
     i64 at = Look_ChunkAt(look->chunks, look->count, addr);
     if (at >= 0 && !Str8HasPrefix(look->sites[look->site[at]].name, Str8Lit(SITE_STACKS))) {
         Chunk const *c = &look->chunks[at];
+        behind = Str8F(arena, ", %.*s, +%llu", Str8Expand(Map_SizeText(arena, c->size)),
+                       (unsigned long long)(addr - c->addr));
+        usize most = room ? room - Min((usize)room, behind.size) : PLACE_IN;
         HeapObject it;
-        String8 thing = c->allocator ? chunk_kind(of, arena, c) : thing_at(of, arena, addr, &it);
-        if (thing.size)
+        String8 thing = c->allocator ? chunk_kind(of, arena, c) : thing_at(of, arena, addr, most, &it);
+        if (thing.size && Str8Match(Str8Suffix(thing, 2), Str8Lit("[]")))
+            name = Str8F(arena, "%.*s of %.*s", Str8Expand(thing), Str8Expand(name));
+        else if (thing.size)
             name = cut_to(arena, one_line(arena, thing), PLACE_IN);
-        return Str8F(arena, "%.*s, %.*s, +%llu", Str8Expand(name), Str8Expand(Map_SizeText(arena, c->size)),
-                     (unsigned long long)(addr - c->addr));
+    } else {
+        String8 variable = Whose_Variable(of->whose, arena, addr);
+        if (variable.size)
+            name = Str8F(arena, "%.*s, in %.*s", Str8Expand(variable), Str8Expand(name));
     }
-    String8 variable = Whose_Variable(of->whose, arena, addr);
-    if (variable.size)
-        return Str8F(arena, "%.*s, in %.*s", Str8Expand(variable), Str8Expand(name));
-    return name;
+    if (room)
+        name = cut_to(arena, name, room > behind.size + 8 ? room - (u32)behind.size : 8);
+    return Str8F(arena, "%.*s%.*s", Str8Expand(name), Str8Expand(behind));
 }
 
 b32 Map_TextPanel(Map *map, Proc *p, SearchText const *of, HeapSearch *places, Whose *whose, Arena *arena,
@@ -4104,7 +4111,7 @@ b32 Map_TextPanel(Map *map, Proc *p, SearchText const *of, HeapSearch *places, W
             pen_to(&pen, 0);
             panel_pointer(&pen, map, p, hits[i].addr, Str8(0, 0));
             pen_to(&pen, 0);
-            pen_put(&pen, place_in(&in, arena, hits[i].addr), Paint_Comment);
+            pen_put(&pen, place_in(&in, arena, hits[i].addr, 0), Paint_Comment);
             pen_newline(&pen);
         }
         String8 far = search_far(arena, &is);
@@ -4309,7 +4316,8 @@ internal u32 found_rows(FoundWord const *of, u64 first, u32 max, SearchHit *out)
 b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, String8 *text, String8 *spans) {
     enum {
         BEFORE = 12, /* letters of the text around, */
-        THERE = 48   /* and of all that is shown of it */
+        THERE = 48,  /* and of all that is shown of it */
+        IN = 32      /* of whose it is, which stands before that: one looks for it first, and a window may be narrow */
     };
     if (!k || k > Max(map->found_pages, 1u))
         return b_false;
@@ -4366,7 +4374,7 @@ b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, Strin
     Places in = places_of(map, p, of->whose, arena);
     u32 count = found_rows(of, (k - 1) * FOUND_ROWS, FOUND_ROWS, rows);
     if (count)
-        pen_columns(&pen, Str8F(arena, "%-16s%-*s%-17s%s", "at", THERE + 2, "what stands there", "as", "in"));
+        pen_columns(&pen, Str8F(arena, "%-16s%-*s%-*s%s", "at", IN + 2, "in", THERE + 2, "what stands there", "as"));
     for (u32 i = 0; i < count; i++) {
         SearchHit const *hit = &rows[i];
         String8 key = Str8F(arena, "h%llx.%u", (unsigned long long)hit->addr, (u32)hit->as);
@@ -4379,6 +4387,9 @@ b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, Strin
                                                      : Str8Lit("as a number"));
         pen_put(&pen, Str8F(arena, "0x%llx", (unsigned long long)hit->addr), Paint_Type)->key = key;
         pen_to(&pen, 17);
+        u32 who = Whose_At(of->whose, hit->addr);
+        pen_put(&pen, place_in(&in, arena, hit->addr, IN), who <= WHOSE_FREED ? Paint_Comment : 0)->key = key;
+        pen_to(&pen, 17 + IN + 2);
         String8 before, after;
         if (!found_as_text(hit)) {
             String8 now = found_number(p, arena, hit, of->held);
@@ -4396,11 +4407,8 @@ b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, Strin
         } else {
             pen_put(&pen, Str8Lit("(can't be read any more)"), Paint_Comment)->key = key;
         }
-        pen_to(&pen, 17 + THERE + 2);
+        pen_to(&pen, 17 + IN + 2 + THERE + 2);
         pen_put(&pen, as_word(hit->as), Paint_Comment)->key = key;
-        pen_to(&pen, 17 + THERE + 2 + 17);
-        u32 who = Whose_At(of->whose, hit->addr);
-        pen_put(&pen, place_in(&in, arena, hit->addr), who <= WHOSE_FREED ? Paint_Comment : 0)->key = key;
         pen_newline(&pen);
     }
     if (!count && !none_read)
@@ -4457,10 +4465,10 @@ b32 Map_FoundPanel(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, 
     pen_to(&pen, 0);
     panel_pointer(&pen, map, p, hit.addr, Str8(0, 0));
     pen_to(&pen, 0);
-    pen_put(&pen, place_in(&in, arena, hit.addr), Paint_Comment);
+    pen_put(&pen, place_in(&in, arena, hit.addr, 0), Paint_Comment);
     pen_newline(&pen);
     HeapObject it;
-    if (thing_at(&in, arena, hit.addr, &it).size) {
+    if (thing_at(&in, arena, hit.addr, PLACE_IN, &it).size) {
         pen_part(&pen, Str8Lit("held by"));
         held_by(&pen, map, &in.from, &it);
     }
