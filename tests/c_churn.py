@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""c_churn.py HEAPPOPOTAMUS TOYS CC DIR: the map by type of a C program that makes and frees all the time (toys/churn.c), slow
-and fast: at every look as many of each type as there are; and beside a row its panel is of the
-same object, or says that it is gone, but never shows another. Prints what was wrong; exits 1 if anything was."""
+"""c_churn.py HEAPPOPOTAMUS TOYS CC DIR: the map by type of a C program that makes and frees all the time (toys/churn.c), from slow
+to faster than one can read: at every look but the first as many of each type as there are; and beside a row its panel is of the
+same object, or says that it is gone, but never shows another. Never is one counted as
+another type. Prints what was wrong; exits 1 if anything was."""
 import os, re, subprocess, sys, time
 
 hp, toys, cc, folder = sys.argv[1:5]
@@ -14,7 +15,7 @@ subprocess.run([cc, "-std=gnu11", "-w", "-O1", "-g", os.path.join(toys, "churn.c
 def unescape(s):
     return re.sub(r"\\(.)", lambda m: {"n": NL, "t": T}.get(m.group(1), m.group(1)), s)
 
-for rate in ("1", "20"):
+for rate in ("1", "20", "100", "1000"):
     p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
     def ask(word, body=""):
@@ -35,7 +36,12 @@ for rate in ("1", "20"):
         return {r[1]: r[7] for r in rows if r[0] == "n" and r[1].startswith("type/")}
 
     ask("open", T.join([program, "type", rate]))
-    look()
+    first = look()
+    many = {"Order": 800, "Line": 2400, "Customer": 200, "Shop": 1}
+    for id, said in first.items():  # (some may not be known yet, but none may be wrong)
+        name = id.split("/")[1]
+        if name in many and int(re.search(r"x([\d,]+)", said).group(1).replace(",", "")) > many[name] * 1.02:
+            wrong.append(f"{rate}/ms, the first look: {said}")
     for turn in range(4):
         types = look()
         for name, many in (("Order", 800), ("Line", 2400), ("Customer", 200), ("Shop", 1)):

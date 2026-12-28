@@ -43,6 +43,7 @@ typedef struct {
     u32 many; /* so many objects (of a row: elements) */
     u32 off;  /* of a row: where in the chunk it begins, behind a header */
     u32 name; /* who made it, in Census.names */
+    u32 from; /* and from where malloc was called: that address, hashed */
 } Known;
 
 /* what is said of a chunk, by whoever says something: which type that makes, is judged once all is heard */
@@ -97,6 +98,9 @@ typedef struct {
     u32 head, follow_count;
     Edge *edge;
     u32 edge_count;
+    RtCache votes, votes_for,
+        voted;         /* hearsay: by siblings (sibling_key) how many, how many for a kind, and the kind of most + 1 */
+    RtCache by_stack;  /* a stack + 1 -> a chunk of the list that was made from it */
     RtCache *siblings; /* Census_Begin */
     RtCache words; /* a maker's word (maker_word): of how many chunks, and << 32 of how many a pointer says otherwise */
     RtCache inside; /* places inside chunks gone on from */
@@ -116,7 +120,7 @@ internal inline u64 *Kept_Has(RtCache const *c, u64 key, b32 *found) {
 
 /* ---- going through the heap (heap_dwarf_census.c) ---- */
 
-/* siblings: what the chunks of one maker and one size are, by the last census that saw some of them alive; the caller
+/* siblings: what the chunks made at one place and of one size are, by the last census that saw some of them alive; the caller
  * keeps it from one census to the next */
 void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, RtCache *siblings);
 /* goes on for so long; true when it is done. *part: how much of a hundred is, about */
