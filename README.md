@@ -707,7 +707,7 @@ yours, and with a program, which it has.
 | **Go** | its heap walked at each refresh: every object a chunk, named by its type where that is known; its other mappings named as Go names them (its stacks, the collector's) | all of it |
 | **OCaml 5** | its heap walked each look: the minor heap's live blocks (the young) and the major heap's pools, each block by its tag (records and variants by tag and fields, strings with their text, closures by their code: `Closure camlToy.fun_1006`, custom blocks by their ops); big blocks among malloc's; of a 5.0 or 5.1 program stripped of its symbols (`strip`) only some pools, and the map says so; 5.0 is read by its source, not tried | all of it |
 | **JVM** (HotSpot) | the Java heap and the code heaps as regions; the Java heap's pages tell it object by object, each by its class, its fields by name and value (with the G1 collector); in the stats panel the heap's use and the classes that take the most of it, asked of the JVM by a helper (`helpers/jvm`, with its own `jcmd`) | all of it |
-| **.NET** (CoreCLR) | its GC heap read from the inside: each object by its type, its fields by name | all of it |
+| **.NET** (CoreCLR) | its GC heap read from the inside: each object by its type, its fields by name. By address it is some boxes called `.NET GC heap`, tiny beside malloc's: search finds them | all of it |
 | **Node.js** (V8) | its heap walked page by page: each object by its constructor's name, its properties by name and value | all of it |
 | **Erlang and Elixir** (the BEAM) | each process's heap (young and old) a chunk, by its pid and registered name; its terms as Erlang prints them | all of it |
 | **PHP** (Zend) | its heap walked by its chunks and pages: objects by their class, arrays with their keys | all of it |
