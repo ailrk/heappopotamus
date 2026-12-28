@@ -286,24 +286,28 @@ if [ -x dist/toy-hs ]; then
     fi
     # one that collects all the time, with much more that is new than what stays: what stays is read between two collections
     if command -v ghc > /dev/null && ghc -O -threaded -rtsopts -outputdir "$t/hs-threads" -o "$t/toy-hs-threads" toys/hs/Threads.hs > "$t/hs-threads.log" 2>&1; then
-        # (a look falls between two collections some 2 times in 3; the map looks again each second: here, too, till it came twice)
-        came=0 looks=0 out=
-        while [ $came -lt 2 ] && [ $looks -lt 15 ] && [ -z "$out" ]; do
-            looks=$((looks + 1))
-            people=$("$hp" index --after 1500 --types "$t/toy-hs-threads" +RTS -N2 -A32m 2>/dev/null | awk -F"$tab" '$1 == "type" && $9 == "Person" { print $4 }')
-            case $people in
-            3000) came=$((came + 1)) ;;
-            ?*) out="$people of 3000" ;;
-            esac
+        # (a look may still fall into a collection; the map looks again each second: here, too, till it came twice)
+        for nursery in 32 4; do # (4 MB is what a program has by itself: hundreds of collections a second)
+            came=0 looks=0 out=
+            while [ $came -lt 2 ] && [ $looks -lt 15 ] && [ -z "$out" ]; do
+                looks=$((looks + 1))
+                people=$("$hp" index --after 1500 --types "$t/toy-hs-threads" +RTS -N2 -A${nursery}m 2>/dev/null | awk -F"$tab" '$1 == "type" && $3 == "value" && $9 == "Person" { print $4 }')
+                case $people in
+                3000) came=$((came + 1)) ;;
+                ?*) out="$people of 3000" ;;
+                esac
+            done
+            check "ghc: by type, of a program with a nursery of $nursery MB and threads that come and go ($came of $looks looks $out)" '[ $came = 2 ]'
         done
-        check "ghc: by type, of a program with a big nursery and threads that come and go ($came of $looks looks $out)" '[ $came = 2 ]'
     fi
     # one that works out the fields of old objects while it collects many times a second
     if command -v ghc > /dev/null && command -v python3 > /dev/null &&
         ghc -O -threaded -rtsopts -outputdir "$t/hs-cells" -o "$t/toy-hs-cells" toys/hs/Cells.hs > "$t/hs-cells.log" 2>&1; then
-        out=$(python3 tests/cells.py "$hp" "$t/toy-hs-cells" 2>&1)
-        code=$?
-        check "ghc: no value is another object's, in a program that collects all the time ($(echo "$out" | tr '\n' ' '))" '[ $code = 0 ]'
+        for nursery in 32 4; do
+            out=$(python3 tests/cells.py "$hp" "$t/toy-hs-cells" 30 -A${nursery}m -N3 2>&1)
+            code=$?
+            check "ghc: no value is another object's, in a program that collects all the time, with a nursery of $nursery MB ($(echo "$out" | tr '\n' ' '))" '[ $code = 0 ]'
+        done
     fi
     # its heap by type: so many of each, as many as there are known to be
     if [ -x dist/toy-hs-types-map ] && command -v python3 > /dev/null; then
