@@ -67,8 +67,8 @@ internal u32 of_chunk(Whose *w, u32 chunk) {
     }
     /* found walking a runtime's heap: the part of it that it is in, as the map's box is called */
     Chunk const *c = &look->chunks[chunk];
-    if (!c->allocator) /* malloc's, there before we were: in use, but nobody saw who got it */
-        return number_of(w, Str8Lit("got before attaching"));
+    if (!c->allocator) /* (as the map calls them: there before we looked, or a runtime's own) */
+        return number_of(w, Str8Lit("not seen being allocated"));
     ArenaTemp t = ScratchGet(&w->arena, 1);
     Runtime const *rt = Runtime_Of(c->allocator);
     String8 part = Alloc_Get(c->allocator)->title;
