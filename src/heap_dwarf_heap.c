@@ -192,6 +192,13 @@ b32 Dwarf_HasAtStart(Proc *p) {
     return has;
 }
 
+internal b32 knows_a_struct(Census const *c) {
+    for (u32 i = 0; i < c->count; i++)
+        if (c->all[i].kind != NO_KIND && !c->kinds[c->all[i].kind].row)
+            return b_true;
+    return b_false;
+}
+
 b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out) {
     Proc *p = heap->p;
     HeapKept *kept = heap_kept(p);
@@ -204,7 +211,11 @@ b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out) {
         Census_Begin(kept->going, p, s, heap, &kept->siblings);
     }
     Census *c = kept->going;
-    if (!s->file_count || kept->elsewhere) {
+    b32 whole = s->file_count && Census_Continue(c, s, heap, PIECE_MS, &out->working);
+    if (s->file_count && !whole)
+        return b_false;
+    /* (what is missing may be a library's alone) */
+    if (!whole || (kept->elsewhere && !kept->done && !knows_a_struct(c))) {
         out->never = !Dwarf_Has(p, heap->maps) ? Str8Lit("it has no debug info (cc -g)")
                      : kept->elsewhere         ? Str8C(kept->elsewhere)
                                                : Str8Lit("its debug info can't be read");
@@ -212,8 +223,6 @@ b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out) {
         kept->going = 0;
         return b_false;
     }
-    if (!Census_Continue(c, s, heap, PIECE_MS, &out->working))
-        return b_false;
     if (kept->done)
         Census_Free(kept->done);
     kept->done = c;
@@ -243,14 +252,21 @@ internal u32 kind_by_key(Census *c, String8 key) {
     return NO_KIND;
 }
 
-/* does a pointer lead to the beginning of a chunk of the very type it is declared to? */
+/* does a pointer lead to an object of the very type it is declared to? */
 internal b32 points_to_its_type(Census const *c, DwHeap const *heap, TypedField const *part) {
     u64 to = part->kind == Value_Pointer && part->bytes ? GetLE(part->bytes, 8) : 0;
     u32 in = to ? still_known(c, heap, to) : NO_KIND;
-    if (in == NO_KIND || c->all[in].addr != to || c->all[in].kind == NO_KIND || c->kinds[c->all[in].kind].row)
+    if (in == NO_KIND || c->all[in].kind == NO_KIND)
         return b_false;
-    String8 name = c->kinds[c->all[in].kind].name;
-    return Str8FindSubstr(part->type, name) != STR8_NOT_FOUND;
+    Kind const *its = &c->kinds[c->all[in].kind];
+    if (its->row || (to - c->all[in].addr) % its->size)
+        return b_false;
+    /* (`struct Node *`: one of its words is the name) */
+    String8 name = its->begins ? Str8Skip(its->name, sizeof("begins with ") - 1) : its->name;
+    for (String8 rest = part->type; rest.size;)
+        if (Str8Match(Str8Eat(&rest, ' '), name))
+            return b_true;
+    return b_false;
 }
 
 /* the object of a chunk that begins at `at` in it: its fields said by the type, each pointer with what it leads to */
@@ -334,7 +350,10 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
                       out->says.size && out->says.size <= TEXT ? "" : "...");
     if (kind->row)
         out->says = Str8F(arena, "%u of them", k->many);
-    return b_true;
+    /* (what it points to was read after it, and is its own only if it is there still) */
+    if (heap->model)
+        Model_CatchUp(heap->model);
+    return Known_Lives(heap->model, k);
 }
 
 u32 Dwarf_HeapValues(DwHeap const *heap, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out) {
