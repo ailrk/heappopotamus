@@ -419,6 +419,10 @@ if command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-c
     c++ -g -O0 -std=c++17 -w -o "$t/objects-cpp" toys/objects.cpp 2>> "$t/cpp.log"
     out=$(python3 tests/objects.py "$hp" "$t/objects-cpp" "$t/objects.truth" 2>&1)
     check "c++: a type's box opens on its objects, as the program itself says them, and nothing is to be changed there ($out)" '[ -z "$out" ]'
+    out="it does not build"
+    c++ -g -O0 -std=c++17 -o "$t/spaces-cpp" toys/spaces.cpp 2>> "$t/cpp.log" && c++ -g -O2 -std=c++17 -o "$t/spaces-cpp-O" toys/spaces.cpp 2>> "$t/cpp.log" &&
+        out=$(python3 tests/spaces.py "$hp" "$t/spaces-cpp" "$t/spaces-cpp-O" 2>&1)
+    check "c++: types of one name in several namespaces, each by its own fields ($out)" '[ -z "$out" ]'
     # the same with clang's own library, if it is here (LIBCXX: what the compiler wants to find it)
     if clang++ -g -O0 -std=c++17 -w -stdlib=libc++ ${LIBCXX:-} -o "$t/values-clang" toys/values.cpp 2>> "$t/cpp.log"; then
         clang++ -g -O0 -std=c++17 -w -stdlib=libc++ ${LIBCXX:-} -o "$t/shop-clang" toys/shop.cpp 2>> "$t/cpp.log"
@@ -698,6 +702,9 @@ EOF
         rustc -g --edition 2021 -C opt-level=$o -o "$t/left-rs" toys/left.rs 2>/dev/null
         out=$(python3 tests/rust_left.py "$hp" $([ $o = 0 ] && echo all || echo true) "$t/left-rs" 2>&1)
         check "rust: what is left in a list, and no more (-O$o: $out)" '[ -z "$out" ]'
+        out="it does not build"
+        rustc -g --edition 2021 -C opt-level=$o -o "$t/spaces-rs" toys/spaces.rs 2>/dev/null && out=$(python3 tests/spaces.py "$hp" "$t/spaces-rs" 2>&1)
+        check "rust: types of one name in several modules and functions, each by its own fields (-O$o: $out)" '[ -z "$out" ]'
     done
 fi
 

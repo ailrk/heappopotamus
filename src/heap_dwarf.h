@@ -57,7 +57,8 @@ typedef struct {
     i64 value; /* a type's: Go's own description of it (go_type), -1 none; a member's offset (-1 none, a bit field too); a subrange's count; an enumerator's value */
     /* A function's range (of one in several pieces the first, which is the one that is run); a global's address. Of code that
      * a function was put into (T_inlined), and of a block (T_lexical): `low` its first piece in DwFile.pieces, `high` how many */
-    u64 low, high, addr; /* (of a function: how much above its canonical address its variables count from, L_cfa) */
+    u64 low, high, addr; /* (of a function: how much above its canonical address its variables count from, L_cfa;
+                          * of a struct or an enum: what it is written in, hashed) */
     u32 encoding;
     u8 loc; /* where it is: a function's frame base (L_cfa, L_fp); a variable's place from it (L_frame: value) */
     u32 decl_file, decl_line; /* where it is declared: the file's number in its unit's table; line 0: not said */
@@ -113,8 +114,9 @@ typedef struct {
     PickType *types; /* those a reader can pick from, by name, each once (dw_types); 0: not looked for yet */
     u32 type_count;
     RtCache defined;   /* a struct's name and tag -> the entry that defines it + 1 (Dw_Definitions) */
-    RtCache several;   /* names, with their tags, that in C units mean more than one thing */
-    NamedDie *records; /* then: the C units' structs and unions, by their name or their typedef's */
+    RtCache several;   /* full names, `a::Item`, that several types have which aren't the same */
+    RtCache shared;    /* and names, `Item`, that types have which are not the same, wherever they are written */
+    NamedDie *records; /* if `several` has any: the structs, classes and unions, by full name or by their typedef's */
     u32 record_count;
 } DwFile;
 
@@ -188,6 +190,11 @@ i64 Libcxx_RoomFor(DwFile *df, i64 i);
 i64 Libcxx_MemberType(DwFile *df, i64 of, Die const *m);
 /* a type's size in bytes; 0 if not known */
 u64 Dw_Size(DwFile *df, i64 i);
+/* does another type have its name, which is not the same? */
+b32 Dw_HasNamesake(DwFile const *df, i64 i);
+/* a type's name with all that it is written in, `a::Item`, `main::T`; perhaps without the outermost, which may be the
+ * program itself */
+String8 Dw_FullName(Arena *arena, DwFile const *df, i64 i, b32 without_outermost);
 /* as the source calls it: `struct node`, `char *`, `int[2][3]` */
 String8 Dw_Name(Arena *arena, DwFile *df, i64 i);
 

@@ -43,6 +43,7 @@ typedef struct PtrIf {
 /* A type as people know it: the same struct in each unit that declares it is one; two that share only their name are two */
 typedef struct {
     String8 key, name;
+    String8 plain;   /* its name as a pointer to it has it: `Item`, where `name` is `a::Item` as there is another */
     u32 file, type;  /* one of those: DwState.files, and its place in that file's tree */
     u64 size;        /* of one of them (of a row's elements) */
     u8 kind;         /* TypeKind */

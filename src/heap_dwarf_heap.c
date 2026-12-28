@@ -307,9 +307,8 @@ internal b32 points_to_its_type(Census const *c, DwHeap const *heap, TypedField 
     if (its->row || (to - c->all[in].addr) % its->size)
         return b_false;
     /* (`struct Node *`: one of its words is the name) */
-    String8 name = its->begins ? Str8Skip(its->name, sizeof("begins with ") - 1) : its->name;
     for (String8 rest = part->type; rest.size;)
-        if (Str8Match(Str8Eat(&rest, ' '), name))
+        if (Str8Match(Str8Eat(&rest, ' '), its->plain))
             return b_true;
     return b_false;
 }

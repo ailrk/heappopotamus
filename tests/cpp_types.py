@@ -34,7 +34,7 @@ for program in sys.argv[2:]:
         if f[0] == "type" and len(f) == 11:
             said = f[8].replace("long int", "long")
             types[said] = types.get(said, 0) + int(f[3])
-            shifts += [int(f[3])] if said == "Shift" else []
+            shifts += [int(f[3])] if said.endswith("::Shift") else []
     for what, count in known.items():
         expect(f"{name}: {what}", types.get(what) == count, types.get(what))
     expect(f"{name}: two classes of one name", sorted(shifts) == [7, 11], shifts)

@@ -89,6 +89,21 @@ internal b32 is_base(Census *c, DwState *s, u32 file, String8 name) {
     return found;
 }
 
+/* `a::Item`, `a::State[]`: what a type is called if another has its name, or the name of what it is a row of */
+internal String8 told_apart(Census *c, DwFile *df, i64 die, String8 name) {
+    for (u32 guard = 0; die >= 0 && guard < 8; guard++) {
+        Die const *d = &df->dies[die];
+        usize at = Dw_HasNamesake(df, die) ? Str8FindSubstr(name, d->name) : STR8_NOT_FOUND;
+        if (at != STR8_NOT_FOUND) {
+            String8 full = Dw_FullName(c->data, df, die, d->rust); /* (Rust's crate) */
+            return Str8Cat3(c->data, Str8Prefix(name, at), d->rust ? full : Cpp_ShortName(c->data, full),
+                            Str8Skip(name, at + d->name.size));
+        }
+        die = d->tag == T_array || d->tag == T_pointer ? Dw_Strip(df, d->type ? Dw_At(df, d->type) : -1) : -1;
+    }
+    return name;
+}
+
 /* the kind of a file's type; NO_KIND if it says nothing of memory */
 internal u32 kind_of(Census *c, DwState *s, u32 file, u32 type) {
     if (type == DW_NONE)
@@ -141,7 +156,9 @@ internal u32 kind_of(Census *c, DwState *s, u32 file, u32 type) {
         if (record && !die->name.size && Str8Match(name, Str8Lit("struct"))) /* (a lambda, mostly) */
             name = Str8F(c->data, "unnamed, line %u", die->decl_line);
     }
-    made.name = name;
+    made.name = made.plain = name;
+    if (!die->c && !made.node && !Str8HasPrefix(name, Str8Lit("_")))
+        made.name = told_apart(c, &s->files[file], c->trees[file].die_of[bare], name);
     u32 kind = kind_add(c, made);
     if (kind != NO_KIND)
         c->kind_of[file][type] = kind + 1;
