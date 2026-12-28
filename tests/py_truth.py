@@ -42,9 +42,20 @@ class Long:
         self.names = {'k%d' % i: 'v%d' % i for i in range(3)}
         self.queue = collections.deque('q%d' % i for i in range(100))
         self.pair = ('one', 2222)
+class Small:  # what lies in the interpreter's file, and not in the heap
+    def __init__(self):
+        self.numbers = {1, 2, 3}
+        self.mixed = {None, False, 7, "a", "", b"", (), 3000}
+        self.taken = {5, 6, 7}; self.taken.discard(6)
+        self.none = {8}; self.none.clear()
+        self.frozen = frozenset([4, 9])
+        self.keys = {1: 2, None: True, "a": "", (): 256}
+        self.items = [1, None, "b", ()]
+        self.pair = (True, 0)
 
 keep = []
 long = [Long()]
+small = [Small()]
 raws = [Raw(b'raw-%d' % i) for i in range(9)]
 sized = [Sized()]
 texts = [Text('text %d' % i) for i in range(20)]
@@ -154,7 +165,7 @@ def measured(**env):
     for p in (truth, told):
         if os.path.exists(p):
             os.remove(p)
-    asks = "__main__.Node next\n__main__.Late a\n__main__.More third\n__main__.Named one\n__main__.Kept 'k0'\n__main__.Dicted key 0\n__main__.Long text\n__main__.Number value\n__main__.Text value\n__main__.Wrong args\n__main__.Raw value\n__main__.Sized a"
+    asks = "__main__.Node next\n__main__.Late a\n__main__.More third\n__main__.Named one\n__main__.Kept 'k0'\n__main__.Dicted key 0\n__main__.Long text\n__main__.Small pair\n__main__.Number value\n__main__.Text value\n__main__.Wrong args\n__main__.Raw value\n__main__.Sized a"
     p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                          env=dict(os.environ, XDG_STATE_HOME=state, HEAPPOPOTAMUS_RUNTIMES=state + "/runtimes", TRUTH=truth, PY_TOLD=told,
                                   PY_ASK="" if len(sys.argv) > 4 else asks.replace("'", '"'), PYTHONDONTWRITEBYTECODE="1", **env))
@@ -233,6 +244,11 @@ for how in [{}, {"PYTHONMALLOC": "malloc"}, {"PYTHONMALLOC": "debug"}, {"PYTHONM
     expect(f"{how}: a dict's keys", any(f.startswith('"k') for r in rows("Kept") for f in r), rows("Kept")[:3])
     expect(f"{how}: attributes in a dict", any(re.fullmatch(r'key \d+="only \d+"', f) for r in rows("Dicted") for f in r), rows("Dicted")[:3])
     whole = {b[1]: (int(b[2]), int(b[3]), bytes.fromhex(b[4]).decode()) for b in said["B"] if b[0] == "__main__.Long"}
+    small = {b[1]: bytes.fromhex(b[4]).decode() for b in said["B"] if b[0] == "__main__.Small"}
+    items = lambda key: sorted(small.get(key, "")[1:-1].split(", "))
+    expect(f"{how}: a set of what lies in the interpreter's file", items("numbers") == ["1", "2", "3"] and items("mixed") == sorted(["None", "False", "7", '"a"', '""', 'b""', "tuple", "0 items", "3000"]) and items("frozen") == ["4", "9"], small)
+    expect(f"{how}: a set without what was taken out", items("taken") == ["5", "7"] and small.get("none") == "{}", small)
+    expect(f"{how}: a dict, a list, a tuple of such", small.get("keys", "").startswith('{1: 2, None: True, "a": "", ') and small.get("items", "").startswith('[1, None, "b", ') and small.get("pair") == "(True, 0)", small)
     text = "line 7\n" + "x" * 1000 + "\u00e9\n\u20ac\U0001f600"
     expect(f"{how}: a long text whole, with its line ends", whole.get("text") == (len(text), len(text), text), whole.get("text"))
     expect(f"{how}: a short one is all of it", whole.get("short") == (0, 5, "short"), whole.get("short"))

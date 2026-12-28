@@ -1820,7 +1820,7 @@ internal String8 py_says(PyCensus *c, Arena *arena, u64 addr) {
         u8 const *text = letters && (kind == 1 || kind == 2 || kind == 4) && some ? py_bytes(c, letters, some) : 0;
         return text ? Str8Copy(arena, py_text(c->arena, text, some / kind, kind, PY_SAYS)) : Str8(0, 0);
     }
-    if (at != PY_NONE && Str8Match(base, Str8Lit("bytes")) && have > c->l.bytes_data) {
+    if (Str8Match(base, Str8Lit("bytes")) && have > c->l.bytes_data) {
         u64 n = Min(GetLE(o + c->l.bytes_size, 8), (u64)(have - c->l.bytes_data));
         return Str8F(arena, "b\"%.*s\"", Str8Expand(Rt_Text(c->arena, o + c->l.bytes_data, n, PY_SAYS)));
     }
@@ -2139,12 +2139,23 @@ internal HeapObject py_object(PyCensus *c, Arena *arena, u32 block, u64 only, u3
         }
     } break;
     case Py_Set: {
-        u64 table = WORD(l->set_table), mask = WORD(l->set_mask);
+        /* (None, a small number or a letter is no object of the heap; nor is the mark of what was taken out, whose type
+         * is called so) */
+        u64 table = WORD(l->set_table), mask = WORD(l->set_mask), taken_out = 0;
         for (u64 i = 0; table && mask < (1u << 24) && i <= mask && r.count < max; i++) {
             u8 const *e = py_bytes(c, table + i * 16, 8);
             u64 to = e ? GetLE(e, 8) : 0;
-            if (py_object_at(c, to) != PY_NONE) /* (else empty, or the mark of one taken out) */
-                py_row_add(&r, Str8(0, 0), 0, to);
+            if (!to || to == taken_out || (only && to != only))
+                continue;
+            if (py_object_at(c, to) == PY_NONE) {
+                u8 const *its = Rt_ReadBytes(c->p, c->arena, to, 16);
+                String8 type = its ? py_type_name(&c->names, GetLE(its + 8, 8)) : Str8(0, 0);
+                if (Str8HasPrefix(type, Str8Lit("<dummy key>")))
+                    taken_out = to;
+                if (!type.size || to == taken_out)
+                    continue;
+            }
+            py_row_add(&r, Str8(0, 0), 0, to);
         }
     } break;
     default:
@@ -3103,7 +3114,7 @@ internal String8 py_whole(PyCensus *c, Arena *arena, u64 addr, u64 most, u64 *al
         else
             OutF(&text, "%s%.*s", i ? ", " : "", Str8Expand(says));
     }
-    OutF(&text, "%s%c", one.field_count < *all ? ", ..." : "", ends[1]);
+    OutF(&text, "%s%c", one.field_count >= *all ? "" : one.field_count ? ", ..." : "...", ends[1]);
     String8 said = Str8Copy(arena, OutString(&text));
     OutRelease(&text);
     return said;
