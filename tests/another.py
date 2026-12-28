@@ -136,5 +136,14 @@ for name, argv in {"one linked statically": [toy, "v", static, "last", said_by_i
         wrong.append(f"{name}: it was given {given}")
     m.close()
 
+# one linked statically has no tap that takes our variables out: what it runs isn't taken for it, nor held at its end
+if os.path.exists(static):
+    os.environ["SAID"] = said_by_it
+    m = Map(static, "runs", toy, "child")
+    news, by = m.until(None, 2)
+    if by or not os.path.exists(said_by_it):
+        wrong.append(f"what a static one runs: {by}, {'' if os.path.exists(said_by_it) else 'never '}came back")
+    m.close()
+
 print("; ".join(wrong), end="")
 sys.exit(1 if wrong else 0)

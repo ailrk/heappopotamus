@@ -186,6 +186,8 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   than 512 bytes were missing, by type as well. So it is with a script that ends in `exec`. Not into
   a program that heappopotamus isn't sure to get into unharmed (linked statically, setuid, not glibc's): then it is said.
 - A program you open has no variable of heappopotamus's: a `bash` handed them on to what it ran.
+- A program linked statically, as Go's often are, hung for ever at the first other program it ran (`git`, `uname`): that one
+  was taken for the program you opened, and held at its end.
 - In a Haskell program that collects many times a second, one field in some hundreds showed the value of another object that
   had come to its place. What isn't known for sure is `?` now; with `--nonmoving-gc` that is so for all that a field points to.
 - By type, a row of a Python program that replaces its objects all the time could show the number of one object and the name

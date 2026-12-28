@@ -220,8 +220,9 @@ __attribute__((constructor)) internal void tap_start(void) {
     }
     TapRing *r = (TapRing *)mem;
     u32 before = r->pid, pid = (u32)getpid();
-    if ((before && before != pid) ||
-        (before && !holes_fill(r))) { /* not the program the ring is for; or nobody reads */
+    /* Not the process the ring is for: one that was started statically linked has no tap to take our variables out, so what it
+     * runs is given them. Or nobody reads */
+    if (r->meant != pid || (before && !holes_fill(r))) {
         munmap(mem, TAP_RING_BYTES(head.cap));
         close(fd);
         return;

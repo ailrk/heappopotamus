@@ -30,7 +30,7 @@
 #include "base_types.h"
 
 #define TAP_MAGIC   0x74707068u /* "hppt" */
-#define TAP_VERSION 3
+#define TAP_VERSION 4
 #define TAP_FRAMES  8 /* return addresses kept per event: the tap's own first */
 
 enum {
@@ -69,7 +69,8 @@ typedef struct {
     u64 beat_ms; /* the reader is alive: it writes the time here; a writer stuck on a full ring gives up when it is stale */
     u64 waits;  /* how often a writer found the ring full */
     u32 others; /* how many times it went on in another program (Tap_Another): counted once that is in the ring */
-    u8 pad0[60];
+    u32 meant;  /* the process that was started, whatever program runs in it: no other's tap takes the ring */
+    u8 pad0[56];
     u64 head; /* the next slot to take (writers) */
     u8 pad1[56];
     u64 tail; /* the next slot to read (the reader) */

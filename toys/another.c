@@ -8,6 +8,7 @@
  *   small       in a thread with the smallest stack there is, with more variables than there is room for on it
  *   fails       one that isn't there; then it goes on, has 200 blocks of 3000 more, by after_it, and waits
  *   children    first, by vfork, fork and posix_spawn, three `child`ren that have 700 blocks each
+ *   runs        runs PROGRAM as a child, waits for its end, then has 200 blocks by after_it, and waits
  *   last, child  see above */
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -101,6 +102,20 @@ int main(int argc, char **argv) {
     }
     first_ones();
     char **next = argv + 2;
+    if (!strcmp(how, "runs")) {
+        int is = 0;
+        pid_t p = fork();
+        if (!p) {
+            execv(next[0], next);
+            _exit(9);
+        }
+        waitpid(p, &is, 0);
+        FILE *said = is ? 0 : fopen(getenv("SAID"), "w");
+        if (said)
+            fputs("it came back", said), fclose(said);
+        after_it();
+        waits();
+    }
     if (!strcmp(how, "threads")) {
         pthread_t t;
         for (int i = 0; i < 8; i++)
@@ -113,6 +128,8 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 1100; i++)
             if (open("/dev/null", O_RDONLY) < 0)
                 break;
+        for (int fd = 1010; fd < 1024; fd++) /* (at a limit of 1024 files the next one couldn't load its libraries) */
+            close(fd);
     } else if (!strcmp(how, "children")) {
         char *child[] = { argv[0], "child", 0 };
         int bad = 0, is = 0;

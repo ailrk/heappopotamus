@@ -316,6 +316,7 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
         sigemptyset(&none);
         sigprocmask(SIG_SETMASK, &none, 0);
         if (!probed) {
+            ring->meant = (u32)getpid();
             setenv("LD_PRELOAD", preload, 1);
             setenv("HEAPPOPOTAMUS_FD", fd_text, 1);
         }
