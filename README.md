@@ -408,6 +408,25 @@ why. A heap over 512 MB is counted without its
 lines, its values and what is new but in use. What only native code holds
 counts as just made.
 
+**Go near a type, and each of its objects has a box of its own**, with what it
+says of itself. An object keeps its box and its place for as long as it is
+there, also where a collector moves it in memory. New ones light up; one that is
+gone leaves its place empty for a look. A click chooses one: its page has its
+fields and who holds it.
+
+- An object that was moved is known again by a value that only it has (a number,
+  a name). Of those that say just the same nobody can tell which is which, and
+  you don't see it. Where it can't be told whether one is new or was changed, it
+  isn't lit, and the type's box says of how many that is so.
+- It can still be wrong in rare cases: where one goes and another comes that has
+  the same number by chance.
+- Up to 5,000 objects have a box each. A type with more opens into groups of
+  1,000, and a group into its objects. Where a collector moves objects, a group
+  is only the first thousand in memory, the second, and so on: after a collection
+  others are in it.
+- C, C++, Rust, Python, Haskell, Java, .NET, Go and Erlang have them. OCaml, PHP
+  and Node.js have no map by type yet, so no boxes; nor has the map by call site.
+
 `o` on a type opens the bytes of its objects, a hundred on a page: over each
 its name, its address, its size and what it says of itself, and each field on
 a tone of its own. Beside them is the object one stands on: its fields; who
@@ -906,6 +925,8 @@ src/
   heap_memory.c        the program's bytes, from wherever they come: as it runs, or kept for a pause
   heap_types.c         the map by type (the grain `type`), as a runtime says it
                        (docs/by-type.md: what one has to answer)
+  heap_objects.c       near a type: a box for each of its objects, and where it stands
+  heap_same.c          which object is which from one look to the next, though a collector moved them
   heap_shape.c         the structure a chunk is in: a look of the chunks it reaches (the grain `shape`)
   heap_order.c         where a shape's chunks are drawn: chains, trees, bands, a table's cells
   heap_held.c          which chunks something points to, asked of all the program's memory

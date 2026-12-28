@@ -9,6 +9,13 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
 
 ### New
 
+- **By type, near a type, each of its objects has a box of its own**, up to
+  5,000; a type with more opens into groups of 1,000. A box stays with its
+  object, in its place, also where a collector moves that in memory; what is new
+  lights up, and what is gone leaves its place empty for a look. Where it can't
+  be told whether an object is new or was changed, the type's box says of how
+  many. For C, C++, Rust, Python, Haskell, Java, .NET, Go and Erlang; not for
+  OCaml, PHP and Node.js, which have no map by type yet.
 - **A C program's map by type**, if it is built with debug info (`cc -g`): so
   many of each struct, in the file that declares it, what points to what, and
   each one's fields and who holds it. It is read from the program as it is:
