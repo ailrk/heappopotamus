@@ -97,6 +97,20 @@ if where:
                and len(re.findall(rf"^0x\S+  {where[1]} .* hold_new, 32 B, \+8$", told, re.M)) == 5 and f"holder, in {os.path.basename(program)}'s data" in told, told)
 told = looked_for("46 51 42 4d 58 49 54 45")
 expect("bytes are told as bytes, and as text", told.split(NL)[0].endswith("  0 times as text, in capitals or not, 324 times as bytes") and "46 51 42 4d 58 49 54 45  50 41 4c 57 48 53 44 4f" in told, told[:600])
+
+# by type: the field it is in, and who holds what it is in
+ask("open", program + T + "type")
+time.sleep(1.5)
+for _ in range(3):
+    ask("refresh", NL + T.join(["0", "0", "3000", "3000", ".1", "", "150"]))
+    ask("index-delta", "0")
+told = looked_for("whoever-")
+expect("by type a place is told by the thing and its field", len(re.findall(r"^0x\S+  whoever-\d+ .* Order\.who, 48 B, \+8$", told, re.M)) == 30, told[:900])
+noted = looked_for("noted-down")
+_, spans = page("1", "found")
+key = next((x[4] for x in spans if len(x) > 4 and x[4] and noted.split(NL)[int(x[0]) - 1].endswith("40 B, +0")), "")
+side = page("1", "found", "panel", key)[0]
+expect("beside it who holds it, by which field", re.search(r"held by\n.*\nOrder +note +\{", side), (key, side, noted[:400]))
 p.stdin.write(b"quit\t0\n")
 p.stdin.close()
 expect("it ends as it should", p.wait(20) == 0)
