@@ -88,6 +88,8 @@ typedef struct {
     /* what the program holds its objects by (0: not told) */
     u64 threads, loaders;         /* where a pointer to the list of threads is, and one to the first loader */
     u32 list_count, list_threads; /* in the list */
+    u32 b_top, b_end;             /* in a thread: how far its buffer is used, and where that ends; 0: not told */
+    u32 b_spare;                  /* what is kept free behind that end */
     u32 t_object, t_stack, t_stack_size, t_sp; /* in a thread */
     u32 cld_next, cp_cache, cache_refs;
 } Jvm;
@@ -357,6 +359,18 @@ internal void jvm_typed_of(Proc *p, Jvm *j, VmTables *v, u64 heap) {
     FIELD(j->cache_refs, "ConstantPoolCache::_resolved_references");
     if (!all)
         j->threads = j->loaders = 0;
+    all = b_true;
+    u32 buffer = (u32)vm_struct(v, NAMES("Thread::_tlab"), &f);
+    all = all && f;
+    FIELD(j->b_top, "ThreadLocalAllocBuffer::_top");
+    FIELD(j->b_end, "ThreadLocalAllocBuffer::_end");
+    j->b_top += buffer;
+    j->b_end += buffer;
+    if (!all)
+        j->b_top = j->b_end = 0;
+    u64 ahead = vm_struct(v, NAMES("ThreadLocalAllocBuffer::_reserve_for_allocation_prefetch"), &f);
+    ahead = f ? sym_u32(p, ahead) : 0; /* (in words) */
+    j->b_spare = Max((j->header + 4 + 7) & ~7u, (u32)Min(ahead, 1024ull) * 8);
 #undef FIELD
 #undef NUMBER
 }
@@ -1784,6 +1798,47 @@ internal void type_count(JvmCensus *c, u32 of, u64 size, b32 young) {
 
 #define JVM_HELD MB(512) /* a heap up to this is held whole while it is looked at */
 
+/* The end of each thread's buffer that isn't used yet. A buffer isn't cleared when it is handed out: what stood there before
+ * the last collection still does, and looks like objects */
+typedef struct {
+    struct {
+        u64 lo, hi;
+    } *items;
+    u32 count;
+} JvmGaps;
+
+/* (To be asked after the spaces and before their bytes: a buffer handed out later lies behind what was in use then, and one
+ * given back since has its end filled) */
+internal JvmGaps buffer_gaps(Proc *p, Jvm *j, Arena *arena) {
+    JvmGaps g = { 0 };
+    if (!j->threads || !j->b_top)
+        return g;
+    b32 ok;
+    u64 list = Rt_ReadWord(p, j->threads, &ok);
+    u32 n = Min(sym_u32(p, list + j->list_count), 1u << 16);
+    u64 at = Rt_ReadWord(p, list + j->list_threads, &ok);
+    g.items = PushArray(arena, __typeof__(*g.items), n + 1);
+    for (u32 i = 0; i < n; i++) {
+        u64 thread = Rt_ReadWord(p, at + (u64)i * 8, &ok);
+        u64 top = thread ? Rt_ReadWord(p, thread + j->b_top, &ok) : 0;
+        u64 end = top ? Rt_ReadWord(p, thread + j->b_end, &ok) : 0;
+        if (top && top <= end && end - top <= GB(1)) {
+            g.items[g.count].lo = top;
+            g.items[g.count++].hi = end + j->b_spare;
+        }
+    }
+    return g;
+}
+
+/* what was read from lo on, without them: where there is 0, no object is */
+internal void gaps_clear(JvmGaps g, u64 lo, u8 *bytes, u64 size) {
+    for (u32 i = 0; i < g.count; i++) {
+        u64 from = Max(g.items[i].lo, lo), to = Min(g.items[i].hi, lo + size);
+        if (from < to)
+            MemZero(bytes + (from - lo), to - from);
+    }
+}
+
 /* All of the heap as it is now, and what of it is in use; false: a collection came between, or it is too big to be held.
  * (All is read before any is looked at: the less time between, the less moves.) data: the reader's to let go */
 internal b32 heap_read(Proc *p, Jvm *j, JvmSpaceList spaces, u32 collections, Arena *data, JvmRead *r) {
@@ -1796,12 +1851,15 @@ internal b32 heap_read(Proc *p, Jvm *j, JvmSpaceList spaces, u32 collections, Ar
     r->bytes = PushArray(data, u8 *, spaces.count + 1);
     r->starts = PushArray(data, u64 *, spaces.count + 1);
     r->reached = PushArray(data, u64 *, spaces.count + 1);
+    JvmGaps gaps = buffer_gaps(p, j, data);
     for (u32 i = 0; i < r->count; i++) {
         u64 lo = r->spaces[i].lo, size = r->spaces[i].top - lo;
         r->bytes[i] = PushArrayNoZero(data, u8, size + 8);
         for (u64 at = 0; at < size; at += STEP)
             if (!read_to(p, lo + at, r->bytes[i] + at, (u32)Min((u64)STEP, size - at)))
                 r->bytes[i] = 0, at = size;
+        if (r->bytes[i])
+            gaps_clear(gaps, lo, r->bytes[i], size);
     }
     if (jvm_collections(p, j) != collections || moves_now(p, j, data))
         return b_false;
@@ -1921,6 +1979,8 @@ internal void count_by_space(Proc *p, Jvm *j, JvmCensus *c, JvmSpaceList spaces,
     u64 big = 0;
     for (u32 i = 0; i < spaces.count; i++)
         big = Max(big, spaces.items[i].top - spaces.items[i].lo);
+    ArenaTemp t = ScratchGet(0, 0);
+    JvmGaps gaps = buffer_gaps(p, j, t.arena);
     Arena *data = ArenaAlloc(big + MB(1));
     for (u32 i = 0; i < spaces.count; i++) {
         JvmSpace const *s = &spaces.items[i];
@@ -1930,12 +1990,15 @@ internal void count_by_space(Proc *p, Jvm *j, JvmCensus *c, JvmSpaceList spaces,
         b32 read = b_true;
         for (u64 at = 0; at < size && read; at += STEP)
             read = read_to(p, s->lo + at, bytes + at, (u32)Min((u64)STEP, size - at));
+        if (read)
+            gaps_clear(gaps, s->lo, bytes, size);
         JvmWalker w = { .p = p, .j = j, .bytes = bytes, .got = read ? size : 0 };
         while (jvm_next(&w))
             type_count(c, census_of(p, j, c, w.k), w.size, s->young && j->collector != Gc_Shenandoah);
         out->unread += s->young ? 0 : read ? w.passed : size;
     }
     ArenaRelease(data);
+    ScratchRelease(t);
 }
 
 /* one count; false: a collection came between, and what was read is half of one heap and half of another */

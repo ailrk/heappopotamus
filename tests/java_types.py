@@ -164,6 +164,21 @@ def all_classes():
     expect(f"every class as the JVM counts it (theirs, ours; of {len(theirs)})", len(theirs) > 200 and len(off) <= 3, off or len(theirs))
 
 
+def without_helper():
+    """nobody asks the JVM for anything (no jcmd: a runtime alone): what stood in a thread's buffer before the collection is no object"""
+    alone = os.path.join(state, "alone")
+    shutil.copytree(os.path.join(os.path.dirname(os.path.realpath(hp)), "runtimes"), os.path.join(alone, "runtimes"))
+    for f in os.listdir(os.path.dirname(os.path.realpath(hp))):
+        if f == os.path.basename(os.path.realpath(hp)) or f.endswith(".so"):
+            shutil.copy2(os.path.join(os.path.dirname(os.path.realpath(hp)), f), alone)
+    out = subprocess.run([os.path.join(alone, os.path.basename(os.path.realpath(hp))), "index", "--after", "3000", "--types", java, "-Xmx256m", *flags, "-cp",
+                          f"{classes}:{jar}", "com.example.shop.Shop", "gc"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace",
+                         env=dict(os.environ, XDG_STATE_HOME=state, XDG_CONFIG_HOME=state)).stdout
+    ours = {f[10]: int(f[3]) + int(f[5]) for f in (l.split(T) for l in out.split(NL)) if f[0] == "type" and len(f) == 11}
+    got = {n: ours.get(f"com.example.shop.Shop${n}") for n in ("Customer", "Order", "Item", "Level")}
+    expect("without a helper", got == dict(Customer=300, Order=1200, Item=3600, Level=3), got)
+
+
 def at_work():
     """a program that throws away and collects all the time: each type is there in each look, only the leak is growing"""
     s = Session("com.example.shop.Busy", "10")
@@ -249,6 +264,7 @@ def never_read():
 of_known_numbers(False)
 of_known_numbers(True)
 all_classes()
+without_helper()
 at_work()
 odd()
 if os.path.exists(os.path.join(classes, "com/example/shop/Waiting.class")):  # (JDK 21 on has them)
