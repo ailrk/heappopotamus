@@ -51,7 +51,9 @@ typedef struct {
     u32 origin; /* abstract_origin or specification's offset */
     u64 size;   /* byte_size; ~0 none */
     i64 value; /* a type's: Go's own description of it (go_type), -1 none; a member's offset (-1 none, a bit field too); a subrange's count; an enumerator's value */
-    u64 low, high, addr; /* a function's range; a global's address */
+    /* A function's range (of one in several pieces the first, which is the one that is run); a global's address. Of code that
+     * a function was put into (T_inlined), and of a block (T_lexical): `low` its first piece in DwFile.pieces, `high` how many */
+    u64 low, high, addr;
     u32 encoding;
     u8 loc; /* where it is: a function's frame base (L_cfa, L_fp); a variable's place from it (L_frame: value) */
     u32 decl_file, decl_line; /* where it is declared: the file's number in its unit's table; line 0: not said */
@@ -78,10 +80,17 @@ typedef struct {
     u64 size;
 } PickType;
 
+/* a stretch of code, by the file's own addresses */
+typedef struct {
+    u64 low, high;
+} Piece;
+
 typedef struct {
     String8 path;
     Die *dies;
     u32 count;
+    Piece *pieces;
+    u32 piece_count, piece_cap;
     u32 *fns; /* the functions with a range, by low */
     u32 fn_count;
     u32 *globals; /* the variables with an address */
@@ -138,17 +147,39 @@ u64 Dw_Size(DwFile *df, i64 i);
 /* as the source calls it: `struct node`, `char *`, `int[2][3]` */
 String8 Dw_Name(Arena *arena, DwFile *df, i64 i);
 
+/* A file's types as DwTypes, taken as they are asked for: each with all it leads to, once */
+typedef struct {
+    DwFile *df;
+    Arena *arena;
+    DwGlobals *out; /* .types */
+    u32 cap;
+    u32 *die_of;     /* of each type taken, its entry */
+    RtCache at;      /* an entry + 1 -> its place + 1 */
+    RtCache defined; /* a struct's name -> the entry that defines it + 1: made when one is only declared */
+    b32 defined_made;
+} DwTree;
+DwTree Dw_TreeMake(Arena *arena, DwFile *df, DwGlobals *out);
+u32 Dw_TreeType(DwTree *t, i64 die); /* its place in out->types; DW_NONE: die is -1 */
+
 /* ---- what is kept of the program's files (heap_dwarf.c) ---- */
 
 /* the function (its DIE) a file address is in: the narrowest range holding it */
 i64 Dw_Function(DwFile *df, u64 vaddr);
 /* what is kept of a program, as long as it is read */
 DwState *Dw_State(Proc *p);
+/* The functions a place in the code of the one at fn is of, as they were written: those put into others by the compiler
+ * first, from the innermost out, fn's last. At most `most`; how many */
+/* entry i, below a function that is at vaddr: is it, with all in it, somewhere else in the code: a block that isn't run, a
+ * function put in at another place? Its variables have no value then, and their places may be another's */
+b32 Dw_Elsewhere(DwFile const *df, i64 i, u64 vaddr);
+u32 Dw_Scopes(DwFile *df, i64 fn, u64 vaddr, i64 *out, u32 most);
 /* A file of the program's, by the path its mappings have (Mapping.path), read as the program sees it: in a container that
  * path may be another file for us, or none. Empty: it can't be had, or is no ELF file */
 ElfFile Dw_Open(Arena *arena, Proc *p, String8 path);
 /* a file's debug info, read the first time it is asked for; 0: it has none */
 DwFile *Dw_File(Proc *p, DwState *s, String8 path);
+/* the file an entry is declared in, as the compiler had it; empty if not said */
+String8 Dw_DeclaredIn(Proc *p, DwFile *df, i64 i, Arena *arena);
 /* what the places of a function's variables count from, in the frame with this frame pointer, at pc */
 b32 Dw_FrameBase(Proc *p, Mappings maps, DwFile *df, i64 fn, u64 pc, u64 fp, u64 *base);
 /* a variable's type: its own, or that of what it is an instance of (inlined) */
@@ -161,6 +192,10 @@ i64 Dw_ChunkHolding(Chunk const *chunks, u32 n, u64 addr);
 /* a chunk's type, and in which file's debug info; that many of it, one after another; -1 if not known */
 i64 Dw_ChunkType(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, Arena *arena,
                  DwFile **file, u64 *how_many, b32 *chosen);
+
+/* of the pointers declared in the function at fn (its variables, parameters; `inlined`: those of what was put into it, too),
+ * the one pointee type as big as size, or that many times; -1 if none or more than one. *count: how many */
+i64 Dw_SiteType(DwFile *df, i64 fn, u64 size, b32 inlined, u64 *count);
 
 /* ---- what the reader picked (heap_dwarf_pick.c) ---- */
 

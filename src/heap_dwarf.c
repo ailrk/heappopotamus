@@ -40,6 +40,45 @@ i64 Dw_Function(DwFile *df, u64 vaddr) {
     return best;
 }
 
+b32 Dw_Elsewhere(DwFile const *df, i64 i, u64 vaddr) {
+    Die const *d = &df->dies[i];
+    if (d->tag != T_inlined && (d->tag != T_lexical || !d->high))
+        return b_false;
+    for (u64 at = d->low; at < d->low + d->high; at++)
+        if (vaddr >= df->pieces[at].low && vaddr < df->pieces[at].high)
+            return b_false;
+    return b_true;
+}
+
+u32 Dw_Scopes(DwFile *df, i64 fn, u64 vaddr, i64 *out, u32 most) {
+    i64 in[16];
+    u32 deep = 0, count = 0;
+    in[deep++] = fn;
+    /* (one in another comes after it, and is deeper) */
+    for (u32 k = (u32)fn + 1; k < df->count && df->dies[k].depth > df->dies[fn].depth && deep < ArrayCount(in); k++) {
+        Die *d = &df->dies[k];
+        if (d->tag != T_inlined)
+            continue;
+        if (!Dw_Elsewhere(df, k, vaddr))
+            in[deep++] = k;
+        else
+            while (k + 1 < df->count && df->dies[k + 1].depth > d->depth)
+                k++;
+    }
+    while (deep && count < most) {
+        /* what is said of it once, for all places it was put into: all that it declares is there */
+        i64 is = in[--deep];
+        for (u32 guard = 0; guard < 4 && df->dies[is].origin; guard++) {
+            i64 origin = Dw_At(df, df->dies[is].origin);
+            if (origin < 0)
+                break;
+            is = origin;
+        }
+        out[count++] = is;
+    }
+    return count;
+}
+
 DwState *Dw_State(Proc *p) {
     b32 fresh;
     DwState *s = Rt_Kept(p, "dwarf", sizeof(DwState), &fresh);
@@ -144,6 +183,14 @@ u32 Dwarf_ChunkFields(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk
     return e.f.count;
 }
 
+String8 Dw_DeclaredIn(Proc *p, DwFile *df, i64 i, Arena *arena) {
+    Die const *d = i >= 0 ? &df->dies[i] : 0;
+    Unit const *unit = d && d->decl_line ? dw_unit(df, d->off) : 0;
+    if (!unit || unit->lines == ~0ull)
+        return Str8(0, 0);
+    return Lines_File(dw_lines(p, df), unit->lines, unit->dir, d->decl_file, arena);
+}
+
 b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, u64 at,
                  u32 most, b32 follow, Arena *arena, TypedObject *out) {
     enum {
@@ -220,11 +267,8 @@ b32 Dwarf_Object(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk cons
 
     i64 core = Dw_Strip(df, type);
     Die const *d = core >= 0 ? &df->dies[core] : 0;
-    Unit const *unit = d && d->decl_line ? dw_unit(df, d->off) : 0;
-    if (unit && unit->lines != ~0ull) {
-        out->decl_path = Lines_File(dw_lines(p, df), unit->lines, unit->dir, d->decl_file, arena);
-        out->decl_line = d->decl_line;
-    }
+    out->decl_path = Dw_DeclaredIn(p, df, core, arena);
+    out->decl_line = out->decl_path.size ? d->decl_line : 0;
     return b_true;
 }
 

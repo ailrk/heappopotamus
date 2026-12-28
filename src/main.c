@@ -46,10 +46,10 @@ internal void usage(void) {
 }
 
 /* a big heap is read in parts, one at each asking (HeapTypes.working): asked until it is whole */
-internal b32 types_whole(Runtime const *rt, Proc *p, Chunk const *its, u32 n, Arena *arena, HeapTypes *heap) {
+internal b32 types_whole(TypeSource const *source, Arena *arena, HeapTypes *heap) {
     for (u32 part = 0; part < 10000; part++) {
         MemZero(heap, sizeof(*heap));
-        if (rt->types(p, its, n, arena, heap))
+        if (Source_Types(source, arena, heap))
             return b_true;
         if (!heap->working)
             break;
@@ -61,43 +61,39 @@ internal b32 types_whole(Runtime const *rt, Proc *p, Chunk const *its, u32 n, Ar
  * links and rooms */
 internal void index_types(Look *look, Proc *p, Arena *arena) {
     static char const *const whose[] = { "own", "library", "runtime" };
-    static char const *const kinds[] = { "value", "thunk", "function", "array", "other", "bytes" };
-    for (u32 id = 1; id < Alloc_Count() && id < 64; id++) {
-        Runtime const *rt = look->runtimes >> id & 1 ? Runtime_Of(id) : 0;
-        if (!rt || !rt->types)
-            continue;
-        Chunk *its = PushArrayNoZero(arena, Chunk, look->count + 1);
-        u32 n = 0;
-        for (u32 i = 0; i < look->count; i++)
-            if (look->chunks[i].allocator == id || (rt->also_malloc && !look->chunks[i].allocator))
-                its[n++] = look->chunks[i];
-        HeapTypes heap;
-        u64 begun = OS_NowMs();
-        if (!types_whole(rt, p, its, n, arena, &heap)) {
-            OS_WriteAll(OS_STDOUT, Str8Lit("types: not now\n"));
-            continue;
-        }
-        u64 took = OS_NowMs() - begun;
-        for (u32 i = 0; i < heap.count; i++) {
-            HeapType *t = &heap.types[i];
-            if (!t->count && !t->young_count)
-                continue;
-            OS_WriteAll(OS_STDOUT,
-                        Str8F(arena, "type\t%s\t%s\t%llu\t%llu\t%llu\t%llu\t%.*s\t%.*s\t%.*s\t%.*s\n", whose[t->whose],
-                              kinds[t->kind], (unsigned long long)t->count, (unsigned long long)t->bytes,
-                              (unsigned long long)t->young_count, (unsigned long long)t->young_bytes,
-                              Str8Expand(t->module), Str8Expand(t->name), Str8Expand(t->made), Str8Expand(t->key)));
-        }
-        for (u32 i = 0; i < heap.link_count; i++)
-            OS_WriteAll(OS_STDOUT, Str8F(arena, "holds\t%llu\t%.*s\t%.*s\n", (unsigned long long)heap.links[i].count,
-                                         Str8Expand(heap.types[heap.links[i].from].key),
-                                         Str8Expand(heap.types[heap.links[i].to].key)));
-        for (u32 i = 0; i < heap.room_count; i++)
-            OS_WriteAll(OS_STDOUT, Str8F(arena, "room\t%llu\t%.*s\n", (unsigned long long)heap.rooms[i].bytes,
-                                         Str8Expand(heap.rooms[i].name)));
-        OS_WriteAll(OS_STDOUT, Str8F(arena, "types of %s: %u chunks, %llu bytes not read, %llu ms\n", rt->language, n,
-                                     (unsigned long long)heap.unread, (unsigned long long)took));
+    static char const *const kinds[] = { "value", "thunk", "function", "array", "other", "bytes", "unknown" };
+    TypeSource source;
+    if (!Source_Of(look, p, arena, &source)) {
+        OS_WriteAll(OS_STDOUT, Str8Lit("types: it has no debug info (cc -g), and no runtime that says its types\n"));
+        return;
     }
+    HeapTypes heap;
+    u64 begun = OS_NowMs();
+    if (!types_whole(&source, arena, &heap)) {
+        OS_WriteAll(OS_STDOUT, heap.never.size ? Str8F(arena, "types: %.*s\n", Str8Expand(heap.never))
+                                               : Str8Lit("types: not now\n"));
+        return;
+    }
+    u64 took = OS_NowMs() - begun;
+    for (u32 i = 0; i < heap.count; i++) {
+        HeapType *t = &heap.types[i];
+        if (!t->count && !t->young_count)
+            continue;
+        OS_WriteAll(OS_STDOUT,
+                    Str8F(arena, "type\t%s\t%s\t%llu\t%llu\t%llu\t%llu\t%.*s\t%.*s\t%.*s\t%.*s\n", whose[t->whose],
+                          kinds[t->kind], (unsigned long long)t->count, (unsigned long long)t->bytes,
+                          (unsigned long long)t->young_count, (unsigned long long)t->young_bytes, Str8Expand(t->module),
+                          Str8Expand(t->name), Str8Expand(t->made), Str8Expand(t->key)));
+    }
+    for (u32 i = 0; i < heap.link_count; i++)
+        OS_WriteAll(OS_STDOUT, Str8F(arena, "holds\t%llu\t%.*s\t%.*s\n", (unsigned long long)heap.links[i].count,
+                                     Str8Expand(heap.types[heap.links[i].from].key),
+                                     Str8Expand(heap.types[heap.links[i].to].key)));
+    for (u32 i = 0; i < heap.room_count; i++)
+        OS_WriteAll(OS_STDOUT, Str8F(arena, "room\t%llu\t%.*s\n", (unsigned long long)heap.rooms[i].bytes,
+                                     Str8Expand(heap.rooms[i].name)));
+    OS_WriteAll(OS_STDOUT, Str8F(arena, "types of %s: %u chunks, %llu bytes not read, %llu ms\n", source.language,
+                                 source.count, (unsigned long long)heap.unread, (unsigned long long)took));
 }
 
 /* what each field is of the chunks named so (their pages' cells' notes), a line each */
@@ -132,7 +128,7 @@ internal void index_fields(Map *map, Proc *p, Arena *arena, String8 index, Strin
     OutRelease(&o);
 }
 
-/* `--values TYPE` (`Main.Node`): the first objects of a runtime's type: `value SAYS SIZE MARKED`, their fields, `field NAME
+/* `--values TYPE` (`Main.Node`; of a C program `Node`): the first objects of a type: `value SAYS SIZE MARKED`, their fields, `field NAME
  * SAYS KIND TO MADE`, whether each is found again (`again 1`), by its mark alone, too (`marked 1`); and of the first what
  * holds it: `held-by SAYS TYPE OFFSET`; and its values of which only the beginning is said, whole: `whole NAME FULL ALL TEXT`;
  * where its own bytes are, if it is some: `data LENGTH` */
@@ -140,84 +136,75 @@ internal void index_values(Look *look, Proc *p, Arena *arena, String8 named) {
     enum {
         SHOWN = 20
     };
-    for (u32 id = 1; id < Alloc_Count() && id < 64; id++) {
-        Runtime const *rt = look->runtimes >> id & 1 ? Runtime_Of(id) : 0;
-        if (!rt || !rt->types || !rt->values)
-            continue;
-        Chunk *its = PushArrayNoZero(arena, Chunk, look->count + 1);
-        u32 n = 0;
-        for (u32 i = 0; i < look->count; i++)
-            if (look->chunks[i].allocator == id || (rt->also_malloc && !look->chunks[i].allocator))
-                its[n++] = look->chunks[i];
-        HeapTypes heap;
-        if (!types_whole(rt, p, its, n, arena, &heap))
-            continue;
-        String8 key = Str8(0, 0);
-        for (u32 i = 0; i < heap.count && !key.size; i++) {
-            HeapType const *t = &heap.types[i];
-            String8 whole =
-                Str8F(arena, "%.*s%s%.*s", Str8Expand(t->module), t->module.size ? "." : "", Str8Expand(t->name));
-            if (t->count + t->young_count && Str8Match(whole, named))
-                key = t->key;
-        }
-        HeapObject *found = PushArray(arena, HeapObject, SHOWN);
-        u64 t0 = OS_NowMs();
-        u32 count = key.size ? rt->values(p, its, n, arena, key, 0, SHOWN, found) : 0;
-        u64 t1 = OS_NowMs();
-        Out o = OutMake();
-        for (u32 i = 0; i < count; i++) {
-            HeapObject const *x = &found[i];
-            OutStr(&o, Str8Lit("value\t"));
-            OutField(&o, x->says);
-            OutF(&o, "\t%u\t%d\n", x->size, x->mark != 0);
-            for (u32 k = 0; k < x->field_count; k++) {
-                ObjectField const *f = &x->fields[k];
-                OutF(&o, "field\t%.*s\t", Str8Expand(f->name));
-                OutField(&o, f->says);
-                OutF(&o, "\t%u\t%.*s\t%.*s\n", f->kind, Str8Expand(f->to_key), Str8Expand(f->made));
-            }
-            HeapObject same;
-            b32 again = rt->value_at && rt->value_at(p, its, n, arena, key, x->addr, x->mark, x->when, &same);
-            OutF(&o, "again\t%d\n", again && Str8Match(same.says, x->says));
-            /* (as if a collection had gone by) */
-            again = rt->value_at && rt->value_at(p, its, n, arena, key, 0, x->mark, x->when + 1, &same);
-            OutF(&o, "marked\t%d\n", again && Str8Match(same.says, x->says));
-            HeapObject one;
-            ObjectField where;
-            OutF(&o, "holders\t%u\n", rt->held_by ? rt->held_by(p, its, n, arena, x->addr, 1, &one, &where) : 0);
-        }
-        for (u32 k = 0; count && rt->value_whole && k <= found[0].field_count; k++) {
-            /* (the last: the object itself) */
-            HeapObject const *x = &found[0];
-            b32 itself = k == x->field_count;
-            String8 says = itself ? x->says : x->fields[k].says;
-            u64 full = itself ? x->full : x->fields[k].full, all = 0;
-            if (!full && (says.size < 3 || !Str8Match(Str8Skip(says, says.size - 3), Str8Lit("..."))))
-                continue;
-            String8 whole =
-                rt->value_whole(p, its, n, arena, key, x->addr, x->mark, x->when, itself ? ~0u : k, 20000, &all);
-            OutF(&o, "whole\t%.*s\t%llu\t%llu\t", Str8Expand(itself ? Str8(0, 0) : x->fields[k].name),
-                 (unsigned long long)full, (unsigned long long)all);
-            OutField(&o, whole);
-            OutStr(&o, Str8Lit("\n"));
-        }
-        if (count && found[0].data_len)
-            OutF(&o, "data\t%llu\n", (unsigned long long)found[0].data_len);
-        u64 t2 = OS_NowMs();
-        HeapObject *by = PushArray(arena, HeapObject, SHOWN);
-        ObjectField *at = PushArray(arena, ObjectField, SHOWN);
-        u32 holders = count && rt->held_by ? rt->held_by(p, its, n, arena, found[0].addr, SHOWN, by, at) : 0;
-        for (u32 i = 0; i < holders && i < SHOWN; i++) {
-            OutStr(&o, Str8Lit("held-by\t"));
-            OutField(&o, by[i].says);
-            OutF(&o, "\t%.*s\t%u\n", Str8Expand(by[i].key), at[i].off);
-        }
-        OutF(&o, "values of %.*s: %u, %u hold the first; %llu ms, %llu for each again, %llu for the holders\n",
-             Str8Expand(named), count, holders, (unsigned long long)(t1 - t0),
-             (unsigned long long)(count ? (t2 - t1) / (2 * count) : 0), (unsigned long long)(OS_NowMs() - t2));
-        OS_WriteAll(OS_STDOUT, OutString(&o));
-        OutRelease(&o);
+    TypeSource source;
+    HeapTypes heap;
+    if (!Source_Of(look, p, arena, &source) || !source.values || !types_whole(&source, arena, &heap))
+        return;
+    String8 key = Str8(0, 0);
+    for (u32 i = 0; i < heap.count && !key.size; i++) {
+        HeapType const *t = &heap.types[i];
+        String8 whole = heap.by_file || !t->module.size
+                            ? t->name
+                            : Str8F(arena, "%.*s.%.*s", Str8Expand(t->module), Str8Expand(t->name));
+        if (t->count + t->young_count && Str8Match(whole, named))
+            key = t->key;
     }
+    HeapObject *found = PushArray(arena, HeapObject, SHOWN);
+    u64 t0 = OS_NowMs();
+    u32 count = key.size ? Source_Values(&source, arena, key, 0, SHOWN, found) : 0;
+    u64 t1 = OS_NowMs();
+    Out o = OutMake();
+    for (u32 i = 0; i < count; i++) {
+        HeapObject const *x = &found[i];
+        OutStr(&o, Str8Lit("value\t"));
+        OutField(&o, x->says);
+        OutF(&o, "\t%u\t%d\n", x->size, x->mark != 0);
+        for (u32 k = 0; k < x->field_count; k++) {
+            ObjectField const *f = &x->fields[k];
+            OutF(&o, "field\t%.*s\t", Str8Expand(f->name));
+            OutField(&o, f->says);
+            OutF(&o, "\t%u\t%.*s\t%.*s\n", f->kind, Str8Expand(f->to_key), Str8Expand(f->made));
+        }
+        HeapObject same;
+        b32 again = Source_ValueAt(&source, arena, key, x->addr, x->mark, x->when, &same);
+        OutF(&o, "again\t%d\n", again && Str8Match(same.says, x->says));
+        /* (as if a collection had gone by) */
+        again = Source_ValueAt(&source, arena, key, 0, x->mark, x->when + 1, &same);
+        OutF(&o, "marked\t%d\n", again && Str8Match(same.says, x->says));
+        HeapObject one;
+        ObjectField where;
+        OutF(&o, "holders\t%u\n", Source_HeldBy(&source, arena, x->addr, 1, &one, &where));
+    }
+    for (u32 k = 0; count && source.value_whole && k <= found[0].field_count; k++) {
+        /* (the last: the object itself) */
+        HeapObject const *x = &found[0];
+        b32 itself = k == x->field_count;
+        String8 says = itself ? x->says : x->fields[k].says;
+        u64 full = itself ? x->full : x->fields[k].full, all = 0;
+        if (!full && (says.size < 3 || !Str8Match(Str8Skip(says, says.size - 3), Str8Lit("..."))))
+            continue;
+        String8 whole = Source_ValueWhole(&source, arena, x, itself ? ~0u : k, 20000, &all);
+        OutF(&o, "whole\t%.*s\t%llu\t%llu\t", Str8Expand(itself ? Str8(0, 0) : x->fields[k].name),
+             (unsigned long long)full, (unsigned long long)all);
+        OutField(&o, whole);
+        OutStr(&o, Str8Lit("\n"));
+    }
+    if (count && found[0].data_len)
+        OutF(&o, "data\t%llu\n", (unsigned long long)found[0].data_len);
+    u64 t2 = OS_NowMs();
+    HeapObject *by = PushArray(arena, HeapObject, SHOWN);
+    ObjectField *at = PushArray(arena, ObjectField, SHOWN);
+    u32 holders = count ? Source_HeldBy(&source, arena, found[0].addr, SHOWN, by, at) : 0;
+    for (u32 i = 0; i < holders && i < SHOWN; i++) {
+        OutStr(&o, Str8Lit("held-by\t"));
+        OutField(&o, by[i].says);
+        OutF(&o, "\t%.*s\t%u\n", Str8Expand(by[i].key), at[i].off);
+    }
+    OutF(&o, "values of %.*s: %u, %u hold the first; %llu ms, %llu for each again, %llu for the holders\n",
+         Str8Expand(named), count, holders, (unsigned long long)(t1 - t0),
+         (unsigned long long)(count ? (t2 - t1) / (2 * count) : 0), (unsigned long long)(OS_NowMs() - t2));
+    OS_WriteAll(OS_STDOUT, OutString(&o));
+    OutRelease(&o);
 }
 
 internal int cmd_index(int argc, char **argv) {

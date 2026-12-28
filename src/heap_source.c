@@ -1,0 +1,102 @@
+/*
+ * Who can say a program's heap by type: a runtime of its own (Runtime.types and what comes with it), or, for memory of
+ * malloc's, its debug info (heap_dwarf_heap.c). The map and its pages ask here and don't know which it is, so that what
+ * is made for one is there for the other. See TypeSource in heap_look.h.
+ */
+
+#include "heap_look.h"
+
+/* the chunks an allocator's runtime answers for, in a look's order */
+internal Chunk *chunks_of(Look const *look, u32 allocator, b32 malloc_too, Arena *arena, u32 *count, u32 *site) {
+    Chunk *its = PushArrayNoZero(arena, Chunk, look->count + 1);
+    u32 n = 0;
+    for (u32 i = 0; i < look->count; i++) {
+        Chunk const *c = &look->chunks[i];
+        if (c->allocator != allocator && (c->allocator || !malloc_too))
+            continue;
+        if (site)
+            site[n] = look->site[i];
+        its[n++] = *c;
+    }
+    *count = n;
+    return its;
+}
+
+b32 Source_Of(Look const *look, Proc *p, Arena *arena, TypeSource *out) {
+    MemZero(out, sizeof(*out));
+    if (!look || !p)
+        return b_false;
+    out->p = p;
+    u32 allocator = 0;
+    Runtime const *rt = Look_TypesOf(look, &allocator);
+    if (rt) {
+        out->rt = rt;
+        out->allocator = allocator;
+        out->language = rt->language ? rt->language : "the runtime";
+        out->moves = rt->moves;
+        out->malloc_too = rt->also_malloc;
+        out->values = rt->values != 0;
+        out->value_at = rt->value_at != 0;
+        out->held_by = rt->held_by != 0;
+        out->places = rt->places != 0;
+        out->value_whole = rt->value_whole != 0;
+        out->chunks = chunks_of(look, allocator, rt->also_malloc, arena, &out->count, 0);
+        return b_true;
+    }
+    if (!Dwarf_Has(p, look->maps))
+        return b_false;
+    out->language = "debug info";
+    out->values = out->value_at = out->held_by = b_true;
+    u32 *site = PushArrayNoZero(arena, u32, look->count + 1);
+    out->chunks = chunks_of(look, 0, b_false, arena, &out->count, site);
+    out->debug = (DwHeap){ .p = p,
+                           .maps = look->maps,
+                           .chunks = out->chunks,
+                           .count = out->count,
+                           .site = site,
+                           .sites = look->sites,
+                           .site_count = look->site_count,
+                           .model = look->model };
+    return b_true;
+}
+
+b32 Source_Has(Look const *look, Proc *p) {
+    return look && p && (Look_TypesOf(look, 0) || Dwarf_Has(p, look->maps));
+}
+
+b32 Source_Types(TypeSource const *s, Arena *arena, HeapTypes *out) {
+    return s->rt ? s->rt->types(s->p, s->chunks, s->count, arena, out) : Dwarf_HeapTypes(&s->debug, arena, out);
+}
+
+u32 Source_Values(TypeSource const *s, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out) {
+    if (!s->values)
+        return 0;
+    return s->rt ? s->rt->values(s->p, s->chunks, s->count, arena, key, skip, max, out)
+                 : Dwarf_HeapValues(&s->debug, arena, key, skip, max, out);
+}
+
+b32 Source_ValueAt(TypeSource const *s, Arena *arena, String8 key, u64 addr, u64 mark, u64 when, HeapObject *out) {
+    if (!s->value_at)
+        return b_false;
+    return s->rt ? s->rt->value_at(s->p, s->chunks, s->count, arena, key, addr, mark, when, out)
+                 : Dwarf_HeapValueAt(&s->debug, arena, key, addr, mark, out);
+}
+
+u32 Source_HeldBy(TypeSource const *s, Arena *arena, u64 addr, u32 max, HeapObject *out, ObjectField *field_of) {
+    if (!s->held_by)
+        return 0;
+    return s->rt ? s->rt->held_by(s->p, s->chunks, s->count, arena, addr, max, out, field_of)
+                 : Dwarf_HeapHeldBy(&s->debug, arena, addr, max, out, field_of);
+}
+
+u32 Source_Places(TypeSource const *s, Arena *arena, String8 key, u32 max, HeapPlace *out, String8 *told) {
+    *told = Str8(0, 0);
+    return s->places ? s->rt->places(s->p, s->chunks, s->count, arena, key, max, out, told) : 0;
+}
+
+String8 Source_ValueWhole(TypeSource const *s, Arena *arena, HeapObject const *of, u32 field, u64 most, u64 *all) {
+    *all = 0;
+    return s->value_whole ? s->rt->value_whole(s->p, s->chunks, s->count, arena, of->key, of->addr, of->mark, of->when,
+                                               field, most, all)
+                          : Str8(0, 0);
+}

@@ -37,7 +37,7 @@ internal i64 sleb(u8 const *b, u64 n, u64 *at) {
 }
 
 typedef struct {
-    String8 info, abbrev, str, line_str, str_offsets, addr;
+    String8 info, abbrev, str, line_str, str_offsets, addr, ranges, rnglists;
 } Sections;
 
 typedef struct {
@@ -63,6 +63,7 @@ typedef struct {
     Sections *sec;
     u64 cu, str_base, addr_base;
     u32 addr_size, version;
+    u64 rng_base, low; /* where its range lists begin; what their offsets count from */
 } Cu;
 
 internal String8 str_at(String8 sec, u64 off) {
@@ -222,6 +223,95 @@ internal b32 form_read(Cu *cu, u32 form, i64 implicit, u64 *at, FormValue *v) {
     return b_true;
 }
 
+internal void piece_add(Arena *a, DwFile *df, u64 low, u64 high) {
+    if (low >= high)
+        return;
+    if (df->piece_count == df->piece_cap) {
+        u32 cap = df->piece_cap ? df->piece_cap * 2 : 1024;
+        Piece *more = PushArrayNoZero(a, Piece, cap);
+        if (df->piece_count)
+            MemCopy(more, df->pieces, df->piece_count * sizeof(Piece));
+        df->pieces = more;
+        df->piece_cap = cap;
+    }
+    df->pieces[df->piece_count++] = (Piece){ low, high };
+}
+
+/* the pieces of code that a function is in, or was put into: a list elsewhere, in one form up to DWARF 4 and in another
+ * since 5 */
+internal void ranges_read(Arena *a, DwFile *df, Cu *cu, u32 form, u64 value) {
+    enum {
+        PIECES = 256
+    };
+    u64 base = cu->low;
+    if (cu->addr_size != 4 && cu->addr_size != 8)
+        return;
+    if (cu->version < 5) {
+        String8 all = cu->sec->ranges;
+        u32 w = cu->addr_size;
+        for (u64 at = value, k = 0; k < PIECES && at <= all.size && all.size - at >= 2 * w; k++, at += 2 * w) {
+            u64 low = GetLE(all.str + at, w), high = GetLE(all.str + at + w, w);
+            if (!low && !high)
+                return;
+            if (low == (w == 8 ? ~0ull : (1ull << (w * 8)) - 1))
+                base = high;
+            else
+                piece_add(a, df, base + low, base + high);
+        }
+        return;
+    }
+    String8 all = cu->sec->rnglists;
+    u64 at = value;
+    if (form == 0x23) { /* by its number, in a table of the unit's */
+        u64 slot = cu->rng_base + value * 4;
+        if (slot > all.size || all.size - slot < 4)
+            return;
+        at = cu->rng_base + GetLE(all.str + slot, 4);
+    }
+    u32 w = cu->addr_size;
+    for (u32 k = 0; k < PIECES && at < all.size; k++) {
+        u8 what = all.str[at++];
+        u64 low = 0, high = 0;
+        b32 whole = what != 5 && what != 6 && what != 7; /* the others have an address as it is */
+        if (!whole && all.size - at < w)
+            return;
+        switch (what) {
+        case 0: /* the end */
+            return;
+        case 1: /* a base, by its number */
+            base = addrx(cu, uleb(all.str, all.size, &at));
+            continue;
+        case 2: /* two addresses by their numbers */
+            low = addrx(cu, uleb(all.str, all.size, &at));
+            high = addrx(cu, uleb(all.str, all.size, &at));
+            break;
+        case 3: /* one, and a length */
+            low = addrx(cu, uleb(all.str, all.size, &at));
+            high = low + uleb(all.str, all.size, &at);
+            break;
+        case 4: /* two offsets from the base */
+            low = base + uleb(all.str, all.size, &at);
+            high = base + uleb(all.str, all.size, &at);
+            break;
+        case 5: /* a base */
+            base = GetLE(all.str + at, w), at += w;
+            continue;
+        case 6: /* two addresses */
+            if (all.size - at < 2 * w)
+                return;
+            low = GetLE(all.str + at, w), high = GetLE(all.str + at + w, w), at += 2 * w;
+            break;
+        case 7: /* an address and a length */
+            low = GetLE(all.str + at, w), at += w;
+            high = low + uleb(all.str, all.size, &at);
+            break;
+        default:
+            return;
+        }
+        piece_add(a, df, low, high);
+    }
+}
+
 internal b32 tag_kept(u32 tag) {
     switch (tag) {
     case T_array:
@@ -269,7 +359,8 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
     if (f.bytes.size) {
         Sections sec = { Elf_Section(t.arena, &f, ".debug_info"),        Elf_Section(t.arena, &f, ".debug_abbrev"),
                          Elf_Section(t.arena, &f, ".debug_str"),         Elf_Section(t.arena, &f, ".debug_line_str"),
-                         Elf_Section(t.arena, &f, ".debug_str_offsets"), Elf_Section(t.arena, &f, ".debug_addr") };
+                         Elf_Section(t.arena, &f, ".debug_str_offsets"), Elf_Section(t.arena, &f, ".debug_addr"),
+                         Elf_Section(t.arena, &f, ".debug_ranges"),      Elf_Section(t.arena, &f, ".debug_rnglists") };
         ok = sec.info.size && sec.abbrev.size;
         u32 cap = 1 << 14, n = 0;
         Die *dies = ok ? PushArrayNoZero(a, Die, cap) : 0;
@@ -320,7 +411,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                 }
                 ab->count = nattr - ab->first;
             }
-            Cu cu = { &sec, cu_at, 8, 8, addr_size, version };
+            Cu cu = { &sec, cu_at, 8, 8, addr_size, version, 12, 0 };
             if (df->unit_count == unit_cap) {
                 unit_cap = unit_cap ? unit_cap * 2 : 64;
                 Unit *more = PushArrayNoZero(a, Unit, unit_cap);
@@ -349,6 +440,8 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                         cu.str_base = v.u;
                     if (aa->name == 0x73)
                         cu.addr_base = v.u;
+                    if (aa->name == 0x74)
+                        cu.rng_base = v.u;
                 }
             }
             /* its DIEs; its language (C's 0x01 0x02 0x0c 0x1d 0x2c) */
@@ -371,6 +464,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                     (u32)die_at, (u16)ab->tag, (u8)Min(depth, 255u), 0, 0, { 0 }, 0, 0, ~0ull, -1, 0, 0, 0, 0, 0, 0, 0
                 };
                 b32 high_offset = b_false, bad = b_false;
+                u32 pieces_at = df->piece_count;
                 for (u32 k = 0; k < ab->count && !bad; k++) {
                     AbbrevAttr *aa = &attrs[ab->first + k];
                     FormValue v;
@@ -400,6 +494,12 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                         break;
                     case 0x11:
                         d.low = v.u;
+                        if (ab->tag == T_compile_unit)
+                            cu.low = v.u;
+                        break;
+                    case 0x55: /* ranges */
+                        if (ab->tag == T_subprogram || ab->tag == T_inlined || ab->tag == T_lexical)
+                            ranges_read(a, df, &cu, aa->form, v.u);
                         break;
                     case 0x12:
                         d.high = v.u;
@@ -484,6 +584,16 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                     break;
                 if (high_offset)
                     d.high += d.low;
+                if (ab->tag == T_inlined || ab->tag == T_lexical) {
+                    if (d.high > d.low)
+                        piece_add(a, df, d.low, d.high);
+                    d.low = pieces_at;
+                    d.high = df->piece_count - pieces_at;
+                } else if (ab->tag == T_subprogram && df->piece_count > pieces_at) {
+                    d.low = df->pieces[pieces_at].low;
+                    d.high = df->pieces[pieces_at].high;
+                    df->piece_count = pieces_at;
+                }
                 d.c = (u8)in_c;
                 if (ab->children)
                     depth++;

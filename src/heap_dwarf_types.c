@@ -151,19 +151,8 @@ u64 Dwarf_Layout(Proc *p, String8 path, String8 type, char const *const *members
 
 /* ---- all that a file's variables lead to, as a tree ---- */
 
-typedef struct {
-    DwFile *df;
-    Arena *arena;
-    DwGlobals *out;
-    u32 cap;
-    u32 *die_of;     /* of each type taken, its die */
-    RtCache at;      /* a die + 1 -> its place + 1 */
-    RtCache defined; /* a struct's name -> the die that defines it + 1: made when one is only declared */
-    b32 defined_made;
-} TypeTree;
-
 /* the definition of a struct that is only declared here (dw_complete looks through the whole file each time) */
-internal i64 tree_complete(TypeTree *t, i64 i) {
+internal i64 tree_complete(DwTree *t, i64 i) {
     DwFile *df = t->df;
     if (i < 0 || !df->dies[i].decl || !df->dies[i].name.size)
         return i;
@@ -192,7 +181,7 @@ internal i64 tree_complete(TypeTree *t, i64 i) {
 }
 
 /* a type's place in the tree; it is filled in by tree_grow */
-internal u32 tree_type(TypeTree *t, i64 die) {
+internal u32 tree_type(DwTree *t, i64 die) {
     if (die < 0)
         return DW_NONE;
     b32 found;
@@ -219,7 +208,7 @@ internal u32 tree_type(TypeTree *t, i64 die) {
 }
 
 /* the types from `from` on, filled in; those they lead to come behind them and are filled in in turn */
-internal void tree_grow(TypeTree *t, u32 from) {
+internal void tree_grow(DwTree *t, u32 from) {
     DwFile *df = t->df;
     for (u32 at = from; at < t->out->type_count; at++) {
         i64 die = t->die_of[at], core = die;
@@ -301,15 +290,25 @@ internal void tree_grow(TypeTree *t, u32 from) {
     }
 }
 
+DwTree Dw_TreeMake(Arena *arena, DwFile *df, DwGlobals *out) {
+    u32 cap = 1 << 10;
+    while (cap < df->count && cap < 1 << 22)
+        cap *= 2;
+    return (DwTree){ .df = df, .arena = arena, .out = out, .at = Rt_CacheMake(arena, cap * 2) };
+}
+
+u32 Dw_TreeType(DwTree *t, i64 die) {
+    u32 from = t->out->type_count, at = tree_type(t, die);
+    tree_grow(t, from);
+    return at;
+}
+
 b32 Dwarf_Globals(Proc *p, Mappings maps, String8 path, Arena *arena, DwGlobals *out) {
     MemZero(out, sizeof(*out));
     DwFile *df = Dw_File(p, Dw_State(p), path);
     if (!df)
         return b_false;
-    u32 cap = 1 << 10;
-    while (cap < df->count && cap < 1 << 22)
-        cap *= 2;
-    TypeTree t = { .df = df, .arena = arena, .out = out, .at = Rt_CacheMake(arena, cap * 2) };
+    DwTree t = Dw_TreeMake(arena, df, out);
     out->globals = PushArray(arena, DwGlobal, df->global_count + 1);
     u64 bias = 0;
     b32 biased = b_false;
@@ -349,7 +348,7 @@ u32 Dwarf_GoClosure(Proc *p, Mappings maps, u64 pc, Arena *arena, DwGlobals *typ
         return 0;
     /* (a tree of its own behind the types there are: one of them may come twice, and `bare` doesn't join the two) */
     DwGlobals own = { 0 };
-    TypeTree t = { .df = df, .arena = arena, .out = &own, .at = Rt_CacheMake(arena, 1 << 14) };
+    DwTree t = { .df = df, .arena = arena, .out = &own, .at = Rt_CacheMake(arena, 1 << 14) };
     *vars = PushArray(arena, DwField, count);
     u32 n = 0;
     for (u32 k = (u32)fn + 1; k < df->count && df->dies[k].depth > df->dies[fn].depth; k++)

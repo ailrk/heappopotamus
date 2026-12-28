@@ -1,0 +1,694 @@
+/*
+ * Going through a program's heap by its debug info, to tell which type each chunk is of.
+ *
+ * First all that is said of each chunk is gathered (Evidence): who made it (heap_dwarf_makers.c); and from the program's
+ * variables on, what each typed pointer that leads to it, or into it, says it is. What such a pointer leads to is gone on
+ * from in turn. Then each chunk is judged by all that was heard of it. That may lead further (an array is one: now its
+ * other elements are gone on from), so it goes round until nothing new comes. At last every chunk is read once more, for
+ * who points to whom.
+ *
+ * A pointer to a struct says how the memory there begins, and no more: half of a program's pointers may be to a header
+ * that all its objects share. What contradicts itself isn't known, and is told so: a wrong type is worse than none.
+ */
+
+#include "heap_dwarf_heap.h"
+
+#define BATCH      256       /* pieces of memory read at once */
+#define PTRS_MOST  4096      /* pointers in one object that are followed */
+#define EDGES_MOST (1 << 25) /* pointers kept, for who holds what */
+#define ROUNDS     12
+#define ROUNDED_BY                                                                                                     \
+    16 /* malloc's own sizes, all one knows of a chunk that was there before: up to so much more than asked for */
+
+/* ---- types ---- */
+
+/* what tells two structs of one name apart: their members' names, places and types */
+internal u64 shape_of(DwGlobals const *all, DwType const *is) {
+    u64 h = is->kind;
+    for (u32 f = 0; f < is->field_count; f++) {
+        DwField const *field = &is->fields[f];
+        h = (h ^ Str8Hash(field->name) ^ field->off << 32) * 0x9e3779b97f4a7c15ull;
+        h = (h ^ (field->type == DW_NONE ? 1 : Str8Hash(all->types[field->type].name))) * 0x94d049bb133111ebull;
+    }
+    return h ^ h >> 32;
+}
+
+internal b32 has_open_end(DwGlobals const *all, DwType const *is) {
+    for (u32 guard = 0; guard < 8 && is->kind == DwType_Struct && is->field_count; guard++) {
+        DwField const *last = &is->fields[is->field_count - 1];
+        if (last->type == DW_NONE)
+            return b_false;
+        is = &all->types[all->types[last->type].bare];
+        if (is->kind == DwType_Array)
+            return !is->count;
+    }
+    return b_false;
+}
+
+internal u32 kind_add(Census *c, Kind made) {
+    b32 found;
+    u64 *slot = Rt_CacheSlot(&c->by_key, Str8Hash(made.key), &found);
+    if (!slot)
+        return NO_KIND;
+    if (found)
+        return (u32)*slot;
+    if (c->kind_count == c->kinds_cap) {
+        u32 cap = c->kinds_cap ? c->kinds_cap * 2 : 256;
+        Kind *more = PushArrayNoZero(c->data, Kind, cap);
+        if (c->kind_count)
+            MemCopy(more, c->kinds, c->kind_count * sizeof(Kind));
+        c->kinds = more;
+        c->kinds_cap = cap;
+    }
+    c->kinds[c->kind_count] = made;
+    *slot = c->kind_count;
+    return c->kind_count++;
+}
+
+/* the kind of a file's type; NO_KIND if it says nothing of memory */
+internal u32 kind_of(Census *c, DwState *s, u32 file, u32 type) {
+    if (type == DW_NONE)
+        return NO_KIND;
+    if (type >= c->kind_cap[file]) {
+        u32 cap = Max(c->types[file].type_count, type + 1) * 2;
+        u32 *more = PushArray(c->data, u32, cap);
+        if (c->kind_cap[file])
+            MemCopy(more, c->kind_of[file], c->kind_cap[file] * sizeof(u32));
+        c->kind_of[file] = more;
+        c->kind_cap[file] = cap;
+    }
+    if (c->kind_of[file][type])
+        return c->kind_of[file][type] - 1;
+    DwGlobals const *all = &c->types[file];
+    DwType const *named = &all->types[type], *is = &all->types[named->bare];
+    if (!is->size || is->kind == DwType_Function || is->kind == DwType_Other)
+        return NO_KIND;
+
+    /* a struct by its own name, else by a typedef's */
+    Die const *die = &s->files[file].dies[c->trees[file].die_of[named->bare]];
+    b32 record = is->kind == DwType_Struct || is->kind == DwType_Union;
+    String8 name = !record ? is->name : die->name.size ? die->name : named->name;
+    Kind made = { .file = file, .type = named->bare, .size = is->size, .kind = Type_Value };
+    if (record) {
+        made.open_end = has_open_end(all, is);
+        made.key =
+            Str8F(c->data, "%.*s/%llu/%08x", Str8Expand(name), (unsigned long long)is->size, (u32)shape_of(all, is));
+    } else {
+        made.row = b_true;
+        made.kind = is->kind == DwType_Letter ? Type_Bytes : Type_Array;
+        name = Str8F(c->data, "%.*s[]", Str8Expand(name));
+        made.key = Str8F(c->data, "%.*s/%llu", Str8Expand(name), (unsigned long long)is->size);
+    }
+    made.name = name;
+    u32 kind = kind_add(c, made);
+    if (kind != NO_KIND)
+        c->kind_of[file][type] = kind + 1;
+    return kind;
+}
+
+/* the kind of what only begins with one of these */
+internal u32 tail_of(Census *c, u32 kind) {
+    if (!c->kinds[kind].tail) {
+        Kind made = c->kinds[kind];
+        made.key = Str8F(c->data, "%.*s+", Str8Expand(made.key));
+        made.name = Str8F(c->data, "begins with %.*s", Str8Expand(made.name));
+        made.begins = b_true;
+        u32 tail = kind_add(c, made);
+        c->kinds[kind].tail = tail == NO_KIND ? kind + 1 : tail + 1;
+    }
+    return c->kinds[kind].tail - 1;
+}
+
+/* the pointers in one of a type, at `off` */
+internal void ptrs_add(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *out, u32 *count, u32 depth,
+                       b32 maybe) {
+    if (type == DW_NONE || depth > 8 || *count >= PTRS_MOST)
+        return;
+    DwType const *is = &c->types[file].types[c->types[file].types[type].bare];
+    if (is->kind == DwType_Pointer) {
+        out[(*count)++] = (KindPtr){ (u32)off, kind_of(c, s, file, is->element), maybe };
+    } else if (is->kind == DwType_Struct || is->kind == DwType_Union) {
+        for (u32 f = 0; f < is->field_count; f++)
+            if (!is->fields[f].bits)
+                ptrs_add(c, s, file, is->fields[f].type, off + is->fields[f].off, out, count, depth + 1,
+                         maybe || is->kind == DwType_Union);
+    } else if (is->kind == DwType_Array && is->element != DW_NONE) {
+        u64 each = c->types[file].types[c->types[file].types[is->element].bare].size;
+        u32 before = *count;
+        for (u64 i = 0; i < is->count && each; i++) {
+            ptrs_add(c, s, file, is->element, off + i * each, out, count, depth + 1, maybe);
+            if (*count == before || *count >= PTRS_MOST)
+                break; /* (none in the first: none in any) */
+        }
+    }
+}
+
+Kind *Kind_WithPtrs(Census *c, DwState *s, u32 kind) {
+    if (!c->kinds[kind].looked) {
+        ArenaTemp t = ScratchGet(&c->data, 1);
+        KindPtr *found = PushArrayNoZero(t.arena, KindPtr, PTRS_MOST);
+        u32 count = 0;
+        ptrs_add(c, s, c->kinds[kind].file, c->kinds[kind].type, 0, found, &count, 0, b_false);
+        /* (making kinds may have moved them: only now is this one's place taken) */
+        Kind *k = &c->kinds[kind];
+        k->ptrs = PushArrayNoZero(c->data, KindPtr, count + 1);
+        if (count)
+            MemCopy(k->ptrs, found, count * sizeof(KindPtr));
+        k->ptr_count = count;
+        k->looked = b_true;
+        ScratchRelease(t);
+    }
+    return &c->kinds[kind];
+}
+
+/* (its tree is begun with the first) */
+u32 Kind_OfDie(Census *c, DwState *s, u32 file, i64 die) {
+    if (die < 0)
+        return NO_KIND;
+    if (!c->trees[file].df)
+        c->trees[file] = Dw_TreeMake(c->data, &s->files[file], &c->types[file]);
+    return kind_of(c, s, file, Dw_TreeType(&c->trees[file], die));
+}
+
+/* has a type a part of that kind at that place, itself or in what it is made of? */
+internal b32 holds_at(Census *c, DwState *s, u32 file, u32 type, u64 off, u32 part, u32 depth) {
+    if (type == DW_NONE || depth > 8)
+        return b_false;
+    if (!off && kind_of(c, s, file, type) == part)
+        return b_true;
+    DwType const is = c->types[file].types[c->types[file].types[type].bare];
+    if (is.kind == DwType_Array && is.element != DW_NONE) {
+        u64 each = c->types[file].types[c->types[file].types[is.element].bare].size;
+        return each && holds_at(c, s, file, is.element, off % each, part, depth + 1);
+    }
+    if (is.kind != DwType_Struct && is.kind != DwType_Union)
+        return b_false;
+    for (u32 f = 0; f < is.field_count; f++) {
+        DwField const *field = &is.fields[f];
+        if (field->bits || field->type == DW_NONE || off < field->off)
+            continue;
+        DwType const *its = &c->types[file].types[c->types[file].types[field->type].bare];
+        b32 open = its->kind == DwType_Array && !its->count; /* (an array without a length has them all) */
+        if ((open || off < field->off + its->size) &&
+            holds_at(c, s, file, field->type, off - field->off, part, depth + 1))
+            return b_true;
+    }
+    return b_false;
+}
+
+internal b32 kind_holds(Census *c, DwState *s, u32 whole, u64 off, u32 part) {
+    return holds_at(c, s, c->kinds[whole].file, c->kinds[whole].type, off, part, 0);
+}
+
+b32 Kind_BeginsWith(Census *c, DwState *s, u32 whole, u32 part) {
+    if (whole == part || kind_holds(c, s, whole, 0, part))
+        return b_true;
+    /* the same members written out in each (a macro, often) */
+    Kind const *w = &c->kinds[whole], *p = &c->kinds[part];
+    DwType const *of = &c->types[w->file].types[w->type], *head = &c->types[p->file].types[p->type];
+    if (of->kind != DwType_Struct || head->kind != DwType_Struct || !head->field_count ||
+        head->field_count > of->field_count)
+        return b_false;
+    for (u32 f = 0; f < head->field_count; f++) {
+        DwField const *a = &of->fields[f], *b = &head->fields[f];
+        if (a->off != b->off || a->type == DW_NONE || b->type == DW_NONE || !Str8Match(a->name, b->name) ||
+            !Str8Match(c->types[w->file].types[a->type].name, c->types[p->file].types[b->type].name))
+            return b_false;
+    }
+    return b_true;
+}
+
+/* ---- what is heard ---- */
+
+internal void follow_add(Census *c, DwState *s, u64 addr, u32 kind, u32 many, u32 root) {
+    if (!many || !Kind_WithPtrs(c, s, kind)->ptr_count)
+        return;
+    Follow *f = PushArrayNoZero(c->queue, Follow, 1); /* (one behind the other: an array) */
+    if (!c->follow_count)
+        c->follow = f;
+    *f = (Follow){ addr, kind, many, root };
+    c->follow_count++;
+}
+
+/* the chunk an address is in; NO_KIND if none */
+internal u32 chunk_of(Census const *c, u64 addr) {
+    u32 at = SortedAfter(c->all, c->count, addr, addr);
+    return at && addr < c->all[at - 1].addr + Max(c->all[at - 1].size, 1ull) ? at - 1 : NO_KIND;
+}
+
+/* is a chunk just as big as so many bytes; or as so many times as many? */
+internal b32 fits(Known const *k, u64 size) {
+    return k->size == size || (k->born == BORN_BEFORE && k->size > size && k->size - size < ROUNDED_BY);
+}
+internal b32 fits_many(Known const *k, u64 size) {
+    u64 rest = k->size % size;
+    return !rest || (k->born == BORN_BEFORE && rest < ROUNDED_BY);
+}
+
+/* may a chunk be one of a kind: is it just as big, or at least, where the type has an open end? */
+internal b32 may_be(Known const *k, Kind const *is) {
+    return fits(k, is->size) || (is->open_end && k->size >= is->size);
+}
+
+/* A value read out of an object at ptrs[at], as a pointer: marks in its lowest bits taken off, where one to such a thing has
+ * none. 0: it is none that can be believed. In a union, the one member whose type the chunk may be; if it may be
+ * another too, or several of it, nobody can say which is there */
+internal u64 believed(Census const *c, KindPtr const *ptrs, u32 count, u32 at, u64 v) {
+    enum {
+        MARKS = 7
+    };
+    u32 to = ptrs[at].to;
+    if (v & MARKS && to != NO_KIND && !c->kinds[to].row && !(c->kinds[to].size & MARKS))
+        v &= ~(u64)MARKS;
+    if (!ptrs[at].maybe)
+        return v;
+    u32 chunk = to == NO_KIND ? NO_KIND : chunk_of(c, v);
+    if (chunk == NO_KIND || c->all[chunk].addr != v || !may_be(&c->all[chunk], &c->kinds[to]))
+        return 0;
+    for (u32 i = 0; i < count; i++) {
+        if (!ptrs[i].maybe || ptrs[i].off != ptrs[at].off || ptrs[i].to == to || ptrs[i].to == NO_KIND)
+            continue;
+        Kind const *other = &c->kinds[ptrs[i].to];
+        if (may_be(&c->all[chunk], other) || fits_many(&c->all[chunk], other->size))
+            return 0;
+    }
+    return v;
+}
+
+/* a pointer to a `to` was read */
+internal void pointer_met(Census *c, DwState *s, u64 v, u32 to) {
+    enum {
+        HEADER = 24 /* before a text: how long it is, and the like */
+    };
+    u32 chunk = to == NO_KIND ? NO_KIND : chunk_of(c, v);
+    if (chunk == NO_KIND)
+        return;
+    Known const *k = &c->all[chunk];
+    Evidence *e = &c->said[chunk];
+    u64 off = v - k->addr;
+    if (c->kinds[to].size > k->size - off)
+        return;
+    if (c->kinds[to].row) {
+        /* (letters are how anything is handed on: numbers and pointers say more) */
+        b32 better = e->row == NO_KIND || (c->kinds[e->row].kind == Type_Bytes && c->kinds[to].kind != Type_Bytes);
+        if (off <= HEADER && better) {
+            e->row = to;
+            e->row_off = (u32)off;
+        }
+        return;
+    }
+    if (!off) {
+        for (u32 i = 0; i < ArrayCount(e->claim); i++) {
+            if (e->claim[i] == to)
+                return;
+            if (e->claim[i] == NO_KIND) {
+                e->claim[i] = to;
+                follow_add(c, s, v, to, 1, 0);
+                return;
+            }
+        }
+        e->more_claims = 1;
+        return;
+    }
+    for (u32 i = 0; i < ArrayCount(e->into); i++) {
+        if (e->into[i] == to && e->at_off[i] == off)
+            break;
+        if (e->into[i] == NO_KIND) {
+            e->into[i] = to;
+            e->at_off[i] = (u32)off;
+            break;
+        }
+    }
+    b32 seen;
+    u64 *slot = Rt_CacheSlot(&c->inside, v, &seen);
+    if (slot && !seen)
+        follow_add(c, s, v, to, 1, 0);
+}
+
+String8 Census_Program(Mappings maps) {
+    for (u32 i = 0; i < maps.count; i++)
+        if (maps.maps[i].executable && maps.maps[i].path.size && maps.maps[i].path.str[0] == '/')
+            return maps.maps[i].path;
+    return Str8(0, 0);
+}
+
+internal u32 root_add(Census *c, String8 name) {
+    if (c->root_count == c->root_cap) {
+        u32 cap = c->root_cap ? c->root_cap * 2 : 256;
+        String8 *more = PushArrayNoZero(c->data, String8, cap);
+        if (c->root_count)
+            MemCopy(more, c->roots, c->root_count * sizeof(String8));
+        c->roots = more;
+        c->root_cap = cap;
+    }
+    c->roots[c->root_count] = name;
+    return FROM_ROOT | c->root_count++;
+}
+
+/* a variable's name, its own or that of what it is an instance of */
+internal String8 name_of(DwFile *df, Die const *v) {
+    i64 origin = !v->name.size && v->origin ? Dw_At(df, v->origin) : -1;
+    return origin >= 0 ? df->dies[origin].name : v->name;
+}
+
+internal void globals_in(Census *c, DwState *s, Proc *p, Mappings maps) {
+    String8 path = Census_Program(maps);
+    DwFile *df = path.size ? Dw_File(p, s, path) : 0;
+    if (!df)
+        return;
+    for (u32 g = 0; g < df->global_count; g++) {
+        Die *v = &df->dies[df->globals[g]];
+        u32 kind = Kind_OfDie(c, s, (u32)(df - s->files), Dw_VarType(df, v));
+        u64 at =
+            kind != NO_KIND && Kind_WithPtrs(c, s, kind)->ptr_count ? Proc_RuntimeAddress(p, maps, path, v->addr) : 0;
+        if (at)
+            follow_add(c, s, at, kind, 1, root_add(c, name_of(df, v)));
+    }
+}
+
+/* the variables of the functions on the threads' stacks: after all that the globals reach, as one may not be set yet */
+internal void frames_in(Census *c, DwState *s, Proc *p, Mappings maps) {
+    b32 fresh;
+    RtFrames *frames = Rt_Kept(p, "frames", sizeof(RtFrames), &fresh);
+    for (u32 f = 0; f < frames->count; f++) {
+        String8 path;
+        u64 vaddr, base;
+        DwFile *df = Proc_FileAddress(p, maps, frames->pc[f], &path, &vaddr) ? Dw_File(p, s, path) : 0;
+        i64 fn = df ? Dw_Function(df, vaddr) : -1;
+        if (fn < 0 || !Dw_FrameBase(p, maps, df, fn, frames->pc[f], frames->fp[f], &base))
+            continue;
+        for (u32 i = (u32)fn + 1; i < df->count && df->dies[i].depth > df->dies[fn].depth; i++) {
+            Die *v = &df->dies[i];
+            if (Dw_Elsewhere(df, i, vaddr)) {
+                while (i + 1 < df->count && df->dies[i + 1].depth > v->depth)
+                    i++;
+                continue;
+            }
+            u32 kind = v->loc == L_frame ? Kind_OfDie(c, s, (u32)(df - s->files), Dw_VarType(df, v)) : NO_KIND;
+            if (kind != NO_KIND && Kind_WithPtrs(c, s, kind)->ptr_count)
+                follow_add(c, s, base + (u64)v->value, kind, 1,
+                           root_add(c, Str8F(c->data, "%.*s in %.*s", Str8Expand(name_of(df, v)),
+                                             Str8Expand(df->dies[fn].name))));
+        }
+    }
+}
+
+void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap) {
+    MemZero(c, sizeof(*c));
+    c->data = ArenaAlloc(GB(8)); /* reserved, not used */
+    c->queue = ArenaAlloc(GB(8));
+    c->heard = ArenaAlloc(GB(8));
+    c->edges = ArenaAlloc((u64)EDGES_MOST * sizeof(Edge) + MB(1));
+    c->by_key = Rt_CacheMake(c->data, 1 << 18);
+    u32 cap = 1 << 12;
+    while (cap < heap->count && cap < 1u << 22)
+        cap *= 2;
+    c->inside = Rt_CacheMake(c->heard, cap * 2);
+    c->doubted = Rt_CacheMake(c->heard, 1 << 16);
+    c->count = heap->count;
+    c->all = PushArrayNoZero(c->data, Known, heap->count + 1);
+    c->said = PushArrayNoZero(c->heard, Evidence, heap->count + 1);
+    for (u32 i = 0; i < heap->count; i++) {
+        Chunk const *of = &heap->chunks[i];
+        c->all[i] = (Known){ .addr = of->addr, .size = of->size, .born = of->born_ns, .kind = NO_KIND };
+        c->said[i] = (Evidence){ .claim = { NO_KIND, NO_KIND },
+                                 .into = { NO_KIND, NO_KIND },
+                                 .row = NO_KIND,
+                                 .made = NO_KIND,
+                                 .weak = NO_KIND };
+    }
+    globals_in(c, s, p, heap->maps);
+    Makers_Ask(c, s, heap);
+    for (u32 i = 0; i < heap->count; i++) {
+        Chunk const *of = &heap->chunks[i];
+        Evidence *e = &c->said[i];
+        Choice *choice = s->choice_count ? Dw_ChoiceOf(s, of, heap->sites[heap->site[i]].pc) : 0;
+        u32 kind = choice ? Kind_OfDie(c, s, choice->file, choice->type) : NO_KIND;
+        if (kind != NO_KIND && c->kinds[kind].size <= of->size) {
+            e->made = kind;
+            e->chosen = 1;
+        }
+        if (e->chosen)
+            follow_add(c, s, of->addr, e->made, 1, 0);
+    }
+}
+
+void Census_Free(Census *c) {
+    Arena *all[] = { c->data, c->queue, c->edges, c->heard };
+    for (u32 i = 0; i < ArrayCount(all); i++)
+        if (all[i])
+            ArenaRelease(all[i]);
+    MemZero(c, sizeof(*c));
+}
+
+/* ---- and what it comes to ---- */
+
+typedef struct {
+    u32 kind, many, off;
+} Verdict;
+
+/* do the pointers into a chunk fit one that has so many of a kind, one behind the other? */
+internal b32 fits_inside(Census *c, DwState *s, Evidence const *e, u32 kind) {
+    u64 size = c->kinds[kind].size;
+    for (u32 i = 0; i < ArrayCount(e->into); i++) {
+        if (e->into[i] == NO_KIND)
+            continue;
+        u64 at = e->at_off[i] % size;
+        if (!(e->into[i] == kind && !at) && !kind_holds(c, s, kind, at, e->into[i]))
+            return b_false;
+    }
+    return b_true;
+}
+
+/* the struct that all pointers to a chunk's beginning are to, or to the beginning of; NO_KIND if they don't agree */
+internal u32 claimed(Census *c, DwState *s, Evidence const *e) {
+    u32 a = e->claim[0], b = e->claim[1];
+    if (e->more_claims)
+        return NO_KIND;
+    if (b == NO_KIND || Kind_BeginsWith(c, s, a, b))
+        return a;
+    return Kind_BeginsWith(c, s, b, a) ? b : NO_KIND;
+}
+
+/* one of a kind in a chunk that is bigger: what the rest is, isn't known, unless the type itself says so */
+internal Verdict with_tail(Census *c, u32 kind) {
+    return (Verdict){ c->kinds[kind].open_end ? kind : tail_of(c, kind), 1, 0 };
+}
+
+/* does what the maker says of a chunk go together with all pointers to it, and into it? */
+internal b32 made_agrees(Census *c, DwState *s, Evidence const *e) {
+    if (e->more_claims || !fits_inside(c, s, e, e->made))
+        return b_false;
+    for (u32 i = 0; i < ArrayCount(e->claim); i++)
+        if (e->claim[i] != NO_KIND && !Kind_BeginsWith(c, s, e->made, e->claim[i]))
+            return b_false;
+    return b_true;
+}
+
+/* one maker's word on chunks of one type: a key */
+internal u64 maker_word(Known const *k, Evidence const *e) {
+    return ((u64)k->name + 1) << 32 | e->made;
+}
+
+/* does one of the two begin with the other? */
+internal b32 one_of_two(Census *c, DwState *s, u32 a, u32 b) {
+    return Kind_BeginsWith(c, s, a, b) || Kind_BeginsWith(c, s, b, a);
+}
+
+internal Verdict judged(Census *c, DwState *s, u32 chunk) {
+    Known const *k = &c->all[chunk];
+    Evidence const *e = &c->said[chunk];
+    Verdict const none = { NO_KIND, 0, 0 };
+    if (e->chosen)
+        return (Verdict){ e->made, (u32)Max(k->size / c->kinds[e->made].size, 1ull), 0 };
+
+    /* a pointer to a struct that is just as big as the chunk; and all else that is said goes together with it. If not, one of
+     * them is an old pointer, to what was there before, or a type was wrong that led here: nobody can say which */
+    u32 just = NO_KIND;
+    for (u32 i = 0; i < ArrayCount(e->claim); i++)
+        if (e->claim[i] != NO_KIND && fits(k, c->kinds[e->claim[i]].size) &&
+            (just == NO_KIND || e->claim[i] == e->made))
+            just = e->claim[i];
+    if (just != NO_KIND) {
+        b32 agreed = fits_inside(c, s, e, just) && (e->made == NO_KIND || one_of_two(c, s, just, e->made));
+        for (u32 i = 0; i < ArrayCount(e->claim); i++)
+            agreed = agreed && (e->claim[i] == NO_KIND || one_of_two(c, s, just, e->claim[i]));
+        return agreed ? (Verdict){ just, 1, 0 } : none;
+    }
+
+    /* who made it says so, and no pointer says otherwise */
+    b32 any = e->claim[0] != NO_KIND;
+    if (e->made != NO_KIND) {
+        b32 doubted;
+        (void)Kept_Has(&c->doubted, maker_word(k, e), &doubted);
+        if (made_agrees(c, s, e) && (any || (e->made_sure && !doubted)))
+            return (Verdict){ e->made, 1, 0 };
+    }
+    if (any) {
+        u32 kind = claimed(c, s, e);
+        if (kind == NO_KIND)
+            return none;
+        if (c->kinds[kind].open_end)
+            return with_tail(c, kind);
+        if (!fits_inside(c, s, e, kind))
+            return none; /* others lie in it, too: somebody cuts it into pieces */
+        u64 many = k->size / c->kinds[kind].size;
+        if (fits_many(k, c->kinds[kind].size) && !c->kinds[kind].header)
+            return (Verdict){ kind, (u32)Min(many, (u64)0xffffffff), 0 };
+        return with_tail(c, kind);
+    }
+    if (e->row != NO_KIND && e->into[0] == NO_KIND) { /* (no struct lies in a text) */
+        u64 each = c->kinds[e->row].size, room = k->size - e->row_off;
+        return (Verdict){ e->row, (u32)Min(room / each, (u64)0xffffffff), e->row_off };
+    }
+    if (c->weak_too && e->weak != NO_KIND && e->into[0] == NO_KIND) {
+        Kind const *is = &c->kinds[e->weak];
+        if (e->weak_several || is->row)
+            return (Verdict){ e->weak, (u32)Min(k->size / is->size, (u64)0xffffffff), 0 };
+        return with_tail(c, e->weak);
+    }
+    return none;
+}
+
+/* every chunk judged by what was heard so far, and gone on from where that says more of it than was known */
+internal void judge_all(Census *c, DwState *s) {
+    /* what others begin with; and whose word is wrong of one: then it is not to be taken for the others either */
+    for (u32 i = 0; i < c->count; i++) {
+        Evidence const *e = &c->said[i];
+        b32 known;
+        if (e->made != NO_KIND && !e->chosen && !made_agrees(c, s, e))
+            (void)Rt_CacheSlot(&c->doubted, maker_word(&c->all[i], e), &known);
+        for (u32 q = 0; q < ArrayCount(e->claim); q++) {
+            u32 kind = e->claim[q];
+            if (kind == NO_KIND || c->kinds[kind].open_end || c->kinds[kind].header)
+                continue;
+            if (!fits_many(&c->all[i], c->kinds[kind].size) && fits_inside(c, s, e, kind))
+                c->kinds[kind].header = b_true;
+        }
+    }
+    for (u32 i = 0; i < c->count; i++) {
+        Verdict v = judged(c, s, i);
+        Known *k = &c->all[i];
+        k->kind = v.kind;
+        k->many = v.many;
+        k->off = v.off;
+        Evidence *e = &c->said[i];
+        if (v.kind == NO_KIND || e->followed >= v.many)
+            continue;
+        follow_add(c, s, k->addr + v.off + e->followed * c->kinds[v.kind].size, v.kind, v.many - e->followed, 0);
+        e->followed = v.many;
+    }
+}
+
+/* ---- going on ---- */
+
+/* `count` pieces of memory read, and each pointer in them told to `meet` */
+typedef void Meet(Census *c, DwState *s, u64 v, u32 to, u32 from);
+internal void read_all(Census *c, DwState *s, Proc *p, Follow const *items, u32 count, Meet *meet) {
+    ArenaTemp t = ScratchGet(0, 0);
+    u64 src[BATCH];
+    u8 *dst[BATCH];
+    u32 len[BATCH], got[BATCH];
+    for (u32 i = 0; i < count; i++) {
+        src[i] = items[i].addr;
+        len[i] = (u32)Min(c->kinds[items[i].kind].size * items[i].many, (u64)READ_MOST);
+        dst[i] = PushArrayNoZero(t.arena, u8, len[i] + 8);
+    }
+    Proc_ReadMany(p, src, dst, len, got, count);
+    for (u32 i = 0; i < count; i++) {
+        Kind const *k = &c->kinds[items[i].kind];
+        KindPtr const *ptrs = k->ptrs; /* (kinds may move, and their pointers not) */
+        u32 ptr_count = k->ptr_count, many = items[i].many, from = items[i].root;
+        u64 size = k->size;
+        for (u32 e = 0; e < many && e * size < got[i]; e++)
+            for (u32 q = 0; q < ptr_count; q++) {
+                u64 at = e * size + ptrs[q].off, v = at + 8 <= got[i] ? GetLE(dst[i] + at, 8) : 0;
+                if (v)
+                    v = believed(c, ptrs, ptr_count, q, v);
+                if (v)
+                    meet(c, s, v, ptrs[q].to, from);
+            }
+    }
+    ScratchRelease(t);
+}
+
+internal void meet_said(Census *c, DwState *s, u64 v, u32 to, u32 from) {
+    Unused(from);
+    pointer_met(c, s, v, to);
+}
+
+internal void meet_link(Census *c, DwState *s, u64 v, u32 to, u32 from) {
+    Unused(s);
+    Unused(to);
+    u32 chunk = chunk_of(c, v);
+    if (chunk == NO_KIND || c->edge_count == EDGES_MOST)
+        return;
+    Edge *e = PushArrayNoZero(c->edges, Edge, 1);
+    if (!c->edge_count)
+        c->edge = e;
+    *e = (Edge){ from, chunk };
+    c->edge_count++;
+}
+
+/* nothing is left to go on from: what comes next. The threads' frames, then the weaker words, then once more all over
+ * for the links */
+internal void stage_next(Census *c, DwState *s, Proc *p, Mappings maps) {
+    if (!c->frames_in) {
+        c->frames_in = b_true;
+        frames_in(c, s, p, maps);
+        return;
+    }
+    u32 before = c->follow_count;
+    judge_all(c, s);
+    if (c->follow_count > before && ++c->rounds < ROUNDS)
+        return;
+    if (!c->weak_too) {
+        c->weak_too = b_true;
+        c->rounds = 0;
+        return;
+    }
+    c->stage = Walk_Links;
+    c->head = 0;
+    ArenaRelease(c->heard);
+    c->heard = 0;
+    c->said = 0;
+}
+
+b32 Census_Continue(Census *c, DwState *s, Proc *p, Mappings maps, u64 ms, u32 *part) {
+    u64 begun = OS_NowMs();
+    while (c->stage != Walk_Done) {
+        if (OS_NowMs() - begun > ms) {
+            *part = c->stage == Walk_Links ? 70 + (u32)((u64)29 * c->linked / Max(c->count, 1u))
+                                           : 1 + (u32)((u64)68 * c->head / Max(c->follow_count, 1u));
+            return b_false;
+        }
+        if (c->stage == Walk_Follow) {
+            u32 n = Min(c->follow_count - c->head, (u32)BATCH);
+            if (!n) {
+                stage_next(c, s, p, maps);
+                continue;
+            }
+            Follow items[BATCH];
+            MemCopy(items, c->follow + c->head, n * sizeof(Follow));
+            c->head += n;
+            read_all(c, s, p, items, n, meet_said);
+            continue;
+        }
+        /* the variables, then every chunk of a type with pointers */
+        Follow items[BATCH];
+        u32 n = 0;
+        for (; c->head < c->follow_count && n < BATCH; c->head++)
+            if (c->follow[c->head].root)
+                items[n++] = c->follow[c->head];
+        for (; c->head == c->follow_count && c->linked < c->count && n < BATCH; c->linked++) {
+            Known const *k = &c->all[c->linked];
+            if (k->kind != NO_KIND && Kind_WithPtrs(c, s, k->kind)->ptr_count)
+                items[n++] = (Follow){ k->addr + k->off, k->kind, k->many, c->linked };
+        }
+        if (n)
+            read_all(c, s, p, items, n, meet_link);
+        else if (c->linked == c->count)
+            c->stage = Walk_Done;
+    }
+    return b_true;
+}

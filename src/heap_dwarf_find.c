@@ -6,14 +6,17 @@
 
 #include "heap_dwarf.h"
 
-/* of the pointers declared in the function at fn (its variables, parameters, those of what it inlined),
- * the one pointee type as big as size, or that many times; -1 if none or more than one. *count: how many */
-internal i64 dw_site_type(DwFile *df, i64 fn, u64 size, u64 *count) {
+i64 Dw_SiteType(DwFile *df, i64 fn, u64 size, b32 inlined, u64 *count) {
     i64 exact = -1, divides = -1;
     b32 exact_many = b_false, divides_many = b_false;
     u64 div_n = 0;
     for (u32 k = (u32)fn + 1; k < df->count && df->dies[k].depth > df->dies[fn].depth; k++) {
         Die *v = &df->dies[k];
+        if (v->tag == T_inlined && !inlined) {
+            while (k + 1 < df->count && df->dies[k + 1].depth > v->depth)
+                k++;
+            continue;
+        }
         if (v->tag != T_variable && v->tag != T_param)
             continue;
         u32 type = v->type;
@@ -153,6 +156,11 @@ internal void dw_by_pointers(Proc *p, Mappings maps, DwState *s, u32 fi, DwFile 
                     continue;
                 for (u32 k = (u32)fn + 1; k < df->count && df->dies[k].depth > df->dies[fn].depth && tail < cap; k++) {
                     Die *v = &df->dies[k];
+                    if (Dw_Elsewhere(df, k, vaddr)) {
+                        while (k + 1 < df->count && df->dies[k + 1].depth > v->depth)
+                            k++;
+                        continue;
+                    }
                     i64 t = v->loc == L_frame ? Dw_VarType(df, v) : -1;
                     u64 size = t >= 0 ? Dw_Size(df, t) : 0;
                     if (size && size <= 65536 && dw_has_pointers(df, t, 0))
@@ -236,7 +244,7 @@ i64 Dw_ChunkType(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk cons
     if (type < 0 && site_pc && Proc_FileAddress(p, maps, site_pc - 1, &path, &vaddr) && (df = Dw_File(p, s, path))) {
         i64 fn = Dw_Function(df, vaddr);
         if (fn >= 0)
-            type = dw_site_type(df, fn, c->size, &count);
+            type = Dw_SiteType(df, fn, c->size, b_true, &count);
     }
     /* by a pointer to it, from the program's globals (once in a while: what is reached is kept) */
     if (type < 0 && OS_NowMs() - s->walked_ms > 5000) {

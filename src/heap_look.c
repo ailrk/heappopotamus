@@ -368,6 +368,7 @@ Look *Look_Take(Watch *w) {
     look->arena = arena;
     look->refs = 1;
     look->serial = ++w->serial;
+    look->model = w->model;
     Proc *p = w->proc;
     Model *m = w->model;
     /* It may be another program by now (exec): asked before anything is read of it, as what was learned of the

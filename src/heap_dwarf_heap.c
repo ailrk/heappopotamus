@@ -1,0 +1,385 @@
+/*
+ * All of a program's malloc'd memory by type, from its debug info: how many there are of each struct, what points to
+ * what, and single ones with their fields. It answers what a runtime answers of its own heap (Runtime.types and what
+ * comes with it), so that to the map a C program is one more source of types.
+ *
+ * Which chunk is of which type is found by going through the heap (heap_dwarf_census.c). Of a big one that takes a while:
+ * a piece of it is done at each asking, on the list of chunks of the first (HeapTypes.working).
+ *
+ * An object is one struct: a chunk of ten has ten. Letters and numbers one after another are one object, a text or a row
+ * of numbers. What has no known type is told by the function that made it, and never guessed at.
+ */
+
+#include "heap_dwarf_heap.h"
+
+#define PIECE_MS 250 /* of the work, at one asking */
+
+/* the last whole answer, and the one that is being made */
+typedef struct {
+    b32 asked, has; /* Dwarf_Has */
+    Census rooms[2];
+    Census *done, *going; /* in those; 0: none */
+} HeapKept;
+
+internal u64 mark_of(Known const *k, u64 at) {
+    u64 x = (k->addr + at) ^ k->born * 0x9e3779b97f4a7c15ull;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+    x ^= x >> 31;
+    return x ? x : 1;
+}
+
+/* ---- what it came to ---- */
+
+/* the program's own, or what came with the system: by where it is declared. *module: that file, `dict.h`, as C has no
+ * other name for what belongs together */
+internal u8 kind_whose(Census const *c, DwState *s, Proc *p, Kind const *k, Arena *arena, String8 *module) {
+    *module = Str8(0, 0);
+    static char const *const systems[] = { "/usr/", "/nix/store/", "/opt/", "/lib/" };
+    if (k->row) {
+        *module = Str8Lit("texts and rows");
+        return Whose_Library; /* the language's: letters, numbers */
+    }
+    ArenaTemp t = ScratchGet(&arena, 1);
+    String8 path = Dw_DeclaredIn(p, &s->files[k->file], c->trees[k->file].die_of[k->type], t.arena);
+    u8 whose = Whose_Own;
+    for (u32 i = 0; i < ArrayCount(systems); i++)
+        if (Str8HasPrefix(path, Str8C(systems[i])))
+            whose = Whose_Library;
+    usize name = path.size;
+    while (name && path.str[name - 1] != '/')
+        name--;
+    *module = Str8Copy(arena, Str8Skip(path, name));
+    ScratchRelease(t);
+    return whose;
+}
+
+internal void census_told(Census *c, DwState *s, Proc *p, Arena *arena, HeapTypes *out) {
+    HeapType *types = PushArray(arena, HeapType, c->kind_count + c->name_count + 1);
+    u32 *of_kind = PushArrayNoZero(arena, u32, c->kind_count + 1), count = 0;
+    HeapType *unknown = PushArray(arena, HeapType, c->name_count + 1);
+    for (u32 k = 0; k < c->kind_count; k++)
+        c->kinds[k].count = c->kinds[k].bytes = 0;
+    for (u32 i = 0; i < c->count; i++) {
+        Known const *x = &c->all[i];
+        out->malloc_bytes += x->size;
+        if (x->kind == NO_KIND) {
+            unknown[x->name].count++;
+            unknown[x->name].bytes += x->size;
+            continue;
+        }
+        Kind *k = &c->kinds[x->kind];
+        k->count += k->row ? 1 : x->many;
+        k->bytes += x->size;
+    }
+    out->malloc_count = c->count;
+    for (u32 k = 0; k < c->kind_count; k++) {
+        Kind const *is = &c->kinds[k];
+        of_kind[k] = NO_KIND;
+        if (!is->count)
+            continue;
+        of_kind[k] = count;
+        String8 module;
+        u8 whose = kind_whose(c, s, p, is, arena, &module);
+        types[count++] = (HeapType){ .key = Str8Copy(arena, is->key),
+                                     .name = Str8Copy(arena, is->name),
+                                     .module = module,
+                                     .whose = whose,
+                                     .kind = is->kind,
+                                     .count = is->count,
+                                     .bytes = is->bytes };
+    }
+    for (u32 i = 0; i < c->name_count; i++) {
+        if (!unknown[i].count)
+            continue;
+        HeapType *u = &types[count++];
+        *u = unknown[i];
+        u->kind = Type_Unknown;
+        u->name = Str8Copy(arena, c->names[i]);
+        u->key = Str8F(arena, "?/%.*s", Str8Expand(u->name));
+    }
+    out->types = types;
+    out->count = count;
+
+    /* which points to which: by pairs */
+    ArenaTemp t = ScratchGet(&arena, 1);
+    enum {
+        LINKS = 1 << 16
+    };
+    RtCache pairs = Rt_CacheMake(t.arena, LINKS * 2);
+    out->links = PushArrayNoZero(arena, HeapTypeLink, LINKS);
+    for (u32 i = 0; i < c->edge_count; i++) {
+        Edge e = c->edge[i];
+        if (e.from & FROM_ROOT || c->all[e.from].kind == NO_KIND || c->all[e.to].kind == NO_KIND)
+            continue;
+        u32 from = of_kind[c->all[e.from].kind], to = of_kind[c->all[e.to].kind];
+        b32 found;
+        u64 *slot = Rt_CacheSlot(&pairs, ((u64)from << 32 | to) + 1, &found);
+        if (!slot)
+            continue;
+        if (!found) {
+            *slot = out->link_count;
+            out->links[out->link_count++] = (HeapTypeLink){ from, to, 0 };
+        }
+        out->links[*slot].count++;
+    }
+    ScratchRelease(t);
+    out->by_file = b_true;
+    out->counted = b_true; /* (what was not freed is there, whether anybody uses it or not) */
+    out->told = Str8Lit("what is declared under /usr, /nix/store, /opt or /lib came with the system or a library");
+}
+
+internal HeapKept *heap_kept(Proc *p) {
+    b32 fresh;
+    return Rt_Kept(p, "dwarf heap", sizeof(HeapKept), &fresh);
+}
+
+b32 Dwarf_Has(Proc *p, Mappings maps) {
+    HeapKept *kept = heap_kept(p);
+    String8 path = Census_Program(maps);
+    if (!kept->asked && path.size) {
+        kept->asked = b_true;
+        ArenaTemp t = ScratchGet(0, 0);
+        ElfFile file = Dw_Open(t.arena, p, path);
+        kept->has = Elf_Section(t.arena, &file, ".debug_info").size > 0;
+        ScratchRelease(t);
+    }
+    return kept->has;
+}
+
+b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out) {
+    Proc *p = heap->p;
+    HeapKept *kept = heap_kept(p);
+    DwState *s = Dw_State(p);
+    MemZero(out, sizeof(*out));
+    if (!kept->going) {
+        kept->going = &kept->rooms[kept->done == &kept->rooms[0]];
+        Census_Begin(kept->going, p, s, heap);
+    }
+    Census *c = kept->going;
+    if (!s->file_count) {
+        out->never = Str8Lit("it has no debug info (cc -g)");
+        Census_Free(c);
+        kept->going = 0;
+        return b_false;
+    }
+    if (!Census_Continue(c, s, p, heap->maps, PIECE_MS, &out->working))
+        return b_false;
+    if (kept->done)
+        Census_Free(kept->done);
+    kept->done = c;
+    kept->going = 0;
+    census_told(c, s, p, arena, out);
+    return b_true;
+}
+
+/* ---- single objects ---- */
+
+/* the chunk of the census an address is in, if it is still the one it was; NO_KIND if none */
+internal u32 still_known(Census const *c, DwHeap const *heap, u64 addr) {
+    u32 at = SortedAfter(c->all, c->count, addr, addr);
+    if (!at || addr >= c->all[at - 1].addr + Max(c->all[at - 1].size, 1ull))
+        return NO_KIND;
+    Known const *k = &c->all[at - 1];
+    u32 now = SortedFrom(heap->chunks, heap->count, addr, k->addr);
+    b32 same = now < heap->count && heap->chunks[now].addr == k->addr && heap->chunks[now].size == k->size &&
+               heap->chunks[now].born_ns == k->born;
+    return same ? at - 1 : NO_KIND;
+}
+
+internal u32 kind_by_key(Census *c, String8 key) {
+    for (u32 k = 0; k < c->kind_count; k++)
+        if (Str8Match(c->kinds[k].key, key))
+            return k;
+    return NO_KIND;
+}
+
+/* does a pointer lead to the beginning of a chunk of the very type it is declared to? */
+internal b32 points_to_its_type(Census const *c, DwHeap const *heap, TypedField const *part) {
+    u64 to = part->kind == Value_Pointer && part->bytes ? GetLE(part->bytes, 8) : 0;
+    u32 in = to ? still_known(c, heap, to) : NO_KIND;
+    if (in == NO_KIND || c->all[in].addr != to || c->all[in].kind == NO_KIND || c->kinds[c->all[in].kind].row)
+        return b_false;
+    String8 name = c->kinds[c->all[in].kind].name;
+    return Str8FindSubstr(part->type, name) != STR8_NOT_FOUND;
+}
+
+/* the object of a chunk that begins at `at` in it: its fields said by the type, each pointer with what it leads to */
+internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u64 at, Arena *arena, HeapObject *out) {
+    enum {
+        FIELDS = 200,
+        TEXT = 80
+    };
+    Known const *k = &c->all[chunk];
+    Kind const *kind = &c->kinds[k->kind];
+    u64 size = kind->row ? kind->size * k->many : kind->size;
+    at += k->off;
+    MemZero(out, sizeof(*out));
+    u32 len = (u32)Min(size, (u64)READ_MOST);
+    u8 *bytes = Rt_ReadBytes(heap->p, arena, k->addr + at, len);
+    if (!bytes)
+        return b_false;
+    *out = (HeapObject){ .addr = k->addr + at,
+                         .mark = mark_of(k, at),
+                         .size = (u32)Min(size, (u64)0xffffffff),
+                         .key = Str8Copy(arena, kind->key) };
+    if (kind->kind == Type_Bytes) {
+        u64 text = 0;
+        while (text < len && bytes[text])
+            text++;
+        u64 shown = Min(text, (u64)TEXT);
+        out->says = Str8F(arena, "\"%.*s\"", Str8Expand(Rt_Text(arena, bytes, shown, TEXT)));
+        out->full = shown < text ? text : 0;
+        out->data = out->addr;
+        out->data_len = size;
+        return b_true;
+    }
+    DwFile *df = &s->files[kind->file];
+    u32 die = c->trees[kind->file].die_of[kind->type];
+    PageView view = { bytes, len, 0, 0, len };
+    Emit e = { .p = heap->p, .df = df, .arena = arena, .pg = &view, .typed = b_true, .keep_to = FIELDS };
+    e.chunks = heap->chunks;
+    e.chunk_count = heap->count;
+    for (u32 i = 0; i < (kind->row ? k->many : 1u) && e.part_count < FIELDS && i * kind->size < len; i++)
+        Dw_EmitType(&e, die, i * kind->size, kind->row ? Str8F(arena, "[%u]", i) : Str8(0, 0), 0);
+    out->fields = PushArray(arena, ObjectField, e.part_count + 1);
+    b32 *plain = PushArray(arena, b32, e.part_count + 1);
+    for (u32 i = 0; i < e.part_count; i++) {
+        TypedField const *part = &e.parts[i];
+        if (part->kind == Value_Group)
+            continue; /* (its members follow it) */
+        /* Of a union the first; but if another is a pointer to just what lies there, it is that one that was meant */
+        b32 instead = part->other && out->field_count && points_to_its_type(c, heap, part) &&
+                      out->fields[out->field_count - 1].off == (u32)part->off;
+        if (part->other && !instead)
+            continue;
+        ObjectField *f = &out->fields[instead ? out->field_count - 1 : out->field_count++];
+        *f = (ObjectField){ .name = part->path, .off = (u32)part->off, .len = part->len, .says = part->value };
+        plain[f - out->fields] = part->kind != Value_Pointer;
+        if (part->kind != Value_Pointer)
+            continue;
+        u64 to = part->bytes ? GetLE(part->bytes, 8) : 0;
+        u32 in = to ? still_known(c, heap, to) : NO_KIND;
+        f->says = !to ? Str8Lit("NULL") : part->leads;
+        if (in != NO_KIND && c->all[in].kind != NO_KIND) {
+            Kind const *its = &c->kinds[c->all[in].kind];
+            u64 inside = to - c->all[in].addr, first = its->row ? c->all[in].off : inside - inside % its->size;
+            f->to = c->all[in].addr + first;
+            f->to_mark = mark_of(&c->all[in], first);
+            f->to_key = Str8Copy(arena, its->key);
+            if (!its->row && f->says.size)
+                f->says = Str8F(arena, "{%.*s}", Str8Expand(f->says));
+        }
+        if (to && !f->says.size && !f->to_key.size)
+            f->says = Str8F(arena, "0x%llx", (unsigned long long)to);
+    }
+    u32 told = 0;
+    for (u32 i = 0; i < out->field_count && told < 3; i++)
+        if (plain[i] && out->fields[i].says.size)
+            out->says =
+                Str8F(arena, "%.*s%s%.*s", Str8Expand(out->says), told++ ? ", " : "", Str8Expand(out->fields[i].says));
+    /* (in braces, as C writes one) */
+    out->says = Str8F(arena, "{%.*s%s}", Str8Expand(Str8Prefix(out->says, Min(out->says.size, (usize)TEXT))),
+                      out->says.size && out->says.size <= TEXT ? "" : "...");
+    if (kind->row)
+        out->says = Str8F(arena, "%u of them", k->many);
+    return b_true;
+}
+
+u32 Dwarf_HeapValues(DwHeap const *heap, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out) {
+    Census *c = heap_kept(heap->p)->done;
+    u32 kind = c ? kind_by_key(c, key) : NO_KIND, count = 0;
+    for (u32 i = 0; kind != NO_KIND && i < c->count && count < max; i++) {
+        Known const *k = &c->all[i];
+        if (k->kind != kind)
+            continue;
+        u32 many = c->kinds[kind].row ? 1 : k->many;
+        if (skip >= many) {
+            skip -= many;
+            continue;
+        }
+        if (still_known(c, heap, k->addr) == NO_KIND) {
+            skip = 0;
+            continue;
+        }
+        for (u32 e = (u32)skip; e < many && count < max; e++)
+            count += object_said(c, Dw_State(heap->p), heap, i, e * c->kinds[kind].size, arena, &out[count]);
+        skip = 0;
+    }
+    return count;
+}
+
+b32 Dwarf_HeapValueAt(DwHeap const *heap, Arena *arena, String8 key, u64 addr, u64 mark, HeapObject *out) {
+    Census *c = heap_kept(heap->p)->done;
+    u32 kind = c ? kind_by_key(c, key) : NO_KIND;
+    if (kind == NO_KIND)
+        return b_false;
+    u64 size = c->kinds[kind].size;
+    if (!addr) { /* where it was isn't known any more: nothing moves, so it is where that mark comes from */
+        for (u32 i = 0; i < c->count && !addr; i++)
+            for (u32 e = 0; c->all[i].kind == kind && e < (c->kinds[kind].row ? 1 : c->all[i].many) && !addr; e++)
+                if (mark_of(&c->all[i], c->all[i].off + e * size) == mark)
+                    addr = c->all[i].addr + c->all[i].off + e * size;
+    }
+    u32 at = addr ? still_known(c, heap, addr) : NO_KIND;
+    if (at == NO_KIND || c->all[at].kind != kind || addr < c->all[at].addr + c->all[at].off ||
+        (mark && mark_of(&c->all[at], addr - c->all[at].addr) != mark))
+        return b_false;
+    return object_said(c, Dw_State(heap->p), heap, at, addr - c->all[at].addr - c->all[at].off, arena, out);
+}
+
+u32 Dwarf_HeapHeldBy(DwHeap const *heap, Arena *arena, u64 addr, u32 max, HeapObject *out, ObjectField *field_of) {
+    Census *c = heap_kept(heap->p)->done;
+    DwState *s = Dw_State(heap->p);
+    u32 target = c ? still_known(c, heap, addr) : NO_KIND, count = 0;
+    if (target == NO_KIND)
+        return 0;
+    Known const *k = &c->all[target];
+    u64 size = k->kind == NO_KIND || c->kinds[k->kind].row ? k->size : c->kinds[k->kind].size;
+    u32 last = NO_KIND;
+    for (u32 i = 0; i < c->edge_count; i++) {
+        Edge e = c->edge[i];
+        if (e.to != target || e.from == last)
+            continue; /* (a chunk's pointers lie together) */
+        last = e.from;
+        if (e.from & FROM_ROOT) {
+            if (count < max) {
+                out[count] = (HeapObject){ .says = Str8F(arena, "the variable %.*s",
+                                                         Str8Expand(c->roots[e.from & ~FROM_ROOT])) };
+                field_of[count] = (ObjectField){ 0 };
+            }
+            count++;
+            continue;
+        }
+        Known const *from = &c->all[e.from];
+        if (from->kind == NO_KIND || still_known(c, heap, from->addr) == NO_KIND)
+            continue;
+        /* read again: which of its objects, and by which field, if it still does */
+        Kind const *its = &c->kinds[from->kind];
+        ArenaTemp t = ScratchGet(&arena, 1);
+        u32 len = (u32)Min(its->size * from->many, (u64)READ_MOST);
+        u8 *bytes = Rt_ReadBytes(heap->p, t.arena, from->addr + from->off, len);
+        b32 met = b_false;
+        for (u32 o = 0; bytes && o < from->many && o * its->size < len && !met; o++)
+            for (u32 q = 0; q < its->ptr_count && !met; q++) {
+                u64 at = o * its->size + its->ptrs[q].off, v = at + 8 <= len ? GetLE(bytes + at, 8) : 0;
+                if (v < addr || v >= addr + size)
+                    continue;
+                met = b_true;
+                if (count >= max)
+                    break;
+                u64 first = its->row ? 0 : o * its->size;
+                if (!object_said(c, s, heap, e.from, first, arena, &out[count]))
+                    break;
+                field_of[count] = (ObjectField){ .off = (u32)(at - first) };
+                for (u32 f = 0; f < out[count].field_count; f++)
+                    if (out[count].fields[f].off == at - first)
+                        field_of[count] = out[count].fields[f];
+                out[count].fields = 0;
+                out[count].field_count = 0;
+            }
+        count += met;
+        ScratchRelease(t);
+    }
+    return count;
+}

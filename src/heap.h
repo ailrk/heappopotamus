@@ -225,6 +225,12 @@ typedef struct {
     u64 brk_at;    /* where to, the last time */
 } ModelStats;
 
+/* a call site: the first function of the program's own on a stack */
+typedef struct {
+    String8 name;
+    u64 pc; /* a return address in it, the first seen (for its debug info) */
+} Site;
+
 typedef struct Model Model;
 Model *Model_Start(Proc *p);     /* the tap's: a thread starts draining the ring */
 Model *Model_Make(u64 start_ns); /* events come through Model_Feed (eBPF); start_ns: CLOCK_MONOTONIC */
@@ -341,6 +347,7 @@ typedef enum {
     Type_Array,
     Type_Other,
     Type_Bytes, /* its objects are nothing but their bytes: a text, a buffer (HeapObject.data), shown without what points to them */
+    Type_Unknown, /* no type: what is known of these is only who allocated them (`name`: the call site) */
 } TypeKind;
 typedef struct {
     String8 key;
@@ -432,6 +439,7 @@ typedef struct {
     /* With `false`: it never will be able to say it of this program, and why, in a sentence: "a Python older than 3.12 is not
      * read by type". The program is then shown by call site */
     String8 never;
+    b32 by_file; /* a type's module is the file that declares it (C has no other): no part of its name */
 } HeapTypes;
 
 typedef struct {
@@ -517,6 +525,27 @@ String8 Runtime_TapTrouble(Proc *p, Arena *arena);
  * its debug info says nothing. A pointer's note ends in "->", for what it points to to be said after */
 u32 Dwarf_ChunkFields(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks,
                       PageView const *page, Arena *arena, ChunkField **out, String8 *what);
+
+/* All of a program's malloc'd memory by type, from its debug info: what a runtime answers of its own heap (Runtime.types,
+ * .values, .value_at, .held_by), answered in the same words. Nothing in it moves, so `when` is always 0, and an object is
+ * known again by its place and its birth */
+typedef struct {
+    Proc *p;
+    Mappings maps;
+    Chunk const *chunks; /* by address: malloc's, and other allocators' that say nothing of theirs */
+    u32 count;
+    u32 const *site; /* each one's call site, one of `sites` */
+    Site const *sites;
+    u32 site_count;
+    Model *model; /* for the stacks they were allocated from (Chunk.stack); 0: those aren't known */
+} DwHeap;
+/* has the program's own file debug info? Looked at once */
+b32 Dwarf_Has(Proc *p, Mappings maps);
+b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out);
+/* these go by the last whole answer of Dwarf_HeapTypes */
+u32 Dwarf_HeapValues(DwHeap const *heap, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out);
+b32 Dwarf_HeapValueAt(DwHeap const *heap, Arena *arena, String8 key, u64 addr, u64 mark, HeapObject *out);
+u32 Dwarf_HeapHeldBy(DwHeap const *heap, Arena *arena, u64 addr, u32 max, HeapObject *out, ObjectField *field_of);
 
 /* what kind of value a field has: how it is shown, and how what is typed for it is read */
 typedef enum {

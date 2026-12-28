@@ -755,6 +755,8 @@ if command -v python3 > /dev/null; then
         rm -rf "$t/panel" && mkdir "$t/panel"
         out=$(python3 tests/panel.py "$hp" toys "$compiler" "$t/panel" 2>/dev/null) || out="${out:-it ended with an error}"
         check "panel ($compiler): fields, where declared and allocated; each kind of value written and undone; a source newer or gone ($out)" '[ -z "$out" ]'
+        out=$(python3 tests/c_types.py "$hp" toys "$compiler" "$t/panel" 2>/dev/null) || out="${out:-it ended with an error}"
+        check "C by type ($compiler): how many of each, what points to what, single ones with their fields and who holds them ($out)" '[ -z "$out" ]'
     done
     # a type the reader picks for a chunk that nothing says the type of
     if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O0 -g -fno-omit-frame-pointer -o "$t/toy-pick" toys/pick.c 2> /dev/null &&

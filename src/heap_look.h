@@ -14,12 +14,6 @@
 #pragma once
 #include "heap.h"
 
-/* a call site: the first function of the program's own on a stack */
-typedef struct {
-    String8 name;
-    u64 pc; /* a return address in it, the first seen (for its debug info) */
-} Site;
-
 /* what is known of a mapping beyond what /proc says, where the map asks for it: of the first mapping of
  * each run (Look_MappingRun) that holds no chunk; nothing of the others */
 typedef struct {
@@ -42,6 +36,7 @@ struct Look {
     /* the program */
     String8 name;
     i32 pid;
+    Model *model;    /* who watches it: for the stacks its chunks were allocated from. 0: a look somebody made up */
     b32 alive, held; /* held: ended, and kept as it was to be read */
     b32 tap_trouble; /* the tap did not load in it */
     u64 runtimes;    /* the specs' allocators it has (bit i: allocator i) */
@@ -135,3 +130,32 @@ Runtime const *Look_RuntimeOf(Look const *look, u32 allocator);
 Runtime const *Look_TypesOf(Look const *look, u32 *allocator);
 /* has the program one? By its files alone, before any look is taken: no chunk is counted, no helper waited for */
 b32 Watch_SaysTypes(Watch *w);
+
+/* ---- by type (heap_source.c) ---- */
+
+/* Who says a program's heap by type, and of which chunks. What it answers are plain values (HeapTypes, HeapObject), the same
+ * from a runtime as from debug info; what it can't answer is said here, and is nothing (0, false, empty) if asked */
+typedef struct {
+    char const *language; /* "Haskell"; "debug info" */
+    b32 moves;            /* its collector moves objects: nothing of them is to be changed */
+    b32 values, value_at, held_by, places, value_whole; /* it answers these */
+    Chunk const *chunks;                                /* those it answers for, by address */
+    u32 count;
+    u32 allocator;  /* whose they are; 0: malloc's */
+    b32 malloc_too; /* and malloc's beside them */
+    /* its own */
+    Runtime const *rt; /* 0: debug info */
+    Proc *p;
+    DwHeap debug;
+} TypeSource;
+/* false: nobody says it, of this program. It is good for as long as the arena and the look are */
+b32 Source_Of(Look const *look, Proc *p, Arena *arena, TypeSource *out);
+/* is there anybody? Without a list of the chunks: asked at each look */
+b32 Source_Has(Look const *look, Proc *p);
+/* as Runtime.types and what stands under it (heap.h) */
+b32 Source_Types(TypeSource const *s, Arena *arena, HeapTypes *out);
+u32 Source_Values(TypeSource const *s, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out);
+b32 Source_ValueAt(TypeSource const *s, Arena *arena, String8 key, u64 addr, u64 mark, u64 when, HeapObject *out);
+u32 Source_HeldBy(TypeSource const *s, Arena *arena, u64 addr, u32 max, HeapObject *out, ObjectField *field_of);
+u32 Source_Places(TypeSource const *s, Arena *arena, String8 key, u32 max, HeapPlace *out, String8 *told);
+String8 Source_ValueWhole(TypeSource const *s, Arena *arena, HeapObject const *of, u32 field, u64 most, u64 *all);

@@ -1,0 +1,134 @@
+#ifndef HEAP_DWARF_HEAP_H
+#define HEAP_DWARF_HEAP_H
+
+/*
+ * What the files share that tell a program's malloc'd memory by type from its debug info: heap_dwarf_heap.c (what is
+ * answered), heap_dwarf_census.c (going through the heap, and which type each chunk is of), heap_dwarf_makers.c (who
+ * made a chunk, and what that says of it).
+ */
+
+#include "heap_dwarf.h"
+
+#define NO_KIND   (~0u)
+#define READ_MOST KB(64) /* of a chunk */
+#define FROM_ROOT 0x80000000u
+
+/* a pointer in an object: where, and to what */
+typedef struct {
+    u32 off, to; /* `to` a kind; NO_KIND: a pointer to anything */
+    b32 maybe;   /* in a union: it may be another of its members that is there */
+} KindPtr;
+
+/* A type as people know it: the same struct in each unit that declares it is one; two that share only their name are two */
+typedef struct {
+    String8 key, name;
+    u32 file, type; /* one of those: DwState.files, and its place in that file's tree */
+    u64 size;       /* of one of them (of a row's elements) */
+    u8 kind;        /* TypeKind */
+    b32 row;        /* an object is as many as there are in a chunk: letters, numbers, pointers */
+    b32 open_end;   /* its last member is an array without a length: a chunk has one, however big */
+    b32 begins;     /* no type of the program's: a chunk that begins with one, and what follows is not known */
+    u32 tail;       /* that kind of this one, + 1; 0: not made yet */
+    b32 header;     /* chunks were met that begin with it and are no whole number of it: it is what others begin with */
+    b32 looked;     /* its pointers are known */
+    KindPtr *ptrs;
+    u32 ptr_count;
+    u64 count, bytes;
+} Kind;
+
+typedef struct {
+    u64 addr, size, born;
+    u32 kind; /* NO_KIND: not known */
+    u32 many; /* so many objects (of a row: elements) */
+    u32 off;  /* of a row: where in the chunk it begins, behind a header */
+    u32 name; /* who made it, in Census.names */
+} Known;
+
+/* what is said of a chunk, by whoever says something: which type that makes, is judged once all is heard */
+typedef struct {
+    u32 claim[2];           /* pointers to these structs lead to its beginning */
+    u32 row, row_off;       /* one to letters or numbers leads there, or a little behind it */
+    u32 into[2], at_off[2]; /* pointers to these lead into it, there */
+    u32 made;               /* the function that made it declares a pointer to this one, which is just as big */
+    u32 weak;       /* and returns, or declares, one to this, of which it would be several or only the beginning */
+    u32 followed;   /* so many of its objects were gone on from */
+    u8 more_claims; /* to others as well */
+    u8 made_sure;   /* that function makes few things: it is no accident of the size */
+    u8 weak_several, chosen;
+} Evidence;
+
+/* memory to go on from: a chunk's object, a variable, a place in a chunk */
+typedef struct {
+    u64 addr;
+    u32 kind, many, root; /* root: FROM_ROOT and the variable, or 0 */
+} Follow;
+
+typedef struct {
+    u32 from, to; /* chunks; from: FROM_ROOT and the variable */
+} Edge;
+
+typedef enum {
+    Walk_Follow, /* what is said is gathered */
+    Walk_Links,  /* every chunk's type stands: who points to whom */
+    Walk_Done,
+} WalkStage;
+
+typedef struct {
+    Arena *data, *queue, *edges,
+        *heard; /* queue and edges: for one growing array each; heard: let go when all is judged */
+    DwTree trees[DW_FILES];
+    DwGlobals types[DW_FILES];
+    u32 *kind_of[DW_FILES]; /* by a tree's type: its kind + 1 */
+    u32 kind_cap[DW_FILES];
+    Kind *kinds;
+    u32 kind_count, kinds_cap;
+    RtCache by_key;
+    Known *all; /* by address */
+    Evidence *said;
+    u32 count;
+    String8 *names; /* of functions that made chunks */
+    u32 name_count;
+    String8 *roots; /* "g_accounts", "crowd in main" */
+    u32 root_count, root_cap;
+    Follow *follow;
+    u32 head, follow_count;
+    Edge *edge;
+    u32 edge_count;
+    RtCache doubted; /* what a maker says of a size (maker_word), where a pointer said otherwise of one of those */
+    RtCache inside;  /* places inside chunks gone on from */
+    WalkStage stage;
+    b32 frames_in, weak_too;
+    u32 rounds, linked;
+} Census;
+
+/* a key's value in a cache, if it is there: nothing is put in */
+internal inline u64 *Kept_Has(RtCache const *c, u64 key, b32 *found) {
+    u32 mask = c->cap - 1, i = (u32)((key * 0x9e3779b97f4a7c15ull) >> 40) & mask;
+    while (c->keys[i] && c->keys[i] != key)
+        i = (i + 1) & mask;
+    *found = c->keys[i] == key;
+    return &c->vals[i];
+}
+
+/* ---- going through the heap (heap_dwarf_census.c) ---- */
+
+void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap);
+/* goes on for so long; true when it is done. *part: how much of a hundred is, about */
+b32 Census_Continue(Census *c, DwState *s, Proc *p, Mappings maps, u64 ms, u32 *part);
+void Census_Free(Census *c);
+/* the program's own file: the first that runs */
+String8 Census_Program(Mappings maps);
+
+/* the kind of a file's entry; NO_KIND if it says nothing of memory (void, a function, one that is declared only) */
+u32 Kind_OfDie(Census *c, DwState *s, u32 file, i64 die);
+/* kind, with its pointers known. Good until another kind is made */
+Kind *Kind_WithPtrs(Census *c, DwState *s, u32 kind);
+/* does one of `whole` begin with what a `part` is: the struct itself, or the same members at the same places? */
+b32 Kind_BeginsWith(Census *c, DwState *s, u32 whole, u32 part);
+
+/* ---- who made a chunk (heap_dwarf_makers.c) ---- */
+
+/* what the functions that made the chunks say of them (made, made_sure, weak, weak_several), and their names */
+void Makers_Ask(Census *c, DwState *s, DwHeap const *heap);
+
+#endif
