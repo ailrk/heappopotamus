@@ -607,7 +607,9 @@ if command -v rustc > /dev/null; then
             for want in '1 Kept' '70 Shape' '500 Pair' '25 Job' '20 Ware' '465 Expr' '100 Dog' '50 Bird' '80 ArcInner<shop::Account>' '60 RcInner<shop::Dog>' \
                 '42 LeafNode<u64, alloc::string::String>' '1 room for Shape' '300 (alloc::string::String, shop::Person)' '50 (u32, shop::Tool)' '50 Label' '5000 Row'; do grep -qxF "$want" "$t/shop" || echo "no $want;"; done
             "$hp" index --after 1500 --values Job "$t/shop-rs" 2>/dev/null | grep -m 1 "^field${tab}at$tab" | grep -v "at${tab}15$tab"
-            "$hp" index --after 1500 --values '(alloc::string::String, shop::Person)' "$t/shop-rs" 2>/dev/null | grep -q "^held-by${tab}the variable .*SHOP" || echo "a map's item without its map;")
+            "$hp" index --after 1500 --values '(alloc::string::String, shop::Person)' "$t/shop-rs" 2>/dev/null | grep -q "^held-by${tab}the variable .*SHOP" || echo "a map's item without its map;"
+            again=$("$hp" index --after 1500 --values '(u32, shop::Tool)' "$t/shop-rs" 2>/dev/null | grep -c "^again${tab}1")
+            [ "$again" = 20 ] || echo "of 20 of a map's items $again are there when asked for again;")
         check "rust: what is in lists, trees, enums and boxes, and how many (-O$o: $out)" '[ -z "$out" ]'
     done
 fi

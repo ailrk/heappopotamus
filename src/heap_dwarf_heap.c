@@ -246,6 +246,32 @@ internal u64 object_at(Known const *k, Kind const *kind, u32 e) {
     return (k->slots ? k->slots[e] : e) * kind->size;
 }
 
+/* Is there an object at a place in a chunk now? In a hash table a place may be empty, and one that was taken out leaves its bytes
+ * there: only its mark says so. The marks stand behind the last place, the last one's first (table_met) */
+internal b32 is_filled(DwHeap const *heap, Known const *k, Kind const *kind, u64 begin) {
+    enum {
+        ALIGNED = 16
+    };
+    if (!k->slots)
+        return b_true;
+    u64 places = 0, marks = 0;
+    for (u64 n = 1; n <= k->size; n *= 2) {
+        u64 before = (n * kind->size + ALIGNED - 1) & ~(u64)(ALIGNED - 1);
+        if (before + n + ALIGNED > k->size)
+            break;
+        places = n;
+        marks = before;
+    }
+    u64 place = begin < k->off ? places : (begin - k->off) / kind->size;
+    if (place >= places)
+        return b_false;
+    ArenaTemp t = ScratchGet(0, 0);
+    u8 const *mark = Rt_ReadBytes(heap->p, t.arena, k->addr + marks + places - 1 - place, 1);
+    b32 filled = mark && !(*mark & 0x80);
+    ScratchRelease(t);
+    return filled;
+}
+
 internal u32 kind_by_key(Census *c, String8 key) {
     for (u32 k = 0; k < c->kind_count; k++)
         if (Str8Match(c->kinds[k].key, key))
@@ -283,10 +309,11 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
     MemZero(out, sizeof(*out));
     u32 len = (u32)Min(size, (u64)READ_MOST);
     u8 *bytes = Rt_ReadBytes(heap->p, arena, k->addr + at, len);
+    b32 filled = bytes && is_filled(heap, k, kind, at);
     if (heap->model)
         Model_CatchUp(heap->model);
-    if (!bytes || !Known_Lives(heap->model, k))
-        return b_false; /* (freed since the look, and maybe another's: that isn't it) */
+    if (!filled || !Known_Lives(heap->model, k))
+        return b_false; /* (taken out or freed since the look, and maybe another's: that isn't it) */
     *out = (HeapObject){ .addr = k->addr + at,
                          .mark = mark_of(k, at),
                          .size = (u32)Min(size, (u64)0xffffffff),
@@ -338,10 +365,13 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
         if (in != NO_KIND && c->all[in].kind != NO_KIND) {
             Kind const *its = &c->kinds[c->all[in].kind];
             u64 first = object_begin(&c->all[in], its, to - c->all[in].addr);
-            f->to = c->all[in].addr + first;
-            f->to_mark = mark_of(&c->all[in], first);
-            f->to_key = Str8Copy(arena, its->key);
-            if (!its->row && f->says.size)
+            b32 there = is_filled(heap, &c->all[in], its, first);
+            f->to = there ? c->all[in].addr + first : 0;
+            f->to_mark = there ? mark_of(&c->all[in], first) : 0;
+            f->to_key = there ? Str8Copy(arena, its->key) : Str8(0, 0);
+            if (!there)
+                f->says = Str8(0, 0); /* (what was taken out of a table) */
+            else if (!its->row && f->says.size)
                 f->says = Str8F(arena, "{%.*s}", Str8Expand(f->says));
         }
         if (to && !f->says.size && !f->to_key.size)
@@ -421,6 +451,8 @@ b32 Dwarf_HeapObjectAt(DwHeap const *heap, Arena *arena, u64 addr, HeapObject *o
     Kind const *kind = &c->kinds[k->kind];
     u64 in = addr - k->addr;
     in = object_begin(k, kind, in);
+    if (!is_filled(heap, k, kind, in))
+        return b_false;
     *out = (HeapObject){ .addr = k->addr + in, .mark = mark_of(k, in), .key = Str8Copy(arena, kind->key) };
     return b_true;
 }
