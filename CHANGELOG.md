@@ -16,8 +16,17 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   disagree, or say nothing, it stands under `type not known`, by the function
   that made it; and what is more than its struct says `begins with` it. A
   type's values can be changed there, as in a call site's box. The map opens
-  so now; `g` has the call sites, as before. Only from malloc; for C++ it
-  isn't tried.
+  so now; `g` has the call sites, as before. Only from malloc.
+- **And a C++ program's**, if it has debug info and GCC's library (libstdc++;
+  tried with GCC 13, 14 and 16 and with clang): an object of a class with
+  virtual functions is told by itself, also behind a pointer to its base class:
+  `Dog`. What a `std::map`, `set`, `list`, `unordered_map` or `shared_ptr` holds
+  stands there as that: `std::string -> Person in a map`. A list has as many as
+  are in it, a `std::variant` and a `std::optional` say what is in them, and
+  values read in one line: `{"key-1": 1, "key-10": 10, ...}`. Where only a
+  function's own variables hold a list it may say `room for Seat`, as nobody
+  knows how many are in it. Of clang's own library (libc++) less is known: its
+  containers' nodes aren't read.
 - **And a Rust program's**, if it has debug info (a release build with `debug =
   true`; tried with Rust 1.83, 1.92 and 1.100): how many of each type, also
   those in a `Vec`, a `VecDeque` or a `HashMap`, and their values as Rust writes
