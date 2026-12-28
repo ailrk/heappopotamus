@@ -99,6 +99,11 @@ internal i64 v8k(Proc *p, V8 *v, char const *name, i64 def) {
         }
     return def;
 }
+/* one that says how far to shift, or where in the bytes of a map: it has to be from lo to hi */
+internal i64 v8k_in(Proc *p, V8 *v, char const *name, i64 def, i64 lo, i64 hi) {
+    i64 k = v8k(p, v, name, def);
+    return lo <= k && k <= hi ? k : def;
+}
 
 internal V8 *v8_ctx(Proc *p) {
     b32 fresh;
@@ -118,7 +123,7 @@ internal V8 *v8_ctx(Proc *p) {
     v->tagged = v8k(p, v, "TaggedSize", 8);
     if (v->tagged != 8)
         return 0; /* pointer compression: not read */
-    v->smi_shift = v8k(p, v, "SmiShiftSize", 31) + 1;
+    v->smi_shift = v8k_in(p, v, "SmiShiftSize", 31, 0, 62) + 1;
     v->first_nonstring = v8k(p, v, "FirstNonstringType", 128);
     v->rep_mask = v8k(p, v, "StringRepresentationMask", 7);
     v->enc_mask = v8k(p, v, "StringEncodingMask", 8);
@@ -128,16 +133,17 @@ internal V8 *v8_ctx(Proc *p) {
     v->sliced_tag = v8k(p, v, "SlicedStringTag", 3);
     v->thin_tag = v8k(p, v, "ThinStringTag", 5);
     v->one_byte_tag = v8k(p, v, "OneByteStringTag", 8);
-    v->m_type = v8k(p, v, "class_Map__instance_type__uint16_t", 12);
-    v->m_words = v8k(p, v, "class_Map__instance_size_in_words__char", 8);
-    v->m_inobj_start = v8k(p, v, "class_Map__inobject_properties_start_or_constructor_function_index__char", 9);
-    v->m_bf3 = v8k(p, v, "class_Map__bit_field3__int", 16);
-    v->m_descs = v8k(p, v, "class_Map__instance_descriptors_offset", 40);
+    v->m_type = v8k_in(p, v, "class_Map__instance_type__uint16_t", 12, 0, 22);
+    v->m_words = v8k_in(p, v, "class_Map__instance_size_in_words__char", 8, 0, 23);
+    v->m_inobj_start =
+        v8k_in(p, v, "class_Map__inobject_properties_start_or_constructor_function_index__char", 9, 0, 63);
+    v->m_bf3 = v8k_in(p, v, "class_Map__bit_field3__int", 16, 0, 60);
+    v->m_descs = v8k_in(p, v, "class_Map__instance_descriptors_offset", 40, 0, 56);
     v->m_ctor = v8k(p, v, "class_Map__constructor_or_back_pointer__Tagged_Object_", 32);
-    v->s_len = v8k(p, v, "class_String__length__int32_t", 12);
+    v->s_len = v8k_in(p, v, "class_String__length__int32_t", 12, 8, 12);
     v->s_hash = 8;
-    v->seq1_chars = v8k(p, v, "class_SeqOneByteString__chars__char", 16);
-    v->seq2_chars = v8k(p, v, "class_SeqTwoByteString__chars__char", 16);
+    v->seq1_chars = v8k_in(p, v, "class_SeqOneByteString__chars__char", 16, 0, 64);
+    v->seq2_chars = v8k_in(p, v, "class_SeqTwoByteString__chars__char", 16, 0, 64);
     v->cons_first = v8k(p, v, "class_ConsString__first__String", 16);
     v->cons_second = v8k(p, v, "class_ConsString__second__String", 24);
     v->sliced_parent = v8k(p, v, "class_SlicedString__parent__String", 16);
@@ -156,13 +162,13 @@ internal V8 *v8_ctx(Proc *p) {
     v->d_details = v8k(p, v, "prop_desc_details", 1);
     v->d_value = v8k(p, v, "prop_desc_value", 2);
     v->p_index_mask = v8k(p, v, "prop_index_mask", 0);
-    v->p_index_shift = v8k(p, v, "prop_index_shift", 0);
+    v->p_index_shift = v8k_in(p, v, "prop_index_shift", 0, 0, 63);
     v->p_loc_mask = v8k(p, v, "prop_location_mask", 0);
-    v->p_loc_shift = v8k(p, v, "prop_location_shift", 0);
+    v->p_loc_shift = v8k_in(p, v, "prop_location_shift", 0, 0, 63);
     v->p_loc_field = v8k(p, v, "prop_location_Field", 0);
     v->bf3_own_mask = v8k(p, v, "bit_field3_number_of_own_descriptors_mask", 0);
-    v->bf3_own_shift = v8k(p, v, "bit_field3_number_of_own_descriptors_shift", 0);
-    v->bf3_dict_shift = v8k(p, v, "bit_field3_is_dictionary_map_shift", -1);
+    v->bf3_own_shift = v8k_in(p, v, "bit_field3_number_of_own_descriptors_shift", 0, 0, 31);
+    v->bf3_dict_shift = v8k_in(p, v, "bit_field3_is_dictionary_map_shift", -1, -1, 31);
     v->odd_true = v8k(p, v, "OddballTrue", 3);
     v->odd_false = v8k(p, v, "OddballFalse", 0);
     v->odd_null = v8k(p, v, "OddballNull", 3);
