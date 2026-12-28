@@ -184,6 +184,27 @@ void Rust_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *
     } else if (Str8HasPrefix(is.name, Str8Lit("alloc::boxed::Box<[")) && field_of(&is, "length")) {
         for (u32 i = before; i < count; i++)
             out[i].len_at = (u32)(off + field_of(&is, "length")->off) + 1;
+    } else if (Str8HasPrefix(is.name, Str8Lit("MaybeUninit<"))) {
+        for (u32 i = before; i < count; i++)
+            out[i].left = b_true;
+    } else if (Str8HasPrefix(is.name, Str8Lit("OnceLock<")) && Rust_IsLibrary(df, die)) {
+        /* (what is in it stays there) */
+        for (u32 i = before; i < count; i++)
+            out[i].left = b_false;
+    } else if (Str8HasPrefix(is.name, Str8Lit("Slot<")) && field_of(&is, "msg") && field_of(&is, "state") &&
+               field_of(&is, "state")->off % 8 == 0 && Rust_IsLibrary(df, die)) {
+        /* a channel's: it says whether something was written there, and whether it was received since */
+        enum {
+            WRITTEN = 1 /* (and 2: received; 4: to be freed) */
+        };
+        for (u32 i = before; i < count; i++) {
+            PtrIf *made = PushStruct(c->data, PtrIf);
+            *made = (PtrIf){
+                .too = out[i].when, .off = (u32)(off + field_of(&is, "state")->off), .size = 8, .is = { .is = WRITTEN }
+            };
+            out[i].when = made;
+            out[i].maybe = out[i].left = b_false;
+        }
     } else if (len && node) {
         /* a node of a map's tree: only so many of its keys and values are there */
         for (u32 i = before; i < count; i++)
@@ -198,7 +219,7 @@ void Rust_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *
                                  .size = 2,
                                  .below = (u32)((out[i].off - from) / (row->size / row->count)) + 1 };
                 out[i].when = made;
-                out[i].maybe = b_false;
+                out[i].maybe = out[i].left = b_false;
             }
     }
 }

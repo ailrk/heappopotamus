@@ -17,8 +17,9 @@
 
 /* a pointer in an object: where, and to what */
 typedef struct {
-    u32 off, to;              /* `to` a kind; NO_KIND: a pointer to anything */
-    b32 maybe;                /* in a union: it may be another of its members that is there */
+    u32 off, to; /* `to` a kind; NO_KIND: a pointer to anything */
+    b32 maybe;   /* in a union: it may be another of its members that is there */
+    b32 left; /* and what was moved out of there leaves its bytes: how many are in a list, an old owner may say there */
     struct PtrIf const *when; /* it is one only then; 0: always */
     u32 len_at,
         head_at; /* to a list: where, in the same object, is how many are in it, and which is the first; + 1, 0: not said */

@@ -235,14 +235,14 @@ internal void ptrs_add(PtrsOf *o, u32 type, u64 off, u32 depth, b32 maybe, PtrIf
                 break; /* (none in the first: none in any) */
         }
     }
-    if (is.kind != DwType_Struct || o->count == before)
+    if ((is.kind != DwType_Struct && is.kind != DwType_Union) || o->count == before)
         return;
 
     i64 die = c->trees[o->file].die_of[bare];
     Die const *its = &o->s->files[o->file].dies[die];
     if (its->rust)
         Rust_Pointers(c, o->s, o->file, bare, off, o->out, before, o->count);
-    else if (!its->c)
+    else if (!its->c && is.kind == DwType_Struct)
         o->count = Cpp_Pointers(c, o->s, o->file, die, off, o->out, before, o->count);
 }
 
@@ -1035,7 +1035,7 @@ void List_Met(Census *c, u64 v, u32 to, ListSays says) {
     b32 twice = first + items > (cap ? cap : room);
     if (items > room || first > room || cap > room ||
         (twice && (!cap || first >= cap || items > cap || c->kinds[to].row)) || items > 0xffffffff ||
-        (says.maybe && !e->list))
+        (says.maybe && (!e->list || e->made != to))) /* (who asked for the memory knows better what for) */
         return;
     /* (what may not have been written yet may be an old owner's: it counts until one is met that is there for certain) */
     b32 known = e->counted == 2 || (e->counted && says.maybe);
@@ -1078,7 +1078,7 @@ internal void table_met(Census *c, Proc *p, u64 v, u32 to, u64 items, u64 mask, 
     Known const *k = &c->all[chunk];
     Evidence *e = &c->said[chunk];
     u64 each = c->kinds[to].size, before = (places * each + ALIGNED - 1) & ~(u64)(ALIGNED - 1);
-    b32 known = e->counted == 2 || (e->counted && maybe);
+    b32 known = e->counted == 2 || (e->counted && maybe) || (maybe && e->list && e->made != to);
     if (known || (e->chosen && !e->list) || before + places + ALIGNED > k->size || v - before != k->addr)
         return;
     ArenaTemp t = ScratchGet(&c->data, 1);
@@ -1163,6 +1163,8 @@ internal void read_all(Census *c, DwState *s, Proc *p, Follow const *items, u32 
                         Cpp_QueueMet(c, p, dst[i] + at, ptrs[q].to, ptrs[q].blocks - 1, ptrs[q].maybe);
                     continue;
                 }
+                if (v && ptrs[q].len_at && ptrs[q].left && meet == meet_said)
+                    continue;
                 if (v && ptrs[q].len_at && meet == meet_said) {
                     u64 len_at = e * size + ptrs[q].len_at - 1, head_at = e * size + ptrs[q].head_at - 1;
                     if (gone || len_at + 8 > got[i] || (ptrs[q].head_at && head_at + 8 > got[i]))

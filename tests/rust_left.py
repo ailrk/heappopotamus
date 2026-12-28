@@ -30,7 +30,7 @@ for program in programs:
         truth.append(line.rstrip("\n").split("\t"))
     run.kill()
     run.wait()
-    if len(truth) < 17:
+    if len(truth) < 20:
         print(f"{program}: it says only {len(truth)} lists")
     with ThreadPoolExecutor(4) as four:
         said = list(four.map(lambda t: values(program, t[0]), truth))

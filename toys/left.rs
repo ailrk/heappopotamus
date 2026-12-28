@@ -3,7 +3,9 @@
 // may be said (tests/rust_left.py). Each has a type of its own, so that the lines can't be mixed up.
 use std::hint::black_box;
 macro_rules! kinds { ($($name:ident)*) => { $(pub struct $name(pub i64);)* } }
-kinds! { Full Short Drained Emptied Eaten Last Boxed Unboxed Grown Moved Used Handed Queue }
+kinds! { Full Short Drained Emptied Eaten Last Boxed Unboxed Grown Moved Used Handed Queue Sent After }
+// (not as big as Sent: of two channels that are the same in memory a compiler may make one, and which it is nobody can say)
+pub struct Cut(pub i32);
 // (behind a trait, counted: the last of these is asked for by a Weak alone, what was in it is dropped)
 pub trait Pet { fn legs(&self) -> i64; }
 pub struct Cat { pub number: i64 }
@@ -12,6 +14,20 @@ pub struct Gone { pub word: String }
 pub struct Words { pub word: String }
 pub struct Kept { pub grown: Vec<Grown>, pub handed: std::vec::IntoIter<Handed> }
 macro_rules! say { ($name:expr, $list:expr) => { println!("{}\t{}", $name, $list.iter().map(|x| x.0.to_string()).collect::<Vec<_>>().join(" ")) } }
+
+#[inline(never)]
+fn forgotten() {
+    let after: Vec<After> = (0..6).map(|k| After(201 + k)).collect();
+    println!("After\t? {}", after.iter().map(|x| x.0.to_string()).collect::<Vec<_>>().join(" "));
+    std::mem::forget(after);
+}
+#[inline(never)]
+fn cut_off(cut: &std::sync::mpsc::Receiver<Vec<Cut>>) {
+    let mut list = cut.recv().unwrap();
+    list.truncate(1);
+    println!("Cut\t? {}", list.iter().map(|x| x.0.to_string()).collect::<Vec<_>>().join(" "));
+    std::mem::forget(list);
+}
 
 fn main() {
     let full = vec![Full(1), Full(2), Full(3)];
@@ -65,6 +81,16 @@ fn main() {
     let mut queue: std::collections::VecDeque<Queue> = vec![Queue(121), Queue(122), Queue(123), Queue(124)].into();
     queue.pop_front();
     say!("Queue", queue);
+    // through a channel: one is received, and its memory another's now; the other waits there yet. And one received, then shortened:
+    // the channel has the old bytes of both. (Nobody else has a word on them: they are forgotten)
+    let (sender, receiver) = std::sync::mpsc::channel();
+    for i in 0..2 { sender.send((0..6).map(|k| Sent(141 + i * 20 + k)).collect::<Vec<_>>()).unwrap(); }
+    drop(black_box(receiver.recv().unwrap()));
+    forgotten();
+    println!("Sent\t{}", (161..167).map(|k| k.to_string()).collect::<Vec<_>>().join(" "));
+    let (cuts, cut) = std::sync::mpsc::channel();
+    cuts.send(vec![Cut(221), Cut(222), Cut(223)]).unwrap();
+    cut_off(&cut);
     let letters: Vec<char> = "h\u{e9}y \u{732b}".chars().collect();
     println!("char[]\t{}", letters.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>().join(", "));
     let pets: Vec<std::rc::Rc<dyn Pet>> = (0..3).map(|i| std::rc::Rc::new(Cat { number: 131 + i }) as std::rc::Rc<dyn Pet>).collect();
@@ -75,7 +101,7 @@ fn main() {
     println!("RcInner<left::Gone>.value\tdropped");
     println!("there");
     loop {
-        black_box((&full, &short, &drained, &emptied, &eaten, &last, &words, &boxed, &unboxed, &kept, &to, &using, &queue, &letters, &pets, &gone));
+        black_box((&full, &short, &drained, &emptied, &eaten, &last, &words, &boxed, &unboxed, &kept, &to, &using, &queue, &letters, &pets, &gone, &sender, &receiver, &cuts, &cut));
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
