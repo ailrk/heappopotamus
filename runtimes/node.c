@@ -221,7 +221,7 @@ internal u8 const *v8_at(V8 *v, u64 addr, u32 len) {
         else
             hi = mid;
     }
-    if (!lo || addr + len > v->page_hi[lo - 1])
+    if (!lo || addr > v->page_hi[lo - 1] || len > v->page_hi[lo - 1] - addr)
         return 0;
     return v->page_bytes[lo - 1] + (addr - v->page_lo[lo - 1]);
 }

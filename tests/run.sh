@@ -553,6 +553,9 @@ if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null
     out=$(has_all "$t/node-fields" 'Person\.name = "person-[0-9]+"' 'Person\.age = [0-9]+' 'Person\.friends = Array\(1\)' \
         'Object\.key = [0-9]+' 'Object\.left = (Object|null)' '\[[0-9]+\] = Person' 'text "person-[0-9]+"')
     check "node: a page says what each field is: properties by name, from the map's descriptors ($out)" '[ -z "$out" ]'
+    "$hp" index --after $after "$(command -v "$node")" -e 'globalThis.keep = Array.from({ length: 3000 }, (_, a) => ({ a, t: new BigInt64Array(2).fill(-3n) })); setTimeout(() => {}, 9000)' > "$t/node-minus" 2>&1
+    check "node: a number in the heap that would be a pointer to the end of all memory (-3n) is none" \
+        'grep -q "V8 heap: old space" "$t/node-minus"'
     out=$(python3 tests/moves.py "$hp" "^V8 heap: " "$(command -v "$node")" toys/node/toy.js 2>&1)
     check "node: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
 else
