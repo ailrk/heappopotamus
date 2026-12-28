@@ -45,7 +45,7 @@ for rate in ("1", "20", "100", "1000"):
     for turn in range(4):
         types = look()
         for name, many in (("Order", 800), ("Line", 2400), ("Customer", 200), ("Shop", 1)):
-            is_ = [re.search(r"x([\d,]+)", said) for id, said in types.items() if id.startswith(f"type/{name}/")]
+            is_ = [re.search(r"x([\d,]+)", said) for id, said in types.items() if id.startswith(f"type/{name}/") and not id.endswith("+")]  # (+: `begins with` it)
             count = int(is_[0].group(1).replace(",", "")) if is_ and is_[0] else 0
             # (At the moment of a look one may be between its making and its freeing. And two lines are just as big as a text:
             # each stands where the other stood, and at such a speed nobody can say which was read. Then they are not known)
