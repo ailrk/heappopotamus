@@ -51,7 +51,7 @@ internal u64 pair_of(u32 maker, u64 what) {
 }
 
 /* the functions around a return address, the innermost first: those the compiler put into others are among them */
-internal u32 functions_at(DwState *s, DwHeap const *heap, u64 pc, DwFile **df, i64 *out, u32 most) {
+u32 Makers_FunctionsAt(DwState *s, DwHeap const *heap, u64 pc, DwFile **df, i64 *out, u32 most) {
     String8 path;
     u64 vaddr;
     *df = pc && Proc_FileAddress(heap->p, heap->maps, pc - 1, &path, &vaddr) ? Dw_File(heap->p, s, path) : 0;
@@ -110,7 +110,7 @@ internal Chain const *chain_of(Makers *makers, Census *c, DwState *s, DwHeap con
 
     DwFile *df;
     i64 scopes[SCOPES];
-    u32 deep = functions_at(s, heap, heap->sites[heap->site[chunk]].pc, &df, scopes, SCOPES);
+    u32 deep = Makers_FunctionsAt(s, heap, heap->sites[heap->site[chunk]].pc, &df, scopes, SCOPES);
     Stack frames = { .nframes = 0 };
     u32 at = 0;
     if (deep && heap->model) {
@@ -119,7 +119,7 @@ internal Chain const *chain_of(Makers *makers, Census *c, DwState *s, DwHeap con
         DwFile *in = df;
         frames = Model_Stack(heap->model, stack);
         for (deep = 0; at < frames.nframes; at++) {
-            deep = functions_at(s, heap, frames.frames[at], &df, scopes, SCOPES);
+            deep = Makers_FunctionsAt(s, heap, frames.frames[at], &df, scopes, SCOPES);
             if (deep && df == in && scopes[deep - 1] == site)
                 break;
         }
@@ -129,7 +129,7 @@ internal Chain const *chain_of(Makers *makers, Census *c, DwState *s, DwHeap con
         if (up > at) {
             if (up >= frames.nframes || up > at + FRAMES)
                 break;
-            deep = functions_at(s, heap, frames.frames[up], &df, scopes, SCOPES);
+            deep = Makers_FunctionsAt(s, heap, frames.frames[up], &df, scopes, SCOPES);
         }
         for (u32 i = 0; i < deep && on; i++) {
             u32 maker = maker_of(makers, c, s, df, scopes[i]);
@@ -180,6 +180,27 @@ void Makers_Ask(Census *c, DwState *s, DwHeap const *heap) {
                       .makes = Rt_CacheMake(t.arena, 1 << 17) };
     RtCache sizes = Rt_CacheMake(t.arena, 1 << 18);
 
+    /* what Rust's library made, it says for certain */
+    RtCache rust = Rt_CacheMake(t.arena, 1 << 18); /* a stack (or a site) -> its kind + 1, and << 1 if it is a list */
+    for (u32 i = 0; i < heap->count; i++) {
+        b32 found, list = b_false;
+        u64 unkept, *slot = Rt_CacheSlot(&rust, (u64)(heap->model ? heap->chunks[i].stack : heap->site[i]) + 1, &found);
+        slot = slot ? slot : &unkept;
+        if (!found) {
+            u32 kind = Rust_MadeAt(c, s, heap, i, &list);
+            *slot = kind == NO_KIND ? 0 : ((u64)kind + 1) << 1 | list;
+        }
+        Chunk const *of = &heap->chunks[i];
+        u64 each = *slot ? c->kinds[(*slot >> 1) - 1].size : 0, rest = !each       ? 0
+                                                                       : *slot & 1 ? of->size % each
+                                                                                   : of->size - each;
+        if (!each || of->size < each || rest >= (of->born_ns == BORN_BEFORE ? ROUNDED_BY : 1))
+            continue;
+        c->said[i].made = (u32)(*slot >> 1) - 1;
+        c->said[i].chosen = 1;
+        c->said[i].list = *slot & 1;
+    }
+
     /* first what each of them makes at all */
     for (u32 i = 0; i < heap->count; i++) {
         Chain const *chain = chain_of(&makers, c, s, heap, i);
@@ -206,7 +227,7 @@ void Makers_Ask(Census *c, DwState *s, DwHeap const *heap) {
         Chain const *chain = chain_of(&makers, c, s, heap, i);
         Evidence *e = &c->said[i];
         u64 size = heap->chunks[i].size;
-        if (!chain->count || !size)
+        if (!chain->count || !size || e->chosen)
             continue;
         for (u32 k = 0; k < chain->count && e->made == NO_KIND; k++) {
             u32 several, made = made_of(&makers, c, s, chain->maker[k], size, &several);

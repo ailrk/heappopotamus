@@ -52,7 +52,7 @@ b32 Dw_Elsewhere(DwFile const *df, i64 i, u64 vaddr) {
 }
 
 u32 Dw_Scopes(DwFile *df, i64 fn, u64 vaddr, i64 *out, u32 most) {
-    i64 in[16];
+    i64 in[64]; /* (Rust puts dozens into one) */
     u32 deep = 0, count = 0;
     in[deep++] = fn;
     /* (one in another comes after it, and is deeper) */

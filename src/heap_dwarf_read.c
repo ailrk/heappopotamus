@@ -333,6 +333,10 @@ internal b32 tag_kept(u32 tag) {
     case T_const:
     case T_enumerator:
     case T_subprogram:
+    case T_type_param:
+    case T_variant:
+    case T_variant_part:
+    case T_namespace:
     case T_variable:
     case T_volatile:
     case T_restrict:
@@ -446,7 +450,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
             }
             /* its DIEs; its language (C's 0x01 0x02 0x0c 0x1d 0x2c) */
             u32 depth = 0;
-            b32 in_c = b_true;
+            b32 in_c = b_true, in_rust = b_false;
             for (u64 q = at; q < end;) {
                 u64 die_at = q;
                 u32 code = (u32)uleb(sec.info.str, end, &q);
@@ -461,7 +465,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                 if (!ab)
                     break;
                 Die d = {
-                    (u32)die_at, (u16)ab->tag, (u8)Min(depth, 255u), 0, 0, { 0 }, 0, 0, ~0ull, -1, 0, 0, 0, 0, 0, 0, 0
+                    .off = (u32)die_at, .tag = (u16)ab->tag, .depth = (u8)Min(depth, 255u), .size = ~0ull, .value = -1
                 };
                 b32 high_offset = b_false, bad = b_false;
                 u32 pieces_at = df->piece_count;
@@ -482,6 +486,13 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                     case 0x31:
                     case 0x47:
                         d.origin = (u32)v.u;
+                        break;
+                    case 0x15: /* discr, a variant part's */
+                        d.origin = (u32)v.u;
+                        break;
+                    case 0x16: /* discr_value, a variant's */
+                        d.value = (i64)v.u;
+                        d.decl = 1;
                         break;
                     case 0x0b:
                         d.size = v.u;
@@ -577,6 +588,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                         break;
                     case 0x13: /* language, a unit's */
                         in_c = v.u == 0x01 || v.u == 0x02 || v.u == 0x0c || v.u == 0x1d || v.u == 0x2c;
+                        in_rust = v.u == 0x1c;
                         break;
                     }
                 }
@@ -595,6 +607,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                     df->piece_count = pieces_at;
                 }
                 d.c = (u8)in_c;
+                d.rust = (u8)in_rust;
                 if (ab->children)
                     depth++;
                 if (!tag_kept(ab->tag))

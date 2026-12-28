@@ -281,6 +281,10 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
                          .mark = mark_of(k, at),
                          .size = (u32)Min(size, (u64)0xffffffff),
                          .key = Str8Copy(arena, kind->key) };
+    if (kind->is_vacant) {
+        out->says = Str8F(arena, "room for %llu", (unsigned long long)(k->size / kind->size));
+        return b_true;
+    }
     if (kind->kind == Type_Bytes) {
         u64 text = 0;
         while (text < len && bytes[text])
@@ -465,7 +469,7 @@ u32 Dwarf_HeapHeldBy(DwHeap const *heap, Arena *arena, u64 addr, u32 max, HeapOb
         for (u32 o = 0; bytes && o < from->many && o * its->size < len && !met; o++)
             for (u32 q = 0; q < its->ptr_count && !met; q++) {
                 u64 at = o * its->size + its->ptrs[q].off, v = at + 8 <= len ? GetLE(bytes + at, 8) : 0;
-                if (v < addr || v >= addr + size)
+                if (v < addr || v >= addr + size || !Ptr_Holds(&its->ptrs[q], bytes, o * its->size, len))
                     continue;
                 met = b_true;
                 if (count >= max)

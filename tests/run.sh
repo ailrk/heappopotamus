@@ -406,6 +406,8 @@ if command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-c
     out=$("$hp" index --after 1000 --types "$t/toy-cpp" 2>/dev/null | awk -F"$tab" '$1 == "type" && $9 ~ /Runner|Relay/ { print $4, $5, $9 }')
     check "c++: a pointer to a base class leads to one object, not to so many of the base ($out)" '[ "$out" = "1 320 begins with Runner" ]'
     out=$("$hp" index --after 1000 --values Ticket "$t/toy-cpp" 2>/dev/null | awk -F"$tab" '$1 == "value" || $1 == "field" { printf "%s=%s ", $2, $3 }')
+    list=$("$hp" index --after 1000 --types "$t/toy-cpp" 2>/dev/null | awk -F"$tab" '$1 == "type" && $9 ~ /Seat/ { printf "%s %s;", $4, $9 }')
+    check "c++: a class of its own called Vec isn't taken for Rust's ($list)" '[ "$list" = "6 Seat;1 Vec<Seat>;" ] || [ "$list" = "1 Vec<Seat>;6 Seat;" ]'
     check "c++: a std::variant isn't said to hold the first of what it may ($out)" 'case $out in "{77, one of 3, not read"*"number=77 what._M_u=one of 3, not read what._M_index=1 "*) ;; *) false ;; esac'
 else
     skip "c++: no C++ compiler"
@@ -598,6 +600,15 @@ if command -v rustc > /dev/null; then
         out="$out$(awk -F"$tab" '$1 == "type" && $9 == "u8[]" && $5 > 100 { print $5, "bytes of letters;" }' "$t/lists")"
     done
     check "rust: a list of numbers is no text ($out)" '[ -z "$out" ]'
+    # so many of each as there are: not as a list has room for, nor as what it was before it was made into another
+    for o in 0 3; do
+        rustc -g --edition 2021 -C opt-level=$o -o "$t/shop-rs" toys/shop.rs 2>/dev/null
+        out=$("$hp" index --after 1500 --types "$t/shop-rs" 2>/dev/null | awk -F"$tab" '$1 == "type" { print $4 " " $9 }' > "$t/shop"
+            for want in '1 Kept' '70 Shape' '500 Pair' '25 Job' '20 Ware' '465 Expr' '100 Dog' '50 Bird' '80 ArcInner<shop::Account>' '60 RcInner<shop::Dog>' \
+                '42 LeafNode<u64, alloc::string::String>' '1 room for Shape'; do grep -qxF "$want" "$t/shop" || echo "no $want;"; done
+            "$hp" index --after 1500 --values Job "$t/shop-rs" 2>/dev/null | grep -m 1 "^field${tab}at$tab" | grep -v "at${tab}15$tab")
+        check "rust: what is in lists, trees, enums and boxes, and how many (-O$o: $out)" '[ -z "$out" ]'
+    done
 fi
 
 edges=$(field e | wc -l)

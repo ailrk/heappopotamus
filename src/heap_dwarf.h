@@ -27,14 +27,18 @@ enum {
     T_union = 0x17,
     T_inheritance = 0x1c,
     T_inlined = 0x1d,
+    T_variant = 0x19,      /* one of what a Rust enum may be: `value` its number, if it says one (`decl`) */
+    T_variant_part = 0x33, /* those, and which member says which it is (`origin`) */
     T_subrange = 0x21,
     T_base = 0x24,
     T_const = 0x26,
     T_enumerator = 0x28,
     T_subprogram = 0x2e,
+    T_type_param = 0x2f, /* what a template is made for (template_type_parameter) */
     T_variable = 0x34,
     T_volatile = 0x35,
     T_restrict = 0x37,
+    T_namespace = 0x39,
     T_rvalue_ref = 0x42,
     T_atomic = 0x47,
 };
@@ -44,6 +48,7 @@ typedef struct {
     u16 tag;
     u8 depth;
     u8 decl; /* a declaration only (an incomplete struct) */
+    u8 rust; /* in a Rust unit */
     u8 c;    /* in a C unit: its structs are "struct X" (C++'s, Rust's are "X") */
     String8 name;
     u32 type;   /* its type's offset; 0 none */

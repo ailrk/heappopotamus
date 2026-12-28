@@ -705,12 +705,21 @@ typedef enum {
     DwType_Union,
     DwType_Function, /* in C behind a pointer, of size 0; in Go a pointer itself: to a closure, that begins with its code's address */
 } DwTypeKind;
+/* a member that isn't always there: a Rust enum's variant. The number at `off` in the struct says which it is */
+typedef struct {
+    u64 off;
+    u32 size;        /* of that number; 0: there is only this variant */
+    u64 is;          /* it is there if that is this one; */
+    u64 const * not; /* or, if it has none of its own, if that is none of these */
+    u32 not_count;
+} DwWhen;
 typedef struct {
     String8 name; /* empty: it has none. A base class's: its type's name */
     u64 off;
-    u32 type; /* its place in DwGlobals.types; DW_NONE: not known */
-    b32 bits; /* a bit field: `off` is of the first byte it is in, as far as that is said */
-    b32 base; /* no member but what it inherits from (or, in Go, embeds) */
+    u32 type;           /* its place in DwGlobals.types; DW_NONE: not known */
+    b32 bits;           /* a bit field: `off` is of the first byte it is in, as far as that is said */
+    b32 base;           /* no member but what it inherits from (or, in Go, embeds) */
+    DwWhen const *when; /* 0: always */
 } DwField;
 typedef struct {
     String8 name; /* as the source calls it: "struct node", "main.Person", a typedef's; empty: it has none */

@@ -311,6 +311,40 @@ internal u32 tree_type(DwTree *t, i64 die) {
     return out->type_count++;
 }
 
+/* a Rust enum's variants, each a member that is there or not */
+internal void tree_variants(DwTree *t, u32 part, DwType *is) {
+    DwFile *df = t->df;
+    u32 deep = df->dies[part].depth, count = 0;
+    i64 which = df->dies[part].origin ? Dw_At(df, df->dies[part].origin) : -1;
+    for (u32 k = part + 1; k < df->count && df->dies[k].depth > deep; k++)
+        count += df->dies[k].tag == T_variant && df->dies[k].depth == deep + 1;
+    u64 *said = PushArray(t->arena, u64, count + 1);
+    u32 said_count = 0;
+    for (u32 k = part + 1; k < df->count && df->dies[k].depth > deep; k++)
+        if (df->dies[k].tag == T_variant && df->dies[k].depth == deep + 1 && df->dies[k].decl)
+            said[said_count++] = (u64)df->dies[k].value;
+    DwField *more = PushArray(t->arena, DwField, is->field_count + count + 1);
+    if (is->field_count)
+        MemCopy(more, is->fields, is->field_count * sizeof(DwField));
+    is->fields = more;
+    for (u32 k = part + 1; k < df->count && df->dies[k].depth > deep; k++) {
+        Die *v = &df->dies[k], *m = v + 1;
+        if (v->tag != T_variant || v->depth != deep + 1 || k + 1 >= df->count || m->tag != T_member ||
+            m->depth != deep + 2)
+            continue;
+        DwWhen *when = PushStruct(t->arena, DwWhen);
+        if (which >= 0 && df->dies[which].value >= 0)
+            *when = (DwWhen){ .off = (u64)df->dies[which].value,
+                              .size = (u32)Dw_Size(df, die_type(df, &df->dies[which])),
+                              .is = (u64)v->value,
+                              .not = v->decl ? 0 : said,
+                              .not_count = v->decl ? 0 : said_count };
+        more[is->field_count++] = (DwField){
+            .name = m->name, .off = (u64)Max(m->value, (i64)0), .type = tree_type(t, die_type(df, m)), .when = when
+        };
+    }
+}
+
 /* the types from `from` on, filled in; those they lead to come behind them and are filled in in turn */
 internal void tree_grow(DwTree *t, u32 from) {
     DwFile *df = t->df;
@@ -384,6 +418,9 @@ internal void tree_grow(DwTree *t, u32 from) {
                                                              .bits = m->value < 0 && d->tag != T_union,
                                                              .base = m->tag == T_inheritance };
                 }
+                for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth; k++)
+                    if (df->dies[k].tag == T_variant_part && df->dies[k].depth == d->depth + 1)
+                        tree_variants(t, k, &is);
                 break;
             }
             default:

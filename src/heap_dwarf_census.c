@@ -17,8 +17,6 @@
 #define PTRS_MOST  4096      /* pointers in one object that are followed */
 #define EDGES_MOST (1 << 25) /* pointers kept, for who holds what */
 #define ROUNDS     12
-#define ROUNDED_BY                                                                                                     \
-    16 /* malloc's own sizes, all one knows of a chunk that was there before: up to so much more than asked for */
 
 /* ---- types ---- */
 
@@ -118,7 +116,7 @@ internal u32 kind_of(Census *c, DwState *s, u32 file, u32 type) {
     }
     Die const *die = &s->files[file].dies[c->trees[file].die_of[bare]];
     String8 name = !record ? is->name : die->name.size ? die->name : named->name;
-    Kind made = { .file = file, .type = bare, .size = is->size, .kind = Type_Value };
+    Kind made = { .file = file, .type = bare, .size = is->size, .kind = Type_Value, .rust = die->rust };
     if (record) {
         made.open_end = has_open_end(all, is);
         made.header = !die->c && is_base(c, s, file, name);
@@ -152,44 +150,140 @@ internal u32 tail_of(Census *c, u32 kind) {
     return c->kinds[kind].tail - 1;
 }
 
+/* the kind of what has room for some, nobody knows how many there are */
+internal u32 vacant_of(Census *c, u32 kind) {
+    if (!c->kinds[kind].vacant) {
+        Kind made = c->kinds[kind];
+        made.key = Str8F(c->data, "%.*s room", Str8Expand(made.key));
+        /* (`u64[]` is a row of them) */
+        made.name = Str8F(c->data, "room for %.*s",
+                          Str8Expand(made.row ? Str8Prefix(made.name, made.name.size - 2) : made.name));
+        made.is_vacant = made.looked = b_true;
+        made.ptr_count = made.tail = 0;
+        u32 vacant = kind_add(c, made);
+        c->kinds[kind].vacant = vacant == NO_KIND ? kind + 1 : vacant + 1;
+    }
+    return c->kinds[kind].vacant - 1;
+}
+
+internal DwField const *field_of(DwType const *is, char const *name) {
+    for (u32 f = 0; f < is->field_count; f++)
+        if (Str8Match(is->fields[f].name, Str8C(name)))
+            return &is->fields[f];
+    return 0;
+}
+
+/* where the pointers of a type are looked for */
+typedef struct {
+    Census *c;
+    DwState *s;
+    u32 file, count;
+    KindPtr *out;
+} PtrsOf;
+
 /* the pointers in one of a type, at `off` */
-internal void ptrs_add(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *out, u32 *count, u32 depth,
-                       b32 maybe) {
-    if (type == DW_NONE || depth > 8 || *count >= PTRS_MOST)
+internal void ptrs_add(PtrsOf *o, u32 type, u64 off, u32 depth, b32 maybe, PtrIf const *when) {
+    Census *c = o->c;
+    if (type == DW_NONE || depth > 24 || o->count >= PTRS_MOST)
         return;
-    DwType const *is = &c->types[file].types[c->types[file].types[type].bare];
-    if (is->kind == DwType_Pointer) {
-        out[(*count)++] = (KindPtr){ (u32)off, kind_of(c, s, file, is->element), maybe };
-    } else if (is->kind == DwType_Struct && Str8HasPrefix(is->name, Str8Lit("RawVec<")) &&
-               !Str8HasPrefix(is->name, Str8Lit("RawVec<u8,"))) {
-        /* (Rust's list of anything has its items as a pointer to letters) */
-        u32 before = *count;
-        for (u32 f = 0; f < is->field_count; f++)
-            ptrs_add(c, s, file, is->fields[f].type, off + is->fields[f].off, out, count, depth + 1, maybe);
-        for (u32 i = before; i < *count; i++)
-            out[i].to = NO_KIND;
-    } else if (is->kind == DwType_Struct || is->kind == DwType_Union) {
-        for (u32 f = 0; f < is->field_count; f++)
-            if (!is->fields[f].bits)
-                ptrs_add(c, s, file, is->fields[f].type, off + is->fields[f].off, out, count, depth + 1,
-                         maybe || is->kind == DwType_Union);
-    } else if (is->kind == DwType_Array && is->element != DW_NONE) {
-        u64 each = c->types[file].types[c->types[file].types[is->element].bare].size;
-        u32 before = *count;
-        for (u64 i = 0; i < is->count && each; i++) {
-            ptrs_add(c, s, file, is->element, off + i * each, out, count, depth + 1, maybe);
-            if (*count == before || *count >= PTRS_MOST)
+    u32 before = o->count, bare = c->types[o->file].types[type].bare;
+    DwType const is = c->types[o->file].types[bare]; /* (a copy: taking another type may move them) */
+    if (is.kind == DwType_Pointer) {
+        u32 to = kind_of(c, o->s, o->file, is.element);
+        o->out[o->count++] = (KindPtr){ .off = (u32)off, .to = to, .maybe = maybe, .when = when };
+    } else if (is.kind == DwType_Struct || is.kind == DwType_Union) {
+        for (u32 f = 0; f < is.field_count; f++) {
+            DwField const *field = &is.fields[f];
+            PtrIf const *its = when;
+            if (field->bits)
+                continue;
+            if (field->when && field->when->size) {
+                PtrIf *made = PushStruct(c->data, PtrIf);
+                *made = (PtrIf){
+                    .too = when, .off = (u32)(off + field->when->off), .size = field->when->size, .is = *field->when
+                };
+                its = made;
+            }
+            ptrs_add(o, field->type, off + field->off, depth + 1, maybe || is.kind == DwType_Union, its);
+        }
+    } else if (is.kind == DwType_Array && is.element != DW_NONE) {
+        u64 each = c->types[o->file].types[c->types[o->file].types[is.element].bare].size;
+        for (u64 i = 0; i < is.count && each; i++) {
+            ptrs_add(o, is.element, off + i * each, depth + 1, maybe, when);
+            if (o->count == before || o->count >= PTRS_MOST)
                 break; /* (none in the first: none in any) */
         }
     }
+    if (is.kind != DwType_Struct || o->count == before)
+        return;
+
+    if (!o->s->files[o->file].dies[c->trees[o->file].die_of[bare]].rust)
+        return;
+    /* Rust's own: a list has its items as a pointer to letters, whatever they are, and its owner says how many */
+    DwField const *len = field_of(&is, "len");
+    b32 node = Str8HasPrefix(is.name, Str8Lit("LeafNode<"));
+    if (len && c->types[o->file].types[c->types[o->file].types[len->type].bare].size != (node ? 2 : 8))
+        return; /* (another's, of the same name) */
+    if (Str8HasPrefix(is.name, Str8Lit("RawVec<"))) {
+        i64 item = Rust_TypeFor(&o->s->files[o->file], c->trees[o->file].die_of[bare], Str8Lit("T"));
+        u32 to = Kind_OfDie(c, o->s, o->file, item);
+        for (u32 i = before; i < o->count; i++)
+            o->out[i].to = to;
+    } else if (len && (Str8HasPrefix(is.name, Str8Lit("Vec<")) || Str8HasPrefix(is.name, Str8Lit("VecDeque<")))) {
+        DwField const *head = field_of(&is, "head");
+        for (u32 i = before; i < o->count; i++) {
+            o->out[i].len_at = (u32)(off + len->off) + 1;
+            o->out[i].head_at = head ? (u32)(off + head->off) + 1 : 0;
+        }
+    } else if (Str8HasPrefix(is.name, Str8Lit("alloc::boxed::Box<[")) && field_of(&is, "length")) {
+        for (u32 i = before; i < o->count; i++)
+            o->out[i].len_at = (u32)(off + field_of(&is, "length")->off) + 1;
+    } else if (len && node) {
+        /* a node of a map's tree: only so many of its keys and values are there */
+        for (u32 i = before; i < o->count; i++)
+            for (u32 f = 0; f < is.field_count; f++) {
+                DwType const *row = &c->types[o->file].types[c->types[o->file].types[is.fields[f].type].bare];
+                u64 from = off + is.fields[f].off;
+                if (row->kind != DwType_Array || !row->count || o->out[i].off < from ||
+                    o->out[i].off >= from + row->size)
+                    continue;
+                PtrIf *made = PushStruct(c->data, PtrIf);
+                *made = (PtrIf){ .too = o->out[i].when,
+                                 .off = (u32)(off + len->off),
+                                 .size = 2,
+                                 .below = (u32)((o->out[i].off - from) / (row->size / row->count)) + 1 };
+                o->out[i].when = made;
+                o->out[i].maybe = b_false;
+            }
+    }
+}
+
+b32 Ptr_Holds(KindPtr const *ptr, u8 const *bytes, u64 at, u64 len) {
+    for (PtrIf const *w = ptr->when; w; w = w->too) {
+        if (at + w->off + w->size > len || w->size > 8)
+            return b_false;
+        u64 v = GetLE(bytes + at + w->off, w->size), mask = w->size == 8 ? ~0ull : (1ull << w->size * 8) - 1;
+        if (w->below) {
+            if (w->below > v)
+                return b_false;
+            continue;
+        }
+        if (!w->is.not && v != (w->is.is & mask))
+            return b_false;
+        for (u32 i = 0; i < w->is.not_count; i++)
+            if (v == (w->is.not[i] & mask))
+                return b_false;
+    }
+    return b_true;
 }
 
 Kind *Kind_WithPtrs(Census *c, DwState *s, u32 kind) {
     if (!c->kinds[kind].looked) {
         ArenaTemp t = ScratchGet(&c->data, 1);
         KindPtr *found = PushArrayNoZero(t.arena, KindPtr, PTRS_MOST);
-        u32 count = 0;
-        ptrs_add(c, s, c->kinds[kind].file, c->kinds[kind].type, 0, found, &count, 0, b_false);
+        PtrsOf of = { .c = c, .s = s, .file = c->kinds[kind].file, .out = found };
+        ptrs_add(&of, c->kinds[kind].type, 0, 0, b_false, 0);
+        u32 count = of.count;
         /* (making kinds may have moved them: only now is this one's place taken) */
         Kind *k = &c->kinds[kind];
         k->ptrs = PushArrayNoZero(c->data, KindPtr, count + 1);
@@ -614,8 +708,9 @@ void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, Tally *pro
         if (kind != NO_KIND && c->kinds[kind].size <= of->size) {
             e->made = kind;
             e->chosen = 1;
+            e->list = 0;
         }
-        if (e->chosen)
+        if (e->chosen && !e->list)
             follow_add(c, s, of->addr, e->made, 1, 0);
     }
 }
@@ -717,6 +812,12 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
     Known const *k = &c->all[chunk];
     Evidence const *e = &c->said[chunk];
     Verdict const none = { NO_KIND, 0, 0 };
+    if (e->list) {
+        u64 each = c->kinds[e->made].size;
+        if (!e->counted || !e->items)
+            return (Verdict){ vacant_of(c, e->made), 1, 0 };
+        return (Verdict){ e->made, e->items, (u32)(e->items_at * each) };
+    }
     if (e->chosen)
         return (Verdict){ e->made, (u32)Max(k->size / c->kinds[e->made].size, 1ull), 0 };
 
@@ -754,6 +855,8 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
         if (!fits_inside(c, s, e, kind))
             return none; /* others lie in it, too: somebody cuts it into pieces */
         u64 many = k->size / c->kinds[kind].size;
+        if (many > 1 && c->kinds[kind].rust && fits_many(k, c->kinds[kind].size))
+            return (Verdict){ vacant_of(c, kind), 1, 0 };
         if (fits_many(k, c->kinds[kind].size) && !c->kinds[kind].header)
             return (Verdict){ kind, (u32)Min(many, (u64)0xffffffff), 0 };
         return begins_or_made(c, s, e, kind);
@@ -868,6 +971,27 @@ internal void siblings_take(Census *c) {
 
 /* ---- going on ---- */
 
+/* A list's owner was read: how many are in it, from where. It is that owner's word that counts, too, if the room was made for
+ * another type: Rust turns one list into another without asking for new memory */
+internal void list_met(Census *c, u64 v, u32 to, u64 items, u64 first, b32 maybe) {
+    u32 chunk = to == NO_KIND ? NO_KIND : chunk_of(c, v);
+    if (chunk == NO_KIND || c->all[chunk].addr != v || !Known_Lives(c->model, &c->all[chunk]))
+        return;
+    Evidence *e = &c->said[chunk];
+    u64 each = c->kinds[to].size, room = c->all[chunk].size / each;
+    if (e->chosen && !e->list)
+        return;
+    /* (what may not have been written yet may be an old owner's: it counts until one is met that is there for certain) */
+    b32 known = e->counted == 2 || (e->counted && maybe), twice = first + items > room; /* (it goes round its end) */
+    if (known || items > room || first > room || twice || items > 0xffffffff || (maybe && !e->list))
+        return;
+    e->made = to;
+    e->chosen = e->list = 1;
+    e->counted = maybe ? 1 : 2;
+    e->items = (u32)items;
+    e->items_at = (u32)first;
+}
+
 /* `count` pieces of memory read, and each pointer in them told to `meet` */
 typedef void Meet(Census *c, DwState *s, u64 v, u32 to, u32 from);
 internal void meet_said(Census *c, DwState *s, u64 v, u32 to, u32 from);
@@ -898,6 +1022,14 @@ internal void read_all(Census *c, DwState *s, Proc *p, Follow const *items, u32 
             for (u32 q = 0; q < ptr_count; q++) {
                 u64 at = e * size + ptrs[q].off, v = at + 8 <= got[i] ? GetLE(dst[i] + at, 8) : 0;
                 u64 read = v;
+                if (v && !Ptr_Holds(&ptrs[q], dst[i], e * size, got[i]))
+                    continue;
+                if (v && ptrs[q].len_at && !gone && meet == meet_said) {
+                    u64 len_at = e * size + ptrs[q].len_at - 1, head_at = e * size + ptrs[q].head_at - 1;
+                    if (len_at + 8 <= got[i] && (!ptrs[q].head_at || head_at + 8 <= got[i]))
+                        list_met(c, v, ptrs[q].to, GetLE(dst[i] + len_at, 8),
+                                 ptrs[q].head_at ? GetLE(dst[i] + head_at, 8) : 0, ptrs[q].maybe);
+                }
                 if (v)
                     v = believed(c, ptrs, ptr_count, q, v);
                 if (v != read && meet == meet_said && told_by_mark(c, v, ptrs[q].to))

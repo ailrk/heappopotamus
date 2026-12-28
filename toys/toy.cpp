@@ -26,6 +26,15 @@ struct Relay : Runner {
     long laps[38] = {};
 };
 Runner *runner;
+// a list called as Rust's is, and not built as that
+template <typename T> struct Vec {
+    T *data;
+    int len, room;
+};
+struct Seat {
+    long row, place;
+};
+Vec<Seat> *seats;
 // a number, a text or a pair: the first is not what is in it
 struct Ticket {
     long number;
@@ -36,6 +45,7 @@ Bank *bank;
 __attribute__((noinline)) Runner *make_runner() { return new Relay(); }
 int main() {
     runner = make_runner();
+    seats = new Vec<Seat>{new Seat[6]{{1, 2}, {3, 4}}, 2, 6};
     ticket = new Ticket{77, std::string("a seat")};
     bank = new Bank();
     for (long i = 0; i < 500; i++) {

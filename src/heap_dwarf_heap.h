@@ -12,12 +12,25 @@
 #define NO_KIND   (~0u)
 #define READ_MOST KB(64) /* of a chunk */
 #define FROM_ROOT 0x80000000u
+/* malloc's own sizes, all one knows of a chunk that was there before: up to so much more than asked for */
+#define ROUNDED_BY 16
 
 /* a pointer in an object: where, and to what */
 typedef struct {
-    u32 off, to; /* `to` a kind; NO_KIND: a pointer to anything */
-    b32 maybe;   /* in a union: it may be another of its members that is there */
+    u32 off, to;              /* `to` a kind; NO_KIND: a pointer to anything */
+    b32 maybe;                /* in a union: it may be another of its members that is there */
+    struct PtrIf const *when; /* it is one only then; 0: always */
+    u32 len_at,
+        head_at; /* to a list: where, in the same object, is how many are in it, and which is the first; + 1, 0: not said */
 } KindPtr;
+
+/* something else in the object that has to be so for a pointer in it to be one */
+typedef struct PtrIf {
+    struct PtrIf const *too;
+    u32 off, size;
+    DwWhen is; /* a variant: the number there says it is that one (its `off` is of the struct alone) */
+    u32 below; /* or it is one of a row, the number there says how many are filled, and this has to be less: + 1; 0: a variant */
+} PtrIf;
 
 /* A type as people know it: the same struct in each unit that declares it is one; two that share only their name are two */
 typedef struct {
@@ -29,6 +42,9 @@ typedef struct {
     b32 open_end;    /* its last member is an array without a length: a chunk has one, however big */
     b32 begins;      /* no type of the program's: a chunk that begins with one, and what follows is not known */
     u32 tail;        /* that kind of this one, + 1; 0: not made yet */
+    u32 vacant;      /* and that of room for some, + 1 */
+    b32 rust;        /* in Rust a pointer to one says nothing of more behind it: a list's owner does */
+    b32 is_vacant;   /* it is that: a list's room, and nobody knows how many are in it */
     u32 whole, part; /* chunks that begin with it, by pointers: a whole number of it; and others */
     b32 header; /* chunks were met that begin with it and are no whole number of it: it is what others begin with */
     b32 looked; /* its pointers are known */
@@ -57,6 +73,9 @@ typedef struct {
     u8 more_claims; /* to others as well */
     u8 made_sure;   /* that function makes few things: it is no accident of the size */
     u8 weak_several, chosen;
+    u8 list;             /* chosen: room for some */
+    u8 counted;          /* and its owner says how many are in it: 1 if it may be an old one, */
+    u32 items, items_at; /* and from where in it */
 } Evidence;
 
 /* memory to go on from: a chunk's object, a variable, a place in a chunk */
@@ -89,6 +108,7 @@ typedef struct {
     DwGlobals types[DW_FILES];
     u32 *kind_of[DW_FILES]; /* by a tree's type: its kind + 1 */
     u32 kind_cap[DW_FILES];
+    u32 letters;             /* the kind of Rust's letters, + 2; 1: it has none; 0: not looked for yet */
     RtCache bases[DW_FILES]; /* names of the classes that others inherit from (is_base) */
     Kind *kinds;
     u32 kind_count, kinds_cap;
@@ -144,6 +164,8 @@ String8 Census_Program(Mappings maps);
 u32 Kind_OfDie(Census *c, DwState *s, u32 file, i64 die);
 /* kind, with its pointers known. Good until another kind is made */
 Kind *Kind_WithPtrs(Census *c, DwState *s, u32 kind);
+/* is a pointer of an object's one at all: is what it is in there? `at` the object's place in the bytes */
+b32 Ptr_Holds(KindPtr const *ptr, u8 const *bytes, u64 at, u64 len);
 /* does one of `whole` begin with what a `part` is: the struct itself, or the same members at the same places? */
 b32 Kind_BeginsWith(Census *c, DwState *s, u32 whole, u32 part);
 
@@ -151,5 +173,14 @@ b32 Kind_BeginsWith(Census *c, DwState *s, u32 whole, u32 part);
 
 /* what the functions that made the chunks say of them (made, made_sure, weak, weak_several), and their names */
 void Makers_Ask(Census *c, DwState *s, DwHeap const *heap);
+/* The functions around a return address, the innermost first: those the compiler put into others are among them */
+u32 Makers_FunctionsAt(DwState *s, DwHeap const *heap, u64 pc, DwFile **df, i64 *out, u32 most);
+
+/* ---- what Rust's library made (heap_dwarf_rust.c) ---- */
+
+/* the type an entry has for one of its parameters: `T` of RawVec<Shape>; -1: none */
+i64 Rust_TypeFor(DwFile *df, i64 i, String8 param);
+/* the kind a chunk is one of, or (*list) so many as there is room for; NO_KIND: it isn't Rust's, or nobody knows */
+u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, b32 *list);
 
 #endif
