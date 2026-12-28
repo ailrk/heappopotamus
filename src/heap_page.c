@@ -3929,6 +3929,8 @@ internal String8 from_utf16(Arena *arena, u8 const *bytes, u64 size) {
     return Str8(out, at);
 }
 
+#define PLACE_IN 48 /* letters for the thing a place is in */
+
 /* what is asked about the places of one page */
 typedef struct {
     Map *map;
@@ -3945,6 +3947,31 @@ internal Places places_of(Map *map, Proc *p, Whose *whose, Arena *arena) {
     return of;
 }
 
+/* A field as its writer knows it: `name`, not `name.(anonymous)._M_local_buf`. What has no name is passed over, and at a name that
+ * is kept for the compiler and its library (_M_impl, __r_) it ends */
+internal String8 field_told(Arena *arena, String8 field) {
+    String8 told = Str8(0, 0);
+    while (field.size) {
+        usize dot = Str8FindByte(field, '.');
+        String8 part = dot == STR8_NOT_FOUND ? field : Str8Prefix(field, dot);
+        field = Str8Skip(field, dot == STR8_NOT_FOUND ? field.size : dot + 1);
+        u8 second = part.size > 1 && part.str[0] == '_' ? part.str[1] : 0;
+        if ((second >= 'A' && second <= 'Z') || second == '_')
+            break;
+        if (!Str8Match(part, Str8Lit("(anonymous)")))
+            told = told.size ? Str8F(arena, "%.*s.%.*s", Str8Expand(told), Str8Expand(part)) : part;
+    }
+    return told;
+}
+
+/* `Box<std::__cxx11::basic_string<char, ...> >` -> `Box<...>`: what it is made of goes before its field would */
+internal String8 without_arguments(Arena *arena, String8 type) {
+    usize from = Str8FindByte(type, '<'), to = Str8FindByteRev(type, '>');
+    if (from == STR8_NOT_FOUND || !from || to == STR8_NOT_FOUND || to < from)
+        return type;
+    return Str8F(arena, "%.*s<...%.*s", Str8Expand(Str8Prefix(type, from)), Str8Expand(Str8Skip(type, to)));
+}
+
 /* The thing a place is in, by debug info: `Order.who`, or `Order` if it is in no field that is known. Empty: not said. *it: the
  * thing itself */
 internal String8 thing_at(Places const *of, Arena *arena, u64 addr, HeapObject *it) {
@@ -3959,6 +3986,9 @@ internal String8 thing_at(Places const *of, Arena *arena, u64 addr, HeapObject *
             field = it->fields[i].name;
     if (field.size && field.str[0] == '[' && field.str[field.size - 1] == ']')
         return name; /* (one of a row, `u8[]`: which one, how far in it is says) */
+    field = field_told(arena, field);
+    if (name.size + field.size >= PLACE_IN)
+        name = without_arguments(arena, name);
     return field.size ? Str8F(arena, "%.*s.%.*s", Str8Expand(name), Str8Expand(field)) : name;
 }
 
@@ -3991,7 +4021,7 @@ internal String8 place_in(Places const *of, Arena *arena, u64 addr) {
         String8 thing =
             Look_Walked(look->sites[look->site[at]].name) ? chunk_kind(of, arena, c) : thing_at(of, arena, addr, &it);
         if (thing.size)
-            name = cut_to(arena, one_line(arena, thing), 48);
+            name = cut_to(arena, one_line(arena, thing), PLACE_IN);
         return Str8F(arena, "%.*s, %.*s, +%llu", Str8Expand(name), Str8Expand(Map_SizeText(arena, c->size)),
                      (unsigned long long)(addr - c->addr));
     }
