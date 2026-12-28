@@ -273,6 +273,12 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
 - When a program has started another in its place, a page no longer shows
   the new one's bytes under the old one's names until the next refresh.
 
+### Known limits
+
+- Opened by address or by call site, a page can once in a while mix two objects, if the program replaces them all the time.
+  The next look is right.
+- Attaching brings the program's memory back from swap. Don't attach to a program that is near its memory limit.
+
 ## 0.4.1
 
 Speaks protocol 3, as lopan 0.9.0 does.

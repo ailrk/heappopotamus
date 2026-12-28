@@ -16,8 +16,9 @@ draws the map, heappopotamus tells it what to draw.
 > Seen on Linux 7.2 and 7.3, x86-64; 6.6 held.
 >
 > The newest source is mended. With many threads it was tried on Linux 6.6,
-> 7.2 and 7.3, x86-64. The versions between and arm64 are not tried: save
-> your work before you attach there.
+> 7.2 and 7.3, x86-64, and more shortly on 6.18, arm64, in an emulated
+> machine. Other versions are not tried: save your work before you attach
+> there.
 >
 > Starting a program with 0.4.1 (`lopan ./program --with
 > heappopotamus`) is safe if you never gave it rights with `just caps` or
@@ -158,8 +159,9 @@ Attaching uses uprobe multi links, which came with Linux 6.6 and need
 `CAP_BPF` and `CAP_PERFMON`. If they can't be used, it falls back to
 perf-event uprobes; from Linux 6.16 those need `CAP_SYS_ADMIN` too.
 It was tried by hand on 6.6, 7.2 and 7.3, x86-64, in a virtual machine with
-many threads (December 2026); on arm64 not yet. If a kernel refuses the
-probes though the rights are there, its own words are shown.
+many threads (December 2026); on arm64 in an emulated one, Linux 6.18: C,
+Python and Rust. If a kernel refuses the probes though the rights are there,
+its own words are shown.
 
 `just caps` gives heappopotamus `CAP_BPF` and `CAP_PERFMON` (for the
 probes) and `CAP_SYS_PTRACE` (to read a process that isn't its child).
@@ -1001,3 +1003,15 @@ tools/embed.c          a file as a C array (the probes, into the binary)
   kilobyte is not seen.
 - Chunks freed and allocated again between two looks keep their address,
   so to the map they are the same chunk with new bytes.
+- In a program that replaces its objects all the time, what you open by
+  address or by call site can once in a while show two objects as one: the
+  number of one, and under it what belongs to the one that took its place.
+  The next look is right. With 2,000 objects replaced a second it was 3 of
+  some 4,300 pages, with 200 none. By type, Python's rows are of one moment,
+  but two things aren't: a value opened whole, two steps down or more (at
+  most 1 in 200), and which place in a list `held by` names (at most 1 in
+  65).
+- Attaching brings back what the system had moved to swap: heappopotamus
+  reads the program's memory, so all of its heap is in memory again, after a
+  later look too. A program near a memory limit of its own can be slowed down
+  by that, or ended by the system. Don't attach to one then.
