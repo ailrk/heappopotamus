@@ -330,7 +330,7 @@ if [ -x dist/toy-hs ]; then
     fi
     # its heap by type: so many of each, as many as there are known to be
     if [ -x dist/toy-hs-types-map ] && command -v python3 > /dev/null; then
-        out=$(python3 tests/types.py "$hp" dist/toy-hs-types dist/toy-hs-types-map 2>&1)
+        out=$(python3 tests/hs_types.py "$hp" dist/toy-hs-types dist/toy-hs-types-map 2>&1)
         check "ghc: by type: each constructor's number, what was put off and where, what holds what ($out)" '[ -z "$out" ]'
         out=$(python3 tests/moves.py "$hp" "^GHC (gen|large|pinned|nonmoving|compact)" "$PWD/dist/toy-hs-types" 2>&1)
         check "ghc: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'

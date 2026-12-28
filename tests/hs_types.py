@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""types.py HEAPPOPOTAMUS TOY [MAPPED]: a Haskell heap by type, where the numbers are known (toys/hs/Types.hs; MAPPED: the
+"""hs_types.py HEAPPOPOTAMUS TOY [MAPPED]: a Haskell heap by type, where the numbers are known (toys/hs/Types.hs; MAPPED: the
 same built with -finfo-table-map, which says where a thunk is made). Prints what is wrong; exits 1 if anything is."""
 import os, re, subprocess, sys
 

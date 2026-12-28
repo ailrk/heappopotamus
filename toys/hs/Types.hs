@@ -1,5 +1,5 @@
 -- A Haskell heap whose numbers are known: so many of each type, all in use, after a collection of everything
--- (tests/types.py has the same numbers). Thunks that nobody forces, a function kept with its argument, a Map, a list,
+-- (tests/hs_types.py has the same numbers). Thunks that nobody forces, a function kept with its argument, a Map, a list,
 -- an array; and with "leak" a sum that is put off, more of it at each turn.
 --
 --   toy-hs-types [leak]

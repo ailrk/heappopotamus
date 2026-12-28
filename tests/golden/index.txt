@@ -29,14 +29,21 @@ a	.	layer-high:age	just allocated
 a	.	layer:growing	tint
 a	.	layer-low:growing	grew a little
 a	.	layer-high:growing	grew the most
+a	.	layer:spread	tint
+a	.	layer-about:spread	How loose a box's chunks lie: the cache lines they are on, for a hundred that would do side by side. Whether that costs time depends on what the program reads one after another.
+a	.	layer-low:spread	side by side
+a	.	layer-high:spread	far apart
 a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
 a	heap	memory	9000
 a	heap	age	1
+a	heap	spread	100
 a	heap/555555510000+4000	memory	9000
 a	heap/555555510000+4000	age	1
+a	heap/555555510000+4000	spread	100
 a	.	layer-ran:memory	1
 a	.	layer-ran:age	1
 a	.	layer-ran:growing	0
+a	.	layer-ran:spread	1
 ==== by address, every chunk shown
 lopan	1
 n	.		dir	f4e9bc23e1f5751b1298f3e537594eaa	0	0	made-up (pid 1)  9344 B, 11 chunks
@@ -134,11 +141,17 @@ a	.	layer-high:age	just allocated
 a	.	layer:growing	tint
 a	.	layer-low:growing	grew a little
 a	.	layer-high:growing	grew the most
+a	.	layer:spread	tint
+a	.	layer-about:spread	How loose a box's chunks lie: the cache lines they are on, for a hundred that would do side by side. Whether that costs time depends on what the program reads one after another.
+a	.	layer-low:spread	side by side
+a	.	layer-high:spread	far apart
 a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
 a	heap	memory	9000
 a	heap	age	1
+a	heap	spread	100
 a	heap/555555510000+4000	memory	9000
 a	heap/555555510000+4000	age	1
+a	heap/555555510000+4000	spread	100
 a	0x555555511060	memory	8000
 a	0x555555511060	age	1
 a	0x555555513130	memory	40
@@ -164,6 +177,7 @@ a	0x5555555135d0	age	1
 a	.	layer-ran:memory	1
 a	.	layer-ran:age	1
 a	.	layer-ran:growing	0
+a	.	layer-ran:spread	1
 e	use	0x555555511060	0x5555555131a0	3	scan
 e	use	0x555555513130	0x5555555135d0	3	scan
 e	use	0x555555513160	0x555555513390	3	scan
@@ -281,34 +295,45 @@ a	.	layer-high:age	just allocated
 a	.	layer:growing	tint
 a	.	layer-low:growing	grew a little
 a	.	layer-high:growing	grew the most
+a	.	layer:spread	tint
+a	.	layer-about:spread	How loose a box's chunks lie: the cache lines they are on, for a hundred that would do side by side. Whether that costs time depends on what the program reads one after another.
+a	.	layer-low:spread	side by side
+a	.	layer-high:spread	far apart
 a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
 a	site-list_push	memory	300
 a	site-list_push	age	1
+a	site-list_push	spread	120
 a	site-main	memory	100
 a	site-main	age	1
+a	site-main	spread	130
 a	site-naïve	memory	100
 a	site-naïve	age	1
 a	site-new\nline	memory	8000
 a	site-new\nline	age	1
 a	site-read_file	memory	300
 a	site-read_file	age	1
+a	site-read_file	spread	180
 a	site-sl/ash#one	memory	30
 a	site-sl/ash#one	age	1
 a	site-list_push/555555513000+800	memory	300
 a	site-list_push/555555513000+800	age	1
+a	site-list_push/555555513000+800	spread	120
 a	site-main/555555513500+100	memory	100
 a	site-main/555555513500+100	age	1
+a	site-main/555555513500+100	spread	130
 a	site-naïve/555555513250+10	memory	100
 a	site-naïve/555555513250+10	age	1
 a	site-new\nline/555555511060+10	memory	8000
 a	site-new\nline/555555511060+10	age	1
 a	site-read_file/555555513000+800	memory	300
 a	site-read_file/555555513000+800	age	1
+a	site-read_file/555555513000+800	spread	180
 a	site-sl/ash#one/555555513160+10	memory	30
 a	site-sl/ash#one/555555513160+10	age	1
 a	.	layer-ran:memory	6
 a	.	layer-ran:age	6
 a	.	layer-ran:growing	0
+a	.	layer-ran:spread	3
 ==== by site, every chunk shown
 lopan	1
 n	.		dir	7e5e6c2b5fab64dae59c7a3de43cd4ab	0	0	made-up (pid 1)  9344 B, 11 chunks
@@ -451,29 +476,39 @@ a	.	layer-high:age	just allocated
 a	.	layer:growing	tint
 a	.	layer-low:growing	grew a little
 a	.	layer-high:growing	grew the most
+a	.	layer:spread	tint
+a	.	layer-about:spread	How loose a box's chunks lie: the cache lines they are on, for a hundred that would do side by side. Whether that costs time depends on what the program reads one after another.
+a	.	layer-low:spread	side by side
+a	.	layer-high:spread	far apart
 a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
 a	site-list_push	memory	300
 a	site-list_push	age	1
+a	site-list_push	spread	120
 a	site-main	memory	100
 a	site-main	age	1
+a	site-main	spread	130
 a	site-naïve	memory	100
 a	site-naïve	age	1
 a	site-new\nline	memory	8000
 a	site-new\nline	age	1
 a	site-read_file	memory	300
 a	site-read_file	age	1
+a	site-read_file	spread	180
 a	site-sl/ash#one	memory	30
 a	site-sl/ash#one	age	1
 a	site-list_push/555555513000+800	memory	300
 a	site-list_push/555555513000+800	age	1
+a	site-list_push/555555513000+800	spread	120
 a	site-main/555555513500+100	memory	100
 a	site-main/555555513500+100	age	1
+a	site-main/555555513500+100	spread	130
 a	site-naïve/555555513250+10	memory	100
 a	site-naïve/555555513250+10	age	1
 a	site-new\nline/555555511060+10	memory	8000
 a	site-new\nline/555555511060+10	age	1
 a	site-read_file/555555513000+800	memory	300
 a	site-read_file/555555513000+800	age	1
+a	site-read_file/555555513000+800	spread	180
 a	site-sl/ash#one/555555513160+10	memory	30
 a	site-sl/ash#one/555555513160+10	age	1
 a	0x555555513390	memory	100
@@ -501,6 +536,7 @@ a	0x555555513160	age	1
 a	.	layer-ran:memory	6
 a	.	layer-ran:age	6
 a	.	layer-ran:growing	0
+a	.	layer-ran:spread	3
 e	use	0x555555513390	0x555555513130	3	scan
 e	use	0x555555513540	0x555555511060	3	scan
 e	use	0x555555513510	0x555555513250	3	scan
