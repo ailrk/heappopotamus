@@ -3,9 +3,34 @@
  * written there (tests/py_truth.py holds it against what Python says itself). $PY_ASK: `KEY FIELD` lines, the types
  * whose values are written, too, and who holds what that field leads to. With $PY_PLACES also whether what each line made can
  * be had object by object (tests/made_rt.h). With $PY_ROWS, of each type how many objects its pages have, what they are counted
- * with together (HeapObject.bytes) and how many are said to be counted with less than there is to read of them.
+ * with together (HeapObject.bytes) and how many are said to be counted with less than there is to read of them. With $PY_FAILS, so many times the first values of the program's own types and of Python's collections, asked for while one read of the program's memory in a
+ * few gives nothing, as when it ends in the midst of it: only that nothing breaks.
  */
 #include "heap_rt.h"
+
+/* the reads of the runtime, of which one in Reads_Fail fails; 0: none does */
+internal u32 Reads_Fail;
+internal u64 Reads_Seed;
+internal b32 read_fails(void) {
+    Reads_Seed = Reads_Seed * 6364136223846793005ull + 1442695040888963407ull;
+    return Reads_Fail && (Reads_Seed >> 33) % Reads_Fail == 0;
+}
+internal u8 *reads_bytes(Proc *p, Arena *arena, u64 addr, u32 n) {
+    return read_fails() ? 0 : Rt_ReadBytes(p, arena, addr, n);
+}
+internal u64 reads_word(Proc *p, u64 addr, b32 *ok) {
+    u64 word = Rt_ReadWord(p, addr, ok);
+    *ok = *ok && !read_fails();
+    return *ok ? word : 0;
+}
+internal void reads_many(Proc *p, u64 const *src, u8 **dst, u32 const *want, u32 *got, u32 n) {
+    Proc_ReadMany(p, src, dst, want, got, n);
+    for (u32 i = 0; i < n; i++)
+        got[i] = read_fails() ? 0 : got[i];
+}
+#define Rt_ReadBytes  reads_bytes
+#define Rt_ReadWord   reads_word
+#define Proc_ReadMany reads_many
 #pragma push_macro("HEAP_RUNTIME_EXPORT")
 #undef HEAP_RUNTIME_EXPORT
 #define HEAP_RUNTIME_EXPORT(rt) struct NotThis /* (the one below is) */
@@ -46,6 +71,44 @@ internal void told_rows(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
     }
     fprintf(f, "R\t%.*s\t%llu\t%llu\t%llu\n", Str8Expand(type->key), (unsigned long long)count,
             (unsigned long long)bytes, (unsigned long long)less);
+}
+
+/* a type's first values, their fields whole and who holds them, from a heap that was read, while reads fail */
+internal void told_failing(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes const *types, u32 times,
+                           FILE *f) {
+    u32 values = 0;
+    for (u32 i = 0; i < types->count; i++) {
+        static char const *const kinds[] = { "builtins.list", "builtins.dict", "builtins.set", "builtins.str",
+                                             "collections.deque" };
+        String8 key = types->types[i].key;
+        b32 asked = types->types[i].whose == Whose_Own;
+        for (u32 k = 0; k < ArrayCount(kinds); k++)
+            asked = asked || Str8Match(key, Str8C(kinds[k]));
+        for (u32 k = 0; asked && k < times; k++) {
+            ArenaTemp one = ArenaTempBegin(arena);
+            HeapObject rows[3], by[2];
+            ObjectField field_of[2];
+            /* (every few times the heap is read anew, and every other time that fails here and there, too) */
+            if (k % 4 == 0)
+                py_moment_end();
+            Reads_Fail = k / 4 % 2 ? 0 : 3 + k / 8 % 9;
+            (void)py_moment(p, chunks, n);
+            Reads_Fail = 2 + k % 7;
+            u32 count = py_values(p, chunks, n, arena, key, k / 4 % 8, 3, rows);
+            for (u32 r = 0; r < count; r++) {
+                u64 all;
+                (void)py_value_whole(p, chunks, n, arena, key, rows[r].addr, rows[r].mark, 0, ~0u, 5000, &all);
+                (void)py_value_whole(p, chunks, n, arena, key, rows[r].addr, rows[r].mark, 0, k % 4, 5000, &all);
+            }
+            if (count && k % 16 == 1)
+                (void)py_held_by(p, chunks, n, arena, rows[0].addr, 2, by, field_of);
+            values += count;
+            ArenaTempEnd(one);
+        }
+        Reads_Fail = 0;
+        py_moment_end();
+    }
+    fprintf(f, "F\t%u\n", values);
 }
 
 internal b32 told_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
@@ -117,6 +180,8 @@ internal b32 told_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
     for (u32 i = 0; getenv("PY_ROWS") && i < out->count; i++)
         if (!Str8Match(out->types[i].key, Str8Lit("no object")))
             told_rows(p, chunks, n, arena, &out->types[i], f);
+    if (getenv("PY_FAILS"))
+        told_failing(p, chunks, n, arena, out, (u32)atoi(getenv("PY_FAILS")), f);
     if (getenv("PY_PLACES"))
         made_told(&Runtime_Python, p, chunks, n, arena, out, f);
     fclose(f);

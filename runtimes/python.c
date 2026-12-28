@@ -320,7 +320,7 @@ internal u32 py_attr_names(PyCtx *c, PyLayout *l, u64 type, String8 **names, u64
     if (!ht_name || !keys || !Str8Match(py_type_name(c, Rt_ReadWord(c->p, ht_name + 8, &ok)), Str8Lit("str")))
         return 0;
     u8 *k = Rt_ReadBytes(c->p, c->arena, keys, 32);
-    if (!k || k[10] == 0 || k[8] < 3 || k[8] > 16)
+    if (!k || k[10] == 0 || k[8] < 3 || k[8] > 16 || k[9] > 44)
         return 0; /* shared keys are str keys: kind 1 or 2 */
     u64 used = GetLE(k + 24, 8), entries = keys + 32 + (1ull << k[9]);
     if (used > 256)
@@ -1817,7 +1817,7 @@ internal String8 py_says(PyCensus *c, Arena *arena, u64 addr) {
         /* (of a class made from str the letters are elsewhere) */
         u64 letters = !data && have >= c->l.str_ascii_size + 24u ? GetLE(o + c->l.str_ascii_size + 16, 8) : 0;
         u32 some = (u32)Min(n, (u64)PY_SAYS + 1) * kind;
-        u8 const *text = letters && kind <= 4 && some ? py_bytes(c, letters, some) : 0;
+        u8 const *text = letters && (kind == 1 || kind == 2 || kind == 4) && some ? py_bytes(c, letters, some) : 0;
         return text ? Str8Copy(arena, py_text(c->arena, text, some / kind, kind, PY_SAYS)) : Str8(0, 0);
     }
     if (at != PY_NONE && Str8Match(base, Str8Lit("bytes")) && have > c->l.bytes_data) {
@@ -2170,11 +2170,10 @@ internal HeapObject py_object(PyCensus *c, Arena *arena, u32 block, u64 only, u3
     /* its attributes: in the instance itself (3.13), in a block of their own (before), or in a dict, once it has one */
     b32 inlined = form->inline_values && form->basic + 8 <= have && o[form->basic + 3];
     if (inlined) {
-        u64 keys = py_shared_keys(c, type), used = keys ? GetLE(py_bytes(c, keys, 32) + 24, 8) : 0;
-        u8 const *k = keys ? py_bytes(c, keys, 32) : 0, *e = 0;
-        used = Min(used, (u64)o[form->basic]);
-        if (used)
-            e = py_bytes(c, keys + 32 + (1ull << k[9]), (u32)(used * 16));
+        u64 keys = py_shared_keys(c, type);
+        u8 const *k = keys ? py_bytes(c, keys, 32) : 0; /* (read once already: the program may have ended since) */
+        u64 used = k && k[9] <= 44 ? Min(GetLE(k + 24, 8), (u64)o[form->basic]) : 0;
+        u8 const *e = used ? py_bytes(c, keys + 32 + (1ull << k[9]), (u32)(used * 16)) : 0;
         for (u64 i = 0; e && i < used; i++)
             py_row_add(&r, py_str_at(c, GetLE(e + i * 16, 8)), (u32)(form->basic + 8 + i * 8),
                        WORD(form->basic + 8 + i * 8));
@@ -3052,10 +3051,14 @@ internal String8 py_whole(PyCensus *c, Arena *arena, u64 addr, u64 most, u64 *al
     u64 len, data = py_data(c, addr, &len);
     *all = py_full(c, addr);
     if (data) {
-        u8 const *o = py_bytes(c, addr, 48);
         u32 wide = 1;
-        if (kind == Py_Str)
-            (void)py_str_data(&c->l, o, 48, &wide);
+        if (kind == Py_Str) {
+            u8 const *o = py_bytes(c, addr, 48);
+            if (o)
+                (void)py_str_data(&c->l, o, 48, &wide);
+            if (!o || (wide != 1 && wide != 2 && wide != 4)) /* (it is another by now, or gone) */
+                return Str8(0, 0);
+        }
         u64 letters = len / wide, some = Min(letters, Min(most, MB(4)));
         *all = letters;
         u8 const *b = some ? py_bytes(c, data, (u32)(some * wide)) : 0;
@@ -3317,7 +3320,7 @@ internal void refs_set(u64 *bits, u32 off, u32 got) {
 internal b32 py_table_refs(u8 const *b, u32 got, u64 size, u64 *bits) {
     u64 refs = got >= 32 ? GetLE(b, 8) : 0, usable = refs ? GetLE(b + 16, 8) : 0, used = refs ? GetLE(b + 24, 8) : 0;
     u32 slots = refs ? b[8] : 0, index = refs ? b[9] : 0, kind = refs ? b[10] : 0;
-    if (!refs || refs >> 32 || slots < 3 || slots > 30 || kind > 2)
+    if (!refs || refs >> 32 || slots < 3 || slots > 30 || index > 40 || kind > 2)
         return b_false;
     u32 width = slots < 8 ? 0 : slots < 16 ? 1 : slots < 32 ? 2 : 3;
     u64 entry = kind == 0 ? 24 : 16, at = 32 + (1ull << index);
