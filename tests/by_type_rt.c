@@ -70,6 +70,31 @@ internal void a_server(Arena *arena, u32 used, HeapTypes *out) {
     }
 }
 
+/* a server as it starts, so many seconds in: three modules at first, two more each second up to 24, five types in each; the
+ * libraries' come with the fourth second */
+internal void a_start(Arena *arena, u32 second, HeapTypes *out) {
+    enum {
+        EACH = 5
+    };
+    u32 own = Min(3 + 2 * second, 24u) * EACH, library = second < 4 ? 1 : 400;
+    out->types = PushArray(arena, HeapType, own + library);
+    out->count = own + library;
+    for (u32 i = 0; i < own + library; i++) {
+        String8 module = Str8F(arena, i < own ? "Server.Part%u" : "Lib.M%u", i < own ? i / EACH : (i - own) % 9);
+        String8 name = Str8F(arena, "T%u", i < own ? i : i - own);
+        out->types[i] = (HeapType){ Str8F(arena, "%.*s.%.*s", Str8Expand(module), Str8Expand(name)),
+                                    module,
+                                    name,
+                                    Str8(0, 0),
+                                    i < own ? Whose_Own : Whose_Library,
+                                    Type_Value,
+                                    1 + i % 9,
+                                    (1 + i % 9) * (i < own ? 4800 : 480),
+                                    0,
+                                    0 };
+    }
+}
+
 internal b32 fake_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
     Unused(p), Unused(chunks), Unused(n);
     u32 step = step_now();
@@ -88,6 +113,10 @@ internal b32 fake_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
     }
     if (step == 99)
         return b_false; /* it can't say now */
+    if (step >= 3000) {
+        a_start(arena, step - 3000, out);
+        return b_true;
+    }
     if (step >= 2000) {
         a_server(arena, step - 2000, out);
         return b_true;

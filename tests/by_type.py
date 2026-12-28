@@ -360,6 +360,24 @@ expect("no box so small beside the biggest that its name can't be read", all(s.b
 expect("nor a crowd of them", len(tops) < 12, tops)
 s.end()
 
+# one that is opened as it starts, its types still to come: however often one looks meanwhile, no strip one box wide; and
+# once all are there, nothing moves any more
+for how, seconds in [("each second", range(13)), ("every three seconds", range(0, 13, 3)), ("twice, far apart", (0, 12))]:
+    say(3000)
+    s = Session("type")
+    s.look()
+    for second in seconds[1:]:
+        change(3000 + second)
+    s.look()
+    _, _, w, h = s.boxes["."]
+    expect(f"opened as it starts, looked at {how}: as wide as a screen, more or less", 0.8 < w / h < 5, [w, h, len(s.boxes)])
+    expect("all its modules are there", len([n for n, (up, _) in s.nodes.items() if up == "."]) > 20, list(s.nodes)[:30])
+    before = s.boxes
+    for _ in range(3):
+        s.look()
+    expect(f"looked at {how}, then at rest: nothing moves", s.boxes == before, [(n, before.get(n), b) for n, b in s.boxes.items() if before.get(n) != b][:4])
+    s.end()
+
 # it never can: by call site then, and why is said; asked for by name, the reason stands on the map
 say(97)
 s = Session("")

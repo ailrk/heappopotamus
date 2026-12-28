@@ -907,7 +907,12 @@ void Flow_Size(TNode *nodes, u32 i, Build *prev, u32 const *lines, Order const *
         }
         /* laid out afresh with a place kept (a bucket opening, its chunks taller than guessed): in
          * the room it had, the columns made taller before another is added. Wider, it would move all
-         * to its right across the map; taller, only what is under it in its own column */
+         * to its right across the map; taller, only what is under it in its own column. But by type a map is
+         * often opened as the program starts, with three boxes in it: in their room all that come later were a strip one
+         * box wide. So there the columns become twice as tall at the most, and those of the whole map, which has nothing
+         * to its right, hardly taller */
+        f64 fair = column;
+        b32 in_room = was != 0;
         for (u32 tries = 0; !keep && tries < 24; tries++) {
             f64 y = top, x = gap, colw = 0;
             u32 col = 0;
@@ -922,9 +927,13 @@ void Flow_Size(TNode *nodes, u32 i, Build *prev, u32 const *lines, Order const *
                 y += kids[c].slot_h + gap;
                 colw = Max(colw, kids[c].slot_w);
             }
-            if (!was || x + colw + gap <= was->slot_w || col == 0)
+            if (!in_room || x + colw + gap <= was->slot_w || col == 0)
                 break;
             column *= 1.12;
+            if (!lines && column > fair * (p->by_content ? 1.3 : 2)) {
+                column = fair;
+                in_room = b_false;
+            }
             p->column = column;
         }
         f64 x = gap, y = top, colw = 0, bottom = y;
