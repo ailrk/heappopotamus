@@ -246,22 +246,31 @@ internal u64 object_at(Known const *k, Kind const *kind, u32 e) {
     return (k->slots ? k->slots[e] : e) * kind->size;
 }
 
-/* Is there an object at a place in a chunk now? In a hash table a place may be empty, and one that was taken out leaves its bytes
- * there: only its mark says so. The marks stand behind the last place, the last one's first (table_met) */
-internal b32 is_filled(DwHeap const *heap, Known const *k, Kind const *kind, u64 begin) {
+/* How many places a hash table has, full or empty; *marks: where in its chunk their marks are, behind the last place (table_met) */
+internal u64 table_places(Known const *k, Kind const *kind, u64 *marks) {
     enum {
         ALIGNED = 16
     };
-    if (!k->slots)
-        return b_true;
-    u64 places = 0, marks = 0;
+    u64 places = 0;
+    *marks = 0;
     for (u64 n = 1; n <= k->size; n *= 2) {
         u64 before = (n * kind->size + ALIGNED - 1) & ~(u64)(ALIGNED - 1);
         if (before + n + ALIGNED > k->size)
             break;
+        if (before - n * kind->size != k->off)
+            continue; /* (tiny items: twice as many would have room, too, but begin elsewhere) */
         places = n;
-        marks = before;
+        *marks = before;
     }
+    return places;
+}
+
+/* Is there an object at a place in a chunk now? In a hash table a place may be empty, and one that was taken out leaves its bytes
+ * there: only its mark says so, the last place's first */
+internal b32 is_filled(DwHeap const *heap, Known const *k, Kind const *kind, u64 begin) {
+    if (!k->slots)
+        return b_true;
+    u64 marks, places = table_places(k, kind, &marks);
     u64 place = begin < k->off ? places : (begin - k->off) / kind->size;
     if (place >= places)
         return b_false;
@@ -367,9 +376,9 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
         if (in != NO_KIND && c->all[in].kind != NO_KIND) {
             Kind const *its = &c->kinds[c->all[in].kind];
             u64 first = object_begin(&c->all[in], its, to - c->all[in].addr);
-            if (c->all[in].slots && to - c->all[in].addr >= first + its->size)
-                first =
-                    c->all[in].off + object_at(&c->all[in], its, 0); /* (a map's pointer is to the marks: its first) */
+            u64 marks;
+            if (c->all[in].slots && table_places(&c->all[in], its, &marks) && to == c->all[in].addr + marks)
+                first = c->all[in].off + object_at(&c->all[in], its, 0); /* (a map's own pointer: its first item) */
             b32 there = is_filled(heap, &c->all[in], its, first);
             f->to = there ? c->all[in].addr + first : 0;
             f->to_mark = there ? mark_of(&c->all[in], first) : 0;

@@ -660,6 +660,8 @@ texts=["un", "deux"]
 EOF
         )
         check "rust: a value of each kind says itself as Rust writes it (-O$o: $out)" '[ -z "$out" ]'
+        out=$("$hp" index --after 1500 --values All "$t/values-rs" 2>/dev/null | awk -F"$tab" '$1 == "field" && ($2 == "map" || $2 == "set") { print $2 "=" $5 }')
+        check "rust: a map's field leads to its first item (-O$o: $out)" 'echo "$out" | grep -q "^map=(alloc::string::String, u32)" && echo "$out" | grep -q "^set=(u32, ())"'
     done
 fi
 
