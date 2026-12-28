@@ -21,19 +21,19 @@ internal u64 uleb(u8 const *b, u64 n, u64 *at) {
 }
 
 internal i64 sleb(u8 const *b, u64 n, u64 *at) {
-    i64 v = 0;
+    u64 v = 0;
     u32 shift = 0;
     u8 x = 0;
     while (*at < n && shift < 64) {
         x = b[(*at)++];
-        v |= (i64)(x & 0x7f) << shift;
+        v |= (u64)(x & 0x7f) << shift;
         shift += 7;
         if (!(x & 0x80))
             break;
     }
     if (shift < 64 && (x & 0x40))
-        v |= -((i64)1 << shift);
-    return v;
+        v |= ~0ull << shift;
+    return (i64)v;
 }
 
 typedef struct {
