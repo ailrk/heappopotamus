@@ -182,6 +182,9 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
 - A program that a wrapper script starts is always seen to be another than
   the script. On a busy machine it could go unnoticed, for good, and the
   shell's chunks stood over the program's memory.
+- **Closing the map ends all that the program started.** Of one started by a script
+  only the script ended, and the program ran on unseen. What the script meant to
+  leave running ends as well. A program you attached to runs on, as before.
 - A runtime that comes after the first look is recognised: a wrapper script
   that starts Python, Go or Node.js after a while, or a library loaded late.
 - A union in a program built by GCC has its first member shown.

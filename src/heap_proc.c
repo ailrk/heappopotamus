@@ -22,6 +22,7 @@
 #include <sys/personality.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/xattr.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
@@ -62,6 +63,7 @@ struct Proc {
     u32 execs;          /* times it started another program in its place (exec): the same pid, another memory */
     int mem_fd;         /* /proc/PID/mem, opened once it runs: bound to its memory as it was then (0: not yet) */
     u64 mem_probe;      /* an address mapped then */
+    u64 started_at;     /* started by us: when, in ticks since the boot */
     TapRing *ring;
     u64 ring_bytes;
     String8 name;
@@ -107,6 +109,104 @@ String8 Tap_Path(Arena *arena) {
 }
 
 internal u32 proc_execs(Proc *p);
+internal void ends_watched(void);
+
+/* ---- ending it, and all that it started ----
+ *
+ * A script starts the program, and may be gone while the program runs on, in a session of its own even. So
+ * heappopotamus asks to be the parent of whatever loses its own below it (PR_SET_CHILD_SUBREAPER), and ends
+ * only children of its own: with each that goes, those it had started come up in its place, until none is
+ * left. A child's pid is nobody else's until it is waited for, so no stranger is ever met. What is older than
+ * the program was there before (whoever became heappopotamus by exec had started it), and is let be; what runs
+ * with more rights than ours (sudo) can't be ended. All this is done in a signal's handler too: system calls
+ * alone, nothing allocated */
+
+/* the program started, if one is, and when (0: none) */
+internal volatile sig_atomic_t g_started_pid;
+internal u64 g_started_at;
+
+#define END_ALL_MS 1000 /* no longer than this: whoever closes the map waits (OS_STOP_MS) */
+
+typedef struct {
+    i32 parent;
+    char state;
+    u64 started; /* in ticks since the boot */
+} ProcStat;
+
+internal b32 stat_read(char const *pid, ProcStat *out) {
+    char path[32] = "/proc/", text[1024];
+    usize n = strlen(path);
+    for (; *pid && n < sizeof(path) - 6; pid++)
+        path[n++] = *pid;
+    MemCopy(path + n, "/stat", 6);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return b_false;
+    ssize_t got = read(fd, text, sizeof(text));
+    close(fd);
+    if (got <= 0)
+        return b_false;
+    /* PID (NAME) STATE PARENT ..., the 22nd when it began; a name may have spaces and brackets */
+    String8 s = Str8((u8 *)text, (usize)got);
+    usize end = Str8FindByteRev(s, ')');
+    if (end == STR8_NOT_FOUND || end + 2 >= s.size)
+        return b_false;
+    s = Str8Skip(s, end + 2);
+    MemZero(out, sizeof(*out));
+    for (u32 field = 3; s.size && field <= 22; field++) {
+        String8 word = Str8Eat(&s, ' ');
+        if (field == 3 && word.size)
+            out->state = (char)word.str[0];
+        else if (field == 4)
+            out->parent = (i32)Str8ToU64(word, 10);
+        else if (field == 22)
+            out->started = Str8ToU64(word, 10);
+    }
+    return b_true;
+}
+
+/* the children of ours that aren't older than `since`, each sent SIGKILL: how many there are, those that ended
+ * and weren't waited for yet with them (theirs may have come up after they were looked for) */
+internal u32 children_kill(u64 since) {
+    struct entry { /* (as getdents64 has it) */
+        u64 ino, off;
+        unsigned short len;
+        unsigned char type;
+        char name[];
+    };
+    _Alignas(8) char some[4096];
+    int dir = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0)
+        return 0;
+    u32 count = 0;
+    i32 self = getpid();
+    long got;
+    while ((got = syscall(SYS_getdents64, dir, some, sizeof(some))) > 0) {
+        for (long at = 0; at < got;) {
+            struct entry *e = (struct entry *)(void *)(some + at);
+            at += e->len;
+            ProcStat st;
+            if (e->name[0] < '1' || e->name[0] > '9' || !stat_read(e->name, &st) || st.parent != self ||
+                st.started < since)
+                continue;
+            i32 pid = (i32)Str8ToU64(Str8C(e->name), 10);
+            count += st.state == 'Z' || kill(pid, SIGKILL) == 0;
+        }
+    }
+    close(dir);
+    return count;
+}
+
+/* all that was started, ended and waited for. Of this thread's children alone (__WNOTHREAD): a helper's are
+ * waited for by its own (heap_helper.c). Whoever is orphaned becomes the first thread's, where this runs */
+internal void end_all(u64 since) {
+    for (u32 ms = 0; ms < END_ALL_MS && children_kill(since); ms++) {
+        while (waitpid(-1, 0, WNOHANG | __WNOTHREAD) > 0) {
+        }
+        struct timespec ts = { 0, 1000000 };
+        nanosleep(&ts, 0);
+    }
+}
 
 Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_events, Arena *arena, String8 *error) {
     *error = Str8(0, 0);
@@ -167,6 +267,7 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
         return 0;
     }
     pid_t parent = getpid();
+    prctl(PR_SET_CHILD_SUBREAPER, 1); /* (see end_all) */
     /* the highest descriptor there can be, plus one: asked here, as the child may not ask */
     long most = sysconf(_SC_OPEN_MAX);
     int fds_end = (int)Clamp(1024, most, 1 << 20);
@@ -237,12 +338,18 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
         munmap(ring, bytes);
         return 0;
     }
+    ProcStat began = { 0 };
+    stat_read(Str8CStr(t.arena, Str8F(t.arena, "%d", pid)), &began);
     ScratchRelease(t);
+    g_started_at = began.started;
+    g_started_pid = began.started ? pid : 0;
+    ends_watched();
 
     Arena *pa = ArenaAlloc(GB(4));
     Proc *p = PushStruct(pa, Proc);
     p->arena = pa;
     p->pid = pid;
+    p->started_at = began.started;
     p->ring = ring;
     p->ring_bytes = ring ? bytes : 0;
     p->report_fd = probed ? report[0] : -1;
@@ -483,9 +590,15 @@ void Proc_Stop(Proc *p) {
         return;
     if (p->paused)
         Proc_Resume(p);
-    if (!p->dead && !p->attached) {
-        kill(p->pid, SIGKILL);
-        waitpid(p->pid, 0, 0);
+    if (!p->attached) {
+        if (!p->dead) {
+            kill(p->pid, SIGKILL);
+            waitpid(p->pid, 0, 0);
+        }
+        if (p->started_at) /* (what it started, also if it is long gone itself) */
+            end_all(p->started_at);
+        if (g_started_pid == p->pid)
+            g_started_pid = 0;
     }
     if (p->mem_fd > 0)
         close(p->mem_fd);
@@ -565,15 +678,31 @@ internal b32 all_stopped(Proc *p) {
 
 /* The program stopped by us, if one is (its pid; 0: none). A signal that ends heappopotamus while a
  * program stands still for it (lopan sends SIGTERM to a source it takes for hanging) would leave the
- * user's program stopped for good: it is started again first, then the signal does what it does.
- * SIGKILL cannot be met so */
+ * user's program stopped for good: it is started again first, then the signal does what it does. And what
+ * was started here ends, with all that it started. SIGKILL cannot be met so */
 internal volatile sig_atomic_t g_stopped_pid;
 
 internal void let_go(int sig) {
     if (g_stopped_pid)
         kill((pid_t)g_stopped_pid, SIGCONT);
+    if (g_started_pid)
+        end_all(g_started_at);
     signal(sig, SIG_DFL);
     raise(sig);
+}
+
+internal void ends_watched(void) {
+    static b32 watched;
+    if (watched)
+        return;
+    int ends[] = { SIGTERM, SIGINT, SIGHUP, SIGQUIT };
+    for (u32 i = 0; i < ArrayCount(ends); i++) {
+        struct sigaction was;
+        /* (one ignored by whoever started us stays ignored) */
+        if (sigaction(ends[i], 0, &was) == 0 && was.sa_handler == SIG_DFL)
+            signal(ends[i], let_go);
+    }
+    watched = b_true;
 }
 
 b32 Proc_Pause(Proc *p) {
@@ -585,17 +714,7 @@ b32 Proc_Pause(Proc *p) {
         p->paused = b_true;
         return b_true;
     }
-    static b32 watched;
-    if (!watched) {
-        int ends[] = { SIGTERM, SIGINT, SIGHUP, SIGQUIT };
-        for (u32 i = 0; i < ArrayCount(ends); i++) {
-            struct sigaction was;
-            /* (one ignored by whoever started us stays ignored) */
-            if (sigaction(ends[i], 0, &was) == 0 && was.sa_handler == SIG_DFL)
-                signal(ends[i], let_go);
-        }
-        watched = b_true;
-    }
+    ends_watched();
     g_stopped_pid = p->pid; /* (before it is stopped: a signal between the two starts what runs anyway) */
     if (kill(p->pid, SIGSTOP) != 0) {
         g_stopped_pid = 0;
@@ -748,10 +867,12 @@ b32 Proc_Alive(Proc *p) {
         ScratchRelease(t);
         return !p->dead;
     }
+    /* (with those it started and left: they are ours to wait for, see end_all) */
     int status;
-    pid_t r = waitpid(p->pid, &status, WNOHANG);
-    if (r == p->pid && (WIFEXITED(status) || WIFSIGNALED(status)))
-        p->dead = b_true;
+    pid_t r;
+    while ((r = waitpid(-1, &status, WNOHANG | __WNOTHREAD)) > 0)
+        if (r == p->pid && (WIFEXITED(status) || WIFSIGNALED(status)))
+            p->dead = b_true;
     return !p->dead;
 }
 

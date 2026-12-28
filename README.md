@@ -93,7 +93,9 @@ so. A Haskell or a Python program's map starts by type (below). Press `g` to swi
 
 The program's output goes to `~/.local/state/heappopotamus/NAME.log`.
 When it ends it waits there (with its memory) until you close the map,
-so what it leaked is still on it. Closing the map ends the program.
+so what it leaked is still on it. Closing the map ends the program, and
+whatever it started: what a script runs, too, and what it meant to leave
+running. A program you attached to runs on.
 
 Open the program itself, not a script that starts it. When a program
 starts another in its place (`exec`, as a wrapper script does: `exec

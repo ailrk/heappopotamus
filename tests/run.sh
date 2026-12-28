@@ -767,6 +767,9 @@ if command -v python3 > /dev/null; then
         # killed, crashed, ended: told as gone or ended, not as an exec (a dead program has no memory either)
     out=$(python3 tests/ends.py "$hp" 2>&1)
     check "ends: a program killed, crashed or ended is told as gone or ended ($out)" '[ -z "$out" ]'
+    # closing the map ends what a script started, wherever it went, and nothing else
+    out=$(python3 tests/ends_all.py "$hp" 2>&1)
+    check "ends: with the program all that it started, and nothing that was there before ($out)" '[ -z "$out" ]'
     # the program starts another in its place: said, and nothing learned before is written into it
         out=$(python3 tests/exec.py "$hp" "$t/toy-told" 2>&1)
         check "exec: a program that became another is told, and an id from before is not written into it ($out)" '[ -z "$out" ]'
@@ -924,6 +927,13 @@ fi
 
 # a program's variables and their types, as its debug info has them (Dwarf_Globals), for C and, if there is a go, for Go
 globals_srcs=$(sed -n 's/^base *:= "\(.*\)"$/\1/p; s/^archs *:= "\(.*\)"$/\1/p' justfile; ls src/heap_*.c | grep -v bpf.bpf)
+if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/ends_attached.c $globals_srcs -rdynamic -ldl -lm \
+    -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/ends-attached" 2> "$t/ends-attached.log"; then
+    out=$("$t/ends-attached" 2>&1)
+    check "ends: a program attached to runs on, and its child ($out)" '[ -z "$out" ]'
+else
+    skip "ends: attached (the test did not build)"
+fi
 if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/globals.c $globals_srcs -rdynamic -ldl -lm \
     -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/globals" 2> "$t/globals.log"; then
     ${CC:-cc} -g -O1 tests/globals/a.c tests/globals/b.c -o "$t/globals-c"

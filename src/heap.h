@@ -125,7 +125,9 @@ u32 Proc_SymbolsStarting(Proc *p, String8 prefix, String8 *names, u64 *addrs, u3
  * (Proc_Stop lets it be). Reading its memory needs CAP_SYS_PTRACE unless
  * ptrace_scope is 0. 0, with *error, if there is no such process. */
 Proc *Proc_Attach(i32 pid, Arena *arena, String8 *error);
-void Proc_Stop(Proc *p); /* started: killed and waited for; attached: let be. Then freed */
+/* started: killed and waited for, with all that it started; attached: let be. Then freed. One is started at a
+ * time: whatever is younger than it, and ours, is taken for its */
+void Proc_Stop(Proc *p);
 b32 Proc_Attached(Proc *p);
 /* stopped (SIGSTOP, every thread), and going again: for a look that must not change under it. False if it
  * would not stop. One its user had stopped already (Ctrl-Z, a debugger beside it) is left stopped by
