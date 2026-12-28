@@ -30,16 +30,18 @@
 #include "arch.h"
 #include "heap.h"
 
-#define PREV_INUSE   1ull
-#define IS_MMAPPED   2ull
-#define SIZE_BITS    7ull
-#define TCACHE_CHUNK 0x290 /* tcache_perthread_struct: 64 counts of 2 bytes, 64 heads, and the header */
-#define TCACHE_BINS  64
-#define HEAP_MAX     MB(64) /* glibc's HEAP_MAX_SIZE on 64 bits */
-#define ARENA_FAST   16     /* offsetof(struct malloc_state, fastbinsY) */
-#define ARENA_TOP    96     /* offsetof(struct malloc_state, top) */
-#define NFASTBINS    10
-#define WALK_MAX     GB(1) /* a heap bigger than this is not read */
+#define PREV_INUSE 1ull
+#define IS_MMAPPED 2ull
+#define SIZE_BITS  7ull
+/* malloc maps a block of its own from here on, unless it is told another threshold (M_MMAP_THRESHOLD) */
+#define MMAPPED_LEAST KB(128)
+#define TCACHE_CHUNK  0x290 /* tcache_perthread_struct: 64 counts of 2 bytes, 64 heads, and the header */
+#define TCACHE_BINS   64
+#define HEAP_MAX      MB(64) /* glibc's HEAP_MAX_SIZE on 64 bits */
+#define ARENA_FAST    16     /* offsetof(struct malloc_state, fastbinsY) */
+#define ARENA_TOP     96     /* offsetof(struct malloc_state, top) */
+#define NFASTBINS     10
+#define WALK_MAX      GB(1) /* a heap bigger than this is not read */
 
 /* a copy of some of its memory */
 typedef struct {
@@ -342,7 +344,10 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
 
         /* big chunks, each a mapping of its own. The kernel merges neighbouring anonymous mappings,
          * so one can be anywhere in a mapping (where it lands differs by machine): every page's start
-         * is looked at, a batch of headers a read, and a chunk found is skipped whole */
+         * is looked at, a batch of headers a read, and a chunk found is skipped whole. Not all that reads
+         * like a header is one: what Python keeps before an object's fields does, and hid 64 KB of objects.
+         * So the size must be of whole pages; and a small one, which malloc maps only if the program asked
+         * for it, stands where the mapping begins or right behind another */
         if (!m->readable || !m->writable || m->hi - m->lo > (1ull << 32))
             continue;
         {
@@ -353,7 +358,7 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
             u8 heads[BATCH][16];
             u8 *dst[BATCH];
             u32 want[BATCH], got[BATCH];
-            u64 page_size = Arch_PageSize();
+            u64 page_size = Arch_PageSize(), behind = m->lo;
             for (u64 page = m->lo; page < m->hi;) {
                 u32 n = 0;
                 for (u64 at = page; at + 16 <= m->hi && n < BATCH; at += page_size, n++) {
@@ -371,14 +376,19 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
                         continue; /* inside a chunk found earlier in this batch */
                     u64 prev = GetLE(heads[k], 8), size = GetLE(heads[k] + 8, 8);
                     u64 csize = size & ~SIZE_BITS;
-                    /* its size: what was mapped, less a little in newer glibc; the next on the next page */
-                    u64 end = src[k] + prev + csize;
+                    /* its size: what was mapped, less a header in newer glibc (seen in 2.44, not in 2.42); the next
+                     * on the next page */
+                    u64 end = src[k] + prev + csize, whole = AlignUpPow2(end, page_size);
                     if (got[k] != 16 || !(size & IS_MMAPPED) || (size & 1) || (csize & 15) || csize < 4096 ||
                         prev > page_size || (prev & 15) || end > m->hi)
                         continue;
+                    if (whole - end != 0 && whole - end != 16)
+                        continue;
+                    if (whole - src[k] <= MMAPPED_LEAST && src[k] != behind)
+                        continue;
                     raw_push(&w, (Raw){ src[k] + prev, csize, b_true, b_true });
                     stats->mmapped++;
-                    page = AlignUpPow2(end, page_size);
+                    page = behind = whole;
                     if (page > next)
                         next = page;
                 }

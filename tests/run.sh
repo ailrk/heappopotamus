@@ -955,6 +955,13 @@ if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP
 else
     skip "zeroed data: the test did not build ($(grep error "$t/zeroed.log" | head -1))"
 fi
+if ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/walked.c $globals_srcs -rdynamic -ldl -lm \
+    -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/walked" 2> "$t/walked.log"; then
+    out=$("$t/walked" 2>&1)
+    check "attach: malloc's big blocks are found, and what only looks like one isn't taken for one ($out)" '[ -z "$out" ]'
+else
+    skip "attach: the walk of big blocks: the test did not build ($(grep error "$t/walked.log" | head -1))"
+fi
 if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/globals.c $globals_srcs -rdynamic -ldl -lm \
     -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/globals" 2> "$t/globals.log"; then
     ${CC:-cc} -g -O1 tests/globals/a.c tests/globals/b.c -o "$t/globals-c"

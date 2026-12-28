@@ -134,6 +134,8 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   on Linux 7.2 and 7.3**, with every version up to 0.4.1. A fault of newer
   kernels, set off by how much stack our probes used: they use little now,
   and keep nothing where another thread could write over it.
+- Of a Python program you attach to, all objects are counted: 64 KB of them could
+  be taken for one big block of malloc's.
 - On Linux 6.6 a Go program you open is read. It was said to have no symbols.
 - An OCaml program without its symbols has its young heap on the map, too.
 - A Go program without its symbols (`-ldflags=-s`, or stripped, as docker's
