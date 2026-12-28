@@ -304,7 +304,7 @@ expect("paused: not asked", name("type/Main.Leaf") == "Leaf  x41,005  641 KB, ho
 s.look()
 s.ask("grain", "site")
 s.look()
-expect("by site as before", any(n.startswith("site-") for n in s.nodes) and "own/Main" not in s.nodes, list(s.nodes)[:9])
+expect("by site: the modules, and in them the lines", "made/own/Main" in s.nodes and "own/Main" not in s.nodes and not any(n.startswith("type/main") for n in s.nodes), list(s.nodes)[:9])
 s.ask("grain", "shape")
 s.look()
 s.ask("grain", "type")

@@ -65,12 +65,12 @@ if any(k.startswith(("site-leak_some", "site-tree_insert", "site-big_buffer")) f
 if "over the last" not in root.get("layer-about:growing", ""):
     wrong.append(f"growing: it is not said over how long: '{root.get('layer-about:growing')}'")
 # age: by birth (seconds from when it was first watched), so the table's entries are younger than what
-# was allocated at the start and kept; what was found, not seen allocated, is 0
+# was allocated at the start and kept; what was not seen allocated (here the stacks' frames) is 0
 age = v["age"]
 if not age.get("site-table_put", 0) > age.get("site-leak_some", 99) or age.get("site-leak_some") != age.get("site-tree_insert"):
     wrong.append(f"age: table_put {age.get('site-table_put')}, leak_some {age.get('site-leak_some')}, tree_insert {age.get('site-tree_insert')}")
-if age.get("site-(found)", 1) != 0:
-    wrong.append(f"age: what was found and not seen allocated is {age.get('site-(found)')}, not 0")
+if age.get("site-(stacks)", 1) != 0:
+    wrong.append(f"age: the stacks' frames, not seen allocated, are {age.get('site-(stacks)')}, not 0")
 
 p.stdin.close()
 p.wait(20)
