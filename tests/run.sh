@@ -414,8 +414,11 @@ if command -v go > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/toy-go" 
          grep -q "${tab}\[\]\*main.Person (room for [0-9]*)$" "$t/go"'
     # without its symbols, bound to the C library (as docker is) and not: known as Go all the same, and nothing
     # says that its heap is read
+    # (the loader is the toy's: with an older C library than the tap was built with, as in a nix shell on Ubuntu, the
+    # program ends before its first line)
+    loader=$(readelf -lW "$toy" 2> /dev/null | sed -n 's/.*program interpreter: \(.*\)\]$/\1/p')
     for kind in exe pie; do
-        (cd toys/go && GOFLAGS= go build -buildmode=$kind -ldflags='-s -w' -o "$t/toy-go-$kind" toy.go) 2> /dev/null
+        (cd toys/go && GOFLAGS= go build -buildmode=$kind -ldflags="-s -w${loader:+ -I $loader}" -o "$t/toy-go-$kind" toy.go) 2> /dev/null
         "$hp" allocators "$t/toy-go-$kind" > "$t/go-bare" 2>&1
         "$hp" index --after 500 --types "$t/toy-go-$kind" > "$t/go-bare-types" 2> "$t/go-bare-err"
         out=$(grep "is a Go program" "$t/go-bare-err" | grep -v "without them .* can't be read")
