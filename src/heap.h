@@ -126,7 +126,8 @@ u32 Proc_SymbolsStarting(Proc *p, String8 prefix, String8 *names, u64 *addrs, u3
  * ptrace_scope is 0. 0, with *error, if there is no such process. */
 Proc *Proc_Attach(i32 pid, Arena *arena, String8 *error);
 /* started: killed and waited for, with all that it started; attached: let be. Then freed. One is started at a
- * time: whatever is younger than it, and ours, is taken for its */
+ * time: whatever is younger than it, and ours, is taken for its. This and Proc_Alive are for the thread that
+ * called Proc_Start, the first: they wait for that one's children */
 void Proc_Stop(Proc *p);
 b32 Proc_Attached(Proc *p);
 /* stopped (SIGSTOP, every thread), and going again: for a look that must not change under it. False if it

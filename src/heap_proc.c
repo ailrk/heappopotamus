@@ -125,7 +125,7 @@ internal void ends_watched(void);
 internal volatile sig_atomic_t g_started_pid;
 internal u64 g_started_at;
 
-#define END_ALL_MS 1000 /* no longer than this: whoever closes the map waits (OS_STOP_MS) */
+#define END_ALL_MS 800 /* no longer than this: lopan sends SIGKILL OS_STOP_MS / 2 after its SIGTERM */
 
 typedef struct {
     i32 parent;
@@ -197,11 +197,19 @@ internal u32 children_kill(u64 since) {
     return count;
 }
 
-/* all that was started, ended and waited for. Of this thread's children alone (__WNOTHREAD): a helper's are
- * waited for by its own (heap_helper.c). Whoever is orphaned becomes the first thread's, where this runs */
-internal void end_all(u64 since) {
-    for (u32 ms = 0; ms < END_ALL_MS && children_kill(since); ms++) {
-        while (waitpid(-1, 0, WNOHANG | __WNOTHREAD) > 0) {
+internal u64 clock_ms(void) { /* (one a signal's handler may ask) */
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (u64)ts.tv_sec * 1000 + (u64)ts.tv_nsec / 1000000;
+}
+
+/* all that was started, ended and waited for. `whose`: __WNOTHREAD for this thread's children alone, as a helper's
+ * are waited for by its own (heap_helper.c), and whoever is orphaned becomes the first thread's, where this runs;
+ * 0 for every thread's, when heappopotamus itself ends: a signal may come to any of them */
+internal void end_all(u64 since, int whose) {
+    u64 until = clock_ms() + END_ALL_MS;
+    while (children_kill(since) && clock_ms() < until) {
+        while (waitpid(-1, 0, WNOHANG | whose) > 0) {
         }
         struct timespec ts = { 0, 1000000 };
         nanosleep(&ts, 0);
@@ -267,7 +275,8 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
         return 0;
     }
     pid_t parent = getpid();
-    prctl(PR_SET_CHILD_SUBREAPER, 1); /* (see end_all) */
+    /* (see end_all. From here on what OS_Spawn starts would be ours too, and end with the map: nothing here calls it) */
+    prctl(PR_SET_CHILD_SUBREAPER, 1);
     /* the highest descriptor there can be, plus one: asked here, as the child may not ask */
     long most = sysconf(_SC_OPEN_MAX);
     int fds_end = (int)Clamp(1024, most, 1 << 20);
@@ -596,7 +605,7 @@ void Proc_Stop(Proc *p) {
             waitpid(p->pid, 0, 0);
         }
         if (p->started_at) /* (what it started, also if it is long gone itself) */
-            end_all(p->started_at);
+            end_all(p->started_at, __WNOTHREAD);
         if (g_started_pid == p->pid)
             g_started_pid = 0;
     }
@@ -686,7 +695,7 @@ internal void let_go(int sig) {
     if (g_stopped_pid)
         kill((pid_t)g_stopped_pid, SIGCONT);
     if (g_started_pid)
-        end_all(g_started_at);
+        end_all(g_started_at, 0);
     signal(sig, SIG_DFL);
     raise(sig);
 }

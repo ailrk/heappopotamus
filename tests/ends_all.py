@@ -2,8 +2,9 @@
 """ends_all.py HEAPPOPOTAMUS: closing the map ends the program and all that it started: what a script runs, in the
 background, in a session of its own, after the script itself is gone, and one whose parent went first. The same when
 heappopotamus is told to end (SIGTERM). And nothing else: not what was there before, not a program only attached to nor
-its child. None is left as a zombie meanwhile, and a slow helper of heappopotamus's own holds nothing up. Every program here is a sleep of a length of its own. Prints what is wrong; exits 1 if anything is."""
-import os, signal, subprocess, sys, tempfile, time
+its child. None is left as a zombie meanwhile, and a slow helper of heappopotamus's own holds nothing up. Every program
+here is a sleep of a length of its own. Prints what is wrong; exits 1 if anything is."""
+import ctypes, os, signal, subprocess, sys, tempfile, time
 
 hp = sys.argv[1]
 T, NL = "\t", "\n"
@@ -138,6 +139,20 @@ try:
     p.wait(20)
     if time.time() - began > 1 or sleeping(5) or sleeping(1):
         wrong.append(f"a helper at work: closing took {time.time() - began:.1f} s, or something runs on")
+    # told to end by a signal that comes to another thread than the first
+    p = serve()
+    ask(p, "hello", "3")
+    ask(p, "open", T.join([script("start", kinds[4][1]), "site"]))
+    ask(p, "refresh", NL + T.join(["0", "0", "30000", "30000", "0.05", "", "150"]))
+    until(lambda: sleeping(5) and len(sleeping(1)) == 2)
+    threads = [int(t) for t in os.listdir(f"/proc/{p.pid}/task") if int(t) != p.pid]
+    began = time.time()
+    if not threads or ctypes.CDLL(None).tgkill(p.pid, threads[-1], signal.SIGTERM):
+        wrong.append("no other thread to send a signal to")
+        p.stdin.close()
+    p.wait(20)
+    if time.time() - began > 0.5 or sleeping(5) or sleeping(1):
+        wrong.append(f"a signal to another thread: ending took {time.time() - began:.1f} s, or something runs on")
 finally:
     for k in range(1, 6):
         for pid in sleeping(k):
