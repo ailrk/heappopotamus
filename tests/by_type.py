@@ -378,6 +378,26 @@ for how, seconds in [("each second", range(13)), ("every three seconds", range(0
     expect(f"looked at {how}, then at rest: nothing moves", s.boxes == before, [(n, before.get(n), b) for n, b in s.boxes.items() if before.get(n) != b][:4])
     s.end()
 
+# where its objects are no chunks, the title says so: by address and in the shape of all there is. The shape
+# of what is reached from one chunk is of that alone
+say(0)
+s = Session("site")
+s.look()
+time.sleep(1)
+s.look()
+for grain in ("address", "shape"):
+    s.ask("grain", grain)
+    s.look()
+    expect(f"{grain}: that the objects aren't among them", "is told by type (g)" in name("."), name("."))
+s.ask("grain", "address")
+s.look("9")
+one = next((n for n in s.nodes if n.startswith("0x")), "")
+s.look("9", one)
+s.ask("grain", "shape")
+s.look("9", one)
+expect("the shape of one chunk says what it reaches", "reached from 0x" in name(".") and "told by type" not in name("."), [one, name(".")])
+s.end()
+
 # it never can: by call site then, and why is said; asked for by name, the reason stands on the map
 say(97)
 s = Session("")

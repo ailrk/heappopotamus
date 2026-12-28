@@ -2122,16 +2122,18 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         nodes[0].name =
             Str8F(arena, "%.*s (pid %d%.*s)  %.*s, %u %s", Str8Expand(look->name), look->pid, Str8Expand(how),
                   Str8Expand(Map_SizeText(arena, stats.live_bytes)), n, n == 1 ? "chunk" : "chunks");
-        /* (a language whose objects are no chunks here: it isn't that there are none, nor are these all there is) */
+        /* (a language whose objects are no chunks here: it isn't that there are none, nor are these all there is. Asked of
+         * the look a shape was made of. The shape of what one chunk reaches is of that alone, and says nothing of it) */
+        Look const *whole = look->of ? look->of : look;
         u32 allocator = 0, of_c = 0;
-        Runtime const *types = look->reach ? 0 : Look_TypesOf(look, &allocator);
+        Runtime const *types = look->reach && !look->all ? 0 : Look_TypesOf(whole, &allocator);
         b32 walked = !types || types->also_malloc;
-        for (u32 i = 0; i < n && !walked; i++) {
-            walked = chunks[i].allocator == allocator;
-            of_c += !chunks[i].allocator;
+        for (u32 i = 0; i < whole->count && !walked; i++) {
+            walked = whole->chunks[i].allocator == allocator;
+            of_c += !whole->chunks[i].allocator;
         }
         if (!walked && n) {
-            String8 never = Types_Unwalked(map, look, memory);
+            String8 never = Types_Unwalked(map, whole, memory);
             nodes[0].name =
                 Str8F(arena, "%.*s of %s; ", Str8Expand(nodes[0].name), of_c ? "C code and stacks" : "stacks");
             if (never.size)
