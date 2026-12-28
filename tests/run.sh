@@ -1157,6 +1157,10 @@ if [ -n "$fp" ] && command -v readelf > /dev/null && command -v objcopy > /dev/n
         began=$(date +%s)
         cut -d' ' -f1 "$t/saved" | "$t/unwind" "$t/eh_frame" "$at" "${fp% *}" 100 > "$t/ours" 2> "$t/unwind.err"
         ended="exit $?, $(wc -l < "$t/ours") lines in $(($(date +%s) - began)) s" # (142: its own clock of 60 s ended it)
+        # (once more if it isn't as it should be, only to say if it is so each time: 139 now and then is the sanitizer's own, whose
+        # memory is taken where addresses have many random bits)
+        cmp -s "$t/ours" "$t/theirs" ||
+            ended="$ended; again: $(cut -d' ' -f1 "$t/saved" | "$t/unwind" "$t/eh_frame" "$at" "${fp% *}" 100 2>&1 > "$t/again" | head -c 200; wc -l < "$t/again") lines, with the shell's word $(sh -c '"$0" "$1" "$2" "$3" 100 < /dev/null > /dev/null 2>&1; echo $?' "$t/unwind" "$t/eh_frame" "$at" "${fp% *}"), $(sysctl -n vm.mmap_rnd_bits 2>&1 | head -c 60) random bits; $(uname -r), pages of $(getconf PAGESIZE), $(${CC:-cc} --version | head -1), $(readelf --version | head -1), $(grep -m1 -oE "paca|pacg" /proc/cpuinfo) $(grep -m1 -ow bti /proc/cpuinfo)"
         check "unwind: where $(basename "$program")'s functions save the frame pointer, as readelf says ($(diff "$t/ours" "$t/theirs" | grep -c '^<') of $(wc -l < "$t/theirs") differ, $(grep -vc '^-$' "$t/theirs") saved; $ended; $(cmp "$t/ours" "$t/theirs" 2>&1 | sed "s|$t/||g") $(head -c 200 "$t/unwind.err"))" \
             '[ "$(grep -vc "^-$" "$t/theirs")" -gt 5 ] && cmp -s "$t/ours" "$t/theirs"'
         # and where the caller's frame begins: so much above the stack pointer, or the frame pointer
