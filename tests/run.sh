@@ -1410,6 +1410,8 @@ if [ -x "$dist/toy-hs-types-map" ] && command -v python3 > /dev/null &&
     check "haskell: the lines that made its values, and without GHC's table what would tell them ($out)" '[ -z "$out" ]'
     out=$(python3 tests/by_line.py "$hp" "$dist/toy-hs-types" "$dist/toy-hs-types-map" "$(command -v python3)" 2>&1)
     check "by call site: a runtime's objects by module and line, the same boxes without debug info ($out)" '[ -z "$out" ]'
+elif [ -s "$t/ghc-told.err" ] && grep -q "error" "$t/ghc-told.err"; then
+    check "haskell: who made it: the test's reader is built ($(grep -m1 error "$t/ghc-told.err"))" false
 else
     skip "haskell: who made it (just toy-hs builds the programs)"
 fi

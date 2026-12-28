@@ -3,6 +3,7 @@
  * (a key a line; an empty one: of all) are written there, and where three of its objects were made (tests/hs_made.py). And
  * whether what each line made can be had object by object (tests/made_rt.h).
  */
+#define _GNU_SOURCE
 #include "heap_rt.h"
 #pragma push_macro("HEAP_RUNTIME_EXPORT")
 #undef HEAP_RUNTIME_EXPORT
