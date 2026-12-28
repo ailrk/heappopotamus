@@ -2237,9 +2237,9 @@ internal b32 go_link_on(GoCount *c) {
                 b32 found;
                 u64 pair = ((u64)c->of[i] << 32 | c->of[to]);
                 u64 *slot = Rt_CacheSlot(&links->at, pair, &found);
-                if (!slot || (!found && links->count == GO_LINKS))
+                if (!slot || (!*slot && links->count == GO_LINKS))
                     continue;
-                if (!found) {
+                if (!*slot) {
                     links->items[links->count++] = (HeapTypeLink){ c->of[i] - 1, c->of[to] - 1, 0 };
                     *slot = links->count;
                 }
