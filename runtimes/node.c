@@ -767,27 +767,42 @@ internal u64 v8_begins(Proc *p, V8 *v, u64 word, u32 only) {
     return !only || (u32)(info >> 16) == only || (info && v8_free(v, info)) ? info : 0;
 }
 
+/* one object. Small: there are millions, and a Chunk of each takes more than most of them do */
+typedef struct {
+    u64 addr;
+    u32 size; /* (no page is as big as 4 GB) */
+    u16 cls;  /* its page's space, as a Chunk's */
+    u16 kind; /* V8's instance type */
+} V8Object;
+
+typedef struct {
+    V8Object *items;
+    u32 count, cap;
+} V8Objects;
+
 /* One more. The list grows where it is, as nothing else is put behind it meanwhile: of millions a copy each time it doubles took
  * more than the program itself */
-internal void v8_chunk_add(RtChunks *chunks, Arena *arena, Chunk chunk) {
+internal void v8_object_add(V8Objects *list, Arena *arena, V8Object object) {
     enum {
         MORE = 4096
     };
-    if (chunks->count == chunks->cap) {
-        Chunk *more = PushArrayNoZero(arena, Chunk, MORE);
-        if (chunks->cap && more != chunks->items + chunks->cap) {
-            Rt_ChunkAdd(chunks, arena, chunk); /* (something is) */
-            return;
+    if (list->count == list->cap) {
+        V8Object *more = PushArrayNoZero(arena, V8Object, MORE);
+        if (list->cap && more != list->items + list->cap) { /* (something is) */
+            V8Object *all = PushArrayNoZero(arena, V8Object, 2 * (usize)list->cap + MORE);
+            MemCopy(all, list->items, (usize)list->count * sizeof(V8Object));
+            list->items = all;
+            list->cap += list->cap;
         }
-        chunks->items = chunks->cap ? chunks->items : more;
-        chunks->cap += MORE;
+        list->items = list->cap ? list->items : more;
+        list->cap += MORE;
     }
-    chunks->items[chunks->count++] = chunk;
+    list->items[list->count++] = object;
 }
 
 /* each page's objects, one after another */
-internal RtChunks v8_objects(Proc *p, V8 *v, u16 const *space, u32 allocator, Arena *arena) {
-    RtChunks out = { 0 };
+internal V8Objects v8_objects(Proc *p, V8 *v, u16 const *space, Arena *arena) {
+    V8Objects out = { 0 };
     for (u32 k = 0; k < v->page_count; k++) {
         u64 at = v->page_start[k], end = v->page_hi[k];
         u8 const *pb = v->page_bytes[k];
@@ -812,7 +827,7 @@ internal RtChunks v8_objects(Proc *p, V8 *v, u16 const *space, u32 allocator, Ar
             if (at + size > end)
                 size = end - at;
             if (!v8_free(v, info))
-                v8_chunk_add(&out, arena, (Chunk){ at, size, BORN_BEFORE, 0, (u16)allocator, space[k], 0 });
+                v8_object_add(&out, arena, (V8Object){ at, (u32)size, space[k], (u16)(info >> 16) });
             at += size;
         }
     }
@@ -853,11 +868,9 @@ internal void v8_pages_forget(V8 *v) {
     MemZero(v->tally, sizeof(v->tally));
 }
 
-internal Chunk *v8_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
+/* the pages, read, and the objects in them by address */
+internal V8Object *v8_read(Proc *p, V8 *v, Mappings maps, Arena *arena, u32 *count) {
     *count = 0;
-    V8 *v = v8_ctx(p);
-    if (!v)
-        return 0;
     v8_pages_forget(v);
     /* the pages: at each 256 KB of the anonymous mappings, a header (flags, metadata) */
     u32 ncand = 0, cap = 1 << 16;
@@ -1047,13 +1060,27 @@ internal Chunk *v8_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
     if (!v->meta)
         return 0;
     usize const begun = arena->pos;
-    RtChunks out = v8_objects(p, v, space, allocator, arena);
+    V8Objects out = v8_objects(p, v, space, arena);
     if (v8_rules_learn(v)) { /* (once or twice in a program's life: what was taken for a gap has a size now) */
         ArenaPopTo(arena, begun);
-        out = v8_objects(p, v, space, allocator, arena);
+        out = v8_objects(p, v, space, arena);
     }
     *count = out.count;
     return out.items;
+}
+
+internal Chunk *v8_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
+    *count = 0;
+    V8 *v = v8_ctx(p);
+    if (!v)
+        return 0;
+    ArenaTemp aside = ScratchGet(&arena, 1);
+    V8Object const *objects = v8_read(p, v, maps, aside.arena, count);
+    Chunk *chunks = objects ? PushArrayNoZero(arena, Chunk, *count + 1) : 0;
+    for (u32 i = 0; objects && i < *count; i++)
+        chunks[i] = (Chunk){ objects[i].addr, objects[i].size, BORN_BEFORE, 0, (u16)allocator, objects[i].cls, 0 };
+    ScratchRelease(aside);
+    return chunks;
 }
 
 internal String8 v8_region(u32 cls, Arena *arena, String8 *name) {
@@ -1442,11 +1469,12 @@ typedef struct {
     V8Census *c;
     Arena *arena; /* let go with it */
     V8Say say;
-    Chunk const *objects;
+    V8Object const *objects;
     u32 count;
-    u32 **at; /* of each page, for each 8 bytes: the object that begins there + 1 */
-    u8 const **bytes;
-    u16 *kind; /* V8's instance type */
+    /* Which object begins at an address: of each page a bit for each 8 bytes, and for each 64 of these how many objects are before
+     * them. (A number for each 8 bytes took half as much as the heap) */
+    u64 **starts;
+    u32 **before;
     u32 *type; /* of each object, V8_NONE: none (a map that isn't read) */
     u32 *of;   /* the object it is kept by, and counted with; itself */
     u8 *used;
@@ -1461,15 +1489,24 @@ internal u32 v8_object_of(V8Heap const *h, u64 word) {
     if ((word & 7) != 1)
         return V8_NONE;
     u32 page = v8_page_of(h->v, word - 1);
-    return page == V8_NONE ? V8_NONE : h->at[page][(word - 1 - h->v->page_lo[page]) / 8] - 1;
+    if (page == V8_NONE)
+        return V8_NONE;
+    u64 at = (word - 1 - h->v->page_lo[page]) / 8, bits = h->starts[page][at / 64], bit = 1ull << at % 64;
+    return bits & bit ? h->before[page][at / 64] + (u32)__builtin_popcountll(bits & (bit - 1)) : V8_NONE;
+}
+
+internal u8 const *v8_bytes(V8Heap const *h, u32 object) {
+    u64 addr = h->objects[object].addr;
+    u32 page = v8_page_of(h->v, addr);
+    return h->v->page_bytes[page] + (addr - h->v->page_lo[page]);
 }
 
 internal u64 v8_own_word(V8Heap const *h, u32 object, u64 off) {
-    return off + 8 <= h->objects[object].size ? GetLE(h->bytes[object] + off, 8) : 0;
+    return off + 8 <= h->objects[object].size ? GetLE(v8_bytes(h, object) + off, 8) : 0;
 }
 
 internal u32 v8_instance_type(V8Heap const *h, u32 object) {
-    return object == V8_NONE ? ~0u : h->kind[object];
+    return object == V8_NONE ? ~0u : h->objects[object].kind;
 }
 
 internal b32 v8_is_function(V8 const *v, u32 type) {
@@ -1798,7 +1835,7 @@ internal b32 v8_heap_read(Proc *p, V8 *v, Arena *arena, u64 until, V8Heap *h) {
     h->say = (V8Say){ p, v, arena };
     v->at_once = b_true;
     for (u32 i = 0; i < 12; i++) {
-        h->objects = v8_walk(p, Proc_Maps(p, arena), 0, arena, &h->count);
+        h->objects = v8_read(p, v, Proc_Maps(p, arena), arena, &h->count);
         if (!v->torn || (i && OS_NowMs() >= until))
             break;
     }
@@ -1827,24 +1864,23 @@ internal b32 v8_heap_read(Proc *p, V8 *v, Arena *arena, u64 until, V8Heap *h) {
         c->package = v8_started_in(p, arena, c);
     }
     h->c = v->census;
-    h->at = PushArray(arena, u32 *, v->page_count + 1);
-    for (u32 i = 0; i < v->page_count; i++)
-        h->at[i] = PushArray(arena, u32, (v->page_hi[i] - v->page_lo[i]) / 8 + 1);
+    h->starts = PushArray(arena, u64 *, v->page_count + 1);
+    h->before = PushArray(arena, u32 *, v->page_count + 1);
+    for (u32 k = 0, i = 0; k < v->page_count; k++) {
+        u64 words = (v->page_hi[k] - v->page_lo[k]) / 512 + 1;
+        h->starts[k] = PushArray(arena, u64, words);
+        h->before[k] = PushArrayNoZero(arena, u32, words);
+        for (u64 w = 0, end = v->page_lo[k] + 512; w < words; w++, end += 512)
+            for (h->before[k][w] = i; i < h->count && h->objects[i].addr < Min(end, v->page_hi[k]); i++)
+                h->starts[k][w] |= 1ull << (h->objects[i].addr - v->page_lo[k]) / 8 % 64;
+    }
     h->type = PushArrayNoZero(arena, u32, h->count + 1);
-    h->bytes = PushArrayNoZero(arena, u8 const *, h->count + 1);
-    h->kind = PushArrayNoZero(arena, u16, h->count + 1);
     h->of = PushArrayNoZero(arena, u32, h->count + 1);
     h->used = PushArray(arena, u8, h->count + 1);
     h->closed = PushArray(arena, u8, h->count + 1);
     h->queue = PushArrayNoZero(arena, u32, h->count + 1);
-    for (u32 i = 0, page = 0; i < h->count; i++) {
-        while (h->objects[i].addr >= v->page_hi[page])
-            page++;
-        h->at[page][(h->objects[i].addr - v->page_lo[page]) / 8] = i + 1;
+    for (u32 i = 0; i < h->count; i++)
         h->of[i] = i;
-        h->bytes[i] = v->page_bytes[page] + (h->objects[i].addr - v->page_lo[page]);
-        h->kind[i] = (u16)(v8_map(p, v, GetLE(h->bytes[i], 8)) >> 16);
-    }
     return b_true;
 }
 
@@ -1853,7 +1889,7 @@ internal void v8_types_say(V8Heap *h) {
     V8 *v = h->v;
     RtCache by_map = Rt_CacheMake(h->arena, 1 << 17), by_code = Rt_CacheMake(h->arena, 1 << 17);
     for (u32 i = 0; i < h->count; i++)
-        if (v8_is_function(v, h->kind[i])) {
+        if (v8_is_function(v, h->objects[i].kind)) {
             b32 found;
             u64 *many = Rt_CacheSlot(&by_code, v8_own_word(h, i, (u64)v->f_shared), &found);
             if (many)
@@ -1928,12 +1964,12 @@ typedef struct {
 
 internal V8Refs v8_refs(V8Heap const *h, u32 object) {
     V8 const *v = h->v;
-    Chunk const *c = &h->objects[object];
+    V8Object const *c = &h->objects[object];
     u32 kind = v8_instance_type(h, object);
     b32 raw = (kind < (u32)v->first_nonstring &&
                ((kind & (u32)v->rep_mask) == (u32)v->seq_tag || (kind & (u32)v->rep_mask) == (u32)v->ext_tag)) ||
               v8_has(v, kind, K_RAW) || kind == (u32)v->t_symbol + 1;
-    return (V8Refs){ h->bytes[object], 8, raw ? 0 : c->size };
+    return (V8Refs){ v8_bytes(h, object), 8, raw ? 0 : c->size };
 }
 
 internal b32 v8_next(V8Heap const *h, V8Refs *r, u32 *to) {
@@ -1946,7 +1982,7 @@ internal b32 v8_next(V8Heap const *h, V8Refs *r, u32 *to) {
     return b_false;
 }
 
-internal b32 v8_young(Chunk const *c) {
+internal b32 v8_young(V8Object const *c) {
     return v8_young_space(c->cls);
 }
 
@@ -1988,7 +2024,7 @@ internal b32 v8_lost_one(V8Heap *h) {
     V8 *v = h->v;
     b32 lost = b_false;
     for (u32 i = 0; i < h->count; i++) {
-        u32 kind = h->kind[i];
+        u32 kind = h->objects[i].kind;
         if (!h->used[i] || kind >= V8_TYPES || v->type_cat[kind] != C_JS || v8_is_function(v, kind) || h->closed[i])
             continue;
         u64 its[3] = { v8_own_word(h, i, (u64)v->o_props), v8_own_word(h, i, (u64)v->o_elements),
@@ -2016,15 +2052,15 @@ internal b32 v8_use(V8Heap *h, b32 any) {
     u32 tail = 0;
     u8 *kept = PushArray(h->arena, u8, V8_TYPES);
     for (u32 i = 0; i < h->count; i++)
-        if (h->of[i] != i && h->kind[i] < V8_TYPES && h->v->type_cat[h->kind[i]] != C_JS)
-            kept[h->kind[i]] = 1;
+        if (h->of[i] != i && h->objects[i].kind < V8_TYPES && h->v->type_cat[h->objects[i].kind] != C_JS)
+            kept[h->objects[i].kind] = 1;
     /* (nor does anybody miss a map's iterator: it holds the table it began with, and that leads to all that came after it. Such a
      * one has no name in Node 24: it is none of the maps and sets, and has a table where they have theirs) */
     u8 *table = PushArray(h->arena, u8, V8_TYPES);
     u64 const slot = (u64)h->v->o_elements + 8;
     for (u32 turn = 0; turn < 2; turn++)
         for (u32 i = 0; i < h->count; i++) {
-            u32 kind = h->kind[i];
+            u32 kind = h->objects[i].kind;
             b32 has = v8_has(h->v, kind, K_TABLE);
             if (kind >= V8_TYPES || has != !turn || (turn && h->v->type_name[kind].size))
                 continue;
@@ -2051,13 +2087,14 @@ internal b32 v8_use(V8Heap *h, b32 any) {
     if (lost && !any)
         return b_false;
     /* the old ones that nothing led to: which are held by none of the others? */
+    ArenaTemp aside = ArenaTempBegin(h->arena);
     u8 *held = PushArray(h->arena, u8, h->count + 1), *dead = PushArray(h->arena, u8, h->count + 1);
     u32 *unheld = PushArray(h->arena, u32, h->c->count + 1);
     for (u32 i = 0; i < h->count; i++) {
         if (h->used[i])
             continue;
         /* (a new one may be in use though that wasn't seen, but for a table that is nobody's) */
-        if (v8_young(&h->objects[i]) && h->of[i] == i && h->kind[i] < V8_TYPES && kept[h->kind[i]])
+        if (v8_young(&h->objects[i]) && h->of[i] == i && h->objects[i].kind < V8_TYPES && kept[h->objects[i].kind])
             continue;
         V8Refs refs = v8_refs(h, i);
         for (u32 to; v8_next(h, &refs, &to);)
@@ -2068,7 +2105,8 @@ internal b32 v8_use(V8Heap *h, b32 any) {
         unheld[h->type[i]] += V8_UNHELD(i);
     tail = 0;
     for (u32 i = 0; i < h->count; i++)
-        if (!lost && V8_UNHELD(i) && (unheld[h->type[i]] >= CROWD || (h->kind[i] < V8_TYPES && kept[h->kind[i]]))) {
+        if (!lost && V8_UNHELD(i) &&
+            (unheld[h->type[i]] >= CROWD || (h->objects[i].kind < V8_TYPES && kept[h->objects[i].kind]))) {
             dead[i] = 1;
             h->queue[tail++] = i;
         }
@@ -2081,6 +2119,7 @@ internal b32 v8_use(V8Heap *h, b32 any) {
             h->queue[tail++] = i;
         }
     v8_reach(h, h->used, 0, tail);
+    ArenaTempEnd(aside);
     return b_true;
 }
 
@@ -2109,7 +2148,8 @@ internal void v8_spread(V8Heap *h, u32 *whose, u32 tail) {
  * shape's own name. *own, *others: sets of them */
 internal void v8_literals(V8Heap *h, RtCache *own, RtCache *others) {
     V8 *v = h->v;
-    u32 *from = PushArray(h->arena, u32, h->count + 1), head = 0, tail = 0;
+    u8 *from = PushArray(h->arena, u8, h->count + 1);
+    u32 head = 0, tail = 0;
     for (u32 i = 0; i < h->count; i++) {
         if (v8_instance_type(h, i) != (u32)v->t_sfi || v->sfi_script < 0)
             continue;
@@ -2125,7 +2165,7 @@ internal void v8_literals(V8Heap *h, RtCache *own, RtCache *others) {
                                                                                        : Str8Lit("?");
             *slot = v8_whose(h->c, file, &module) == Whose_Own ? 1 : 2;
         }
-        from[i] = slot ? (u32)*slot : 2;
+        from[i] = slot ? (u8)*slot : 2;
         h->queue[tail++] = i;
     }
     while (head < tail) {
@@ -2190,6 +2230,7 @@ internal void v8_decide(V8Heap *h) {
         any = c->undecided[h->type[i]] && h->used[i];
     if (!any)
         return;
+    ArenaTemp aside = ArenaTempBegin(h->arena);
     u32 *near = PushArray(h->arena, u32, h->count + 1), tail = 0;
     for (u32 i = 0; i < h->count; i++) {
         HeapType const *t = &c->types[h->type[i]];
@@ -2212,6 +2253,7 @@ internal void v8_decide(V8Heap *h) {
             c->types[i].whose = (mine != theirs ? mine : own[i] >= others[i]) ? Whose_Own : Whose_Library;
             c->undecided[i] = b_false;
         }
+    ArenaTempEnd(aside);
 }
 
 /* one reading, with what each object is and whether it is in use; false: none can be had now */
@@ -2252,7 +2294,7 @@ internal usize v8_letter(u8 *to, u32 ch) {
 }
 
 internal u64 v8_length(V8Heap const *h, u32 text) {
-    return GetLE(h->bytes[text] + h->v->s_len, 4);
+    return GetLE(v8_bytes(h, text) + h->v->s_len, 4);
 }
 
 /* A text's letters, at most `most`; lines: its line ends as they are. One that was put together is a tree, as deep as it has
@@ -2273,9 +2315,9 @@ internal String8 v8_text_whole(V8Heap *h, u32 text, u64 most, b32 lines, b32 *wh
     todo[n++] = (Part){ text, 0, left };
     while (n && left) {
         Part at = todo[--n];
-        if (at.text == V8_NONE || !at.len || h->kind[at.text] >= (u32)v->first_nonstring)
+        if (at.text == V8_NONE || !at.len || h->objects[at.text].kind >= (u32)v->first_nonstring)
             continue;
-        u32 kind = h->kind[at.text], rep = kind & (u32)v->rep_mask;
+        u32 kind = h->objects[at.text].kind, rep = kind & (u32)v->rep_mask;
         u64 has = v8_length(h, at.text);
         if (at.from >= has)
             continue;
@@ -2289,7 +2331,7 @@ internal String8 v8_text_whole(V8Heap *h, u32 text, u64 most, b32 lines, b32 *wh
         if (rep == (u32)v->cons_tag) {
             u32 first = v8_object_of(h, v8_own_word(h, at.text, (u64)v->cons_first)),
                 second = v8_object_of(h, v8_own_word(h, at.text, (u64)v->cons_second));
-            u64 cut = first == V8_NONE || h->kind[first] >= (u32)v->first_nonstring ? 0 : v8_length(h, first);
+            u64 cut = first == V8_NONE || h->objects[first].kind >= (u32)v->first_nonstring ? 0 : v8_length(h, first);
             if (at.from + at.len > cut)
                 todo[n++] = (Part){ second, at.from > cut ? at.from - cut : 0, at.from + at.len - Max(cut, at.from) };
             if (at.from < cut)
@@ -2314,7 +2356,7 @@ internal String8 v8_text_whole(V8Heap *h, u32 text, u64 most, b32 lines, b32 *wh
             b = Rt_ReadBytes(h->p, a, v8_own_word(h, at.text, 24) + at.from * wide, (u32)(take * wide));
         } else {
             u64 off = (u64)(wide == 1 ? v->seq1_chars : v->seq2_chars) + at.from * wide;
-            b = off + take * wide <= h->objects[at.text].size ? h->bytes[at.text] + off : 0;
+            b = off + take * wide <= h->objects[at.text].size ? v8_bytes(h, at.text) + off : 0;
         }
         for (u64 i = 0; b && i < take; i++) {
             u32 ch = (u32)GetLE(b + i * wide, wide);
@@ -2357,7 +2399,7 @@ internal void v8_prop(V8Props *l, V8Prop x) {
 /* what a word points to, V8's instance type; its commonest texts, `true` and the like are in a part that isn't among the pages */
 internal u32 v8_kind_at(V8Heap const *h, u64 word) {
     u32 at = v8_object_of(h, word);
-    return at != V8_NONE ? h->kind[at] : (word & 3) == 1 ? v8_type_of((V8Say *)&h->say, word) : ~0u;
+    return at != V8_NONE ? h->objects[at].kind : (word & 3) == 1 ? v8_type_of((V8Say *)&h->say, word) : ~0u;
 }
 
 internal String8 v8_key_says(V8Heap *h, u64 key) {
@@ -2600,7 +2642,7 @@ internal String8 v8_big(V8Heap const *h, u32 object) {
         return Str8F(a, "a number of %u bits", n * 64);
     u32 words[MOST * 2];
     for (u32 i = 0; i < n * 2; i++)
-        words[i] = (u32)GetLE(h->bytes[object] + 16 + (n * 2 - 1 - i) * 4, 4);
+        words[i] = (u32)GetLE(v8_bytes(h, object) + 16 + (n * 2 - 1 - i) * 4, 4);
     u32 cap = MOST * 20 + 3, at = cap;
     u8 *to = PushArrayNoZero(a, u8, cap);
     to[--at] = 'n';
@@ -2650,7 +2692,7 @@ internal String8 v8_says(V8Heap *h, u64 word) {
     }
     if (kind == (u32)v->t_heap_number) {
         f64 d;
-        MemCopy(&d, h->bytes[at] + v->hn_value, 8);
+        MemCopy(&d, v8_bytes(h, at) + v->hn_value, 8);
         return v8_real(a, d);
     }
     if (kind == (u32)v->t_symbol)
@@ -2669,8 +2711,8 @@ internal String8 v8_says(V8Heap *h, u64 word) {
         u64 w = v8_own_word(h, at, (u64)v->date_value);
         f64 d = (f64)v8_smi(v, w, &ok);
         u32 number = v8_object_of(h, w);
-        if (number != V8_NONE && h->kind[number] == (u32)v->t_heap_number)
-            MemCopy(&d, h->bytes[number] + v->hn_value, 8);
+        if (number != V8_NONE && h->objects[number].kind == (u32)v->t_heap_number)
+            MemCopy(&d, v8_bytes(h, number) + v->hn_value, 8);
         f64 real; /* Node 24 has the number itself there: no small one looks like a day's as that */
         MemCopy(&real, &w, 8);
         if ((real >= 1 || real <= -1) && real > -8.7e15 && real < 8.7e15)
