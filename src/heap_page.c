@@ -3965,6 +3965,8 @@ internal String8 thing_at(Places const *of, Arena *arena, u64 addr, HeapObject *
     for (u32 i = 0; i < it->field_count; i++)
         if (it->fields[i].len && addr - there.addr - it->fields[i].off < it->fields[i].len)
             field = it->fields[i].name;
+    if (field.size && field.str[0] == '[' && field.str[field.size - 1] == ']')
+        return name; /* (one of a row, `u8[]`: which one, how far in it is says) */
     return field.size ? Str8F(arena, "%.*s.%.*s", Str8Expand(name), Str8Expand(field)) : name;
 }
 
