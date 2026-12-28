@@ -49,8 +49,7 @@ internal b32 is_record(u16 tag) {
 }
 
 /* a file's types that can be picked: its structs, classes and unions with a name of their own or a typedef's,
- * and its numbers. (A big C++ program has some hundred thousand: nothing here looks through all of them for one, as
- * dw_strip does for a struct that is only declared) */
+ * and its numbers. (A big C++ program has some hundred thousand: nothing here looks through all of them for one) */
 internal void dw_types(Proc *p, DwFile *df) {
     if (df->types)
         return;

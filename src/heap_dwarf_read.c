@@ -628,6 +628,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                     df->globals[df->global_count++] = i;
             }
             Sort(df->fns, df->fn_count, sizeof(u32), fn_cmp, dies);
+            Dw_Definitions(df, a);
         }
     }
     ScratchRelease(t);

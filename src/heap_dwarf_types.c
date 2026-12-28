@@ -10,15 +10,40 @@ i64 Dw_At(DwFile *df, u32 off) {
     return lo < df->count && df->dies[lo].off == off ? (i64)lo : -1;
 }
 
+/* what may be declared in one place and defined in another */
+internal b32 is_defined_apart(u16 tag) {
+    return tag == T_struct || tag == T_class || tag == T_union || tag == T_enum;
+}
+
+void Dw_Definitions(DwFile *df, Arena *arena) {
+    u32 count = 0, cap = 64;
+    for (u32 k = 0; k < df->count; k++)
+        count += is_defined_apart(df->dies[k].tag) && !df->dies[k].decl && df->dies[k].name.size;
+    while (cap < count * 2 + 16)
+        cap *= 2;
+    df->defined = Rt_CacheMake(arena, cap);
+    for (u32 k = 0; k < df->count; k++) {
+        Die *d = &df->dies[k];
+        if (!is_defined_apart(d->tag) || d->decl || !d->name.size)
+            continue;
+        b32 found;
+        u64 *slot = Rt_CacheSlot(&df->defined, Str8Hash(d->name) ^ d->tag, &found);
+        if (slot && !found)
+            *slot = k + 1; /* (the first of a name: each unit that includes a header has it once more) */
+    }
+}
+
 /* a struct declared only (incomplete): its definition, by its name */
 internal i64 dw_complete(DwFile *df, i64 i) {
     Die *d = &df->dies[i];
     if (!d->decl || !d->name.size)
         return i;
-    for (u32 k = 0; k < df->count; k++)
-        if (df->dies[k].tag == d->tag && !df->dies[k].decl && Str8Match(df->dies[k].name, d->name))
-            return k;
-    return i;
+    b32 found;
+    u64 *slot = Rt_CacheSlot(&df->defined, Str8Hash(d->name) ^ d->tag, &found);
+    if (!found || !slot || !*slot)
+        return i;
+    i64 at = (i64)*slot - 1;
+    return df->dies[at].tag == d->tag && Str8Match(df->dies[at].name, d->name) ? at : i;
 }
 
 i64 Dw_Strip(DwFile *df, i64 i) {
@@ -151,35 +176,6 @@ u64 Dwarf_Layout(Proc *p, String8 path, String8 type, char const *const *members
 
 /* ---- all that a file's variables lead to, as a tree ---- */
 
-/* the definition of a struct that is only declared here (dw_complete looks through the whole file each time) */
-internal i64 tree_complete(DwTree *t, i64 i) {
-    DwFile *df = t->df;
-    if (i < 0 || !df->dies[i].decl || !df->dies[i].name.size)
-        return i;
-    if (!t->defined_made) {
-        u32 count = 0, cap = 64;
-        for (u32 k = 0; k < df->count; k++)
-            count += (df->dies[k].tag == T_struct || df->dies[k].tag == T_class || df->dies[k].tag == T_union) &&
-                     !df->dies[k].decl && df->dies[k].name.size;
-        while (cap < count * 2 + 16)
-            cap *= 2;
-        t->defined = Rt_CacheMake(t->arena, cap);
-        t->defined_made = b_true;
-        for (u32 k = 0; k < df->count; k++) {
-            Die *d = &df->dies[k];
-            b32 found;
-            u64 *slot = (d->tag == T_struct || d->tag == T_class || d->tag == T_union) && !d->decl && d->name.size
-                            ? Rt_CacheSlot(&t->defined, Str8Hash(d->name) ^ d->tag, &found)
-                            : 0;
-            if (slot && !found)
-                *slot = k + 1;
-        }
-    }
-    b32 found;
-    u64 *slot = Rt_CacheSlot(&t->defined, Str8Hash(df->dies[i].name) ^ df->dies[i].tag, &found);
-    return found && slot && *slot ? (i64)*slot - 1 : i;
-}
-
 /* a type's place in the tree; it is filled in by tree_grow */
 internal u32 tree_type(DwTree *t, i64 die) {
     if (die < 0)
@@ -225,7 +221,7 @@ internal void tree_grow(DwTree *t, u32 from) {
                 break;
             core = die_type(df, d);
         }
-        core = tree_complete(t, core);
+        core = core >= 0 ? dw_complete(df, core) : core;
         is.name = Dw_Name(t->arena, df, die);
         if (core >= 0) {
             Die *d = &df->dies[core];

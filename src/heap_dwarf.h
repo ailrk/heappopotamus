@@ -100,6 +100,7 @@ typedef struct {
     b32 lines_read;
     PickType *types; /* those a reader can pick from, by name, each once (dw_types); 0: not looked for yet */
     u32 type_count;
+    RtCache defined; /* a struct's name and tag -> the entry that defines it + 1 (Dw_Definitions) */
 } DwFile;
 
 #define DW_FILES 32
@@ -133,7 +134,9 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df);
 
 /* An entry is named by its place in DwFile.dies; -1: none. A type is an entry: the one its offset says (Die.type) */
 i64 Dw_At(DwFile *df, u32 off);
-/* a type with its typedefs and qualifiers seen through */
+/* finds each struct's definition by its name, for Dw_Strip; Dw_Read's last step */
+void Dw_Definitions(DwFile *df, Arena *arena);
+/* a type with its typedefs and qualifiers seen through, and one only declared as where it is defined */
 i64 Dw_Strip(DwFile *df, i64 i);
 /* an array's element count: its subranges' counts multiplied (0 if not known) */
 u64 Dw_Count(DwFile *df, i64 i);
@@ -148,10 +151,8 @@ typedef struct {
     Arena *arena;
     DwGlobals *out; /* .types */
     u32 cap;
-    u32 *die_of;     /* of each type taken, its entry */
-    RtCache at;      /* an entry + 1 -> its place + 1 */
-    RtCache defined; /* a struct's name -> the entry that defines it + 1: made when one is only declared */
-    b32 defined_made;
+    u32 *die_of; /* of each type taken, its entry */
+    RtCache at;  /* an entry + 1 -> its place + 1 */
 } DwTree;
 DwTree Dw_TreeMake(Arena *arena, DwFile *df, DwGlobals *out);
 u32 Dw_TreeType(DwTree *t, i64 die); /* its place in out->types; DW_NONE: die is -1 */
