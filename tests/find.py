@@ -28,7 +28,11 @@ def view(sel=""):
 def find(words, most=10):
     st, body = ask("find", f"{most}{T}{words}")
     lines = body.split(NL)
-    return st, lines[0], [l.split(T) for l in lines[1:]]
+    hits = [l.split(T) for l in lines[1:]]
+    # the last row offers to look for the words in the memory itself, and is no place that was found
+    if not hits or len(hits) > most or hits[-1][1] != f'"{words}" in all of its memory':
+        wrong.append(f"{words!r}: no row to look for it in all of the memory: {hits[-1:]}")
+    return st, lines[0], [h for h in hits if not h[1].endswith(" in all of its memory")]
 
 
 def index():
@@ -64,9 +68,9 @@ else:
     st, more, hits = find(cid[-5:])
     if cid not in [h[0] for h in hits] or any(not h[0].endswith(cid[-5:]) for h in hits):
         wrong.append(f"a chunk by its address's end ({cid[-5:]}): {hits[:3]}")
-    st, more, hits = find(cid[-3:], 2)
+    st, more, hits = find(cid[-3:], 3)
     if more != "1" or len(hits) != 2:
-        wrong.append(f"more than MAX: MORE is {more} with {len(hits)} of 2")
+        wrong.append(f"more than MAX: MORE is {more} with {len(hits)} of 3, the last for the memory")
     # found and selected: it comes, with the bucket and the site it is in
     ask("refresh", view(cid))
     ask("refresh", view(cid))

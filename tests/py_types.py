@@ -62,7 +62,7 @@ class Session:
 # as Python keeps its small objects itself, and with all of them malloc's: the same heap
 for how in [{}, {"PYTHONMALLOC": "malloc"}]:
     s = Session(**how)
-    expect("the grain is offered", s.opened[-1].startswith("type "), s.opened)
+    expect("the grain is offered", s.opened[3].startswith("type "), s.opened)
     s.ready("type/heap_shop.Wide")
     says = lambda key: s.names.get("type/" + key, "")
     for key, name in [("__main__.Person", "Person  x3,000  "), ("__main__.Address", "Address  x3,000  "), ("__main__.Slotted", "Slotted  x5,000  "),
