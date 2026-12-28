@@ -32,18 +32,23 @@ typedef struct {
     u64 *
         quiet; /* boxes (their serials) of this look and the one before that are neither new nor gone: nobody can say. Sorted */
     u32 quiet_count;
-    u64 serial, next; /* the look it was read at, + 1; the next box's serial */
+    u64 serial; /* the look it was read at, + 1 */
     u64 asked_ms, cost_ms;
 } OpenType;
 
 typedef struct {
     OpenType types[OPEN_TYPES];
+    u64 next; /* the next box's serial: one count for all types, so that no id is ever given to another object */
 } OpenTypes;
 
 /* the objects of a type, read anew if it is time (from: 0, the program is gone, they are as they were); 0: they never could be read. count: so many it has, by the count of the types */
 OpenType *Objects_Of(OpenTypes *open, TypeSource const *from, String8 key, u32 group, u64 count, u64 look, u64 build);
 b32 Objects_Quiet(OpenType const *of, u64 serial);
+/* of a box's id: its type's key, its serial, and which thousand (0: the type shows all); empty: it is no box's */
+String8 Objects_KeyOf(String8 id, u64 *serial, u32 *group);
 String8 Objects_Id(Arena *arena, OpenType const *of, u64 serial);
 /* an object's box by its id: 0, it isn't there (any more) */
+/* are the objects shown of which a box's id says it is one? */
+b32 Objects_Open(OpenTypes const *open, String8 id);
 ObjectBox const *Objects_Find(OpenTypes const *open, String8 id, OpenType const **in);
 void Objects_Release(OpenTypes *open);

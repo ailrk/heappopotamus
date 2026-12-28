@@ -5,6 +5,7 @@
  */
 
 #include "heap_look.h"
+#include "heap_same.h"
 
 /* the chunks an allocator's runtime answers for, in a look's order */
 internal Chunk *chunks_of(Look const *look, u32 allocator, b32 malloc_too, Arena *arena, u32 *count, u32 *site) {
@@ -114,6 +115,13 @@ u32 Source_Values(TypeSource const *s, Arena *arena, String8 key, u64 skip, u32 
         return 0;
     return s->rt ? s->rt->values(s->p, s->chunks, s->count, arena, key, skip, max, out)
                  : Dwarf_HeapValues(&s->debug, arena, key, skip, max, out);
+}
+
+u64 Source_Block(TypeSource const *s, HeapObject const *of) {
+    b32 before = b_false;
+    if (s->rt || !Dwarf_HeapAlone(&s->debug, of->addr, &before))
+        return 0;
+    return before ? SAME_BEFORE : of->mark | 2;
 }
 
 u32 Source_ValuesMade(TypeSource const *s, Arena *arena, String8 key, u64 place, u64 skip, u32 max, HeapObject *out) {

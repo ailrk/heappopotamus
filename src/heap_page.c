@@ -3475,12 +3475,13 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
     };
     /* which: the node's own id; or, beside its type's table, a cell's key (`f2@MARK.TWIN`), of the page as it was written */
     ObjectId of;
-    b32 gone = b_false, boxed = Types_BoxOf(map, id, &of, &gone);
-    if (gone) {
+    b32 gone = b_false, closed = b_false, boxed = Types_BoxOf(map, id, &of, &gone, &closed);
+    if (gone || closed) {
         Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
         pen_line(&pen,
-                 Str8Lit("this one is gone, or it can't be told any more which one it is: nothing in it tells it from "
-                         "others for sure"),
+                 closed ? Str8Lit("its type doesn't show its objects now: go near it, and choose one again")
+                        : Str8Lit("this one is gone, or it can't be told any more which one it is: nothing in it tells "
+                                  "it from others for sure"),
                  Paint_Comment);
         *text = Str8Copy(arena, OutString(&pen.out));
         *spans = spans_text(arena, &pen.spans);

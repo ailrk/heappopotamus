@@ -607,6 +607,8 @@ typedef struct {
 b32 Dwarf_Has(Proc *p, Mappings maps);
 b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out);
 /* these go by the last whole answer of Dwarf_HeapTypes */
+/* has the object there a block of malloc's of its own? before: made before anybody looked, its birth isn't known */
+b32 Dwarf_HeapAlone(DwHeap const *heap, u64 addr, b32 *before);
 u32 Dwarf_HeapValues(DwHeap const *heap, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out);
 b32 Dwarf_HeapValueAt(DwHeap const *heap, Arena *arena, String8 key, u64 addr, u64 mark, HeapObject *out);
 /* a type's chunks (also of one that isn't known, `?/NAME`), by address: their places in heap->chunks. Returns how many */

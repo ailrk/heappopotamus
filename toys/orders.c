@@ -1,6 +1,7 @@
 /*
  * orders.c: 3,000 orders, each with a number of its own. Every fifth of a second five are freed and five made, and one is written: what
- * the boxes of single objects are checked by (tests/boxes.py)
+ * the boxes of single objects are checked by (tests/boxes.py). malloc gives a new one the place of one that went, and its notes the place
+ * of that one's notes: so the address of the notes is the same, and the order is another
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +12,7 @@ struct order {
     char buyer[16];
     int cents, state;
     struct order *next;
+    void *notes;
 };
 
 static struct order *first, *last;
@@ -19,6 +21,7 @@ static void add(int i) {
     struct order *o = calloc(1, sizeof *o);
     o->number = i;
     snprintf(o->buyer, sizeof(o->buyer), "buyer %d", i % 97);
+    o->notes = malloc(700);
     o->cents = (int)((i * 7919LL) % 5000);
     if (last)
         last->next = o;
@@ -35,6 +38,7 @@ int main(void) {
         for (int k = 0; k < 5; k++) {
             struct order *o = first;
             first = o->next;
+            free(o->notes);
             free(o);
         }
         for (int k = 0; k < 5; k++)

@@ -1335,6 +1335,12 @@ if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g toy
 else
     skip "C by type: a box for each object (no python3 or no compiler)"
 fi
+if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g toys/fruits.c -o "$t/fruits" 2> "$t/fruits.err"; then
+    out=$(python3 tests/ids.py "$hp" "$t/fruits" 2>&1)
+    check "C by type: an object's id is never another's, however many types were looked at between ($out)" '[ -z "$out" ]'
+else
+    skip "C by type: an object's id is never another's (no python3 or no compiler)"
+fi
 
 # the map by type, of a runtime made up for it (tests/by_type_rt.c): what it says, and what a new answer moves and tells
 if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc tests/by_type_rt.c -o "$t/fake-types.so" 2> "$t/fake-types.err"; then

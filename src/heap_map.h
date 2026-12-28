@@ -336,7 +336,8 @@ typedef struct {
 String8 Types_ObjectId(Arena *arena, u64 addr, u64 mark, u64 when, u64 place, String8 key);
 b32 Types_ObjectOf(String8 id, ObjectId *out); /* false: no object's */
 /* the object of a box in its type's box: where it is now. false: no such box; gone: there was one, by its id */
-b32 Types_BoxOf(Map *map, String8 id, ObjectId *out, b32 *gone);
+/* closed: its type doesn't show its objects now, so nobody can say */
+b32 Types_BoxOf(Map *map, String8 id, ObjectId *out, b32 *gone, b32 *closed);
 /* The rows of the page of a type's table that was written last. A cell is asked for by what stays the same when the objects
  * move, its row's mark (and which of those with that mark on the page it is): where the object was, and when, is here */
 typedef struct {

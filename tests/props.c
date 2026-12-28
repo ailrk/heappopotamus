@@ -1355,7 +1355,7 @@ internal b32 same_is_same(void) {
     Arena *arena = ArenaAlloc(GB(1));
     HeapObject *a = PushArray(arena, HeapObject, PEOPLE), *b = PushArray(arena, HeapObject, PEOPLE);
     enum {
-        CASES = 6
+        CASES = 9
     };
     char const *what[CASES] = {
         "all known again, moved, a value changed",
@@ -1364,8 +1364,12 @@ internal b32 same_is_same(void) {
         "no collection between: by its place, whatever it says",
         "nothing moves: ten freed and their places given to ten others, whose numbers are fixed",
         "nothing moves: a place where another number stands now isn't claimed, before it is known to be fixed",
+        "nothing moves: what stands in a freed one's place points to the same address, which tells nothing",
+        "nothing moves: the new first of a list leads to the same next one as the old first did, and isn't it",
+        "nothing moves: a block with another birth is another, and with the same one the same, whatever it says",
     };
     b32 ok = b_true;
+    u64 *blocks = PushArray(arena, u64, PEOPLE), *blocks_now = PushArray(arena, u64, PEOPLE);
     SameLearnt learnt = { 0 };
     for (u32 c = 0; c < CASES; c++) {
         b32 numbers = c != 2;
@@ -1378,15 +1382,24 @@ internal b32 same_is_same(void) {
                 a[i].when = b[i].when = 0;
                 if ((i * 7 + 13) % PEOPLE < 10)
                     b[i].fields[0].says = Str8F(arena, "%u", 90000 + i), b[i].fields[1].says = Str8Lit("elsewhere");
+                if (c == 6) /* (the buffer of each, which the new one got, too) */
+                    a[i].fields[2].says = b[i].fields[2].says = Str8F(arena, "0x5555%08x", i * 5008);
+                if (c == 7)
+                    a[i].fields[2].says = b[i].fields[2].says = Str8F(arena, "{%u}", i * 3);
+                blocks[i] = blocks_now[i] = c == 8 ? 100 + i : 0;
+                if (c == 8 && (i * 7 + 13) % PEOPLE < 10)
+                    blocks_now[i] = 100 + PEOPLE + i;
+                else if (c == 8)
+                    b[i].fields[0].says = Str8Lit("counted on");
             }
         }
         if (c == 1) { /* seen where none moved: the numbers stay */
-            SameLook same = Same_Look(arena, a, PEOPLE);
+            SameLook same = Same_Look(arena, a, blocks, PEOPLE);
             Same_Tell(arena, &same, &same, &learnt);
         }
         for (u32 i = 0; c == 3 && i < PEOPLE; i++)
             b[i].fields[0].says = Str8Lit("another");
-        SameLook before = Same_Look(arena, a, PEOPLE), now = Same_Look(arena, b, PEOPLE);
+        SameLook before = Same_Look(arena, a, blocks, PEOPLE), now = Same_Look(arena, b, blocks_now, PEOPLE);
         SameSaid said = Same_Tell(arena, &before, &now, &learnt);
         for (u32 i = 0; i < PEOPLE; i++) {
             u32 who_now = (c == 1 ? come : 0) + (i * 7 + (c >= 3 ? 1 : 2) * 13) % PEOPLE;
@@ -1401,9 +1414,10 @@ internal b32 same_is_same(void) {
             left += said.left[i] == 1;
             wrong += said.left[i] == 1 && (i * 7 + 13) % PEOPLE >= come;
         }
-        u32 told = c == 5 ? 0 : come;
-        b32 holds = !wrong && known == (c == 2 ? 0 : PEOPLE - come) && fresh == told && left == told &&
-                    (c != 5 || said.unsure == come);
+        u32 told = c >= 5 && c < 8 ? 0 : come;
+        /* (in the list the numbers are learnt to be fixed on the way: from then on the others are new) */
+        b32 holds = !wrong && known == (c == 2 ? 0 : PEOPLE - come) && left == fresh &&
+                    (c == 7 ? fresh + said.unsure == come : fresh == told) && (c < 5 || c >= 7 || said.unsure == come);
         if (!holds)
             printf("FAIL  same: %s (%u known, %u new, %u gone, %u wrong)\n", what[c], known, fresh, left, wrong);
         ok = ok && holds;

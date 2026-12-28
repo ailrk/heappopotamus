@@ -13,7 +13,10 @@
 typedef struct {
     u32 count, columns; /* a column for each field, and the last for all they say together */
     u64 *addr;
-    u64 when;  /* HeapObject.when: of one look all have the same */
+    u64 when; /* HeapObject.when: of one look all have the same */
+    /* The block each lies in alone, by its place and its birth: the same, and it is the same object; another, and it is another.
+     * SAME_BEFORE: made before anybody looked, which says it only of one with a birth. 0: not known, or it shares it */
+    u64 *block;
     u64 *said; /* count * columns: 0, not known or not computed yet; 1, nothing (null, an empty text); else a hash */
 } SameLook;
 
@@ -38,6 +41,9 @@ typedef struct {
     u32 kept[SAME_FIELDS], changed[SAME_FIELDS];
 } SameLearnt;
 
-SameLook Same_Look(Arena *arena, HeapObject const *objects, u32 count);
+#define SAME_BEFORE 1
+
+/* blocks: SameLook.block; 0: of none is it known */
+SameLook Same_Look(Arena *arena, HeapObject const *objects, u64 const *blocks, u32 count);
 
 SameSaid Same_Tell(Arena *arena, SameLook const *before, SameLook const *now, SameLearnt *learnt);

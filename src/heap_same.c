@@ -7,7 +7,9 @@
  *     that value, before and now; two such values that lead to different ones are no answer, and more than half of what else both
  *     say has to be the same.
  * Where nothing is ever moved, one stays where it is, but its place may have been given to another since: there it is the same one
- * if a value that tells is the same, and one at a place where there was none is new.
+ * if most of the values that tell are the same (one is not enough: what a list begins with now leads to the same next one as what it
+ * began with before), and one at a place where there was none is new. Where the block it lies in is known by its birth, that decides.
+ * An address never tells: malloc gives the one that comes the buffer, too, of the one that went.
  * What says exactly the same as one before takes its place: which of them it is nobody can know, nor see.
  * One with a value that nobody had is new, and one whose value nobody has any more is gone; but not where the two say the same but for
  * that: then it may be one whose value was changed, and nobody can say.
@@ -37,8 +39,28 @@ internal b32 says_nothing(String8 says) {
            Str8Match(says, Str8Lit("undefined"));
 }
 
+/* is an address in it, `0x5555555592a0`, outside a text? */
+internal b32 says_address(String8 says) {
+    b32 quoted = b_false;
+    for (usize i = 0; i < says.size; i++) {
+        if (says.str[i] == '\\' && quoted) {
+            i++;
+        } else if (says.str[i] == '"') {
+            quoted = !quoted;
+        } else if (!quoted && says.str[i] == '0' && i + 1 < says.size && says.str[i + 1] == 'x') {
+            usize end = i + 2;
+            while (end < says.size && Str8IsHex(Str8(says.str + end, 1)))
+                end++;
+            if (end - i - 2 >= 6)
+                return b_true;
+            i = end - 1;
+        }
+    }
+    return b_false;
+}
+
 internal u64 field_said(ObjectField const *f) {
-    if (f->kind == Type_Thunk || Str8Match(f->says, Str8Lit("?")))
+    if (f->kind == Type_Thunk || Str8Match(f->says, Str8Lit("?")) || says_address(f->says))
         return 0;
     if (!f->says.size &&
         f->to_key.size) /* (that it holds one of such a type is something, though it is seldom one's own) */
@@ -48,12 +70,13 @@ internal u64 field_said(ObjectField const *f) {
     return (Str8Hash(f->says) ^ f->full * 0x9e3779b97f4a7c15ull) | 2;
 }
 
-SameLook Same_Look(Arena *arena, HeapObject const *objects, u32 count) {
+SameLook Same_Look(Arena *arena, HeapObject const *objects, u64 const *blocks, u32 count) {
     SameLook look = { .count = count, .when = count ? objects[0].when : 0 };
     for (u32 i = 0; i < count; i++)
         look.columns = Max(look.columns, objects[i].field_count);
     look.columns++;
     look.addr = PushArrayNoZero(arena, u64, count + 1);
+    look.block = PushArray(arena, u64, count + 1);
     look.said = PushArray(arena, u64, (usize)count * look.columns + 1);
     for (u32 i = 0; i < count; i++) {
         HeapObject const *of = &objects[i];
@@ -64,10 +87,12 @@ SameLook Same_Look(Arena *arena, HeapObject const *objects, u32 count) {
             any = any || said[f] > 1;
             all = (all ^ said[f] ^ all >> 29) * 0xff51afd7ed558ccdull;
         }
-        if (!of->field_count && !says_nothing(of->says)) /* (a text, a number: it has no fields, it is one) */
+        if (!of->field_count && !says_nothing(of->says) &&
+            !says_address(of->says)) /* (a text, a number: it has no fields, it is one) */
             all = Str8Hash(of->says) ^ of->full * 0x9e3779b97f4a7c15ull, any = b_true;
         said[look.columns - 1] = any ? all | 2 : 0;
         look.addr[i] = of->addr;
+        look.block[i] = blocks ? blocks[i] : 0;
     }
     return look;
 }
@@ -186,15 +211,18 @@ internal void tell_unmoved(Arena *arena, SameLook const *before, SameLook const 
         }
         u64 a = before->said[(usize)w * before->columns + before->columns - 1],
             b = now->said[(usize)i * now->columns + last];
-        if (same && !fixed)
+        u64 lay = before->block[w], lies = now->block[i];
+        b32 very = lies > SAME_BEFORE && lay == lies, another = lay && lies && lay != lies;
+        if (very || (!another && same > other && !fixed))
             out->how[i] = Same_Known;
         else if (!other && a == b)
             out->how[i] = Same_Alike;
-        else if (fixed)
+        else if (fixed || (another && same <= other)) /* (one that realloc left where it was says what it said) */
             out->how[i] = Same_New;
         else
             out->how[i] = Same_Unsure;
-        for (u32 c = 0; c < last && c < SAME_FIELDS && same > 1 && before->columns == now->columns; c++) {
+        b32 known = very || (out->how[i] == Same_Known && same > 1);
+        for (u32 c = 0; c < last && c < SAME_FIELDS && known && before->columns == now->columns; c++) {
             u64 x = before->said[(usize)w * before->columns + c], y = now->said[(usize)i * now->columns + c];
             if (x && y)
                 *(x == y ? &learnt->kept[c] : &learnt->changed[c]) += 1;
