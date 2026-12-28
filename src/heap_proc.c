@@ -992,6 +992,10 @@ Mappings Proc_Maps(Proc *p, Arena *arena) {
     return m;
 }
 
+b32 Maps_Own(Mapping const *m) {
+    return m && (!m->path.size || (m->path.str[0] == '[' && !Str8HasPrefix(m->path, Str8Lit("[anon_shmem"))));
+}
+
 Mapping *Maps_Find(Mappings m, u64 addr) {
     u32 lo = SortedAfter(m.maps, m.count, hi, addr);
     if (lo < m.count && m.maps[lo].lo <= addr && addr < m.maps[lo].hi)
@@ -1014,6 +1018,14 @@ Pages Proc_Pages(Proc *p, Arena *arena) {
     ArenaTemp t = ScratchGet(&arena, 1);
     Pages pages = { .size = (u64)sysconf(_SC_PAGESIZE) };
     pages.fd = open(Str8CStr(t.arena, Str8F(t.arena, "/proc/%d/pagemap", (int)p->pid)), O_RDONLY | O_CLOEXEC);
+    /* What is told as swapped may be something else: a page that is being moved at that moment, and before Linux 6.15 a guard
+     * page. How much really is in swap stands elsewhere */
+    String8 status = proc_file(t.arena, Str8F(t.arena, "/proc/%d/status", (int)p->pid)), line = Str8Lit("\nVmSwap:");
+    usize at = Str8FindSubstr(status, line);
+    if (at != STR8_NOT_FOUND) {
+        String8 kb = Str8Trim(Str8Prefix(Str8Skip(status, at + line.size), 16));
+        pages.none_swapped = kb.size && kb.str[0] == '0';
+    }
     ScratchRelease(t);
     if (pages.fd >= 0)
         pages.words = PushArrayNoZero(arena, u64, PAGES_ASKED);
@@ -1033,11 +1045,11 @@ PageIs Proc_PageIs(Pages *pages, u64 addr) {
         }
     }
     u64 word = pages->words[(addr - pages->from) / pages->size];
-    return word >> 58 & 1   ? Page_Guard /* (it is said to be in swap, too) */
-           : !(word >> 62)  ? Page_Never
-           : word >> 61 & 1 ? Page_Filed
-           : word >> 63     ? Page_There
-                            : Page_Swapped;
+    return word >> 58 & 1                      ? Page_Guard /* (it is said to be in swap, too) */
+           : !(word >> 62)                     ? Page_Never
+           : word >> 61 & 1                    ? Page_Filed
+           : word >> 63 || pages->none_swapped ? Page_There
+                                               : Page_Swapped;
 }
 
 u64 Proc_PagesEnd(Pages const *pages) {

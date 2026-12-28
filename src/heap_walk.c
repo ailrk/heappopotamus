@@ -62,6 +62,7 @@
 typedef struct {
     u64 lo, len;
     u8 *bytes;
+    u8 *away; /* by page: it is in swap, and not read so far. 0: all is read */
 } Region;
 
 typedef struct {
@@ -76,10 +77,13 @@ typedef struct {
     Raw *raw;
     u32 raw_count, raw_cap;
     Arena *arena;
+    Proc *p;
+    Pages pages; /* of a program attached to: what is in swap is brought back only for the headers in it */
+    u64 back;    /* so many bytes were */
 } Walk;
 
 internal Region read_region(Proc *p, u64 lo, u64 len, Arena *arena) {
-    Region r = { lo, len, PushArray(arena, u8, len) };
+    Region r = { lo, len, PushArray(arena, u8, len), 0 };
     u32 pieces = (u32)((len + MB(1) - 1) / MB(1));
     ArenaTemp t = ScratchGet(&arena, 1);
     u64 *src = PushArrayNoZero(t.arena, u64, pieces);
@@ -96,12 +100,49 @@ internal Region read_region(Proc *p, u64 lo, u64 len, Arena *arena) {
     return r;
 }
 
+/* A heap of malloc's. Of a program attached to only the pages that are there: what was never touched is zeros, and what is in
+ * swap waits until a word of it is wanted (word_at) */
+internal Region read_heap(Walk *w, u64 lo, u64 len) {
+    if (w->pages.fd < 0)
+        return read_region(w->p, lo, len, w->arena);
+    u64 size = w->pages.size;
+    Region r = { lo, len, PushArray(w->arena, u8, len), PushArray(w->arena, u8, len / size + 1) };
+    for (u64 at = lo, to; at < lo + len; at = to) {
+        PageIs is = Proc_PageIs(&w->pages, at);
+        to = at + size;
+        while (to < lo + len && to - at < MB(1) && Proc_PageIs(&w->pages, to) == is)
+            to += size;
+        to = Min(to, lo + len);
+        if (is == Page_Never || is == Page_Guard)
+            continue;
+        if (is == Page_Swapped) {
+            for (u64 k = at; k < to; k += size)
+                r.away[(k - lo) / size] = 1;
+            continue;
+        }
+        u8 *dst = r.bytes + (at - lo);
+        u32 want = (u32)(to - at), got = 0;
+        Proc_ReadMany(w->p, &at, &dst, &want, &got, 1);
+    }
+    return r;
+}
+
 /* the word at addr, from what has been read; 0 if it has not been */
 internal u64 word_at(Walk *w, u64 addr) {
     for (u32 i = w->region_count; i--;) { /* (the last one first: it is the one being walked) */
         Region *r = &w->regions[i];
-        if (addr >= r->lo && addr + 8 <= r->lo + r->len)
-            return GetLE(r->bytes + (addr - r->lo), 8);
+        if (addr < r->lo || addr + 8 > r->lo + r->len)
+            continue;
+        u64 off = addr - r->lo, page = r->away ? off / w->pages.size : 0;
+        if (r->away && r->away[page]) { /* (a word lies in one page: headers stand at multiples of 16) */
+            r->away[page] = 0;
+            u64 src = r->lo + page * w->pages.size;
+            u8 *dst = r->bytes + page * w->pages.size;
+            u32 want = (u32)Min(w->pages.size, r->len - page * w->pages.size), got = 0;
+            Proc_ReadMany(w->p, &src, &dst, &want, &got, 1);
+            w->back += got;
+        }
+        return GetLE(r->bytes + off, 8);
     }
     return 0;
 }
@@ -485,8 +526,8 @@ internal u64 arena_top(Proc *p, u64 ar, b32 *fastbins) {
 /* Its chunks; *tcache: the header of the chunk with its thread's lists, if it is in there. false: they aren't to be made out.
  * The first is behind the arena (malloc_state), whose end says how much memory it has and the most it ever had; other words of
  * it can read like a chunk's size that leads to one. Elsewhere it is looked for if there is none behind these */
-internal b32 walk_thread_heap(Walk *w, Proc *p, u64 lo, u64 size, u64 *tcache) {
-    w->regions[w->region_count++] = read_region(p, lo, size, w->arena);
+internal b32 walk_thread_heap(Walk *w, u64 lo, u64 size, u64 *tcache) {
+    w->regions[w->region_count++] = read_heap(w, lo, size);
     b32 with_arena = !word_at(w, lo + 8);
     for (u32 sure = with_arena; sure < 2; sure--) {
         for (u64 s = lo + 32; s < lo + 8192; s += 16) {
@@ -544,7 +585,9 @@ internal Raw big_chunk(Proc *p, u64 at, u64 csize) {
  * like a header is one: what Python keeps before an object's fields does, and hid 64 KB of objects.
  * So the size must be of whole pages; and a small one, which malloc maps only if the program asked
  * for it, stands where the mapping begins or right behind another. `chained`: so are they looked for first, one by one, and
- * the rest only as far as HEADS_READ goes */
+ * the rest only as far as HEADS_READ goes. Of a program attached to only pages that are there are read, and of those in swap
+ * the ones where such a chunk may well begin: at the mapping's start, behind another, and where the swapped ones begin. The rest
+ * stays where it is, and is told */
 internal void big_chunks(Walk *w, Proc *p, u64 lo, u64 hi, b32 chained, WalkStats *stats) {
     enum {
         BATCH = 1024
@@ -553,6 +596,7 @@ internal void big_chunks(Walk *w, Proc *p, u64 lo, u64 hi, b32 chained, WalkStat
     u8 heads[BATCH][16];
     u8 *dst[BATCH];
     u32 want[BATCH], got[BATCH], found = 0;
+    b32 away[BATCH] = { 0 }, away_before = b_false;
     u64 page_size = Arch_PageSize(), behind = lo, page = lo;
     b32 of_budget = chained;
     while (page < hi && (chained || !of_budget || stats->looked < HEADS_READ / page_size)) {
@@ -562,6 +606,12 @@ internal void big_chunks(Walk *w, Proc *p, u64 lo, u64 hi, b32 chained, WalkStat
             dst[n] = heads[n];
             want[n] = 16;
             got[n] = 0;
+            if (w->pages.fd < 0)
+                continue;
+            PageIs is = Proc_PageIs(&w->pages, at);
+            away[n] = is == Page_Swapped;
+            if (away[n] || is == Page_Never || is == Page_Guard)
+                want[n] = 0;
         }
         if (!n)
             break;
@@ -569,8 +619,19 @@ internal void big_chunks(Walk *w, Proc *p, u64 lo, u64 hi, b32 chained, WalkStat
         Proc_ReadMany(p, src, dst, want, got, n);
         u64 next = page + (u64)n * page_size;
         for (u32 k = 0; k < n; k++) {
+            b32 was_away = away_before;
+            away_before = away[k];
             if (src[k] < page)
                 continue; /* inside a chunk found earlier in this batch */
+            if (away[k] && was_away && src[k] != behind) {
+                stats->left_in_swap += page_size;
+                continue;
+            }
+            if (away[k]) {
+                want[k] = 16;
+                Proc_ReadMany(p, &src[k], &dst[k], &want[k], &got[k], 1);
+                w->back += page_size;
+            }
             u64 prev = GetLE(heads[k], 8), size = GetLE(heads[k] + 8, 8);
             u64 csize = size & ~SIZE_BITS;
             /* its size: what was mapped, less a header in newer glibc (seen in 2.44, not in 2.42); the next
@@ -602,6 +663,10 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
     MemZero(stats, sizeof(*stats));
     Walk w = { 0 };
     w.arena = arena;
+    w.p = p;
+    w.pages.fd = -1;
+    if (Proc_Attached(p))
+        w.pages = Proc_Pages(p, arena);
     u32 most = 2 * maps.count + OLDER_MOST + 8;
     w.regions = PushArray(arena, Region, most);
     u64 *tcaches = PushArray(arena, u64, most);
@@ -624,7 +689,7 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
                     i++;
                 continue;
             }
-            Region r = read_region(p, m->lo, hi - m->lo, arena);
+            Region r = read_heap(&w, m->lo, hi - m->lo);
             w.regions[w.region_count++] = r;
             /* its first chunk: at the start, unless something took a little of it before malloc */
             for (u64 s = m->lo; s < m->lo + 4096 && s < hi; s += 16) {
@@ -664,7 +729,7 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
             if (may && !newest)
                 older += size, older_count++;
             u64 tcache = 0;
-            if (may && w.region_count + maps.count < most && walk_thread_heap(&w, p, lo, size, &tcache)) {
+            if (may && w.region_count + maps.count < most && walk_thread_heap(&w, lo, size, &tcache)) {
                 stats->heaps++;
                 if (tcache)
                     tcaches[tcache_count++] = tcache;
@@ -735,6 +800,8 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
         out[n++] = c;
     }
     stats->chunks = n;
+    stats->back_from_swap = w.back;
+    Proc_PagesClose(&w.pages);
     *count = n;
     return out;
 }

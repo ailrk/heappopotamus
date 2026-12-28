@@ -28,6 +28,62 @@ Memory *Memory_Live(Proc *p) {
     return &l->memory;
 }
 
+/* of the pages from an address on: is it to be read? *to: as far as that holds */
+internal b32 there(Pages *pages, b32 own, u64 at, u64 end, u64 *to, b32 *swapped) {
+    PageIs const is = Proc_PageIs(pages, at);
+    *to = Min(at - at % pages->size + pages->size, end);
+    while (*to < end && Proc_PageIs(pages, *to) == is)
+        *to = Min(*to + pages->size, end);
+    *swapped = is == Page_Swapped;
+    return is == Page_Unknown || is == Page_There || is == Page_Filed || (is == Page_Never && !own);
+}
+
+void Memory_ReadThere(Memory *mem, Pages *pages, b32 own, u64 const *addr, u8 *const *dst, u32 const *len, u32 *got,
+                      b32 *late, u32 count, u64 *swapped) {
+    if (pages->fd < 0) {
+        mem->read(mem, addr, dst, len, got, late, count);
+        return;
+    }
+    /* those that are there whole, as almost all are, together */
+    ArenaTemp t = ScratchGet(0, 0);
+    u64 *src = PushArrayNoZero(t.arena, u64, count);
+    u8 **to = PushArrayNoZero(t.arena, u8 *, count);
+    u32 *want = PushArrayNoZero(t.arena, u32, count), *had = PushArray(t.arena, u32, count),
+        *whose = PushArrayNoZero(t.arena, u32, count), n = 0;
+    b32 *after = PushArray(t.arena, b32, count);
+    for (u32 i = 0; i < count; i++) {
+        u64 end = addr[i] + len[i], upto = end;
+        b32 swap = b_false, is = !len[i] || there(pages, own, addr[i], end, &upto, &swap);
+        if (is && upto == end) {
+            src[n] = addr[i], to[n] = dst[i], want[n] = len[i], whose[n++] = i;
+            continue;
+        }
+        got[i] = 0;
+        late[i] = b_false;
+        for (u64 at = addr[i]; at < end; at = upto) {
+            is = there(pages, own, at, end, &upto, &swap);
+            u32 piece = (u32)(upto - at), have = piece;
+            u8 *into = dst[i] + (at - addr[i]);
+            b32 since = b_false;
+            if (is) {
+                have = 0;
+                mem->read(mem, &at, &into, &piece, &have, &since, 1);
+            } else {
+                MemZero(into, piece);
+                *swapped += swap ? piece : 0;
+            }
+            got[i] += have;
+            late[i] = late[i] || since;
+            if (have < piece)
+                break;
+        }
+    }
+    mem->read(mem, src, to, want, had, after, n);
+    for (u32 k = 0; k < n; k++)
+        got[whose[k]] = had[k], late[whose[k]] = after[k];
+    ScratchRelease(t);
+}
+
 /* ---- kept for a pause ---- */
 
 typedef struct {

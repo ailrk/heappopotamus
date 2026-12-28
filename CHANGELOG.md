@@ -11,7 +11,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   what it is in. Also in UTF-16; without capitals it is found with them, too. A
   number is looked for in 4 and 8 bytes. Bytes are typed as `de ad be ef`; an
   address, `0x55555555a650`, shows who holds it. What you look for is written
-  nowhere. For a program you started, not one attached to.
+  nowhere. Also for a program you attached to: what it has in swap is left
+  there, and the page says how much that is.
 - **What you chose stays marked** when you go to another grain, with lopan 0.11: a
   struct's chunks among all others by address, or whose call site they are. And `g`
   says what is missing where `type` can't be had.
@@ -25,6 +26,11 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   site, what nothing points to is asked once more then, too.
 - A program that was killed stays on the map by type, as it last was; it went to by
   call site.
+- **Attaching leaves alone what the system moved to swap**, and memory the program
+  never touched. Big blocks stay there; pages of small ones come back once, as you
+  attach, since each has malloc's own notes in it. What points to what isn't
+  known then, and the map says so. `by type`, `shape` and a runtime's own heap
+  still read all they show.
 - By call site, pick a block or a chunk, and a line from who holds it ends at that
   very one, not at its site.
 

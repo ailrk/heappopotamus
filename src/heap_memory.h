@@ -22,3 +22,9 @@ Memory *Memory_Live(Proc *p);
  * asked for is read from `under` when it first is, said to be late, and answered so from then on */
 Memory *Memory_Kept(Memory *under, u64 const *addr, u8 *const *bytes, u32 const *got, u32 count);
 void Memory_Release(Memory *mem);
+/* As its `read`, but a program attached to stays as it is: what was never touched is told as the zeros it is without being
+ * read, and what is in swap is left there; those bytes are zeros too, and *swapped grows by them. pages: of the program; if it
+ * doesn't know them all is read. own: it is the program's alone (Maps_Own); elsewhere there may be something where it has no
+ * page, and that is read */
+void Memory_ReadThere(Memory *mem, Pages *pages, b32 own, u64 const *addr, u8 *const *dst, u32 const *len, u32 *got,
+                      b32 *late, u32 count, u64 *swapped);

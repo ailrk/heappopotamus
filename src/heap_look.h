@@ -97,6 +97,7 @@ struct Look {
     u64 *unheld_bytes;
     u64 unheld_age_ms;
     b32 unheld_partial;
+    u64 unheld_swap; /* so much was left in swap: of a program attached to, that is why */
     /* and which site's chunks point to which other's, of the same asking */
     SiteLink *site_links;
     u32 site_link_count;
@@ -144,8 +145,8 @@ Look *Shape_Look(Look *of, Memory *memory, ShapeFrom from);
  * may be written and is no chunk's (its variables, its stacks). The whole heap is read for it. *links: how many pointers
  * there are from each call site's chunks to each other's, in no order. *held_by: and to which chunk; the caller's, to
  * release */
-u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, SiteLink **links, u32 *link_count,
-              HeldBy **held_by);
+u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, u64 *in_swap, SiteLink **links,
+              u32 *link_count, HeldBy **held_by);
 HeldBy *HeldBy_Keep(HeldBy *by); /* (0: none, as in the next) */
 void HeldBy_Release(HeldBy *by);
 
