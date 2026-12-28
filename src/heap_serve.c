@@ -1150,7 +1150,7 @@ internal b32 session_refresh(Session *s) {
     }
     s->types_seen = s->view == View_Type;
     ScratchRelease(why);
-    if (!Map_TextsPages(s->map) && !Proc_Attached(s->proc))
+    if (!Map_TextsPages(s->map))
         Map_SetTextsPages(s->map, 1);
     Memory *memory = s->paused ? s->kept : s->live;
     Look *look = s->look;
