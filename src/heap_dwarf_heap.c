@@ -257,23 +257,9 @@ internal u64 object_at(Known const *k, Kind const *kind, u32 e) {
     return (k->slots ? k->slots[e] : e) * kind->size;
 }
 
-/* How many places a hash table has, full or empty; *marks: where in its chunk their marks are, behind the last place (table_met) */
-internal u64 table_places(Known const *k, Kind const *kind, u64 *marks) {
-    enum {
-        ALIGNED = 16
-    };
-    u64 places = 0;
-    *marks = 0;
-    for (u64 n = 1; n <= k->size; n *= 2) {
-        u64 before = (n * kind->size + ALIGNED - 1) & ~(u64)(ALIGNED - 1);
-        if (before + n + ALIGNED > k->size)
-            break;
-        if (before - n * kind->size != k->off)
-            continue; /* (tiny items: twice as many would have room, too, but begin elsewhere) */
-        places = n;
-        *marks = before;
-    }
-    return places;
+/* how many places a hash table has, full or empty: they lie before its marks */
+internal u64 table_places(Known const *k, Kind const *kind) {
+    return (k->marked - k->off) / kind->size;
 }
 
 /* Is there an object at a place in a chunk now? In a hash table a place may be empty, and one that was taken out leaves its bytes
@@ -284,12 +270,12 @@ internal b32 is_filled(DwHeap const *heap, Known const *k, Kind const *kind, u64
         u64 at = begin < k->off ? 0 : (begin - k->off) / kind->size;
         return !k->slots || at >= k->slots[0] || at <= k->slots[k->many - 1];
     }
-    u64 marks, places = table_places(k, kind, &marks);
+    u64 places = table_places(k, kind);
     u64 place = begin < k->off ? places : (begin - k->off) / kind->size;
     if (place >= places)
         return b_false;
     ArenaTemp t = ScratchGet(0, 0);
-    u8 const *mark = Rt_ReadBytes(heap->p, t.arena, k->addr + marks + places - 1 - place, 1);
+    u8 const *mark = Rt_ReadBytes(heap->p, t.arena, k->addr + k->marked + places - 1 - place, 1);
     b32 filled = mark && !(*mark & 0x80);
     ScratchRelease(t);
     return filled;
@@ -394,8 +380,7 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
         if (in != NO_KIND && c->all[in].kind != NO_KIND) {
             Kind const *its = &c->kinds[c->all[in].kind];
             u64 first = object_begin(&c->all[in], its, to - c->all[in].addr);
-            u64 marks;
-            if (c->all[in].marked && table_places(&c->all[in], its, &marks) && to == c->all[in].addr + marks)
+            if (c->all[in].marked && to == c->all[in].addr + c->all[in].marked)
                 first = c->all[in].off + object_at(&c->all[in], its, 0); /* (a map's own pointer: its first item) */
             b32 there = is_filled(heap, &c->all[in], its, first);
             f->to = there ? c->all[in].addr + first : 0;

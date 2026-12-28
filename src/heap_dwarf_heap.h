@@ -78,7 +78,7 @@ typedef struct {
     /* a table's: which of its places have one; or a queue's that goes round its end, from its first on; 0: they lie one behind
      * the other */
     u32 const *slots;
-    b32 marked; /* it is a table's, and its marks say which are filled now */
+    u32 marked; /* a table's: where in its chunk the marks begin that say which are filled now; 0: it is none */
 } Known;
 
 /* what is said of a chunk, by whoever says something: which type that makes, is judged once all is heard */
@@ -98,7 +98,7 @@ typedef struct {
     u8 counted;          /* and its owner says how many are in it: 1 if it may be an old one, */
     u32 items, items_at; /* and from where in it, in bytes */
     u32 const *slots;    /* Known.slots */
-    b32 marked;          /* Known.marked */
+    u32 marked;          /* Known.marked */
     u64 owner;           /* where who said it is, */
     u32 first;           /* and which was the first */
     u8 by_variable;      /* that is a variable: it keeps its bytes when what it had is moved elsewhere */

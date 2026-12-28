@@ -984,7 +984,7 @@ internal void judge_all(Census *c, DwState *s) {
         k->many = v.many;
         k->off = v.off;
         k->slots = v.kind != NO_KIND && !c->kinds[v.kind].is_vacant ? c->said[i].slots : 0;
-        k->marked = k->slots && c->said[i].marked;
+        k->marked = k->slots ? c->said[i].marked : 0;
         Evidence *e = &c->said[i];
         if (v.kind == NO_KIND || c->kinds[v.kind].is_vacant || e->followed >= v.many)
             continue; /* (of room for some none is gone through: how many they are may be said later) */
@@ -1038,7 +1038,7 @@ internal void siblings_take(Census *c) {
         Kind const *its = &c->kinds[kind];
         k->kind = (u32)kind;
         k->slots = 0;
-        k->marked = b_false;
+        k->marked = 0;
         k->many = its->begins || its->open_end ? 1 : (u32)Min(Max(k->size / its->size, 1ull), 0xffffffffull);
     }
     ScratchRelease(t);
@@ -1085,24 +1085,26 @@ void List_Met(Census *c, u64 v, u32 to, ListSays says) {
     for (u64 i = 0; slots && i < items; i++)
         slots[i] = (u32)((first + i) % cap);
     e->slots = slots;
-    e->marked = b_false;
+    e->marked = 0;
 }
 
 /* A hash table's owner was read. `v` is the marks of its places, a byte each, its highest bit set if nothing is there; the
  * item of place 0 ends where they begin, the next lies before it */
 internal void table_met(Census *c, Proc *p, u64 v, u32 to, u64 items, u64 mask, b32 maybe) {
-    enum {
-        ALIGNED = 16 /* the marks, and so many more of them stand behind the last */
-    };
     u32 chunk = to == NO_KIND ? NO_KIND : chunk_of(c, v);
     u64 places = mask + 1;
     if (chunk == NO_KIND || !mask || places & mask || places > c->all[chunk].size || !items || items > mask)
         return;
     Known const *k = &c->all[chunk];
     Evidence *e = &c->said[chunk];
-    u64 each = c->kinds[to].size, before = (places * each + ALIGNED - 1) & ~(u64)(ALIGNED - 1);
+    u64 each = c->kinds[to].size, before = v - k->addr, aligned = 16;
+    /* The marks begin at a multiple of as many as the library compares at once, and so many more stand behind the last: 16 on
+     * x86-64, 8 on arm64 */
+    while (aligned >= 8 &&
+           (before != ((places * each + aligned - 1) & ~(aligned - 1)) || before + places + aligned > k->size))
+        aligned /= 2;
     b32 known = e->counted == 2 || (e->counted && maybe) || (maybe && e->list && e->made != to);
-    if (known || (e->chosen && !e->list) || before + places + ALIGNED > k->size || v - before != k->addr)
+    if (known || (e->chosen && !e->list) || aligned < 8)
         return;
     ArenaTemp t = ScratchGet(&c->data, 1);
     u8 *marks = Rt_ReadBytes(p, t.arena, v, (u32)places);
@@ -1122,7 +1124,7 @@ internal void table_met(Census *c, Proc *p, u64 v, u32 to, u64 items, u64 mask, 
         e->items = count;
         e->items_at = (u32)(before - places * each);
         e->slots = slots;
-        e->marked = b_true;
+        e->marked = (u32)before;
     }
     ScratchRelease(t);
 }
