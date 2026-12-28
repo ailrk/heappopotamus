@@ -3937,17 +3937,71 @@ internal String8 from_utf16(Arena *arena, u8 const *bytes, u64 size) {
     return Str8(out, at);
 }
 
-/* what a place is in, in a few words: `parse_row, 96 B, +8`; a variable by its name; else whose it is */
-internal String8 place_in(Map *map, Whose *whose, Arena *arena, u64 addr) {
-    Look const *look = map->builds[map->cur].look;
-    String8 name = Whose_Name(whose, Whose_At(whose, addr));
+/* what is asked about the places of one page */
+typedef struct {
+    Map *map;
+    Proc *p;
+    Whose *whose;
+    TypeSource from; /* by type, of a C program: who says which thing an address is in */
+    b32 things;
+} Places;
+
+internal Places places_of(Map *map, Proc *p, Whose *whose, Arena *arena) {
+    Build *b = &map->builds[map->cur];
+    Places of = { .map = map, .p = p, .whose = whose };
+    of.things = !b->bucket_of && Source_Of(b->look, p, arena, &of.from) && !of.from.rt;
+    return of;
+}
+
+/* The thing a place is in, by debug info: `Order.who`, or `Order` if it is in no field that is known. Empty: not said. *it: the
+ * thing itself */
+internal String8 thing_at(Places const *of, Arena *arena, u64 addr, HeapObject *it) {
+    HeapObject there;
+    if (!of->things || !Source_ObjectAt(&of->from, arena, addr, &there) || !there.key.size ||
+        !Source_ValueAt(&of->from, arena, there.key, there.addr, there.mark, there.when, it))
+        return Str8(0, 0);
+    String8 name = key_name(of->map, arena, there.key), field = Str8(0, 0);
+    /* (one in another comes after it: the last one with the place in it is the innermost) */
+    for (u32 i = 0; i < it->field_count; i++)
+        if (it->fields[i].len && addr - there.addr - it->fields[i].off < it->fields[i].len)
+            field = it->fields[i].name;
+    return field.size ? Str8F(arena, "%.*s.%.*s", Str8Expand(name), Str8Expand(field)) : name;
+}
+
+/* What the runtime says a chunk of its own is: `Person`, `stock <0.93.0>`. Empty: nothing, or it is a block of many things, told by
+ * what most of them are (`gen 1: Main.Person x40`): the place may be in another */
+internal String8 chunk_kind(Places const *of, Arena *arena, Chunk const *c) {
+    Runtime const *rt = c->allocator ? Look_RuntimeOf(of->map->builds[of->map->cur].look, c->allocator) : 0;
+    u32 got = rt && rt->describe ? (u32)Min(c->size, (u64)rt->read_max) : 0;
+    u8 *bytes = got ? Rt_ReadBytes(of->p, arena, c->addr, got) : 0;
+    if (!bytes)
+        return Str8(0, 0);
+    Described is = { 0 };
+    rt->describe(of->p, c, (u8 *const *)&bytes, &got, 1, arena, &is);
+    usize digits = is.kind.size;
+    while (digits && is.kind.str[digits - 1] >= '0' && is.kind.str[digits - 1] <= '9')
+        digits--;
+    b32 many = digits < is.kind.size && digits >= 2 && is.kind.str[digits - 1] == 'x' && is.kind.str[digits - 2] == ' ';
+    return many ? Str8(0, 0) : is.kind;
+}
+
+/* what a place is in, in a few words: `parse_row, 96 B, +8`; by type the thing it is in, if that is known; a variable by its
+ * name; else whose it is */
+internal String8 place_in(Places const *of, Arena *arena, u64 addr) {
+    Look const *look = of->map->builds[of->map->cur].look;
+    String8 name = Whose_Name(of->whose, Whose_At(of->whose, addr));
     i64 at = Look_ChunkAt(look->chunks, look->count, addr);
     if (at >= 0 && !Str8HasPrefix(look->sites[look->site[at]].name, Str8Lit(SITE_STACKS))) {
         Chunk const *c = &look->chunks[at];
+        HeapObject it;
+        String8 thing =
+            Look_Walked(look->sites[look->site[at]].name) ? chunk_kind(of, arena, c) : thing_at(of, arena, addr, &it);
+        if (thing.size)
+            name = cut_to(arena, one_line(arena, thing), 48);
         return Str8F(arena, "%.*s, %.*s, +%llu", Str8Expand(name), Str8Expand(Map_SizeText(arena, c->size)),
                      (unsigned long long)(addr - c->addr));
     }
-    String8 variable = Whose_Variable(whose, arena, addr);
+    String8 variable = Whose_Variable(of->whose, arena, addr);
     if (variable.size)
         return Str8F(arena, "%.*s, in %.*s", Str8Expand(variable), Str8Expand(name));
     return name;
@@ -3991,11 +4045,12 @@ b32 Map_TextPanel(Map *map, Proc *p, SearchText const *of, HeapSearch *places, W
         SearchState is = Search_Now(places);
         SearchHit *hits = PushArray(arena, SearchHit, PLACES);
         u32 n = Search_Hits(places, 0, PLACES, hits);
+        Places in = places_of(map, p, whose, arena);
         for (u32 i = 0; i < n; i++) {
             pen_to(&pen, 0);
             panel_pointer(&pen, map, p, hits[i].addr, Str8(0, 0));
             pen_to(&pen, 0);
-            pen_put(&pen, place_in(map, whose, arena, hits[i].addr), Paint_Comment);
+            pen_put(&pen, place_in(&in, arena, hits[i].addr), Paint_Comment);
             pen_newline(&pen);
         }
         String8 far = search_far(arena, &is);
@@ -4244,6 +4299,7 @@ b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, Strin
     pen_newline(&pen);
 
     SearchHit *rows = PushArray(arena, SearchHit, FOUND_ROWS);
+    Places in = places_of(map, p, of->whose, arena);
     u32 count = found_rows(of, (k - 1) * FOUND_ROWS, FOUND_ROWS, rows);
     if (count)
         pen_columns(&pen, Str8F(arena, "%-16s%-*s%-17s%s", "at", THERE + 2, "what stands there", "as", "in"));
@@ -4280,7 +4336,7 @@ b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, Strin
         pen_put(&pen, as_word(hit->as), Paint_Comment)->key = key;
         pen_to(&pen, 17 + THERE + 2 + 17);
         u32 who = Whose_At(of->whose, hit->addr);
-        pen_put(&pen, place_in(map, of->whose, arena, hit->addr), who <= WHOSE_FREED ? Paint_Comment : 0)->key = key;
+        pen_put(&pen, place_in(&in, arena, hit->addr), who <= WHOSE_FREED ? Paint_Comment : 0)->key = key;
         pen_newline(&pen);
     }
     if (!count)
@@ -4332,12 +4388,18 @@ b32 Map_FoundPanel(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, 
     } else {
         pen_line(&pen, Str8Lit("(it can't be read any more)"), Paint_Comment);
     }
+    Places in = places_of(map, p, of->whose, arena);
     pen_part(&pen, Str8Lit("place"));
     pen_to(&pen, 0);
     panel_pointer(&pen, map, p, hit.addr, Str8(0, 0));
     pen_to(&pen, 0);
-    pen_put(&pen, place_in(map, of->whose, arena, hit.addr), Paint_Comment);
+    pen_put(&pen, place_in(&in, arena, hit.addr), Paint_Comment);
     pen_newline(&pen);
+    HeapObject it;
+    if (thing_at(&in, arena, hit.addr, &it).size) {
+        pen_part(&pen, Str8Lit("held by"));
+        held_by(&pen, map, &in.from, &it);
+    }
     *text = Str8Copy(arena, OutString(&pen.out));
     *spans = spans_text(arena, &pen.spans);
     OutRelease(&pen.out);

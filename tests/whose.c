@@ -38,6 +38,24 @@ __attribute__((noinline)) static char *keep_name(void) {
     put(name);
     return name;
 }
+/* a struct with a text in it, and one beside it */
+typedef struct Order {
+    long id;
+    char who[24];
+    char *note;
+    struct Order *next;
+} Order;
+static Order *volatile orders;
+__attribute__((noinline)) static void order_new(int id) {
+    Order *order = calloc(1, sizeof(Order));
+    order->id = id;
+    snprintf(order->who, sizeof(order->who), "whoever-%d", id);
+    order->note = calloc(1, 40);
+    snprintf(order->note, 40, "noted-down %d", id);
+    order->next = orders;
+    orders = order;
+}
+
 /* one that is held by its beginning at five chunks and a variable, and by its middle at one more */
 static void *volatile holder;
 __attribute__((noinline)) static char *held_new(void) {
@@ -69,6 +87,8 @@ int main(void) {
         gone[i] = parse_row();
     for (int i = 0; i < 20; i++)
         kept[290 + i] = keep_name();
+    for (int i = 0; i < 30; i++)
+        order_new(i);
     for (int i = 0; i < 3; i++)
         put(variable[i]);
     put(mine);
