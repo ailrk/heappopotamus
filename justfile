@@ -45,6 +45,7 @@ srcs   := base + " " + archs + " \
            src/heap_look.c \
            src/heap_source.c \
            src/heap_same.c \
+           src/heap_objects.c \
            src/heap_shape.c \
            src/heap_order.c \
            src/heap_held.c \

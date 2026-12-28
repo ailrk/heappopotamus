@@ -1,0 +1,184 @@
+/*
+ * heap_objects.c: the objects of the types that the reader is near, each with a place in its type's box.
+ *
+ * An object keeps its place and its id for as long as it is known (heap_same.c), wherever a collector moves it. The place of one that is
+ * gone stays empty for a look, so that it is seen to be gone; then a new one may have it.
+ */
+#include "heap_objects.h"
+
+#include "heap_map.h"
+
+#define REST 10 /* read again after so many times what the last reading took */
+
+internal int serial_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = *(u64 const *)a, y = *(u64 const *)b;
+    return x < y ? -1 : x > y;
+}
+
+internal OpenType *open_type(OpenTypes *open, String8 key, u32 group, u64 build) {
+    u64 hash = Str8Hash(key);
+    OpenType *oldest = 0;
+    for (u32 i = 0; i < OPEN_TYPES; i++) {
+        OpenType *it = &open->types[i];
+        if (it->keep && it->key_hash == hash && it->group == group && Str8Match(it->key, key)) {
+            it->used = build;
+            return it;
+        }
+        if (it->used != build && (!oldest || it->used < oldest->used))
+            oldest = it;
+    }
+    if (!oldest)
+        return 0; /* (all are of this very build) */
+    if (!oldest->keep) {
+        oldest->keep = ArenaAlloc(MB(1));
+        oldest->in[0] = ArenaAlloc(GB(1));
+        oldest->in[1] = ArenaAlloc(GB(1));
+    }
+    OpenType fresh = { .key_hash = hash, .group = group, .used = build, .keep = oldest->keep };
+    fresh.in[0] = oldest->in[0], fresh.in[1] = oldest->in[1];
+    /* (serials go on, so that no box is taken for one of the type that was here before) */
+    fresh.next = oldest->next + 1;
+    ArenaClear(fresh.keep);
+    fresh.key = Str8Copy(fresh.keep, key);
+    *oldest = fresh;
+    return oldest;
+}
+
+/* room for more than there are, so that the next ones move nothing */
+internal u32 slots_for(u32 count) {
+    return Max(count + count / 4, 4u);
+}
+
+/* a place for each that has none: one that is free, and was in the look before */
+internal void places_give(Arena *arena, OpenType *of, ObjectBox *boxes, u32 count, ObjectBox const *was,
+                          u32 was_count) {
+    if (count > of->slots) {
+        /* (more than there is room for: all are laid anew, in the order they have) */
+        of->slots = slots_for(count);
+        for (u32 i = 0; i < count; i++)
+            boxes[i].slot = i;
+        return;
+    }
+    u8 *taken = PushArray(arena, u8, of->slots + 1);
+    for (u32 i = 0; i < count; i++)
+        if (boxes[i].slot != ~0u)
+            taken[boxes[i].slot] = 1;
+    for (u32 i = 0; i < was_count; i++)
+        taken[was[i].slot] |= 2;
+    u32 at = 0;
+    for (u32 way = 0, i = 0; way < 2; way++) /* (then those that were left just now, too) */
+        for (at = 0; at < of->slots; at++) {
+            if (taken[at] & (way ? 1 : 3))
+                continue;
+            while (i < count && boxes[i].slot != ~0u)
+                i++;
+            if (i == count)
+                return;
+            boxes[i].slot = at;
+            taken[at] |= 1;
+        }
+}
+
+internal void objects_take(OpenType *of, HeapObject const *objects, u32 count) {
+    Arena *arena = of->in[of->cur ^ 1];
+    ArenaTemp t = ScratchGet(&arena, 1);
+    ArenaClear(arena);
+    ObjectBox *boxes = PushArray(arena, ObjectBox, count + 1);
+    SameLook look = Same_Look(arena, objects, count);
+    /* (a thousand of many are other ones after a collection: which of them went where isn't asked) */
+    b32 again = of->answered && (!of->group || !look.when || look.when == of->look.when);
+    SameSaid said = { 0 };
+    if (again)
+        said = Same_Tell(t.arena, &of->look, &look, &of->learnt);
+    u64 *quiet = PushArrayNoZero(arena, u64, (usize)of->count + count + 1);
+    u32 quiets = 0;
+    of->unsure = again ? said.unsure : 0;
+    for (u32 i = 0; i < count; i++) {
+        ObjectBox *box = &boxes[i];
+        ObjectBox const *was = again && said.was[i] >= 0 ? &of->boxes[said.was[i]] : 0;
+        *box = (ObjectBox){ .serial = was ? was->serial : of->next++,
+                            .addr = objects[i].addr,
+                            .mark = objects[i].mark,
+                            .when = objects[i].when,
+                            .size = objects[i].size,
+                            .slot = was ? was->slot : ~0u,
+                            .says = Str8Copy(arena, Str8PrefixUtf8(objects[i].says, 60)) };
+        if (!again || said.how[i] == Same_Unsure)
+            quiet[quiets++] = box->serial;
+    }
+    for (u32 i = 0; i < of->count; i++)
+        if (!again || said.left[i] == 2)
+            quiet[quiets++] = of->boxes[i].serial;
+    Sort(quiet, quiets, sizeof(u64), serial_cmp, 0);
+    places_give(t.arena, of, boxes, count, of->boxes, of->count);
+    of->boxes = boxes;
+    of->count = count;
+    of->look = look;
+    of->quiet = quiet;
+    of->quiet_count = quiets;
+    of->cur ^= 1;
+    of->answered = b_true;
+    ScratchRelease(t);
+}
+
+OpenType *Objects_Of(OpenTypes *open, TypeSource const *from, String8 key, u32 group, u64 count, u64 look, u64 build) {
+    OpenType *of = open_type(open, key, group, build);
+    if (!of)
+        return 0;
+    u64 now = Map_Clock();
+    if (!from || of->serial == look + 1 || (of->answered && now - of->asked_ms < of->cost_ms * REST))
+        return of->answered ? of : 0;
+    ArenaTemp t = ScratchGet(0, 0);
+    u32 most = group ? OPEN_GROUP : SAME_MOST;
+    HeapObject *objects = PushArray(t.arena, HeapObject, most);
+    u32 got = Source_Values(from, t.arena, key, group ? (u64)(group - 1) * OPEN_GROUP : 0, most, objects);
+    of->serial = look + 1;
+    of->asked_ms = Map_Clock();
+    of->cost_ms = of->asked_ms - now;
+    if (got || !count) /* (none, though it has some: they couldn't be read just now, and those of before stay) */
+        objects_take(of, objects, got);
+    ScratchRelease(t);
+    return of->answered ? of : 0;
+}
+
+b32 Objects_Quiet(OpenType const *of, u64 serial) {
+    u32 lo = SortedFromKeys(of->quiet, of->quiet_count, serial);
+    return lo < of->quiet_count && of->quiet[lo] == serial;
+}
+
+String8 Objects_Id(Arena *arena, OpenType const *of, u64 serial) {
+    return Str8F(arena, "box/%llx.%x/%.*s", (unsigned long long)serial, of->group, Str8Expand(of->key));
+}
+
+ObjectBox const *Objects_Find(OpenTypes const *open, String8 id, OpenType const **in) {
+    if (!Str8HasPrefix(id, Str8Lit("box/")))
+        return 0;
+    String8 rest = Str8Skip(id, 4);
+    usize slash = Str8FindByte(rest, '/');
+    if (slash == STR8_NOT_FOUND)
+        return 0;
+    String8 numbers = Str8Prefix(rest, slash), key = Str8Skip(rest, slash + 1);
+    u64 serial = Str8ToU64(Str8Eat(&numbers, '.'), 16), group = Str8ToU64(numbers, 16);
+    for (u32 i = 0; i < OPEN_TYPES; i++) {
+        OpenType const *of = &open->types[i];
+        if (!of->keep || of->group != group || !Str8Match(of->key, key))
+            continue;
+        for (u32 k = 0; k < of->count; k++)
+            if (of->boxes[k].serial == serial) {
+                *in = of;
+                return &of->boxes[k];
+            }
+    }
+    return 0;
+}
+
+void Objects_Release(OpenTypes *open) {
+    for (u32 i = 0; i < OPEN_TYPES; i++)
+        if (open->types[i].keep) {
+            ArenaRelease(open->types[i].keep);
+            ArenaRelease(open->types[i].in[0]);
+            ArenaRelease(open->types[i].in[1]);
+        }
+    MemZero(open, sizeof(*open));
+}

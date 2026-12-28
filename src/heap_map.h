@@ -199,7 +199,9 @@ typedef enum {
     N_Chunk,
     N_Mapping, /* a mapping without chunks: its stack, a library, what it mapped itself; a leaf */
     N_Type,    /* by type: a type, or a room; a leaf, of the size it comes with (heap_types.c) */
-    N_Object   /* by type: the one object of a type that the reader follows, in its type's box */
+    N_Object,  /* by type: the one object of a type that the reader follows, in its type's box */
+    N_Box,     /* by type, near a type's box: one of its objects (heap_objects.c); a leaf */
+    N_Thousand /* and of a type with very many: a thousand of them */
 } NodeKind;
 
 typedef struct TNode {
@@ -231,6 +233,7 @@ typedef struct TNode {
     b32 by_content;       /* the program's, by type: each box in it is as big as what is in it asks for */
     b32 shut;             /* by type: closed until the reader goes into it */
     i32 type;             /* by type: which (-1: none) */
+    b32 opened;           /* by type: its objects are in it, or its thousands */
     b32 grows_first;      /* a chain's group: its first chunk is younger than its last (it is pushed at its head) */
     f64 least_w, least_h; /* the program's: the least size of a site's box (from the build before, then as it is) */
 } TNode;
@@ -332,6 +335,8 @@ typedef struct {
 } ObjectId;
 String8 Types_ObjectId(Arena *arena, u64 addr, u64 mark, u64 when, u64 place, String8 key);
 b32 Types_ObjectOf(String8 id, ObjectId *out); /* false: no object's */
+/* the object of a box in its type's box: where it is now. false: no such box; gone: there was one, by its id */
+b32 Types_BoxOf(Map *map, String8 id, ObjectId *out, b32 *gone);
 /* The rows of the page of a type's table that was written last. A cell is asked for by what stays the same when the objects
  * move, its row's mark (and which of those with that mark on the page it is): where the object was, and when, is here */
 typedef struct {

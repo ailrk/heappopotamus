@@ -36,17 +36,20 @@
 #include <stdlib.h>
 
 #include "heap_map.h"
+#include "heap_objects.h"
 
 #define SHUT_PX 375 /* a closed box is gone into when it is so big on the screen (lopan's OPEN is 150) */
 /* less gained in a minute is no growth: a program at work has a little more of this and that */
 #define GREW_LEAST KB(64)
 /* so many of the program's modules stand side by side, whatever they weigh; of more, those that ever had so much, with
  * what they hold */
-#define FEW         12
-#define WEIGHTY     KB(16)
-#define ASK_REST    10    /* the runtime is asked again after so many times what the last answer cost */
-#define STARTING_MS 10000 /* so long a program without an answer is taken to be starting */
-#define OLD_MS      5000  /* an answer older than this, with none since though asked, is said to be old */
+#define FEW            12
+#define WEIGHTY        KB(16)
+#define OPENS_PX       320   /* a type's box shows its objects from this size on the screen on */
+#define THOUSANDS_MOST 4000  /* so many groups of a thousand are shown of a type */
+#define ASK_REST       10    /* the runtime is asked again after so many times what the last answer cost */
+#define STARTING_MS    10000 /* so long a program without an answer is taken to be starting */
+#define OLD_MS         5000  /* an answer older than this, with none since though asked, is said to be old */
 
 /* A type once seen: kept as long as the map is. They stand in the order they came: the biggest first in the first answer,
  * new ones after */
@@ -124,6 +127,8 @@ typedef struct TypesKept {
         u32 len;
     } said_of[4];
     u32 said_of_next;
+    OpenTypes open; /* those whose objects have a box each now */
+    u64 builds;
     ObjectRow page[OBJECTS_ROWS]; /* the last page of objects */
     u32 page_count;
     u64 page_of;               /* its type's id and its number, hashed */
@@ -1369,6 +1374,224 @@ internal void chunk_tabs(Out *o, u64 bytes, u64 chunks) {
          (unsigned long long)((chunks + VALUES_ROWS - 1) / VALUES_ROWS));
 }
 
+/* ---- the objects of the types that the reader is near (heap_objects.c) ---- */
+
+internal String8 hash_text(Arena *arena, String8 a, String8 b, String8 c) {
+    HashCtx ctx;
+    HashBegin(&ctx);
+    HashUpdate(&ctx, a);
+    HashUpdate(&ctx, b);
+    HashUpdate(&ctx, c);
+    return HashToHex(arena, HashEnd(&ctx));
+}
+
+/* the type whose objects are shown because one of them is chosen, or read in the editor; empty: none */
+internal String8 box_key(String8 id) {
+    if (!Str8HasPrefix(id, Str8Lit("box/")))
+        return Str8(0, 0);
+    usize slash = Str8FindByte(Str8Skip(id, 4), '/');
+    return slash == STR8_NOT_FOUND ? Str8(0, 0) : Str8Skip(id, 5 + slash);
+}
+
+/* Which of the boxes of a kind show their objects: those that fill much of the window, the biggest first; and the one a chosen object
+ * is in. said: which nodes are there to be seen, 0: all */
+internal u32 near_boxes(Build const *b, u8 const *said, Visible const *vis, u32 kind, u32 most, u32 *out) {
+    f64 how_big[OPEN_TYPES] = { 0 };
+    u32 n = 0;
+    TypesKept const *k = b->kept;
+    if (!vis || !k || !k->values || b->by_site)
+        return 0;
+    f64 px = OPENS_PX * (vis->open > 0 ? vis->open / 150.0 : 1.0);
+    String8 with[2] = { box_key(vis->sel), box_key(vis->read) };
+    for (u32 i = 0; i < b->tree_count; i++) {
+        TNode const *nd = &b->tree[i];
+        if (nd->kind != kind || nd->type < 0 || (said && !said[i]))
+            continue;
+        HeapType const *is = &k->rows[nd->type].is;
+        if (!is->count || is->chunks || is->kind == Type_Unknown || is->kind == Type_Thunk)
+            continue;
+        f64 size = sqrt(nd->w * nd->h) * vis->scale;
+        b32 seen = nd->x < vis->x1 && nd->x + nd->w > vis->x0 && nd->y < vis->y1 && nd->y + nd->h > vis->y0;
+        b32 chosen = kind == N_Type &&
+                     ((with[0].size && Str8Match(with[0], is->key)) || (with[1].size && Str8Match(with[1], is->key)));
+        if (!chosen && (!seen || size < px))
+            continue;
+        size += chosen ? 1e12 : 0;
+        u32 at = n;
+        while (at && how_big[at - 1] < size)
+            at--;
+        if (at >= most)
+            continue;
+        n = Min(n + 1, most);
+        for (u32 q = n - 1; q > at; q--)
+            how_big[q] = how_big[q - 1], out[q] = out[q - 1];
+        how_big[at] = size, out[at] = i;
+    }
+    return n;
+}
+
+/* the places in a box, in rows: each about as wide as a few words */
+typedef struct {
+    f64 x, y, w, h; /* the first one's corner in the box, and how far to the next */
+    u32 columns;
+} Places;
+
+internal Places places_in(TNode const *box, u32 slots) {
+    f64 w = box->w * 0.96, h = box->h * 0.80;
+    u32 columns = (u32)Clamp(1.0, ceil(sqrt(slots * w / Max(h * 2.6, 0.001))), (f64)Max(slots, 1u));
+    u32 rows = (Max(slots, 1u) + columns - 1) / columns;
+    return (Places){ .x = box->w * 0.02, .y = box->h * 0.18, .w = w / columns, .h = h / rows, .columns = columns };
+}
+
+internal void place_node(TNode *nd, TNode const *box, Places const *at, u32 slot) {
+    nd->w = at->w * 0.92;
+    nd->h = at->h * 0.88;
+    nd->rx = at->x + (slot % at->columns) * at->w;
+    nd->ry = at->y + (slot / at->columns) * at->h; /* NOLINT: whole rows */
+    nd->x = box->x + nd->rx;
+    nd->y = box->y + nd->ry;
+}
+
+/* the boxes that show their objects, and those objects */
+typedef struct {
+    u32 node[OPEN_TYPES];
+    OpenType *of[OPEN_TYPES];
+    u32 count;
+} NearNow;
+
+internal TNode *box_node(Build *b, u32 parent, u32 kind) {
+    TNode *nd = &b->tree[b->tree_count++];
+    nd->kind = kind;
+    nd->parent = parent;
+    nd->type = b->tree[parent].type;
+    nd->promoted = b_true;
+    return nd;
+}
+
+/* The objects near, as nodes behind the others; b->tree is made anew if there are any. spare: so many nodes more to leave room for */
+internal NearNow near_make(TypesKept *k, Build *b, Look const *look, Memory *memory, Arena *arena, u8 const *said,
+                           Visible const *vis, u32 spare) {
+    NearNow now = { 0 };
+    u32 at[OPEN_TYPES], n = near_boxes(b, said, vis, N_Type, OPEN_TYPES, at);
+    ArenaTemp t = ScratchGet(&arena, 1);
+    TypeSource from = { 0 };
+    b32 asks = memory->live && look->alive && Source_Of(look, memory->live, t.arena, &from) && from.values;
+    k->builds++;
+    u64 thousands = 0;
+    for (u32 i = 0; i < n; i++) {
+        HeapType const *is = &k->rows[b->tree[at[i]].type].is;
+        if (is->count > SAME_MOST)
+            thousands += Min((is->count + OPEN_GROUP - 1) / OPEN_GROUP, (u64)THOUSANDS_MOST);
+    }
+    if (n) {
+        TNode *more = PushArray(arena, TNode, b->tree_count + thousands + OPEN_TYPES * SAME_MOST + spare);
+        MemCopy(more, b->tree, b->tree_count * sizeof(TNode));
+        b->tree = more;
+    }
+    u32 room = OPEN_TYPES;
+    for (u32 i = 0; i < n; i++) {
+        TNode *box = &b->tree[at[i]];
+        HeapType const *is = &k->rows[box->type].is;
+        if (is->count > SAME_MOST) {
+            u32 groups = (u32)Min((is->count + OPEN_GROUP - 1) / OPEN_GROUP, (u64)THOUSANDS_MOST);
+            Places places = places_in(box, groups);
+            box->opened = b_true;
+            for (u32 g = 0; g < groups; g++) {
+                TNode *nd = box_node(b, at[i], N_Thousand);
+                nd->id = Str8F(arena, "thousand/%u/%.*s", g + 1, Str8Expand(is->key));
+                nd->name = Str8F(arena, "%.*s to %.*s", Str8Expand(number_text(t.arena, (u64)g * OPEN_GROUP + 1)),
+                                 Str8Expand(number_text(t.arena, Min((u64)(g + 1) * OPEN_GROUP, is->count))));
+                nd->line0 = g + 1;
+                place_node(nd, box, &places, g);
+            }
+            continue;
+        }
+        OpenType *of = asks || k->open.types[0].keep
+                           ? Objects_Of(&k->open, asks ? &from : 0, is->key, 0, is->count, look->serial, k->builds)
+                           : 0;
+        if (of && room)
+            room--, now.node[now.count] = at[i], now.of[now.count++] = of;
+    }
+    u32 in[OPEN_TYPES], groups = room ? near_boxes(b, 0, vis, N_Thousand, room, in) : 0;
+    for (u32 i = 0; i < groups; i++) {
+        TNode const *box = &b->tree[in[i]];
+        HeapType const *is = &k->rows[box->type].is;
+        OpenType *of = Objects_Of(&k->open, asks ? &from : 0, is->key, box->line0, is->count, look->serial, k->builds);
+        if (of)
+            now.node[now.count] = in[i], now.of[now.count++] = of;
+    }
+    for (u32 i = 0; i < now.count; i++) {
+        OpenType const *of = now.of[i];
+        TNode *box = &b->tree[now.node[i]];
+        Places places = places_in(box, of->slots);
+        box->opened = b_true;
+        for (u32 q = 0; q < of->count; q++) {
+            ObjectBox const *one = &of->boxes[q];
+            TNode *nd = box_node(b, now.node[i], N_Box);
+            nd->id = Objects_Id(arena, of, one->serial);
+            nd->name = Str8Copy(arena, one->says.size ? one->says : k->rows[box->type].is.name);
+            nd->bytes = one->serial;
+            place_node(nd, box, &places, one->slot);
+        }
+    }
+    for (u32 i = 0; i < b->tree_count; i++)
+        if (b->tree[i].kind == N_Box || b->tree[i].kind == N_Thousand) {
+            b->tree[i].key = Str8Hash(b->tree[i].id);
+            b->tree[i].hash = hash_text(arena, b->tree[i].name, b->tree[i].id, Str8(0, 0));
+        }
+    ScratchRelease(t);
+    return now;
+}
+
+/* Which of them are new, and which gone: a box that isn't in b->sight is lit by lopan. What came because the reader came near is none;
+ * nor is one of which nobody can say (Objects_Quiet) */
+internal void near_marks(Build *b, Build const *prev, NearNow const *now, b32 compare) {
+    for (u32 i = 0; i < b->tree_count; i++) {
+        TNode const *nd = &b->tree[i];
+        if (nd->kind == N_Thousand)
+            b->sight[b->sight_count++] = nd->key;
+    }
+    for (u32 i = 0; i < now->count; i++) {
+        TNode const *box = &b->tree[now->node[i]];
+        b32 was_open = b_false;
+        for (u32 q = 0; q < prev->tree_count && compare; q++)
+            was_open = was_open || (prev->tree[q].key == box->key && prev->tree[q].opened);
+        for (u32 q = 0; q < b->tree_count; q++) {
+            TNode const *nd = &b->tree[q];
+            if (nd->kind != N_Box || nd->parent != now->node[i])
+                continue;
+            b32 quiet = !was_open || Objects_Quiet(now->of[i], nd->bytes);
+            if (quiet)
+                b->sight[b->sight_count++] = nd->key;
+            else if (!Mark_Find(prev->marks, prev->mark_count, nd->key))
+                b->marks[b->mark_count++] = (Mark){ nd->key, 0, Kind_New };
+            if (quiet || Mark_Find(prev->marks, prev->mark_count, nd->key))
+                b->marks[b->mark_count++] = (Mark){ nd->key, 0, Kind_None };
+        }
+        /* (the type's own box changes its look as it opens: no news either) */
+        if (!was_open)
+            b->sight[b->sight_count++] = box->key;
+    }
+    for (u32 i = 0; i < prev->tree_count && prev->by_type; i++) {
+        TNode const *nd = &prev->tree[i];
+        b32 quiet = nd->kind == N_Thousand;
+        if (nd->kind == N_Box) {
+            quiet = b_true;
+            for (u32 q = 0; q < now->count; q++)
+                if (b->tree[now->node[q]].key == prev->tree[nd->parent].key)
+                    quiet = Objects_Quiet(now->of[q], nd->bytes);
+        }
+        if (nd->opened && !quiet) {
+            b32 open = b_false;
+            for (u32 q = 0; q < b->tree_count; q++)
+                open = open || (b->tree[q].opened && b->tree[q].key == nd->key);
+            quiet = !open;
+        }
+        if (quiet)
+            b->sight[b->sight_count++] = nd->key;
+    }
+}
+
 b32 Types_ViewChanges(Build const *b, Visible const *vis) {
     ArenaTemp t = ScratchGet(0, 0);
     u8 *said = said_nodes(t.arena, b, vis);
@@ -1389,6 +1612,17 @@ b32 Types_ViewChanges(Build const *b, Visible const *vis) {
         differs = said[i] != b->tree[i].promoted;
     }
     differs = differs || wanted != there || objects != there;
+    /* others near than those that show their objects? */
+    for (u32 kind = N_Type; !differs; kind = N_Thousand) {
+        u32 at[OPEN_TYPES], n = near_boxes(b, kind == N_Type ? said : 0, vis, kind, OPEN_TYPES, at), open = 0;
+        for (u32 i = 0; i < n; i++)
+            differs = differs || !b->tree[at[i]].opened;
+        for (u32 i = 0; i < b->tree_count; i++)
+            open += b->tree[i].kind == kind && b->tree[i].opened;
+        differs = differs || open != n;
+        if (kind == N_Thousand)
+            break;
+    }
     ScratchRelease(t);
     return differs;
 }
@@ -1401,15 +1635,6 @@ internal u32 stands_for(Build const *b, u32 node) {
 }
 
 /* ---- the build ---- */
-
-internal String8 hash_text(Arena *arena, String8 a, String8 b, String8 c) {
-    HashCtx ctx;
-    HashBegin(&ctx);
-    HashUpdate(&ctx, a);
-    HashUpdate(&ctx, b);
-    HashUpdate(&ctx, c);
-    return HashToHex(arena, HashEnd(&ctx));
-}
 
 /* for a layer, whose legend has numbers and no units: its line says that they are KB */
 internal u64 kilobytes(u64 bytes) {
@@ -1591,8 +1816,22 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
     /* What kind of change each had. By the bytes that outlived a collection: the young ones come and go all the time.
      * One of which only those are others is no news; nor is what came into sight or went out of it */
     b32 compare = prev->by_type && prev->by_site == by_site && prev->tree_count && k->since;
-    b->marks = PushArray(arena, Mark, count + 1);
-    b->sight = PushArrayNoZero(arena, u64, count + 8);
+    b->kept = k;
+    NearNow near = near_make(k, b, look, memory, arena, said, vis, 3);
+    nodes = b->tree;
+    for (u32 i = 0; i < near.count; i++) { /* in the type's own box: of how many it can't be told */
+        u32 unsure = near.of[i]->unsure, node = near.node[i];
+        if (!unsure || nodes[node].kind != N_Type)
+            continue;
+        Item *item = &tree.items[item_of[node]];
+        item->label =
+            Str8F(aside.arena, "%.*s%sOf %.*s it can't be told if they are new or changed.", Str8Expand(item->label),
+                  item->label.size ? " " : "", Str8Expand(number_text(aside.arena, unsure)));
+        nodes[node].hash = hash_text(arena, nodes[node].name, item->label, Str8(0, 0));
+    }
+    b->marks = PushArray(arena, Mark, b->tree_count + 1);
+    b->sight = PushArrayNoZero(arena, u64, (usize)b->tree_count + prev->tree_count + 16);
+    near_marks(b, prev, &near, compare);
     for (u32 i = 0; i < count; i++) {
         Mark *was = compare ? Mark_Find(prev->marks, prev->mark_count, nodes[i].key) : 0;
         u8 kind = Kind_None;
@@ -1646,12 +1885,25 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
         nd->x = box->x + nd->rx;
         nd->y = box->y + nd->ry;
         with[in]++;
+        /* (all are there: it stands on its own) */
+        for (u32 q = count; box->opened && object.addr && q < b->tree_count - 1; q++) {
+            OpenType const *of = 0;
+            ObjectBox const *one = nodes[q].kind == N_Box ? Objects_Find(&k->open, nodes[q].id, &of) : 0;
+            if (!one || one->addr != object.addr || one->when != object.when)
+                continue;
+            nd->parent = q;
+            nd->w = nodes[q].w * 0.9, nd->h = nodes[q].h * 0.8;
+            nd->rx = nodes[q].w * 0.05, nd->ry = nodes[q].h * 0.1;
+            nd->x = nodes[q].x + nd->rx, nd->y = nodes[q].y + nd->ry;
+            nodes[q].opened = b_true;
+            break;
+        }
         b->sight[b->sight_count++] = nd->key;
         b->sight[b->sight_count++] = box->key;
     }
     /* (and those it was with before go without a word) */
     for (u32 i = 0; i < prev->tree_count && prev->by_type; i++)
-        if (prev->tree[i].kind == N_Object && b->sight_count < count + 7)
+        if (prev->tree[i].kind == N_Object)
             b->sight[b->sight_count++] = prev->tree[i].key;
     Sort(b->sight, b->sight_count, sizeof(u64), number_cmp, 0);
 
@@ -1691,7 +1943,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
         OutStr(&o, Str8Lit("\t"));
         if (i)
             OutField(&o, nodes[nd->parent].id);
-        OutF(&o, "\t%s\t%.*s\t0\t0\t", item->leaf && !with[i] ? "file" : "dir", Str8Expand(nd->hash));
+        OutF(&o, "\t%s\t%.*s\t0\t0\t", item->leaf && !with[i] && !nd->opened ? "file" : "dir", Str8Expand(nd->hash));
         OutField(&o, nd->name);
         OutStr(&o, Str8Lit("\na\t"));
         OutField(&o, nd->id);
@@ -1707,7 +1959,8 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
         OutStr(&o, Str8Lit("b\t"));
         OutField(&o, nd->id);
         OutF(&o, "\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t0\t0\n", x, y, nd->w, nd->h,
-             with[i]      ? nd->h * 0.3
+             nd->opened   ? nd->h * 0.15
+             : with[i]    ? nd->h * 0.3
              : item->leaf ? 0
                           : nd->head);
         if (!i)
@@ -1764,16 +2017,20 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
         OutField(&o, nd->id);
         OutStr(&o, Str8Lit("\t"));
         OutField(&o, nodes[nd->parent].id);
-        OutF(&o, "\tfile\t%.*s\t0\t0\t", Str8Expand(nd->hash));
+        OutF(&o, "\t%s\t%.*s\t0\t0\t", nd->opened ? "dir" : "file", Str8Expand(nd->hash));
         OutField(&o, nd->name);
         OutStr(&o, Str8Lit("\na\t"));
         OutField(&o, nd->id);
-        OutStr(&o, Str8Lit("\twhat\tone object\na\t"));
+        if (nd->kind == N_Thousand) {
+            OutStr(&o, Str8Lit("\twhat\ta thousand of them\nb\t"));
+        } else {
+            OutStr(&o, Str8Lit("\twhat\tone object\na\t"));
+            OutField(&o, nd->id);
+            OutStr(&o, Str8Lit("\ttabs\t" TAB_OBJECT "\\t1\\t\\ttint\nb\t"));
+        }
         OutField(&o, nd->id);
-        OutStr(&o, Str8Lit("\ttabs\t" TAB_OBJECT "\\t1\\t\\ttint\nb\t"));
-        OutField(&o, nd->id);
-        OutF(&o, "\t%.2f\t%.2f\t%.2f\t%.2f\t0.00\t0\t0\n", map->relative ? nd->rx : nd->x,
-             map->relative ? nd->ry : nd->y, nd->w, nd->h);
+        OutF(&o, "\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t0\t0\n", map->relative ? nd->rx : nd->x,
+             map->relative ? nd->ry : nd->y, nd->w, nd->h, nd->opened ? nd->h * 0.15 : 0);
     }
     OutStr(&o,
            Str8Lit("a\t.\tlayer:memory\ttint\n"
@@ -1985,6 +2242,18 @@ b32 Types_ObjectOf(String8 id, ObjectId *out) {
     return b_true;
 }
 
+b32 Types_BoxOf(Map *map, String8 id, ObjectId *out, b32 *gone) {
+    *gone = b_false;
+    if (!map->types || !Str8HasPrefix(id, Str8Lit("box/")))
+        return b_false;
+    OpenType const *in = 0;
+    ObjectBox const *box = Objects_Find(&map->types->open, id, &in);
+    *gone = !box;
+    if (box)
+        *out = (ObjectId){ .addr = box->addr, .mark = box->mark, .when = box->when, .key = in->key };
+    return box != 0;
+}
+
 u32 Types_Places(Map *map, TypeSource const *from, String8 key, HeapPlace const **out, String8 *told) {
     TypesKept *kept = map->types;
     *told = Str8(0, 0);
@@ -2065,6 +2334,7 @@ void Types_Release(Map *map) {
         return;
     ArenaRelease(map->types->said_in[0]);
     ArenaRelease(map->types->said_in[1]);
+    Objects_Release(&map->types->open);
     if (map->types->made.in)
         ArenaRelease(map->types->made.in);
     if (map->types->all_made.in)
