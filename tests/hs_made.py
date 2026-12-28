@@ -33,13 +33,13 @@ def asked(program):
         return p.stdout.read(int(p.stdout.readline().split(b"\t")[1]))
 
     ask("open", os.path.abspath(program) + T + "type")
-    types, places, said, made = {}, {}, {}, {}
+    types, places, said, made, told_wrong, seen = {}, {}, {}, {}, [], []
     for _ in range(60):
         time.sleep(0.5)
         ask("refresh", NL + T.join(["0", "0", "30000", "30000", "2", "", "150"]))
         if not os.path.exists(told):
             continue
-        types, places, said, made = {}, {}, {}, {}
+        types, places, said, made, told_wrong, seen = {}, {}, {}, {}, [], []
         for line in open(told, errors="replace"):
             f = line.rstrip(NL).split(T)
             if f[0] == "T":
@@ -50,11 +50,18 @@ def asked(program):
                 places.setdefault(f[1], []).append((f[2], f[3], f[4], os.path.basename(f[5]), int(f[6]), int(f[8]), int(f[9])))
             elif f[0] == "M":
                 made.setdefault(f[1], []).append(f[2])
-        if types.get("main:Main.Account", (0, 0))[1] == 3000 and "" in said:
+            elif f[0] == "X":
+                told_wrong.append(f[1])
+            elif f[0] == "K":  # types, lines with a count, objects, what was followed; types that were moved meanwhile
+                seen = [int(n) for n in f[1:]]
+        if types.get("main:Main.Account", (0, 0))[1] == 3000 and "" in said and seen and not seen[4]:
             break
     p.stdin.write(b"quit\t0\n")
     p.stdin.close()
     p.wait(10)
+    expect("what each line made, object by object", not told_wrong, told_wrong)
+    expect("nothing was moved meanwhile, and there was much to compare", seen and seen[4] == 0 and seen[0] > 10 and seen[2] > 20000 and seen[3] > 5, seen)
+    expect("lines", bool(seen and seen[1] > 10) == (program == mapped), seen)
     return types, places, said, made
 
 

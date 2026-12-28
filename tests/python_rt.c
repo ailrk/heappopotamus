@@ -1,7 +1,8 @@
 /*
  * The Python runtime as it is, that writes down all it says: with $PY_TOLD set, each count of the heap by type is
  * written there (tests/py_truth.py holds it against what Python says itself). $PY_ASK: `KEY FIELD` lines, the types
- * whose values are written, too, and who holds what that field leads to.
+ * whose values are written, too, and who holds what that field leads to. With $PY_PLACES also whether what each line made can
+ * be had object by object (tests/made_rt.h).
  */
 #include "heap_rt.h"
 #pragma push_macro("HEAP_RUNTIME_EXPORT")
@@ -10,6 +11,7 @@
 #include "../runtimes/python.c"
 #pragma pop_macro("HEAP_RUNTIME_EXPORT")
 
+#include "made_rt.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -87,6 +89,8 @@ internal b32 told_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
             }
         }
     }
+    if (getenv("PY_PLACES"))
+        made_told(&Runtime_Python, p, chunks, n, arena, out, f);
     fclose(f);
     return known;
 }

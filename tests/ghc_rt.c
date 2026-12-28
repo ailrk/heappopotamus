@@ -1,6 +1,7 @@
 /*
  * The Haskell runtime as it is, that writes down who made what: with $HS_TOLD set, the places of each type of $HS_PLACES
- * (a key a line; an empty one: of all) are written there, and where three of its objects were made (tests/hs_made.py).
+ * (a key a line; an empty one: of all) are written there, and where three of its objects were made (tests/hs_made.py). And
+ * whether what each line made can be had object by object (tests/made_rt.h).
  */
 #include "heap_rt.h"
 #pragma push_macro("HEAP_RUNTIME_EXPORT")
@@ -9,6 +10,7 @@
 #include "../runtimes/ghc.c"
 #pragma pop_macro("HEAP_RUNTIME_EXPORT")
 
+#include "made_rt.h"
 #include <stdlib.h>
 
 internal b32 told_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
@@ -39,6 +41,7 @@ internal b32 told_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
         for (u32 i = 0; i < some; i++)
             fprintf(f, "M\t%.*s\t%.*s\n", Str8Expand(key), Str8Expand(made[i].made));
     }
+    made_told(&Runtime_Ghc, p, chunks, n, arena, out, f);
     fclose(f);
     return known;
 }

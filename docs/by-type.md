@@ -7,7 +7,7 @@ How far each language is: [by-type-status.md](by-type-status.md).
 Haskell's is in `runtimes/ghc.c`; `tests/by_type_rt.c` is a made-up one that
 says what a test wants.
 
-There are seven functions. Only the first is needed.
+There are eight functions. Only the first is needed.
 
 | function | the question | left out (0) |
 |---|---|---|
@@ -17,6 +17,7 @@ There are seven functions. Only the first is needed.
 | `held_by` | what points to this object? | the part `held by` says that nothing was found |
 | `value_whole` | a value of which a field shows only the beginning | the beginning is all there is to read |
 | `places` | where in the source are objects of this type made? And with an empty key: of all types | the part `source` doesn't say it; by call site all of the runtime's memory is one box |
+| `values_made` | the objects of a type that one of those places made | by call site a line's box has only the tab `made`, no objects |
 | `refs` | which words of these chunks are references? | by call site, by address and in `shape` any word that is an address in a chunk counts as a pointer |
 
 ## When they are asked
@@ -129,6 +130,14 @@ Other languages leave them alone.
   code there makes such objects, not that it made these. Say in `told` what it
   would take to know more. More information gives more lines, and never
   another grouping: by `module` it is the same with it and without.
+- **`place`** and **`to_place`**: the `id` of the place `places` counts the
+  object at, made by `Rt_PlaceId` everywhere, 0 if no line is known. A line's
+  box and the links into it go by that: an id that differs shows as an empty
+  page. If the function or the module can't be told at every look, leave them
+  out of the id on all sides.
+- **`values_made`** gives a place's objects in the order `values` has them,
+  first as many as `places` counts there, then those it leaves out (the young
+  ones of a collector). Place 0: all of which no line is known.
 - **`mark`** is for collectors that move objects: a hash of the content, by
   value and never by address, by which the object is found again. If yours
   doesn't move, 0 will do, and `value_at` looks whether an object of that type

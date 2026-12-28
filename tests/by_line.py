@@ -9,6 +9,7 @@ hp, plain, mapped = sys.argv[1:4]
 python = sys.argv[4] if len(sys.argv) > 4 else None
 T, NL = "\t", "\n"
 wrong = []
+opened = {}  # (a box of a line or of what none is known of, a tab): its first page
 folder = tempfile.mkdtemp()
 
 
@@ -61,6 +62,7 @@ def seen(program, *args, until, **env):
         later = look()
     pages = {id: page(id, "made") for id in boxes if id.startswith("line/")}
     pages.update({id: page(id, "values") for id in boxes if id.startswith("site-")})
+    opened.update({(id, tab): page(id, tab) for id in boxes if id.startswith("line/") or id.endswith("/?") for tab in ("bytes", "values")})
     p.stdin.write(b"quit\t0\n")
     p.stdin.close()
     p.wait(20)
@@ -87,6 +89,14 @@ def steady(what, boxes, later):
     expect(f"{what}: a line's box moved", not moved, moved)
 
 
+def opens(what, boxes, id, count, says, types=1):
+    """a line's box opens as its type's does: on its objects, a hundred a page, each type from a page of its own on"""
+    tabs = {t.split(T)[0]: t.split(T)[1] for t in boxes.get(id, {"tabs": ""})["tabs"].split(NL) if T in t}
+    expect(f"{what}: its tabs", all((count + 99) // 100 <= int(tabs.get(t, 0)) < (count + 99) // 100 + types for t in ("bytes", "values")), [count, tabs])
+    for tab in ("bytes", "values"):
+        expect(f"{what}: its page of {tab}", re.search(says, opened.get((id, tab), "")), opened.get((id, tab)))
+
+
 source = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "toys", "hs", "Types.hs")).read().split(NL)
 at = lambda text: next(i + 1 for i, l in enumerate(source) if text in l)
 
@@ -104,6 +114,8 @@ nodes = next((id for name, id in named.items() if name.startswith("grown")), Non
 expect("Haskell: the line that made the Nodes", nodes and number(table[nodes]["name"]) == 40000 and "made" in table[nodes]["tabs"], named)
 expect("Haskell: its page says what it made, and shows the source",
        nodes and re.search(r"Main\.Node +40,000", pages[nodes]) and "source" in pages[nodes], pages.get(nodes))
+opens("Haskell: the line that made the Nodes", table, nodes, 40000, r"Main\.Node\n1 to 100 of 40,000")
+opens("Haskell: where no line is known", bare, "made/own/Main/?", number(bare["made/own/Main/?"]["name"]), r"1 to 100 of [\d,]+,", types=20) if "made/own/Main/?" in bare else expect("Haskell: a box without lines", False)
 sites = [id for id in bare if id.startswith("site-")]
 expect("Haskell: C's own by call site, with its chunks", "site-stgMallocBytes" in sites and all(bare[id]["in"] == "csites" for id in sites)
        and "stgMallocBytes" in bare_pages.get("site-stgMallocBytes", ""), sites)
@@ -122,5 +134,6 @@ if python:
         expect("Python: what tells the lines", "tracemalloc" in bare["made/own/__main__/?"]["label"], bare["made/own/__main__/?"])
         load = next((id for id, b in traced.items() if b["name"].startswith("load, shop.py:7  x3,000")), None)
         expect("Python: the line that made them", load and "Order" in pages[load] and "[Order(i)" in pages[load], pages.get(load))
+        opens("Python: the line that made them", traced, load, 3000, r"Order\n1 to 100 of 3,000")
 print("; ".join(wrong), end="")
 sys.exit(1 if wrong else 0)

@@ -507,6 +507,7 @@ internal u32 ghc_lines(Chunk const *c) {
 typedef struct {
     String8 ty, label, where; /* its type ("Tree Int"), its binding ("go"), "Toy.hs:12:5-20" */
     String8 unit, module;     /* the package and the module it was compiled in */
+    u64 place;                /* HeapPlace.id, once it was asked for (ghc_place_id) */
 } GhcIpe;
 
 typedef struct {
@@ -597,6 +598,35 @@ internal u32 ghc_line(String8 where, String8 *file) {
     for (usize i = 0; i < rest.size && rest.str[i] >= '0' && rest.str[i] <= '9' && line < 100000000; i++)
         line = line * 10 + (rest.str[i] - '0');
     return line;
+}
+
+/* the line of GHC's table that makes closures with this info table: line, file, in, module and id. false: the table says none */
+internal b32 ghc_place(GhcCtx *g, Arena *arena, u64 info, HeapPlace *out) {
+    GhcIpe *ipe = ghc_ipe(g, info);
+    if (!ipe || !ipe->where.size)
+        return b_false;
+    String8 inner = Str8Lit("GHC.Internal.");
+    out->line = ghc_line(ipe->where, &out->file);
+    out->in = ipe->label;
+    out->module = Str8HasPrefix(ipe->module, inner)
+                      ? Str8F(arena, "GHC.%.*s", Str8Expand(Str8Skip(ipe->module, inner.size)))
+                      : ipe->module;
+    if (!ipe->place && out->line)
+        ipe->place = Rt_PlaceId(out->module, out->in, out->file, out->line);
+    out->id = ipe->place;
+    return b_true;
+}
+
+/* its id alone; 0: not known */
+internal u64 ghc_place_id(GhcCtx *g, u64 info) {
+    GhcIpe const *ipe = ghc_ipe(g, info);
+    if (!ipe || !ipe->where.size || ipe->place)
+        return ipe ? ipe->place : 0;
+    ArenaTemp t = ScratchGet(0, 0);
+    HeapPlace place = { 0 };
+    (void)ghc_place(g, t.arena, info, &place);
+    ScratchRelease(t);
+    return place.id;
 }
 
 /* what the info table map says of a closure: ", type Tree Int, made in go at Toy.hs:12:5-20"; empty if nothing */
@@ -2412,13 +2442,12 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
         out->data = b.at, out->data_len = b.n;
     if (m->c->types[type].kind == Type_Thunk)
         out->says = Str8(0, 0);
-    GhcIpe const *ipe = ghc_ipe(&m->c->g, at.info);
-    if (ipe && ipe->where.size) {
-        String8 file;
-        u32 line = ghc_line(ipe->where, &file);
-        usize cut = Str8FindByteRev(file, '/');
-        out->made = Str8F(m->arena, "%.*s%s%.*s:%u", Str8Expand(ipe->label), ipe->label.size ? ", " : "",
-                          Str8Expand(cut == STR8_NOT_FOUND ? file : Str8Skip(file, cut + 1)), line);
+    HeapPlace by;
+    if (ghc_place(&m->c->g, m->arena, at.info, &by)) {
+        usize cut = Str8FindByteRev(by.file, '/');
+        out->made = Str8F(m->arena, "%.*s%s%.*s:%u", Str8Expand(by.in), by.in.size ? ", " : "",
+                          Str8Expand(cut == STR8_NOT_FOUND ? by.file : Str8Skip(by.file, cut + 1)), by.line);
+        out->place = by.id;
     }
     if (!with_fields)
         return b_true;
@@ -2479,15 +2508,19 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
         if (read_at(&m->reading.read, to.addr, 8)) {
             f->to = to.addr;
             f->to_mark = mark_of(m, &to);
+            f->to_place = ghc_place_id(&m->c->g, to.info);
         }
     }
     return b_true;
 }
 
-/* the objects of a type, one after another: what outlived a collection first, then what is new */
+/* the objects of a type (by_place: only those made at `place`), one after another: what outlived a collection first, then
+ * what is new */
 typedef struct {
     GhcMoment *m;
     u32 type;
+    b32 by_place;
+    u64 place;
     u32 chunk;
     b32 young, open;
     GhcWalker w;
@@ -2497,7 +2530,8 @@ internal b32 of_next(GhcOf *it, u64 *addr) {
     GhcReading const *r = &it->m->reading;
     for (;;) {
         while (it->open && ghc_next(&it->w))
-            if (census_of(it->m->c, it->w.info, it->w.gi) == it->type) {
+            if (census_of(it->m->c, it->w.info, it->w.gi) == it->type &&
+                (!it->by_place || ghc_place_id(&it->m->c->g, it->w.info) == it->place)) {
                 *addr = r->read.chunks[it->chunk].addr + it->w.at;
                 return b_true;
             }
@@ -2528,12 +2562,12 @@ internal u32 type_by_key(GhcCensus const *c, String8 key) {
     return ~0u;
 }
 
-internal u32 ghc_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 skip, u32 max,
-                        HeapObject *out) {
+internal u32 values_of(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, b32 by_place, u64 place,
+                       u64 skip, u32 max, HeapObject *out) {
     GhcMoment m;
     if (!moment_begin(&m, p, chunks, n, arena))
         return 0;
-    GhcOf of = { .m = &m, .type = type_by_key(m.c, key) };
+    GhcOf of = { .m = &m, .type = type_by_key(m.c, key), .by_place = by_place, .place = place };
     u32 count = 0;
     u64 addr;
     while (of.type != ~0u && count < max && of_next(&of, &addr)) {
@@ -2544,6 +2578,16 @@ internal u32 ghc_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, Strin
     }
     moment_end(&m);
     return count;
+}
+
+internal u32 ghc_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 skip, u32 max,
+                        HeapObject *out) {
+    return values_of(p, chunks, n, arena, key, b_false, 0, skip, max, out);
+}
+
+internal u32 ghc_values_made(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 place, u64 skip,
+                             u32 max, HeapObject *out) {
+    return values_of(p, chunks, n, arena, key, b_true, place, skip, max, out);
 }
 
 /* an object again: where it is now; 0: it isn't there any more, or can't be told from others */
@@ -2646,6 +2690,8 @@ internal u32 ghc_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 
     if (!moment_begin(&m, p, chunks, n, arena))
         return 0;
     GhcReading const *r = &m.reading;
+    GhcAt held = closure_at(&m, addr);
+    u64 place = held.gi && held.addr == addr ? ghc_place_id(&m.c->g, held.info) : 0;
     u32 count = 0;
     for (u32 way = 0; way < 2; way++) /* (what outlived a collection first) */
         for (u32 i = 0; i < r->n; i++) {
@@ -2659,7 +2705,9 @@ internal u32 ghc_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 
                     continue;
                 if (count < max) {
                     HeapObject *by = &out[count];
-                    field_of[count] = (ObjectField){ .off = (u32)Min(word * 8, 0xffffffffull), .len = 8, .to = addr };
+                    field_of[count] = (ObjectField){
+                        .off = (u32)Min(word * 8, 0xffffffffull), .len = 8, .to = addr, .to_place = place
+                    };
                     if (w.gi->type == 53)
                         *by = (HeapObject){ .says = Str8Lit("a Haskell thread's stack") };
                     else if (!object_make(&m, r->read.chunks[i].addr + w.at, b_false, by))
@@ -2691,7 +2739,7 @@ internal u32 ghc_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 
         if (here) {
             if (count < max) {
                 out[count] = (HeapObject){ .says = Str8Lit("a constant of the program") };
-                field_of[count] = (ObjectField){ .to = addr };
+                field_of[count] = (ObjectField){ .to = addr, .to_place = place };
             }
             count++;
         }
@@ -2825,12 +2873,8 @@ internal u32 ghc_places(Proc *p, Chunk const *chunks, u32 n, Arena *arena, Strin
             .key = type->key, .module = type->module, .whose = type->whose, .count = m->count, .bytes = m->bytes
         };
         if (placed) {
-            place.line = ghc_line(ipe->where, &place.file);
-            place.in = ipe->label;
+            (void)ghc_place(&c->g, t.arena, m->info, &place);
             place.whose = ghc_own(p, ipe->unit) ? Whose_Own : Whose_Library;
-            place.module = Str8HasPrefix(ipe->module, Str8Lit("GHC.Internal."))
-                               ? Str8F(t.arena, "GHC.%.*s", Str8Expand(Str8Skip(ipe->module, 13)))
-                               : ipe->module;
         }
         all[count++] = place;
     }
@@ -2883,6 +2927,7 @@ internal Runtime const Runtime_Ghc = {
     .value_at = ghc_value_at,
     .held_by = ghc_held_by,
     .places = ghc_places,
+    .values_made = ghc_values_made,
     .value_whole = ghc_value_whole,
 };
 

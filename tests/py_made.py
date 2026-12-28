@@ -74,14 +74,14 @@ def asked(**env):
         return p.stdout.read(int(p.stdout.readline().split(b"\t")[1]))
 
     ask("open", T.join([python, "", state + "/main.py"]))
-    places, said, made = {}, {}, {}
+    places, said, made, told_wrong, seen = {}, {}, {}, [], []
     until = time.time() + 300  # (asked for again only when ten times as long has passed as it took)
     while time.time() < until:
         time.sleep(0.5)
         ask("refresh", NL + T.join(["0", "0", "30000", "30000", "2", "", "150"]))
         if not os.path.exists(told):
             continue
-        places, said, made = {}, {}, {}
+        places, said, made, told_wrong, seen = {}, {}, {}, [], []
         for line in open(told, errors="replace"):
             f = line.rstrip(NL).split(T)
             if f[0] == "S":
@@ -90,11 +90,18 @@ def asked(**env):
                 places.setdefault(f[1], {})[f[2], f[3], os.path.basename(f[4]), int(f[5])] = int(f[7])
             elif f[0] == "M":
                 made.setdefault(f[1], []).append(f[2] if len(f) > 2 else "")
-        if ("__main__", "<module>", "main.py", 10) in places.get("shop.Order", {}):
+            elif f[0] == "X":
+                told_wrong.append(f[1])
+            elif f[0] == "K":  # types, lines with a count, objects, what was followed
+                seen = [int(n) for n in f[1:]]
+        if seen and ("__main__", "<module>", "main.py", 10) in places.get("shop.Order", {}):
             break
     p.stdin.write(b"quit\t0\n")
     p.stdin.close()
     p.wait(10)
+    expect("what each line made, object by object", not told_wrong, told_wrong)
+    expect("there was something to compare", seen and seen[0] > 10 and seen[2] > 1000 and seen[3] > 3, seen)
+    expect("lines", bool(seen and seen[1] > 10) == ("PYTHONTRACEMALLOC" in env), seen)
     return places, said, made
 
 

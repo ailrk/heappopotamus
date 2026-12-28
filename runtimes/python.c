@@ -722,8 +722,9 @@ typedef struct {
     RtCache type_at; /* a type object's address -> its form's place + 1; 0: it is none */
     RtCache by_key;
     PyCtx names;
-    b32 padded;      /* PYTHONMALLOC=debug, or developer mode: bytes before what a block is asked for (py_pad) */
-    String8 program; /* the installed package that is the program (py_installed); empty: none */
+    b32 padded;          /* PYTHONMALLOC=debug, or developer mode: bytes before what a block is asked for (py_pad) */
+    String8 program;     /* the installed package that is the program (py_installed); empty: none */
+    struct PyMade *made; /* which line made each block (py_made); 0: not asked yet */
 } PyCensus;
 
 /* where the pool at an address stands in the table, or would */
@@ -1594,13 +1595,15 @@ internal void py_holds(PyCensus *c) {
     }
 }
 
-/* What is asked of single objects comes several times in a moment: one reading serves all of it. It is let go when the next
- * comes, when the types are counted, and at once if it is big */
+/* What is asked of single objects comes several times in a moment, a page six times: one reading serves all of it, while one
+ * question follows the other, and for longer the longer it took (a heap of a million objects a second). It is let go when the
+ * next comes, when the types are counted, and at once if there is no room for it */
 typedef struct {
     Proc *p;
     Arena *arena;
     PyCensus c;
-    u64 at_ms;
+    u64 at_ms, used_ms; /* when it was read, and last asked for */
+    u64 took_ms;        /* to read it, and to answer the first that asked */
     b32 whole;
 } PyMoment;
 
@@ -1615,10 +1618,13 @@ internal void py_moment_end(void) {
 /* the objects as they are now, or were a moment ago; 0: they can't be read. Done with, py_moment_done */
 internal PyCensus *py_moment(Proc *p, Chunk const *chunks, u32 n) {
     enum {
-        MOMENT_MS = 250
+        MOMENT_MS = 250,
+        TIMES = 3
     };
     PyMoment *m = &Py_Moment;
-    if (m->arena && m->p == p && OS_NowMs() - m->at_ms < MOMENT_MS)
+    u64 now = OS_NowMs();
+    if (m->arena && m->p == p && now - m->used_ms < MOMENT_MS &&
+        now - m->at_ms < Max((u64)MOMENT_MS, m->took_ms * TIMES))
         return m->whole ? &m->c : 0;
     py_moment_end();
     m->p = p;
@@ -1626,13 +1632,21 @@ internal PyCensus *py_moment(Proc *p, Chunk const *chunks, u32 n) {
     m->whole = py_census(&m->c, p, m->arena, chunks, n);
     if (m->whole)
         py_whose(&m->c);
-    m->at_ms = OS_NowMs();
+    m->at_ms = now;
+    m->used_ms = OS_NowMs();
     return m->whole ? &m->c : 0;
 }
 
 internal void py_moment_done(void) {
-    if (Py_Moment.arena && ArenaPos(Py_Moment.arena) > MB(128))
+    PyMoment *m = &Py_Moment;
+    if (!m->arena)
+        return;
+    if (ArenaPos(m->arena) > MB(128) && ArenaPos(m->arena) > Min(GB(1), Rt_MemoryFree() / 4)) {
         py_moment_end();
+        return;
+    }
+    m->used_ms = OS_NowMs();
+    m->took_ms = m->took_ms ? m->took_ms : Max(m->used_ms - m->at_ms, 1ull);
 }
 
 internal b32 py_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
@@ -2157,7 +2171,7 @@ typedef struct {
     String8 file, name;
 } PyCode;
 
-typedef struct {
+typedef struct PyCodes {
     PyCensus *c;
     PyModule *modules;
     u32 module_count, module_cap;
@@ -2544,9 +2558,9 @@ internal PySite py_trace_site(PyCensus *c, RtCache *own, u8 const *frames, u32 g
     return first;
 }
 
-/* Where the blocks that are asked for (want, by block) were made: into sites, by block. false: tracemalloc is off. own: by a
- * file's name (its address) whether it is the program's, 2, or not, 1 */
-internal b32 py_traced(PyCensus *c, RtCache *own, u8 const *want, PySite *sites) {
+/* Where the blocks that are objects were made: into sites, by block. false: tracemalloc is off. own: by a file's name (its
+ * address) whether it is the program's, 2, or not, 1 */
+internal b32 py_traced(PyCensus *c, RtCache *own, PySite *sites) {
     enum {
         BATCH = 1024,
         FRAMES = 16,
@@ -2605,7 +2619,8 @@ internal b32 py_traced(PyCensus *c, RtCache *own, u8 const *want, PySite *sites)
                 if (!key)
                     continue;
                 u32 at = py_block_at(c, key, &start);
-                if (at != PY_NONE && start == key && want[at] && trace_count < c->block_count)
+                if (at != PY_NONE && start == key && c->blocks[at].used && c->blocks[at].type != PY_NONE &&
+                    trace_count < c->block_count)
                     traces[trace_count++] = (Wanted){ GetLE(dst[i] + 24, 8), at };
                 if (GetLE(dst[i], 8))
                     next[kept++] = GetLE(dst[i], 8);
@@ -2681,26 +2696,63 @@ internal String8 py_place_said(Arena *arena, String8 in, String8 file, u32 line)
     return Str8F(arena, "%.*s%s%.*s:%u", Str8Expand(in), in.size ? ", " : "", Str8Expand(py_file_name(file)), line);
 }
 
-/* the places that made objects which have been read, where tracemalloc says it */
+/* Python's lines are known by file and line alone: what function and module they are in follows from that, as long as the code
+ * is still there. So these are left out, and the id stays when a module's code has run and is gone */
+internal u64 py_place_id(String8 file, u32 line) {
+    return Rt_PlaceId(Str8(0, 0), Str8(0, 0), file, line);
+}
+
+/* which line made each object, for all that is asked of one reading */
+typedef struct PyMade {
+    PyCodes codes;
+    RtCache own;
+    b32 traced;    /* tracemalloc is on */
+    PySite *sites; /* by block */
+    RtCache ids;   /* a file's name (its address) and a line -> py_place_id */
+} PyMade;
+
+internal PyMade *py_made(PyCensus *c) {
+    if (c->made)
+        return c->made;
+    PyMade *made = PushStruct(c->arena, PyMade);
+    made->codes = py_codes(c);
+    made->own = py_files_own(&made->codes);
+    made->sites = PushArray(c->arena, PySite, c->block_count + 1);
+    made->ids = Rt_CacheMake(c->arena, 1 << 16);
+    made->traced = py_traced(c, &made->own, made->sites);
+    return c->made = made;
+}
+
+/* the id of the place that made a block; 0: not known (of what no Python code ran for, tracemalloc says "<unknown>", line 0) */
+internal u64 py_block_place(PyCensus *c, PyMade *made, u32 block) {
+    PySite const *site = block == PY_NONE ? 0 : &made->sites[block];
+    if (!site || !site->file || !site->line)
+        return 0;
+    b32 found;
+    u64 of[2] = { site->file, site->line };
+    u64 *slot = Rt_CacheSlot(&made->ids, Str8Hash(Str8((u8 *)of, sizeof(of))) | 1, &found);
+    if (slot && found)
+        return *slot;
+    u64 id = py_place_id(py_str_at(c, site->file), site->line);
+    if (slot)
+        *slot = id;
+    return id;
+}
+
+/* the places that made objects which have been read, and what their fields lead to, where tracemalloc says it */
 internal void py_objects_made(PyCensus *c, Arena *arena, HeapObject *objects, u32 count) {
-    u8 *want = PushArray(c->arena, u8, c->block_count + 1);
-    for (u32 i = 0; i < count; i++) {
-        u32 at = py_object_at(c, objects[i].addr);
-        if (at != PY_NONE)
-            want[at] = 1;
-    }
-    PySite *sites = PushArray(c->arena, PySite, c->block_count + 1);
-    PyCodes codes = py_codes(c);
-    RtCache own = py_files_own(&codes);
-    if (!py_traced(c, &own, want, sites))
-        return;
-    for (u32 i = 0; i < count; i++) {
-        u32 at = py_object_at(c, objects[i].addr);
-        if (at == PY_NONE || !sites[at].file)
+    PyMade *made = py_made(c);
+    for (u32 i = 0; made->traced && i < count; i++) {
+        for (u32 k = 0; k < objects[i].field_count; k++)
+            if (objects[i].fields[k].to)
+                objects[i].fields[k].to_place = py_block_place(c, made, py_object_at(c, objects[i].fields[k].to));
+        u32 at = objects[i].key.size ? py_object_at(c, objects[i].addr) : PY_NONE;
+        objects[i].place = py_block_place(c, made, at);
+        if (!objects[i].place)
             continue;
-        String8 file = py_str_at(c, sites[at].file);
-        PyCode const *in = py_code_of(&codes, file, sites[at].line);
-        objects[i].made = py_place_said(arena, in ? in->name : Str8(0, 0), file, sites[at].line);
+        String8 file = py_str_at(c, made->sites[at].file);
+        PyCode const *in = py_code_of(&made->codes, file, made->sites[at].line);
+        objects[i].made = py_place_said(arena, in ? in->name : Str8(0, 0), file, made->sites[at].line);
     }
 }
 
@@ -2738,6 +2790,7 @@ internal HeapPlace *py_place_add(PyPlaces *l, String8 key, PyCode const *code, S
                                       .in = code ? code->name : Str8(0, 0),
                                       .file = file,
                                       .line = line,
+                                      .id = py_place_id(file, line),
                                       .whose = own ? Whose_Own : Whose_Library };
     return &l->items[l->count++];
 }
@@ -2745,32 +2798,30 @@ internal HeapPlace *py_place_add(PyPlaces *l, String8 key, PyCode const *code, S
 /* counted, by what tracemalloc keeps. How many of the objects it says nothing of, in *before; false: it is off */
 internal b32 py_places_traced(PyPlaces *l, String8 key, u64 *before) {
     PyCensus *c = l->codes->c;
-    u8 *want = PushArray(c->arena, u8, c->block_count + 1);
-    for (u32 i = 0; i < c->block_count; i++)
-        want[i] = c->blocks[i].used && c->blocks[i].type != PY_NONE &&
-                  (!key.size || Str8Match(c->types[c->blocks[i].type].is.key, key));
-    PySite *sites = PushArray(c->arena, PySite, c->block_count + 1);
-    RtCache own = py_files_own(l->codes), places = Rt_CacheMake(c->arena, 1 << 18);
-    if (!py_traced(c, &own, want, sites))
+    PyMade *made = py_made(c);
+    if (!made->traced)
         return b_false;
+    RtCache places = Rt_CacheMake(c->arena, 1 << 18);
     for (u32 i = 0; i < c->block_count; i++) {
-        if (!want[i])
+        if (!c->blocks[i].used || c->blocks[i].type == PY_NONE ||
+            (key.size && !Str8Match(c->types[c->blocks[i].type].is.key, key)))
             continue;
-        if (!sites[i].file) {
+        PySite const *site = &made->sites[i];
+        u64 of[2] = { py_block_place(c, made, i), c->blocks[i].type }, size;
+        if (!of[0]) {
             ++*before;
             continue;
         }
         b32 found;
-        u64 of[3] = { sites[i].file, sites[i].line, c->blocks[i].type }, size;
         u32 got;
         u64 *slot = Rt_CacheSlot(&places, Str8Hash(Str8((u8 *)of, sizeof(of))) | 1, &found);
         if (!slot)
             continue;
         if (!found) {
-            String8 file = py_str_at(c, sites[i].file);
             b32 known;
-            u64 *is = Rt_CacheSlot(&own, sites[i].file, &known);
-            (void)py_place_add(l, c->types[c->blocks[i].type].is.key, 0, file, sites[i].line, is && *is == 2);
+            u64 *is = Rt_CacheSlot(&made->own, site->file, &known);
+            (void)py_place_add(l, c->types[c->blocks[i].type].is.key, 0, py_str_at(c, site->file), site->line,
+                               is && *is == 2);
             *slot = l->count;
         }
         HeapPlace *place = &l->items[*slot - 1];
@@ -2826,8 +2877,8 @@ internal u32 py_places(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String
     u64 before = 0;
     *told = Str8(0, 0);
     if (c) {
-        PyCodes codes = py_codes(c);
-        l.codes = &codes;
+        PyCodes *codes = &py_made(c)->codes;
+        l.codes = codes;
         if (py_places_traced(&l, key, &before)) {
             *told =
                 before
@@ -2850,9 +2901,9 @@ internal u32 py_places(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String
         for (u32 i = 0; i < l.count && i < max; i++) {
             HeapPlace place = l.items[i];
             if (!place.in.size) {
-                PyCode const *in = py_code_of(&codes, place.file, place.line);
+                PyCode const *in = py_code_of(codes, place.file, place.line);
                 place.in = in ? in->name : Str8(0, 0);
-                place.module = in && in->module ? codes.modules[in->module - 1].name : Str8(0, 0);
+                place.module = in && in->module ? codes->modules[in->module - 1].name : Str8(0, 0);
             }
             place.key = Str8Copy(arena, place.key);
             place.module = Str8Copy(arena, place.module);
@@ -2865,14 +2916,16 @@ internal u32 py_places(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String
     return l.count;
 }
 
-internal u32 py_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 skip, u32 max,
-                       HeapObject *out) {
+/* the objects of a type; by_place: only those made at `place` */
+internal u32 py_values_of(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, b32 by_place, u64 place,
+                          u64 skip, u32 max, HeapObject *out) {
     PyCensus *c = py_moment(p, chunks, n);
     u32 found = 0;
     if (c) {
         for (u32 i = 0; i < c->block_count && found < max; i++) {
             if (!c->blocks[i].used || c->blocks[i].type == PY_NONE ||
-                !Str8Match(c->types[c->blocks[i].type].is.key, key))
+                !Str8Match(c->types[c->blocks[i].type].is.key, key) ||
+                (by_place && py_block_place(c, py_made(c), i) != place))
                 continue;
             if (skip)
                 skip--;
@@ -2883,6 +2936,16 @@ internal u32 py_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String
     }
     py_moment_done();
     return found;
+}
+
+internal u32 py_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 skip, u32 max,
+                       HeapObject *out) {
+    return py_values_of(p, chunks, n, arena, key, b_false, 0, skip, max, out);
+}
+
+internal u32 py_values_made(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 place, u64 skip,
+                            u32 max, HeapObject *out) {
+    return py_values_of(p, chunks, n, arena, key, b_true, place, skip, max, out);
 }
 
 /* One of them once more. Another object may have come to its place after a free: if it can be told by its mark, false */
@@ -3123,6 +3186,10 @@ internal u32 py_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 a
         field_of[k].to_mark = py_mark(c, addr);
         field_of[k].to_key = Str8Copy(arena, c->types[c->blocks[target].type].is.key);
     }
+    py_objects_made(c, arena, out, kept);
+    u64 place = target == PY_NONE ? 0 : py_block_place(c, py_made(c), target);
+    for (u32 k = 0; k < Min(count, max); k++)
+        field_of[k].to_place = place;
     py_moment_done();
     return count;
 }
@@ -3311,6 +3378,7 @@ internal Runtime const Runtime_Python = {
     .value_at = py_value_at,
     .held_by = py_held_by,
     .places = py_places,
+    .values_made = py_values_made,
     .value_whole = py_value_whole,
     .refs = py_chunk_refs,
 };
