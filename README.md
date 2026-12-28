@@ -218,6 +218,9 @@ the program (pid 1234)  560 KB, 11503 chunks
   address` starts by address. Switching keeps the
   connection, so an attached program stays attached and nothing learned
   about it is lost.
+  With a lopan that knows it, what you had selected is marked in the new one: the
+  Accounts by type, then `address`, and you see where they lie. For what a
+  runtime moves about it isn't said.
 - **Messages** in lopan's log (follow mode, `f`): the program started,
   attached (with how many chunks were found from before), events lost,
   the program ended.

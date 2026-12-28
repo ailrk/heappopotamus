@@ -1484,6 +1484,30 @@ void Map_SetTextsPages(Map *map, u32 pages) {
     map->texts_pages = pages;
 }
 
+void Map_SetLit(Map *map, MapLit lit) {
+    map->lit = lit;
+}
+
+u8 *Map_LitChunks(Map const *map, Arena *arena, Look const *look) {
+    u8 *is = map->lit.count ? PushArray(arena, u8, look->count + 1) : 0;
+    /* (both by address: once through) */
+    for (u32 i = 0, at = 0; is && i < look->count && at < map->lit.count; i++) {
+        while (at < map->lit.count && map->lit.addrs[at] < look->chunks[i].addr)
+            at++;
+        is[i] = at < map->lit.count && map->lit.addrs[at] == look->chunks[i].addr &&
+                map->lit.borns[at] == look->chunks[i].born_ns;
+    }
+    return is;
+}
+
+void Lit_Say(Out *o, String8 id, u64 lit, u64 bytes) {
+    if (!lit || !bytes)
+        return;
+    OutStr(o, Str8Lit("a\t"));
+    OutField(o, id);
+    OutF(o, "\tlit\t%.4g\n", Clamp(0.001, (f64)lit / (f64)bytes, 1.0));
+}
+
 void Map_RootTabs(Map const *map, Out *o) {
     if (!map->texts_pages)
         return;
@@ -1640,6 +1664,7 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
     u32 said_memory = 0, said_age = 0, said_growing = 0, said_spread = 0;
     SpreadUnits units = Spread_Units();
     u64 *births = PushArrayNoZero(t.arena, u64, n + 1);
+    u8 const *lit = Map_LitChunks(map, t.arena, look);
     u8 *grew = PushArray(t.arena, u8, node_count + 1); /* by node: it is, or is in, a site that grew */
     for (u32 i = 0; i < node_count; i++) {
         TNode const *nd = &nodes[i];
@@ -1666,13 +1691,17 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
         }
         if (!count)
             continue;
-        u64 fresh = 0;
+        u64 fresh = 0, lit_bytes = 0, all_bytes = 0;
         for (u32 k = 0; k < count; k++) {
             Chunk const *c = &chunks[of ? of[k] : k];
+            /* (a chunk of no bytes is one all the same) */
+            all_bytes += Max(c->size, 1ull);
+            lit_bytes += lit && lit[of ? of[k] : k] ? Max(c->size, 1ull) : 0;
             births[k] = c->born_ns == BORN_BEFORE ? 0 : 1 + c->born_ns / 1000000000ull;
             if (c->born_ns != BORN_BEFORE && c->born_ns >= since)
                 fresh += c->size;
         }
+        Lit_Say(o, nd->id, lit_bytes, all_bytes);
         Layer_Value(o, nd->id, "age", middle_of(births, count));
         said_age += nd->kind == N_Group;
         /* (a site of thousands of blocks: from afar each is a dot, and so many values cost a tenth of a look; there a

@@ -935,7 +935,7 @@ for size in 99999999999999999999 80000000000 12x; do
     if [ "$rc" != 0 ] || [ -z "$pid" ] || kill -0 "$pid" 2> /dev/null; then bad="$bad $size(exit $rc)"; fi
 done
 check "serve: a message of an absurd size ends the talk and the program, without a crash ($bad)" '[ -z "$bad" ]'
-check "serve: open answers four fields (root, name, flags, grains), layout-given" 'grep -aq "(pid [0-9]*)${tab}layout-given boxes-relative in-sight find${tab}type site address shape" "$t/wire"'
+check "serve: open answers four fields (root, name, flags, grains), layout-given" 'grep -aq "(pid [0-9]*)${tab}layout-given boxes-relative in-sight find lit${tab}type site address shape" "$t/wire"'
 check "serve: the root is the program asked for (lopan opens it again with it, at another grain)" 'grep -aqF "$toy${tab}toy (pid" "$t/wire"'
 check "serve: the index comes" 'grep -aq "^lopan${tab}1$" "$t/wire"'
 check "serve: after a while, something changed, and a refresh says so" 'grep -aq "^1${tab}[0-9]*${tab}[0-9]*\(ok\)\?$" "$t/wire"'
@@ -1241,7 +1241,7 @@ fi
     msg index-delta "1"
     msg quit ""
 } | "$hp" serve > "$t/gwire" 2>/dev/null
-check "grains: open lists heappopotamus's own, and says it builds what is in sight" 'grep -aq "boxes-relative in-sight find${tab}type site address shape" "$t/gwire"'
+check "grains: open lists heappopotamus's own, and says it builds what is in sight" 'grep -aq "boxes-relative in-sight find lit${tab}type site address shape" "$t/gwire"'
 check "what: each box says what it is, by address and by call site" \
     '(for w in ".:program" "heap:region" "site-list_push:call site"; do grep -aq "^a${tab}${w%%:*}${tab}what${tab}${w#*:}$" "$t/gwire" || exit 1; done) &&
      grep -aq "^a${tab}heap/.*${tab}what${tab}block$" "$t/gwire" && grep -aq "^a${tab}map-.*${tab}what${tab}mapping$" "$t/gwire"'
@@ -1521,6 +1521,13 @@ fi
     $1 == "stat" && $2 == "by type" { print $5; n++; sum += $5; if ($5 > most) most = $5 }
     END { print (n > 1 && most > 0 && sum <= 1.01 ? "fine" : "not") }' > "$t/shares"
 check "by type: the stats panel's shares are parts of one whole ($(tr '\n' ' ' < "$t/shares"))" 'grep -qx fine "$t/shares"'
+
+# what is chosen in one grain is marked in the next; what can't be had says why
+if command -v python3 > /dev/null && ${CC:-cc} -O1 -g -fno-omit-frame-pointer toys/bank.c -o "$t/bank" 2> "$t/bank.err" &&
+    ${CC:-cc} -O1 -fno-omit-frame-pointer toys/bank.c -o "$t/bank-plain"; then
+    out=$(python3 tests/lit.py "$hp" "$t/bank" "$t/bank-plain" 2>&1)
+    check "lit: what is chosen in one grain is marked in the next, and a grain that can't be had says what is missing ($out)" '[ -z "$out" ]'
+fi
 
 # how tight things lie: the map's numbers and words against the addresses
 if command -v python3 > /dev/null && ${CC:-cc} -O1 -g -fno-omit-frame-pointer toys/bank.c -o "$t/bank" 2> "$t/bank.err" &&

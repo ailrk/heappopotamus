@@ -99,6 +99,7 @@ String8 Look_Unnamed(Proc *p, Mappings maps, Arena *arena, String8 module, u64 p
 #define SITE_FOUND  "(found)"
 #define SITE_STACKS "(stacks)"
 b32 Look_Walked(String8 site); /* is it one of these (or begins so)? */
+b32 Watch_Untyped(Watch *w);   /* it is in a language that isn't read by type (Source_Untyped) */
 Look *Look_Take(Watch *w);
 Look *Look_Keep(Look *look); /* one more holder */
 void Look_Release(Look *look);
@@ -179,6 +180,7 @@ String8 Source_Elsewhere(Look const *look, Arena *arena);
 /* A language the program is in whose runtime can't say its types (OCaml, PHP); 0: none. Its debug info is that of the
  * runtime's C code then, and says next to nothing of the program */
 Runtime const *Source_Untyped(Look const *look);
+Runtime const *Runtime_Untyped(u64 runtimes); /* the same, of a set of them (Look.runtimes) */
 /* has the program debug info that could say it? Before there is a look */
 b32 Source_Debug(Proc *p, Mappings maps);
 /* as Runtime.types and what stands under it (heap.h) */

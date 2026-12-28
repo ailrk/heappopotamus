@@ -245,6 +245,11 @@ typedef struct {
         HeapSearch *text, *number;
         b32 any_case;
     } found;
+    struct { /* what was selected when another grain was chosen, and its chunks then: stands until the next is */
+        u8 id[1024];
+        u32 id_len;
+        MapLit is;
+    } lit;
     b32 types_chosen; /* by type because its runtime can say it, not because somebody asked for it */
     b32 types_wanted; /* asked for by type, and nothing in the program can say it: by call site until something can */
     b32 types_elsewhere; /* that is as its memory was another allocator's (Source_Elsewhere) */
@@ -276,8 +281,7 @@ typedef struct {
 /* the source's own grains (the answer to `open` lists them, the one met first before the others): by
  * call site, as who allocated the memory says most at first sight; `file` too, as a window that does
  * not know them asks for the call sites */
-#define GRAINS       "site address shape"
-#define GRAINS_TYPES "type " GRAINS /* of a program whose runtime can say its heap by type, or may once it is there */
+#define GRAINS "site address shape"
 
 /* May its heap be said by type? The window has the list of grains from the answer to `open` alone. A script is mostly a
  * wrapper, though, which gets things ready and then starts the program in its place: its runtime isn't there yet then, and
@@ -693,6 +697,30 @@ internal b32 found_page(Session *s, Arena *arena, u64 k, b32 panel, String8 key,
                  : Map_Found(s->map, s->proc, &of, arena, k, text, spans);
 }
 
+/* another grain is chosen, with `id` selected: what that is, is marked in the new one. Asked of the map as it was cut */
+internal void lit_choose(Session *s, String8 id) {
+    ArenaTemp t = ScratchGet(0, 0);
+    MapLit is = s->map && s->built ? Map_Chosen(s->map, s->proc, t.arena, id) : (MapLit){ 0 };
+    /* (nothing selected since: the id is of a cut further back, and stands for what it did) */
+    if (is.count || !Str8Match(id, Str8(s->lit.id, s->lit.id_len))) {
+        free(s->lit.is.addrs);
+        s->lit.is = (MapLit){ 0 };
+        s->lit.id_len = id.size <= sizeof(s->lit.id) ? (u32)id.size : 0;
+        MemCopy(s->lit.id, id.str, s->lit.id_len);
+        if (is.count) {
+            usize size = (usize)is.count * sizeof(u64);
+            s->lit.is.addrs = (u64 *)malloc(size * 2);
+            s->lit.is.borns = s->lit.is.addrs + is.count;
+            s->lit.is.count = is.count;
+            MemCopy(s->lit.is.addrs, is.addrs, size);
+            MemCopy(s->lit.is.borns, is.borns, size);
+        }
+    }
+    ScratchRelease(t);
+    if (s->map)
+        Map_SetLit(s->map, s->lit.is);
+}
+
 internal void session_close(Session *s) {
     Bpf_Detach(s->bpf); /* first: its thread feeds the model */
     s->bpf = 0;
@@ -714,6 +742,8 @@ internal void session_close(Session *s) {
     s->another_at = 0;
     texts_drop(s);
     found_drop(s);
+    free(s->lit.is.addrs);
+    MemZero(&s->lit, sizeof(s->lit));
     free(s->shape_addrs); /* the chunks a shape was chosen of: the last choice's, kept until the next */
     s->shape_addrs = 0;
     s->shape_addr_count = 0;
@@ -1308,7 +1338,14 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         OutField(o, f[0]);
         OutStr(o, Str8Lit("\t"));
         OutField(o, Str8F(arena, "%.*s (pid %d)", Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc)));
-        OutF(o, "\tlayout-given boxes-relative in-sight find\t%s", types_offered(s) ? GRAINS_TYPES : GRAINS);
+        /* the first is the one it opens on if none was asked for. Of one attached to, that is by address: who allocated what
+         * was there before isn't known */
+        b32 types = types_offered(s), typed = types && !Watch_Untyped(s->watch);
+        char const *others = Proc_Attached(s->proc) ? "address site shape" : GRAINS;
+        OutF(o, "\tlayout-given boxes-relative in-sight find lit\t%s%s%s", typed ? "type " : "", others,
+             types && !typed ? " type" : "");
+        /* and what can't be had, with what would make it possible */
+        OutStr(o, types ? Str8Lit("\t") : Str8Lit("\ttype build the program with debug info (cc -g)"));
         return Str8Lit("ok");
     }
     if (!s->proc) {
@@ -1385,8 +1422,10 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             s->kinds_told = b_true;
         }
     } else if (Str8Match(word, Str8Lit("grain"))) {
-        /* grain NAME: in place, the program and all that was learned of it kept; the next index whole */
-        fields(arena, body, f, 1);
+        /* grain NAME [CHOSEN]: in place, the program and all that was learned of it kept; the next index whole. CHOSEN: the id of
+         * what is selected in the map as it is, which is marked in the new one (`lit`) */
+        fields(arena, body, f, 2);
+        lit_choose(s, f[1]);
         s->view = view_of(f[0]);
         s->unchosen = s->view_unsaid = s->types_chosen = s->types_wanted = b_false;
         shape_choose(s, f[0]); /* (it asks the map as it was cut, for what is under the box selected) */
