@@ -718,18 +718,27 @@ internal void dn_series(Proc *p, DnType *t) {
     i64 most = (i64)ArrayCount(t->run);
     if (!ok || n > most || n < -most)
         return;
-    t->series = n;
+    b32 all = b_true;
+    u64 moves_on = 0;
     if (n < 0) {
         /* pointers, then so many bytes without: a pair of numbers each; and where the first begins */
-        t->run[0].start = Rt_ReadWord(p, t->mt - 16, &ok);
-        for (i64 i = 0; i < -n; i++)
+        t->run[0].start = Rt_ReadWord(p, t->mt - 16, &all);
+        for (i64 i = 0; i < -n; i++) {
             t->run[i].size = Rt_ReadWord(p, t->mt - 24 - (u64)i * 8, &ok);
+            moves_on |= t->run[i].size;
+            all = all && ok;
+        }
     } else {
         for (i64 i = 0; i < n; i++) {
             t->run[i].size = Rt_ReadWord(p, t->mt - 24 - (u64)i * 16, &ok);
+            all = all && ok;
             t->run[i].start = Rt_ReadWord(p, t->mt - 16 - (u64)i * 16, &ok);
+            all = all && ok;
         }
     }
+    /* (one that couldn't be read is not known. And next_ref would go through a pattern of nothing for ever) */
+    if (all && (n > 0 || moves_on))
+        t->series = n;
 }
 
 /* its fields, its parents' first: each class's EEClass's descriptions */
