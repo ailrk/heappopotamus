@@ -1514,6 +1514,15 @@ else
     skip "by type: how old the map is (no python3, or no compiler: $(head -1 "$t/aged.err" 2> /dev/null))"
 fi
 
+# by type a look holds a runtime's pages, not its objects: the same map, and the objects are there as soon as another view asks
+if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc -DWITH_WALK tests/by_type_rt.c -o "$t/fake-walks.so" 2> "$t/fake-types.err" &&
+    ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc -DWITH_WALK -DWITH_PAGES tests/by_type_rt.c -o "$t/fake-pages.so" 2> "$t/fake-types.err"; then
+    out=$(python3 tests/type_look.py "$hp" "$toy" "$t/fake-walks.so" "$t/fake-pages.so" 2>&1)
+    check "types: a look with a runtime's pages for its objects shows the same map, and every other view the objects ($out)" '[ -z "$out" ]'
+else
+    skip "types: a look with a runtime's pages (no python3, or no compiler: $(head -1 "$t/fake-types.err" 2>/dev/null))"
+fi
+
 # a C program's box of a type: C's own pages, to be changed there, and who holds what
 if command -v python3 > /dev/null && ${CC:-cc} -g -O1 -fno-omit-frame-pointer tests/type_pages.c -o "$t/type_pages" 2> "$t/type_pages.err"; then
     out=$(python3 tests/type_pages.py "$hp" "$t/type_pages" 2>&1)

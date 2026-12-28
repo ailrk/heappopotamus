@@ -304,7 +304,7 @@ internal int cmd_index(int argc, char **argv) {
     nanosleep(&ts, 0);
     Map *map = Map_Make();
     Watch *watch = Watch_Make(p, m);
-    Look *look = Look_Take(watch);
+    Look *look = Look_Take(watch, b_false);
     Memory *memory = Memory_Live(p);
     /* (asked for the types alone, the map isn't made: with every box open it takes many times what the heap has) */
     b32 mapped = !(types || values.size) || texts || nfields;

@@ -868,8 +868,9 @@ internal void v8_pages_forget(V8 *v) {
     MemZero(v->tally, sizeof(v->tally));
 }
 
-/* the pages, read, and the objects in them by address */
-internal V8Object *v8_read(Proc *p, V8 *v, Mappings maps, Arena *arena, u32 *count) {
+/* the pages, read, and the objects in them by address. only: the pages are found alone (v->page_lo, page_start, page_hi; their
+ * spaces in *only), nothing in them is read */
+internal V8Object *v8_read(Proc *p, V8 *v, Mappings maps, Arena *arena, u32 *count, u16 **only) {
     *count = 0;
     v8_pages_forget(v);
     /* the pages: at each 256 KB of the anonymous mappings, a header (flags, metadata) */
@@ -1013,8 +1014,10 @@ internal V8Object *v8_read(Proc *p, V8 *v, Mappings maps, Arena *arena, u32 *cou
         read += end - cand[i];
         skip_to = cand[i] + size;
     }
-    if (v->left_out)
-        Rt_LeftOut(p, v->left_out);
+    if (only) {
+        *only = space;
+        return 0;
+    }
     /* The program runs on while it is read. What is old first, then how far all is used by now, then what is young: so what an
      * old object points to is there. The page that was filled as it began is kept in mind: it tells of a collection */
     V8Areas const before = areas;
@@ -1075,11 +1078,32 @@ internal Chunk *v8_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
     if (!v)
         return 0;
     ArenaTemp aside = ScratchGet(&arena, 1);
-    V8Object const *objects = v8_read(p, v, maps, aside.arena, count);
+    V8Object const *objects = v8_read(p, v, maps, aside.arena, count, 0);
+    if (v->left_out)
+        Rt_LeftOut(p, v->left_out); /* (said by the walk alone: who else reads the heap would count the same again) */
     Chunk *chunks = objects ? PushArrayNoZero(arena, Chunk, *count + 1) : 0;
     for (u32 i = 0; objects && i < *count; i++)
         chunks[i] = (Chunk){ objects[i].addr, objects[i].size, BORN_BEFORE, 0, (u16)allocator, objects[i].cls, 0 };
     ScratchRelease(aside);
+    return chunks;
+}
+
+internal Chunk *v8_walk_pages(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
+    *count = 0;
+    V8 *v = v8_ctx(p);
+    if (!v)
+        return 0;
+    ArenaTemp aside = ScratchGet(&arena, 1);
+    u16 *space = 0;
+    v8_read(p, v, maps, aside.arena, count, &space);
+    Chunk *chunks = PushArrayNoZero(arena, Chunk, v->page_count + 1);
+    for (u32 k = 0; space && k < v->page_count; k++) /* (one that nothing is in yet is none) */
+        if (v->page_hi[k] > v->page_start[k])
+            chunks[(*count)++] = (Chunk){
+                v->page_start[k], v->page_hi[k] - v->page_start[k], BORN_BEFORE, 0, (u16)allocator, space[k], 0
+            };
+    ScratchRelease(aside);
+    v8_pages_forget(v); /* (their bytes aren't there) */
     return chunks;
 }
 
@@ -1835,7 +1859,7 @@ internal b32 v8_heap_read(Proc *p, V8 *v, Arena *arena, u64 until, V8Heap *h) {
     h->say = (V8Say){ p, v, arena };
     v->at_once = b_true;
     for (u32 i = 0; i < 12; i++) {
-        h->objects = v8_read(p, v, Proc_Maps(p, arena), arena, &h->count);
+        h->objects = v8_read(p, v, Proc_Maps(p, arena), arena, &h->count, 0);
         if (!v->torn || (i && OS_NowMs() >= until))
             break;
     }
@@ -3111,6 +3135,7 @@ internal Runtime const Runtime_Node = {
     .moves = b_true,
     .read_max = 256,
     .walk = v8_walk,
+    .walk_pages = v8_walk_pages,
     .describe = v8_describe,
     .region = v8_region,
     .fields = v8_fields,

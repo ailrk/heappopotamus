@@ -596,6 +596,10 @@ typedef struct {
      * place is known, all of them if none is of any. 0: it can't, and has no places then either */
     u32 (*values_made)(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 place, u64 skip, u32 max,
                        HeapObject *out);
+    /* As walk, but its pages and not its objects: a chunk each, or for each run of them. For the map by type, which asks a look
+     * only where the runtime's heap is, and types() of what is in it: with millions of small objects a chunk for each took more
+     * than the program's heap itself. 0: walk is asked, whatever the map shows */
+    Chunk *(*walk_pages)(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count);
 } Runtime;
 /* allocator id's runtime (its spec's `describe`), its plugin loaded the first time; 0 if none */
 Runtime const *Runtime_Of(u32 allocator);
