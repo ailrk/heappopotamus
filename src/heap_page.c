@@ -15,6 +15,7 @@
 
 #define _GNU_SOURCE
 #include "heap_map.h"
+#include "heap_spread.h"
 #include "heap_rt.h"
 
 #include <errno.h>
@@ -778,6 +779,7 @@ internal void page_rows(Pen *pen, Map *map, Proc *p, PageRows const *rows) {
         pen_newline(pen);
     }
     int digits = rows->digits;
+    u32 cache_line = Spread_Units().line;
     /* rows of 16, the pointers to chunks on the map in their colour and named after the row */
     u32 same = 0; /* rows like the one before, folded into one line (as hexdump does) */
     for (u32 off = 0; off < got; off += 16) {
@@ -814,7 +816,10 @@ internal void page_rows(Pen *pen, Map *map, Proc *p, PageRows const *rows) {
         }
         u32 n = asc0 + row;
         u32 line_no = pen->line;
-        span_add(&pen->spans, arena, line_no, 1, (u32)w0, Paint_Comment);
+        /* (the row's sign stands out where the processor's next cache line begins, by the address and not by the offset) */
+        b32 begins = !((addr + off0 + off) % cache_line);
+        span_add(&pen->spans, arena, line_no, 1, 1, begins ? Paint_Keyword : Paint_Comment);
+        span_add(&pen->spans, arena, line_no, 2, (u32)w0 - 1, Paint_Comment);
         String8 tail = Str8(0, 0);
         b32 leads[2] = { 0 };      /* and whether it leads anywhere known */
         String8 in_ptr[2] = { 0 }; /* what each word points to, if a chunk: said with each of its bytes */
@@ -969,6 +974,21 @@ internal u32 block_at(Block const *block, u64 at) {
     return after ? after - 1 : 0;
 }
 
+/* `on 41 cache lines, 16 would do`: how tight the chunks of a box lie; empty for one alone */
+internal String8 block_tight(Arena *arena, Block const *block, Look const *look) {
+    if (block->count < 2)
+        return Str8(0, 0);
+    SpreadUnits units = Spread_Units();
+    SpreadCount c = { 0 };
+    for (u32 i = 0; i < block->count; i++)
+        Spread_Add(&c, units, look->chunks[block->chunks[i]].addr, look->chunks[block->chunks[i]].size);
+    Spread s = Spread_Told(&c, units);
+    if (s.lines <= s.lines_least + s.lines_least / 20)
+        return Str8F(arena, "; on %.*s cache lines, as tight as can be", Str8Expand(Types_Number(arena, s.lines)));
+    return Str8F(arena, "; on %.*s cache lines, %.*s would do side by side", Str8Expand(Types_Number(arena, s.lines)),
+                 Str8Expand(Types_Number(arena, s.lines_least)));
+}
+
 internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32 tab, String8 *text,
                         String8 *spans) {
     enum {
@@ -984,7 +1004,8 @@ internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id,
 
     Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
     pen_put(&pen,
-            Str8F(arena, "%u chunk%s, by address%s%s%.*s", block.count, block.count == 1 ? "" : "s",
+            Str8F(arena, "%u chunk%s, by address%.*s%s%s%.*s", block.count, block.count == 1 ? "" : "s",
+                  Str8Expand(block_tight(arena, &block, look)),
                   block.apart ? "; others lie between them in memory" : "",
                   paused ? "; read now, not at the pause" : "",
                   Str8Expand(change_said(arena, p, b, block.chunks[first], look->chunks[block.chunks[first]].addr))),

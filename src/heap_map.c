@@ -37,6 +37,7 @@
 #include <time.h>
 
 #include "heap_map.h"
+#include "heap_spread.h"
 #include "heap_rt.h"
 
 global char const *g_kind_words[] = { "", "grew", "shrank", "new", "removed", "written", "busy" };
@@ -1503,6 +1504,30 @@ void Layer_Value(Out *o, String8 id, char const *layer, u64 value) {
     OutF(o, "\t%s\t%llu\n", layer, (unsigned long long)value);
 }
 
+/* how loose chunks lie, given by address: Spread_Loose, rounded so that one more of them is no other value */
+internal u64 chunks_loose(SpreadUnits units, Chunk const *chunks, u32 const *of, u32 count) {
+    SpreadCount c = { 0 };
+    for (u32 k = 0; k < count; k++)
+        Spread_Add(&c, units, chunks[of[k]].addr, chunks[of[k]].size);
+    Spread s = Spread_Told(&c, units);
+    return (Spread_Loose(&s) + 5) / 10 * 10;
+}
+
+/* of a hundred steps along a structure that lead to one of these chunks, how many come from another page; 0: no step leads to
+ * any, or all come from near (a layer's value is never 0) */
+internal u64 steps_far(SpreadUnits units, Look const *look, u32 const *of, u32 count) {
+    u32 steps = 0, far = 0;
+    for (u32 k = 0; k < count; k++) {
+        u32 i = of[k], from = look->from ? look->from[i] : ~0u;
+        if (from >= look->count)
+            continue;
+        steps++;
+        far += Spread_StepOf(units, look->chunks[from].addr + (look->via ? look->via[i] : 0), look->chunks[i].addr) ==
+               Step_Far;
+    }
+    return steps ? Max((u64)far * 100 / steps, 1ull) : 0;
+}
+
 /* The layers of its own the map has (lopan's docs/layers.md: attributes of the root say what there is,
  * each node's its value). A box's value is its own, not the strongest of what is in it.
  *   memory   a tint: the bytes a box holds. A box is as big as its chunks are many, so its size cannot
@@ -1515,7 +1540,10 @@ void Layer_Value(Out *o, String8 id, char const *layer, u64 value) {
  *            watched, if less) and not given back. What stood still, shrank or breathes has no value. Inside one that
  *            grew, a bucket and a chunk have the bytes allocated in that time and still there: where it
  *            grows. Inside one that did not, nothing: what is new there is no growth (the change marks
- *            tell it) */
+ *            tell it)
+ *   spread   a tint: how loose a box's chunks lie, on how many of the processor's cache lines for each that would do
+ *            if they lay side by side, in hundredths; in a shape, how many of a hundred steps along it lead to another
+ *            page. Where things lie, and not whether that hurts */
 internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 node_count, Group const *groups,
                          u32 group_count) {
     Look const *look = b->look;
@@ -1559,7 +1587,19 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
                       "a\t.\tlayer-high:age\tjust allocated\n"
                       "a\t.\tlayer:growing\ttint\n"
                       "a\t.\tlayer-low:growing\tgrew a little\n"
-                      "a\t.\tlayer-high:growing\tgrew the most\n"));
+                      "a\t.\tlayer-high:growing\tgrew the most\n"
+                      "a\t.\tlayer:spread\ttint\n"));
+    OutStr(o, look->reach
+                  ? Str8Lit("a\t.\tlayer-about:spread\tOf a hundred steps along a structure, how many lead to "
+                            "another page of memory. Whether that costs time depends on how often it is gone "
+                            "along.\n"
+                            "a\t.\tlayer-low:spread\tsteps stay near\n"
+                            "a\t.\tlayer-high:spread\teach leads far\n")
+                  : Str8Lit("a\t.\tlayer-about:spread\tHow loose a box's chunks lie: the cache lines they are on, "
+                            "for a hundred that would do side by side. Whether that costs time depends on what "
+                            "the program reads one after another.\n"
+                            "a\t.\tlayer-low:spread\tside by side\n"
+                            "a\t.\tlayer-high:spread\tfar apart\n"));
     if (known)
         OutF(o,
              "a\t.\tlayer-about:growing\tWhat gained bytes over the last %llu s and kept them. Inside it, where "
@@ -1572,7 +1612,8 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
     /* how many values each layer has, as its `layer-ran` says: of the sites (or regions) alone, not of
      * the buckets and chunks, which come and go with the view: the program's record would change at every
      * move of the window, and in a pause nothing may */
-    u32 said_memory = 0, said_age = 0, said_growing = 0;
+    u32 said_memory = 0, said_age = 0, said_growing = 0, said_spread = 0;
+    SpreadUnits units = Spread_Units();
     u64 *births = PushArrayNoZero(t.arena, u64, n + 1);
     u8 *grew = PushArray(t.arena, u8, node_count + 1); /* by node: it is, or is in, a site that grew */
     for (u32 i = 0; i < node_count; i++) {
@@ -1609,6 +1650,13 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
         }
         Layer_Value(o, nd->id, "age", middle_of(births, count));
         said_age += nd->kind == N_Group;
+        if (count > 1) {
+            u64 value = look->reach ? steps_far(units, look, of, count) : chunks_loose(units, chunks, of, count);
+            if (value) {
+                Layer_Value(o, nd->id, "spread", value);
+                said_spread += nd->kind == N_Group;
+            }
+        }
         if (!known)
             continue;
         if (nd->kind == N_Group) {
@@ -1632,8 +1680,10 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
         }
     }
     Map_RootTabs(map, o);
-    OutF(o, "a\t.\tlayer-ran:memory\t%u\na\t.\tlayer-ran:age\t%u\na\t.\tlayer-ran:growing\t%u\n", said_memory, said_age,
-         said_growing);
+    OutF(o,
+         "a\t.\tlayer-ran:memory\t%u\na\t.\tlayer-ran:age\t%u\na\t.\tlayer-ran:growing\t%u\na\t.\tlayer-ran:spread\t%"
+         "u\n",
+         said_memory, said_age, said_growing, said_spread);
     ScratchRelease(t);
 }
 

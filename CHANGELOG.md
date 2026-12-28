@@ -17,6 +17,13 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
   many, and the page of one that may be another says so. For C, C++, Rust,
   Python, Haskell, Java, .NET, Go and Erlang; not for OCaml, PHP and Node.js,
   which have no map by type yet.
+  many. For C, C++, Rust, Python, Haskell, Java, .NET, Go and Erlang; not for
+  OCaml, PHP and Node.js, which have no map by type yet.
+- **How tight things lie**: the layer `spread` colours a box by how many cache lines its
+  chunks are on, for those that would do side by side; in `shape`, by how many steps
+  along a structure lead to another page. Over a box's bytes it is said in
+  numbers: `on 41 cache lines, 16 would do side by side`; in them the `+` of a row
+  stands out where a cache line begins. It says where things lie, not whether it hurts.
 - **A C program's map by type**, if it is built with debug info (`cc -g`): so
   many of each struct, in the file that declares it, what points to what, and
   each one's fields and who holds it. It is read from the program as it is:

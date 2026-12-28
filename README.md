@@ -314,6 +314,11 @@ the map is in it.
   was found and not seen allocated counts as the oldest. It tells what
   has been there longest; it cannot tell a leak from what is kept on
   purpose.
+- **spread**: how loose a box's chunks lie: the cache lines they are on, for a
+  hundred that would do if they lay side by side. In `shape`, of a hundred
+  steps along the structure, how many lead to another page. Whether that costs
+  time depends on what the program reads one after another. Not by type yet;
+  there a type's bytes say it in numbers.
 - **growing**: the bytes a call site or a region gained over the last
   minute and did not give back (over the time watched, in the first
   minute; nothing in the first five seconds). What stood still, shrank,

@@ -22,7 +22,7 @@ def ask(word, body=""):
 def look():
     """the root's attributes, and each layer's values by node"""
     ask("refresh", NL + T.join(["0", "0", "30000", "30000", "0.05", "", "150"]))
-    root, values = {}, {"memory": {}, "age": {}, "growing": {}}
+    root, values = {}, {"memory": {}, "age": {}, "growing": {}, "spread": {}}
     for line in ask("index-delta", "0").split(NL):
         f = line.split(T)
         if f[0] != "a" or len(f) < 4:
@@ -38,7 +38,7 @@ ask("hello", "3")
 ask("open", toy + T + "site")
 time.sleep(1.5)
 root, v = look()
-for name, drawing in [("memory", "tint"), ("age", "fade"), ("growing", "tint")]:
+for name, drawing in [("memory", "tint"), ("age", "fade"), ("growing", "tint"), ("spread", "tint")]:
     if root.get("layer:" + name) != drawing or not root.get("layer-about:" + name):
         wrong.append(f"the layer {name} is not said as a {drawing} with a line about it: {root.get('layer:' + name)}")
 if any("." in v[name] for name in v):
@@ -72,6 +72,10 @@ if not age.get("site-table_put", 0) > age.get("site-leak_some", 99) or age.get("
 if age.get("site-(stacks)", 1) != 0:
     wrong.append(f"age: the stacks' frames, not seen allocated, are {age.get('site-(stacks)')}, not 0")
 
+# spread: a hundred is as tight as can be, and nothing lies tighter; one chunk alone has none
+loose = v["spread"]
+if not loose.get("site-list_push", 0) >= 100 or min(loose.values()) < 100 or "site-big_buffer" in loose:
+    wrong.append(f"spread: {sorted(loose.items())[:8]}")
 p.stdin.close()
 p.wait(20)
 print("; ".join(wrong), end="")
