@@ -1614,7 +1614,7 @@ internal void readings_at(Readings *all, Map *map, Proc *p, Paged const *of, u64
     while (letters < have && bytes[letters] >= 32 && bytes[letters] < 127)
         letters++;
     /* a text's letters are a number, too, and may be a time in 2030; but nobody meant that */
-    b32 is_letters = letters >= TEXT_LEAST && (letters >= 8 || !bytes[letters]);
+    b32 is_letters = letters >= TEXT_LEAST && (letters >= 8 || letters == have || !bytes[letters]);
     if (have >= 8 && off % 8 == 0) { /* (askew, they are the ends of two things) */
         u64 raw = GetLE(bytes, 8);
         f64 number;
