@@ -519,8 +519,10 @@ internal Runtime const Runtime_Fake = { .name = "fake",
                                         .value_at = fake_value_at,
                                         .held_by = fake_held_by,
                                         .value_whole = fake_whole,
+#ifndef WITHOUT_PLACES /* (then by call site is C's own map, with what nothing points to) */
                                         .places = fake_places,
                                         .values_made = fake_values_made,
+#endif
 #ifdef WITH_WALK
                                         .walk = fake_walk,
 #endif
