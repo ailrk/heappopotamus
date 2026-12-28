@@ -85,6 +85,10 @@ typedef struct {
         mirror_statics; /* in a java.lang.Class: how big it is, how many static references are at its end */
     u32 tag_eden;
     JvmSpaces spaces;
+    u64 heap_at,
+        mirror_at;  /* where it says that it has a heap, and how big a class' object is: 0 as long as it begins */
+    b32 learned;    /* all this is known, or won't be */
+    u32 no_table;   /* so many looks found that it says nothing of itself */
     b32 counted;    /* its heap was, once */
     u32 none_there; /* before that: so many looks found no objects at all */
     /* what the program holds its objects by (0: not told) */
@@ -393,15 +397,33 @@ internal void jvm_typed_of(Proc *p, Jvm *j, VmTables *v, u64 heap) {
 #undef NUMBER
 }
 
+/* A JVM makes its heap first, which takes seconds if it is big and touched beforehand, and then learns what a class is like. What
+ * it says of itself before that isn't to be kept */
+internal b32 jvm_is_up(Proc *p, Jvm const *j) {
+    b32 ok;
+    return (!j->heap_at || Rt_ReadWord(p, j->heap_at, &ok)) &&
+           (!j->mirror_at || (u32)Rt_ReadWord(p, j->mirror_at, &ok));
+}
+
+/* what this JVM says of itself, once it has begun (`learned`); before that nothing of it is known, and it is asked again */
 internal Jvm *jvm_of(Proc *p) {
-    b32 fresh;
+    enum {
+        LOOKS = 10
+    };
+    b32 fresh, f, all = b_true, ok;
     Jvm *j = Rt_Kept(p, "jvm", sizeof(Jvm), &fresh);
-    if (!fresh)
+    if (j->learned || !jvm_is_up(p, j))
         return j;
     VmTables v = vm_tables(p, Rt_KeptArena(p));
-    if (!v.struct_count)
-        return 0;
-    b32 f, all = b_true, ok;
+    if (!v.struct_count) {
+        j->learned = ++j->no_table >= LOOKS; /* (its library may only just be there) */
+        return j;
+    }
+    j->heap_at = vm_struct(&v, NAMES("Universe::_collectedHeap"), &f);
+    j->mirror_at = vm_struct(&v, NAMES("java_lang_Class::_oop_size_offset"), &f);
+    if (!jvm_is_up(p, j))
+        return j;
+    j->learned = b_true;
 #define FIELD(var, ...)                                                                                                \
     do {                                                                                                               \
         var = (u32)vm_struct(&v, NAMES(__VA_ARGS__), &f);                                                              \
@@ -2059,7 +2081,10 @@ internal b32 jvm_count(Proc *p, Jvm *j, Arena *arena, HeapTypes *out) {
 internal b32 jvm_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
     Unused(chunks), Unused(n);
     Jvm *j = jvm_of(p);
-    if (!j || !j->typed || j->collector == Gc_Unread)
+    MemZero(out, sizeof(*out));
+    if (!j->learned)
+        return b_false; /* it only begins */
+    if (!j->typed || j->collector == Gc_Unread)
         return jvm_unread(j, out);
     for (u32 i = 0; i < 4; i++)
         if (jvm_count(p, j, arena, out)) {

@@ -1477,9 +1477,10 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
         String8 how = look->held ? Str8Lit(", ended") : look->alive ? Str8(0, 0) : Str8Lit(", gone");
         tree.items[0].name = Str8F(
             arena, "%.*s (pid %d%.*s)  %.*s", Str8Expand(look->name), look->pid, Str8Expand(how),
-            Str8Expand(k->never.size  ? k->never
-                       : !k->answered ? (k->working ? Str8F(arena, "its heap is being read: %u %%", k->working)
-                                                    : Str8Lit("its heap can't be read by type yet"))
+            Str8Expand(k->never.size ? k->never
+                       : !k->answered
+                           ? (k->working ? Str8F(arena, "its heap is being read: %u %%", k->working)
+                                         : Str8Lit("its heap can't be read by type yet, it may still be starting"))
                        : !b->resident ? Str8Lit("by type")
                                       : Str8F(arena, "%.*s in memory", Str8Expand(size_text(arena, b->resident)))));
         /* (how the boxes are to be read, once for all of them) */
