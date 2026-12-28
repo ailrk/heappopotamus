@@ -238,7 +238,9 @@ typedef struct {
     } texts;
     b32 types_chosen; /* by type because its runtime can say it, not because somebody asked for it */
     b32 types_wanted; /* asked for by type, and nothing in the program can say it: by call site until something can */
-    b32 unchosen;     /* nobody asked for a grain since it was opened: another program in its place is looked at anew */
+    b32 types_elsewhere; /* that is as its memory was another allocator's (Source_Elsewhere) */
+    b32 types_seen;      /* the map was by type at the last look: it stays so */
+    b32 unchosen;    /* nobody asked for a grain since it was opened: another program in its place is looked at anew */
     b32 settled;     /* and it stays as it is: somebody stands on a box of it, or its runtime can never say its types */
     b32 view_unsaid; /* no grain was asked for: by site, unless the first chunks seen have no site to go by */
     u64 built_version, built_ms;
@@ -770,9 +772,11 @@ internal b32 session_refresh(Session *s) {
             s->execs = execs;
             texts_drop(s); /* they were the other's */
             s->another_chosen = !s->unchosen;
+            s->types_seen = b_false;
             if (s->unchosen) { /* what was chosen for the first one: a wrapper has no runtime, what it starts may */
                 s->view_unsaid = b_true;
                 s->types_chosen = s->settled = b_false;
+                s->types_wanted = b_false;
                 s->view = View_Site;
                 s->version = 0;
             }
@@ -790,6 +794,15 @@ internal b32 session_refresh(Session *s) {
     s->settled = s->settled || (s->vis.sel.size && !Str8Match(s->vis.sel, Str8Lit(".")));
     b32 late = s->unchosen && !s->view_unsaid && !s->settled && s->view != View_Type;
     b32 by_debug = s->view_unsaid && s->look->count && !Source_Untyped(s->look) && Source_Debug(s->proc, s->look->maps);
+    /* (asked anew at each look: a program may begin with another allocator and use malloc later) */
+    ArenaTemp why = ScratchGet(0, 0);
+    String8 elsewhere = Str8(0, 0);
+    if (by_debug || s->types_wanted || (s->view == View_Type && !s->types_seen))
+        elsewhere = Source_Elsewhere(s->look, why.arena);
+    if (by_debug && elsewhere.size) { /* as if by type had been asked for: by call site below, and why */
+        by_debug = s->view_unsaid = b_false;
+        s->view = View_Type;
+    }
     if (((s->view_unsaid || late) && Look_TypesOf(s->look, 0)) || by_debug) {
         /* a runtime allocates for the whole program: which types there are says more */
         if (late)
@@ -798,6 +811,7 @@ internal b32 session_refresh(Session *s) {
         s->view_unsaid = b_false;
         s->view = View_Type;
         s->types_chosen = b_true;
+        s->types_wanted = b_false;
         s->version = 0;
     }
     if (s->view_unsaid && s->look->count) {
@@ -815,8 +829,12 @@ internal b32 session_refresh(Session *s) {
         }
     }
     /* asked for by type (as the reader had it last time), and there is nobody to say the types: an empty map says nothing */
-    if (s->view == View_Type && !s->types_chosen && s->look->count && !Source_Has(s->look, s->proc)) {
+    b32 has = b_true;
+    if (s->look->count && (s->types_wanted || (s->view == View_Type && !s->types_chosen)))
+        has = Source_Has(s->look, s->proc);
+    if (s->view == View_Type && !s->types_chosen && s->look->count && (!has || elsewhere.size)) {
         s->types_wanted = b_true;
+        s->types_elsewhere = has;
         s->view = View_Site;
         s->version = 0;
         ArenaTemp t = ScratchGet(0, 0);
@@ -825,6 +843,8 @@ internal b32 session_refresh(Session *s) {
         if (!s->look->maps.count)
             say(s, Str8Lit("."),
                 Str8Lit("shown **by call site**: it had ended before its memory could be read by type"));
+        else if (has)
+            say(s, Str8Lit("."), Str8F(t.arena, "shown **by call site**: %.*s", Str8Expand(elsewhere)));
         else
             say(s, Str8Lit("."),
                 Str8F(t.arena,
@@ -838,12 +858,20 @@ internal b32 session_refresh(Session *s) {
                                       Str8Expand(child), pid)
                               : Str8(0, 0))));
         ScratchRelease(t);
-    } else if (s->types_wanted && Source_Has(s->look, s->proc)) { /* (it is loaded a moment after the start) */
-        s->types_wanted = b_false;
-        say(s, Str8Lit("."), Str8Lit("shown **by type** now: its language's runtime has been loaded"));
-        s->view = View_Type;
-        s->version = 0;
+    } else if (s->types_wanted && s->look->count && has && !elsewhere.size) {
+        s->types_wanted = b_false; /* (a runtime is loaded a moment after the start) */
+        /* (nobody asked for it, and somebody has begun with the map as it is) */
+        if (!s->unchosen || !s->settled) {
+            say(s, Str8Lit("."),
+                s->types_elsewhere
+                    ? Str8Lit("shown **by type** now: it has memory of the C library's malloc (g: the other ways)")
+                    : Str8Lit("shown **by type** now: its language's runtime has been loaded"));
+            s->view = View_Type;
+            s->version = 0;
+        }
     }
+    s->types_seen = s->view == View_Type;
+    ScratchRelease(why);
     if (!Map_TextsPages(s->map) && !Proc_Attached(s->proc))
         Map_SetTextsPages(s->map, 1);
     Memory *memory = s->paused ? s->kept : s->live;

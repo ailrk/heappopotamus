@@ -171,6 +171,9 @@ typedef struct {
 b32 Source_Of(Look const *look, Proc *p, Arena *arena, TypeSource *out);
 /* is there anybody? Without a list of the chunks: asked at each look */
 b32 Source_Has(Look const *look, Proc *p);
+/* Debug info's types are of malloc's chunks: why there is as good as nothing by type in this look, though there is debug info,
+ * as the program's memory is another allocator's (seen by probes alone). Empty: that isn't so, now */
+String8 Source_Elsewhere(Look const *look, Arena *arena);
 /* A language the program is in whose runtime can't say its types (OCaml, PHP); 0: none. Its debug info is that of the
  * runtime's C code then, and says next to nothing of the program */
 Runtime const *Source_Untyped(Look const *look);

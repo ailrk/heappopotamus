@@ -1474,10 +1474,12 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
         tree_add(&tree, (Item){ .id = Str8Lit("."), .what = Str8Lit("program"), .row = -1 });
     }
     {
+        String8 elsewhere = k->of_malloc ? Source_Elsewhere(look, aside.arena) : Str8(0, 0);
         String8 how = look->held ? Str8Lit(", ended") : look->alive ? Str8(0, 0) : Str8Lit(", gone");
         tree.items[0].name = Str8F(
             arena, "%.*s (pid %d%.*s)  %.*s", Str8Expand(look->name), look->pid, Str8Expand(how),
-            Str8Expand(k->never.size ? k->never
+            Str8Expand(k->never.size    ? k->never
+                       : elsewhere.size ? elsewhere
                        : !k->answered
                            ? (k->working ? Str8F(arena, "its heap is being read: %u %%", k->working)
                                          : Str8Lit("its heap can't be read by type yet, it may still be starting"))

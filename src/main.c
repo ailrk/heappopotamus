@@ -70,6 +70,11 @@ internal void index_types(Look *look, Proc *p, Arena *arena) {
                         : Str8Lit("types: it had ended before its memory could be read\n"));
         return;
     }
+    String8 elsewhere = Source_Elsewhere(look, arena);
+    if (elsewhere.size) {
+        OS_WriteAll(OS_STDOUT, Str8F(arena, "types: %.*s\n", Str8Expand(elsewhere)));
+        return;
+    }
     HeapTypes heap;
     u64 begun = OS_NowMs();
     if (!types_whole(&source, arena, &heap)) {

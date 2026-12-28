@@ -22,6 +22,33 @@ internal Chunk *chunks_of(Look const *look, u32 allocator, b32 malloc_too, Arena
     return its;
 }
 
+String8 Source_Elsewhere(Look const *look, Arena *arena) {
+    if (Look_TypesOf(look, 0))
+        return Str8(0, 0);
+    u64 mallocs = 0, others = 0, most = 0;
+    u64 of[64] = { 0 };
+    u32 by = 0;
+    for (u32 i = 0; i < look->count; i++) {
+        Chunk const *c = &look->chunks[i];
+        if (!c->allocator) {
+            mallocs += c->size;
+        } else if (c->allocator < ArrayCount(of) && !Runtime_Of(c->allocator)) {
+            others += c->size;
+            of[c->allocator] += c->size;
+            if (of[c->allocator] > most) {
+                most = of[c->allocator];
+                by = c->allocator;
+            }
+        }
+    }
+    if (!others || mallocs > others / 100)
+        return Str8(0, 0);
+    return Str8F(
+        arena,
+        "its memory is from another allocator (%.*s), and only what the C library's malloc gives out is read by type",
+        Str8Expand(Alloc_Get(by)->name));
+}
+
 b32 Source_Of(Look const *look, Proc *p, Arena *arena, TypeSource *out) {
     MemZero(out, sizeof(*out));
     if (!look || !p)
