@@ -226,7 +226,7 @@ internal void follow_add(Census *c, DwState *s, u64 addr, u32 kind, u32 many, u3
     Follow *f = PushArrayNoZero(c->queue, Follow, 1); /* (one behind the other: an array) */
     if (!c->follow_count)
         c->follow = f;
-    *f = (Follow){ addr, kind, many, root };
+    *f = (Follow){ addr, kind, many, root, 0 };
     c->follow_count++;
 }
 
@@ -275,12 +275,41 @@ internal u64 believed(Census const *c, KindPtr const *ptrs, u32 count, u32 at, u
     return v;
 }
 
+b32 Known_Lives(Model *model, Known const *k) {
+    if (!model)
+        return b_true;
+    Chunk now = Model_At(model, k->addr);
+    /* (one that was there before may be known by walking the heap alone) */
+    return now.size ? now.born_ns == k->born && now.size == k->size : k->born == BORN_BEFORE;
+}
+
+/* Does a chunk begin there that was made after the list? It isn't counted, but what is behind it may be of the list, and
+ * found by no other way: a new one is put before the others, often. chunk: that of the list there, or NO_KIND */
+internal b32 made_since(Census *c, DwState *s, u64 v, u32 to, u32 chunk) {
+    if (!c->model || c->kinds[to].row || !Kind_WithPtrs(c, s, to)->ptr_count)
+        return b_false;
+    if (chunk != NO_KIND && c->said[chunk].claim[0] == to)
+        return b_false; /* (asked before) */
+    Chunk now = Model_At(c->model, v);
+    if (!now.size || now.size < c->kinds[to].size || (chunk != NO_KIND && Known_Lives(c->model, &c->all[chunk])))
+        return b_false;
+    b32 seen;
+    u64 *slot = Rt_CacheSlot(&c->inside, v, &seen);
+    if (slot && !seen) {
+        follow_add(c, s, v, to, 1, 0);
+        c->follow[c->follow_count - 1].since = now.born_ns;
+    }
+    return b_true;
+}
+
 /* a pointer to a `to` was read */
 internal void pointer_met(Census *c, DwState *s, u64 v, u32 to) {
     enum {
         HEADER = 24 /* before a text: how long it is, and the like */
     };
     u32 chunk = to == NO_KIND ? NO_KIND : chunk_of(c, v);
+    if (to != NO_KIND && (chunk == NO_KIND || c->all[chunk].addr == v) && made_since(c, s, v, to, chunk))
+        return;
     if (chunk == NO_KIND)
         return;
     Known const *k = &c->all[chunk];
@@ -291,7 +320,7 @@ internal void pointer_met(Census *c, DwState *s, u64 v, u32 to) {
     if (c->kinds[to].row) {
         /* (letters are how anything is handed on: numbers and pointers say more) */
         b32 better = e->row == NO_KIND || (c->kinds[e->row].kind == Type_Bytes && c->kinds[to].kind != Type_Bytes);
-        if (off <= HEADER && better) {
+        if (off <= HEADER && better && Known_Lives(c->model, k)) {
             e->row = to;
             e->row_off = (u32)off;
         }
@@ -302,18 +331,22 @@ internal void pointer_met(Census *c, DwState *s, u64 v, u32 to) {
             if (e->claim[i] == to)
                 return;
             if (e->claim[i] == NO_KIND) {
+                if (!Known_Lives(c->model, k))
+                    return;
                 e->claim[i] = to;
                 follow_add(c, s, v, to, 1, 0);
                 return;
             }
         }
-        e->more_claims = 1;
+        e->more_claims = e->more_claims || Known_Lives(c->model, k);
         return;
     }
     for (u32 i = 0; i < ArrayCount(e->into); i++) {
         if (e->into[i] == to && e->at_off[i] == off)
             break;
         if (e->into[i] == NO_KIND) {
+            if (!Known_Lives(c->model, k))
+                return;
             e->into[i] = to;
             e->at_off[i] = (u32)off;
             break;
@@ -393,8 +426,10 @@ internal void frames_in(Census *c, DwState *s, Proc *p, Mappings maps) {
     }
 }
 
-void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap) {
+void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, RtCache *siblings) {
     MemZero(c, sizeof(*c));
+    c->siblings = siblings;
+    c->model = heap->model;
     c->data = ArenaAlloc(GB(8)); /* reserved, not used */
     c->queue = ArenaAlloc(GB(8));
     c->heard = ArenaAlloc(GB(8));
@@ -404,7 +439,7 @@ void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap) {
     while (cap < heap->count && cap < 1u << 22)
         cap *= 2;
     c->inside = Rt_CacheMake(c->heard, cap * 2);
-    c->doubted = Rt_CacheMake(c->heard, 1 << 16);
+    c->words = Rt_CacheMake(c->heard, 1 << 16);
     c->count = heap->count;
     c->all = PushArrayNoZero(c->data, Known, heap->count + 1);
     c->said = PushArrayNoZero(c->heard, Evidence, heap->count + 1);
@@ -495,6 +530,15 @@ internal b32 one_of_two(Census *c, DwState *s, u32 a, u32 b) {
     return Kind_BeginsWith(c, s, a, b) || Kind_BeginsWith(c, s, b, a);
 }
 
+/* One pointer may be an old one, to what was there before: so many of all have to say something for it to count against
+ * the others */
+internal b32 enough(u32 some, u32 all) {
+    enum {
+        SHARE = 50
+    };
+    return some && some * SHARE >= all;
+}
+
 internal Verdict judged(Census *c, DwState *s, u32 chunk) {
     Known const *k = &c->all[chunk];
     Evidence const *e = &c->said[chunk];
@@ -519,8 +563,9 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
     /* who made it says so, and no pointer says otherwise */
     b32 any = e->claim[0] != NO_KIND;
     if (e->made != NO_KIND) {
-        b32 doubted;
-        (void)Kept_Has(&c->doubted, maker_word(k, e), &doubted);
+        b32 known;
+        u64 of = *Kept_Has(&c->words, maker_word(k, e), &known);
+        b32 doubted = !known || enough((u32)(of >> 32), (u32)of);
         if (made_agrees(c, s, e) && (any || (e->made_sure && !doubted)))
             return (Verdict){ e->made, 1, 0 };
     }
@@ -552,20 +597,28 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
 
 /* every chunk judged by what was heard so far, and gone on from where that says more of it than was known */
 internal void judge_all(Census *c, DwState *s) {
-    /* what others begin with; and whose word is wrong of one: then it is not to be taken for the others either */
+    /* what others begin with; and whose word is wrong of some: then it is not to be taken for the others either */
+    MemZero(c->words.vals, c->words.cap * sizeof(u64));
+    for (u32 k = 0; k < c->kind_count; k++)
+        c->kinds[k].whole = c->kinds[k].part = 0;
     for (u32 i = 0; i < c->count; i++) {
         Evidence const *e = &c->said[i];
         b32 known;
-        if (e->made != NO_KIND && !e->chosen && !made_agrees(c, s, e))
-            (void)Rt_CacheSlot(&c->doubted, maker_word(&c->all[i], e), &known);
+        u64 *word = e->made != NO_KIND && !e->chosen ? Rt_CacheSlot(&c->words, maker_word(&c->all[i], e), &known) : 0;
+        if (word)
+            *word += 1 + ((u64)!made_agrees(c, s, e) << 32);
         for (u32 q = 0; q < ArrayCount(e->claim); q++) {
             u32 kind = e->claim[q];
-            if (kind == NO_KIND || c->kinds[kind].open_end || c->kinds[kind].header)
+            if (kind == NO_KIND || c->kinds[kind].open_end || !fits_inside(c, s, e, kind))
                 continue;
-            if (!fits_many(&c->all[i], c->kinds[kind].size) && fits_inside(c, s, e, kind))
-                c->kinds[kind].header = b_true;
+            if (fits_many(&c->all[i], c->kinds[kind].size))
+                c->kinds[kind].whole++;
+            else
+                c->kinds[kind].part++;
         }
     }
+    for (u32 k = 0; k < c->kind_count; k++)
+        c->kinds[k].header = c->kinds[k].header || enough(c->kinds[k].part, c->kinds[k].whole);
     for (u32 i = 0; i < c->count; i++) {
         Verdict v = judged(c, s, i);
         Known *k = &c->all[i];
@@ -578,6 +631,56 @@ internal void judge_all(Census *c, DwState *s) {
         follow_add(c, s, k->addr + v.off + e->followed * c->kinds[v.kind].size, v.kind, v.many - e->followed, 0);
         e->followed = v.many;
     }
+}
+
+internal u64 sibling_key(Census const *c, Known const *k) {
+    return (Str8Hash(c->names[k->name]) ^ k->size * 0x9e3779b97f4a7c15ull) | 1;
+}
+
+/* Of a program that makes and frees all the time many chunks are gone before anything of them could be read. Such a one is
+ * what its siblings are, by the same maker and just as big, if all of those that are known are of one type. And if none
+ * is, what they were the last time */
+internal void siblings_take(Census *c) {
+    enum {
+        MIXED = 1 /* (a kind's key, hashed, is another number) */
+    };
+    ArenaTemp t = ScratchGet(&c->data, 1);
+    RtCache now = Rt_CacheMake(t.arena, c->siblings->cap), kinds = Rt_CacheMake(t.arena, 1 << 18);
+    b32 found, *dead = PushArray(t.arena, b32, c->count + 1);
+    for (u32 i = 0; i < c->count; i++) {
+        Known const *k = &c->all[i];
+        dead[i] = k->kind == NO_KIND && !Known_Lives(c->model, k);
+        Evidence const *e = &c->said[i];
+        if (k->kind == NO_KIND && e->claim[0] == NO_KIND && e->into[0] == NO_KIND && e->row == NO_KIND)
+            continue; /* (nothing leads to it: it says nothing) */
+        u64 is = k->kind == NO_KIND || k->off ? MIXED : Str8Hash(c->kinds[k->kind].key) | 2;
+        u64 *slot = dead[i] ? 0 : Rt_CacheSlot(&now, sibling_key(c, k), &found);
+        if (slot)
+            *slot = !found || *slot == is ? is : MIXED;
+    }
+    for (u32 i = 0; i < now.cap; i++) {
+        u64 *slot = now.keys[i] ? Rt_CacheSlot(c->siblings, now.keys[i], &found) : 0;
+        if (slot)
+            *slot = now.vals[i];
+    }
+    for (u32 k = 0; k < c->kind_count; k++) {
+        u64 *slot = Rt_CacheSlot(&kinds, Str8Hash(c->kinds[k].key) | 2, &found);
+        if (slot)
+            *slot = k;
+    }
+    for (u32 i = 0; i < c->count; i++) {
+        Known *k = &c->all[i];
+        if (!dead[i])
+            continue;
+        u64 is = *Kept_Has(c->siblings, sibling_key(c, k), &found);
+        u64 kind = found && is != MIXED ? *Kept_Has(&kinds, is, &found) : 0;
+        if (!found || is == MIXED)
+            continue;
+        Kind const *its = &c->kinds[kind];
+        k->kind = (u32)kind;
+        k->many = its->begins || its->open_end ? 1 : (u32)Min(Max(k->size / its->size, 1ull), 0xffffffffull);
+    }
+    ScratchRelease(t);
 }
 
 /* ---- going on ---- */
@@ -595,7 +698,14 @@ internal void read_all(Census *c, DwState *s, Proc *p, Follow const *items, u32 
         dst[i] = PushArrayNoZero(t.arena, u8, len[i] + 8);
     }
     Proc_ReadMany(p, src, dst, len, got, count);
+    if (c->model)
+        Model_CatchUp(c->model);
     for (u32 i = 0; i < count; i++) {
+        u32 in = items[i].root || items[i].since ? NO_KIND : chunk_of(c, items[i].addr);
+        if (items[i].since && Model_At(c->model, items[i].addr).born_ns != items[i].since)
+            continue;
+        if (in != NO_KIND && !Known_Lives(c->model, &c->all[in]))
+            continue;
         Kind const *k = &c->kinds[items[i].kind];
         KindPtr const *ptrs = k->ptrs; /* (kinds may move, and their pointers not) */
         u32 ptr_count = k->ptr_count, many = items[i].many, from = items[i].root;
@@ -621,7 +731,7 @@ internal void meet_link(Census *c, DwState *s, u64 v, u32 to, u32 from) {
     Unused(s);
     Unused(to);
     u32 chunk = chunk_of(c, v);
-    if (chunk == NO_KIND || c->edge_count == EDGES_MOST)
+    if (chunk == NO_KIND || c->edge_count == EDGES_MOST || !Known_Lives(c->model, &c->all[chunk]))
         return;
     Edge *e = PushArrayNoZero(c->edges, Edge, 1);
     if (!c->edge_count)
@@ -647,6 +757,7 @@ internal void stage_next(Census *c, DwState *s, Proc *p, Mappings maps) {
         c->rounds = 0;
         return;
     }
+    siblings_take(c);
     c->stage = Walk_Links;
     c->head = 0;
     ArenaRelease(c->heard);
@@ -654,7 +765,9 @@ internal void stage_next(Census *c, DwState *s, Proc *p, Mappings maps) {
     c->said = 0;
 }
 
-b32 Census_Continue(Census *c, DwState *s, Proc *p, Mappings maps, u64 ms, u32 *part) {
+b32 Census_Continue(Census *c, DwState *s, DwHeap const *heap, u64 ms, u32 *part) {
+    Proc *p = heap->p;
+    c->model = heap->model;
     u64 begun = OS_NowMs();
     while (c->stage != Walk_Done) {
         if (OS_NowMs() - begun > ms) {
@@ -665,7 +778,7 @@ b32 Census_Continue(Census *c, DwState *s, Proc *p, Mappings maps, u64 ms, u32 *
         if (c->stage == Walk_Follow) {
             u32 n = Min(c->follow_count - c->head, (u32)BATCH);
             if (!n) {
-                stage_next(c, s, p, maps);
+                stage_next(c, s, p, heap->maps);
                 continue;
             }
             Follow items[BATCH];
@@ -683,7 +796,7 @@ b32 Census_Continue(Census *c, DwState *s, Proc *p, Mappings maps, u64 ms, u32 *
         for (; c->head == c->follow_count && c->linked < c->count && n < BATCH; c->linked++) {
             Known const *k = &c->all[c->linked];
             if (k->kind != NO_KIND && Kind_WithPtrs(c, s, k->kind)->ptr_count)
-                items[n++] = (Follow){ k->addr + k->off, k->kind, k->many, c->linked };
+                items[n++] = (Follow){ k->addr + k->off, k->kind, k->many, c->linked, 0 };
         }
         if (n)
             read_all(c, s, p, items, n, meet_link);

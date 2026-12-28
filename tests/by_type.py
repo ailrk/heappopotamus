@@ -481,6 +481,7 @@ real, state = state, tempfile.mkdtemp()  # (no runtime is found there)
 # where there is no runtime, debug info says the types
 s = Session("type")
 s.look()
+expect("by type is offered of one with debug info, after what opens", s.opened[-1] == "site type address shape", s.opened)
 expect("by type of a program with debug info", any(n.startswith("own/") for n in s.nodes) and "typeless" in s.nodes and "runtime" not in s.nodes, list(s.nodes)[:9])
 s.end()
 # asked for by type where nobody can say it: not an empty map, but by call site, and why

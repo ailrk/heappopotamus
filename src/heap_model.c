@@ -431,6 +431,20 @@ void Model_Settle(Model *m) {
     }
 }
 
+void Model_CatchUp(Model *m) {
+    TapRing *r = m->ring;
+    u64 made = r && m->threaded ? __atomic_load_n(&r->head, __ATOMIC_ACQUIRE) : 0;
+    for (u32 i = 0; made && i < 100; i++) {
+        pthread_mutex_lock(&m->lock);
+        b32 taken = r->tail >= made;
+        pthread_mutex_unlock(&m->lock);
+        if (taken)
+            return;
+        struct timespec ts = { 0, 200000 };
+        nanosleep(&ts, 0);
+    }
+}
+
 Chunk Model_At(Model *m, u64 addr) {
     pthread_mutex_lock(&m->lock);
     Chunk c = addr ? *chunks_slot(&m->chunks, addr) : (Chunk){ 0 };

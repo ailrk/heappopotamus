@@ -160,7 +160,7 @@ typedef struct {
 } TypeSource;
 /* false: nobody says it, of this program. It is good for as long as the arena and the look are */
 b32 Source_Of(Look const *look, Proc *p, Arena *arena, TypeSource *out);
-/* is there anybody? Without a list of the chunks: asked at each look */
+/* is there anybody? Without a list of the chunks: asked at each look, and before the first (look 0) */
 b32 Source_Has(Look const *look, Proc *p);
 /* has the program debug info that could say it? Before there is a look */
 b32 Source_Debug(Proc *p, Mappings maps);

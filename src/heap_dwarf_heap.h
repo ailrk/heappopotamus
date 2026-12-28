@@ -22,15 +22,16 @@ typedef struct {
 /* A type as people know it: the same struct in each unit that declares it is one; two that share only their name are two */
 typedef struct {
     String8 key, name;
-    u32 file, type; /* one of those: DwState.files, and its place in that file's tree */
-    u64 size;       /* of one of them (of a row's elements) */
-    u8 kind;        /* TypeKind */
-    b32 row;        /* an object is as many as there are in a chunk: letters, numbers, pointers */
-    b32 open_end;   /* its last member is an array without a length: a chunk has one, however big */
-    b32 begins;     /* no type of the program's: a chunk that begins with one, and what follows is not known */
-    u32 tail;       /* that kind of this one, + 1; 0: not made yet */
-    b32 header;     /* chunks were met that begin with it and are no whole number of it: it is what others begin with */
-    b32 looked;     /* its pointers are known */
+    u32 file, type;  /* one of those: DwState.files, and its place in that file's tree */
+    u64 size;        /* of one of them (of a row's elements) */
+    u8 kind;         /* TypeKind */
+    b32 row;         /* an object is as many as there are in a chunk: letters, numbers, pointers */
+    b32 open_end;    /* its last member is an array without a length: a chunk has one, however big */
+    b32 begins;      /* no type of the program's: a chunk that begins with one, and what follows is not known */
+    u32 tail;        /* that kind of this one, + 1; 0: not made yet */
+    u32 whole, part; /* chunks that begin with it, by pointers: a whole number of it; and others */
+    b32 header; /* chunks were met that begin with it and are no whole number of it: it is what others begin with */
+    b32 looked; /* its pointers are known */
     KindPtr *ptrs;
     u32 ptr_count;
     u64 count, bytes, chunks;
@@ -61,6 +62,7 @@ typedef struct {
 typedef struct {
     u64 addr;
     u32 kind, many, root; /* root: FROM_ROOT and the variable, or 0 */
+    u64 since;            /* a chunk that was made after the list of them was: when it was born; 0: it is of the list */
 } Follow;
 
 typedef struct {
@@ -74,6 +76,7 @@ typedef enum {
 } WalkStage;
 
 typedef struct {
+    Model *model; /* what the program's chunks are at this moment; 0: not known */
     Arena *data, *queue, *edges,
         *heard; /* queue and edges: for one growing array each; heard: let go when all is judged */
     DwTree trees[DW_FILES];
@@ -94,8 +97,9 @@ typedef struct {
     u32 head, follow_count;
     Edge *edge;
     u32 edge_count;
-    RtCache doubted; /* what a maker says of a size (maker_word), where a pointer said otherwise of one of those */
-    RtCache inside;  /* places inside chunks gone on from */
+    RtCache *siblings; /* Census_Begin */
+    RtCache words; /* a maker's word (maker_word): of how many chunks, and << 32 of how many a pointer says otherwise */
+    RtCache inside; /* places inside chunks gone on from */
     WalkStage stage;
     b32 frames_in, weak_too;
     u32 rounds, linked;
@@ -112,9 +116,14 @@ internal inline u64 *Kept_Has(RtCache const *c, u64 key, b32 *found) {
 
 /* ---- going through the heap (heap_dwarf_census.c) ---- */
 
-void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap);
+/* siblings: what the chunks of one maker and one size are, by the last census that saw some of them alive; the caller
+ * keeps it from one census to the next */
+void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, RtCache *siblings);
 /* goes on for so long; true when it is done. *part: how much of a hundred is, about */
-b32 Census_Continue(Census *c, DwState *s, Proc *p, Mappings maps, u64 ms, u32 *part);
+b32 Census_Continue(Census *c, DwState *s, DwHeap const *heap, u64 ms, u32 *part);
+/* is a chunk still the one it was when the list was made? The program runs on: asked after something of it was read
+ * (Model_CatchUp), and what was read of another is thrown away */
+b32 Known_Lives(Model *model, Known const *k);
 void Census_Free(Census *c);
 /* the program's own file: the first that runs */
 String8 Census_Program(Mappings maps);

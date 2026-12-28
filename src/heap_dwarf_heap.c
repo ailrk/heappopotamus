@@ -16,7 +16,10 @@
 
 /* the last whole answer, and the one that is being made */
 typedef struct {
-    b32 asked, has; /* Dwarf_Has */
+    b32 has;               /* file_has, */
+    char const *elsewhere; /* and why nothing is to be had of it all the same; 0: it is */
+    u64 of;                /* of this file, by its path: a program may start another in its place */
+    RtCache siblings;      /* Census_Begin */
     Census rooms[2];
     Census *done, *going; /* in those; 0: none */
 } HeapKept;
@@ -137,17 +140,56 @@ internal HeapKept *heap_kept(Proc *p) {
     return Rt_Kept(p, "dwarf heap", sizeof(HeapKept), &fresh);
 }
 
-b32 Dwarf_Has(Proc *p, Mappings maps) {
+/* A file's units, by the kind of the first: 4, their contents are in files of their own (.dwo). *types: one of them has
+ * nothing but a type */
+internal u32 units_of(String8 info, b32 *types) {
+    u32 first = 0;
+    *types = b_false;
+    for (u64 at = 0; at + 12 < info.size;) {
+        u64 length = GetLE(info.str + at, 4);
+        u32 version = (u32)GetLE(info.str + at + 4, 2), kind = version >= 5 ? info.str[at + 6] : 1;
+        first = first ? first : kind;
+        *types = *types || kind == 2;
+        if (!length || length >= 0xfffffff0u)
+            break;
+        at += 4 + length;
+    }
+    return first;
+}
+
+/* has a file of the program's, by its path, debug info? Looked at once */
+internal b32 file_has(Proc *p, String8 path) {
     HeapKept *kept = heap_kept(p);
-    String8 path = Census_Program(maps);
-    if (!kept->asked && path.size) {
-        kept->asked = b_true;
+    u64 of = Str8Hash(path) | 1;
+    if (path.size && kept->of != of) {
+        kept->of = of;
         ArenaTemp t = ScratchGet(0, 0);
         ElfFile file = Dw_Open(t.arena, p, path);
-        kept->has = Elf_Section(t.arena, &file, ".debug_info").size > 0;
+        String8 info = Elf_Section(t.arena, &file, ".debug_info");
+        b32 types;
+        u32 kind = units_of(info, &types);
+        kept->has = info.size > 0;
+        kept->elsewhere = kind == 4 ? "its debug info is in files of its own (-gsplit-dwarf), and those aren't read"
+                          : types || Elf_Section(t.arena, &file, ".debug_types").size
+                              ? "its debug info keeps its types apart (-fdebug-types-section), and those aren't read"
+                              : 0;
         ScratchRelease(t);
     }
-    return kept->has;
+    return path.size && kept->has;
+}
+
+b32 Dwarf_Has(Proc *p, Mappings maps) {
+    return file_has(p, Census_Program(maps));
+}
+
+b32 Dwarf_HasAtStart(Proc *p) {
+    String8 path = Proc_Program(p);
+    if (path.size)
+        return file_has(p, path);
+    ArenaTemp t = ScratchGet(0, 0); /* (one that runs already) */
+    b32 has = Dwarf_Has(p, Proc_Maps(p, t.arena));
+    ScratchRelease(t);
+    return has;
 }
 
 b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out) {
@@ -157,16 +199,20 @@ b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out) {
     MemZero(out, sizeof(*out));
     if (!kept->going) {
         kept->going = &kept->rooms[kept->done == &kept->rooms[0]];
-        Census_Begin(kept->going, p, s, heap);
+        if (!kept->siblings.cap)
+            kept->siblings = Rt_CacheMake(Rt_KeptArena(p), 1 << 16);
+        Census_Begin(kept->going, p, s, heap, &kept->siblings);
     }
     Census *c = kept->going;
-    if (!s->file_count) {
-        out->never = Str8Lit("it has no debug info (cc -g)");
+    if (!s->file_count || kept->elsewhere) {
+        out->never = !Dwarf_Has(p, heap->maps) ? Str8Lit("it has no debug info (cc -g)")
+                     : kept->elsewhere         ? Str8C(kept->elsewhere)
+                                               : Str8Lit("its debug info can't be read");
         Census_Free(c);
         kept->going = 0;
         return b_false;
     }
-    if (!Census_Continue(c, s, p, heap->maps, PIECE_MS, &out->working))
+    if (!Census_Continue(c, s, heap, PIECE_MS, &out->working))
         return b_false;
     if (kept->done)
         Census_Free(kept->done);
@@ -220,8 +266,10 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
     MemZero(out, sizeof(*out));
     u32 len = (u32)Min(size, (u64)READ_MOST);
     u8 *bytes = Rt_ReadBytes(heap->p, arena, k->addr + at, len);
-    if (!bytes)
-        return b_false;
+    if (heap->model)
+        Model_CatchUp(heap->model);
+    if (!bytes || !Known_Lives(heap->model, k))
+        return b_false; /* (freed since the look, and maybe another's: that isn't it) */
     *out = (HeapObject){ .addr = k->addr + at,
                          .mark = mark_of(k, at),
                          .size = (u32)Min(size, (u64)0xffffffff),

@@ -5,7 +5,7 @@
  * memory on, as far as each returns what the next one takes. Functions the compiler put into others count as written.
  *
  * It is a word, and no proof: a function that makes a node and a text may by chance make a text as long as a node. It
- * counts for sure only where a function makes few things (Evidence.made_sure).
+ * counts for sure only where a function makes few things, and declares a type for each (Evidence.made_sure).
  */
 
 #include "heap_dwarf_heap.h"
@@ -22,6 +22,7 @@ typedef struct {
     i64 fn;
     u64 step;      /* what all sizes it asks for are multiples of */
     u32 sizes;     /* how many different ones */
+    b32 others;    /* it makes something of which nothing that it declares can be the type */
     b32 hands_out; /* it returns a pointer: who called it has it then */
     b32 anything;  /* and that to anything, a `void *` */
     u32 returns;   /* the kind it returns a pointer to; NO_KIND: none, or nobody knows */
@@ -185,6 +186,10 @@ void Makers_Ask(Census *c, DwState *s, DwHeap const *heap) {
             if (found)
                 continue;
             m->sizes++;
+            u32 several;
+            m->others =
+                m->others || (made_of(&makers, c, s, chain->maker[k], heap->chunks[i].size, &several) == NO_KIND &&
+                              several == NO_KIND);
             for (u64 b = heap->chunks[i].size; b;) { /* (the greatest common divisor) */
                 u64 rest = m->step % b;
                 m->step = b;
@@ -206,7 +211,7 @@ void Makers_Ask(Census *c, DwState *s, DwHeap const *heap) {
             if (made == NO_KIND || (inner != NO_KIND && inner != made && !Kind_BeginsWith(c, s, made, inner)))
                 continue;
             e->made = made;
-            e->made_sure = makers.items[chain->maker[k]].sizes <= FEW;
+            e->made_sure = makers.items[chain->maker[k]].sizes <= FEW && !makers.items[chain->maker[k]].others;
         }
     }
     /* The weaker words. A function that makes a node and a text returns the node: what it makes single ones of, nothing else

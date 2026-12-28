@@ -61,7 +61,9 @@ b32 Source_Of(Look const *look, Proc *p, Arena *arena, TypeSource *out) {
 }
 
 b32 Source_Has(Look const *look, Proc *p) {
-    return look && p && (Look_TypesOf(look, 0) || Dwarf_Has(p, look->maps));
+    if (!look)
+        return p && Dwarf_HasAtStart(p);
+    return p && (Look_TypesOf(look, 0) || Dwarf_Has(p, look->maps));
 }
 
 b32 Source_Debug(Proc *p, Mappings maps) {
