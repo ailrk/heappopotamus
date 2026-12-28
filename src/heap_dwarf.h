@@ -199,6 +199,9 @@ b32 Dw_HasNamesake(DwFile const *df, i64 i);
 /* a type's name with all that it is written in, `a::Item`, `main::T`; perhaps without the outermost, which may be the
  * program itself */
 String8 Dw_FullName(Arena *arena, DwFile const *df, i64 i, b32 without_outermost);
+/* Is what lies `at` bytes into a value of this type in a union of more than one member (those that take no room aside)? Which of
+ * them is there isn't known, then; *around: the path to the union, the outermost if it is one in another. Empty: the value itself */
+b32 Dw_InUnion(DwFile *df, Arena *arena, i64 type, u64 at, String8 *around);
 /* as the source calls it: `struct node`, `char *`, `int[2][3]` */
 String8 Dw_Name(Arena *arena, DwFile *df, i64 i);
 

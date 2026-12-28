@@ -622,6 +622,8 @@ b32 Dwarf_HeapValueAt(DwHeap const *heap, Arena *arena, String8 key, u64 addr, u
 u32 Dwarf_HeapChunks(DwHeap const *heap, Arena *arena, String8 key, u32 **out);
 /* the object of a known type at an address, or in whose bytes it is, without its fields: for a pointer's end */
 b32 Dwarf_HeapObjectAt(DwHeap const *heap, Arena *arena, u64 addr, HeapObject *out);
+/* is an address in a union of such an object? *around: the path to it, as a field's name (Dw_InUnion) */
+b32 Dwarf_HeapInUnion(DwHeap const *heap, Arena *arena, u64 addr, String8 *around);
 u32 Dwarf_HeapHeldBy(DwHeap const *heap, Arena *arena, u64 addr, u32 max, HeapObject *out, ObjectField *field_of);
 
 /* what kind of value a field has: how it is shown, and how what is typed for it is read */

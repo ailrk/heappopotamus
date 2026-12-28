@@ -114,7 +114,8 @@ key = next((x[4] for x in spans if len(x) > 4 and x[4] and noted.split(NL)[int(x
 side = page("1", "found", "panel", key)[0]
 expect("beside it who holds it, by which field", re.search(r"held by\n.*\nOrder +note +\{", side), (key, side, noted[:400]))
 
-# in C++, too, by the field as it was written: not by what a std::string is made of, nor lost behind a template's arguments
+# in C++, too, by the field as it was written: not by what a std::string is made of, nor lost behind a template's arguments; in a union by what is
+# around it, as which member is meant isn't known
 if cpp:
     ask("open", cpp + T + "type")
     time.sleep(1.5)
@@ -123,7 +124,7 @@ if cpp:
         ask("index-delta", "0")
     told = looked_for("quartz-")
     heap = dict(re.findall(r"^0x\S+ +quartz-(\w+) .*  (\S.*), [\d.]+ K?B, \+\d+$", told, re.M))
-    expect("in C++ a place is told by the field as it was written", heap == {"name": "Dog.name", "chip": "Dog.chip", "code": "Dog.code", "value": "Box<...>.value", "more": "Box<...>.more"}, (heap, told[:1500]))
+    expect("in C++ a place is told by the field as it was written", heap == {"name": "Dog.name", "chip": "Dog.chip", "code": "Dog.code", "either": "Dog", "words": "Dog.said", "value": "Box<...>.value", "more": "Box<...>.more"}, (heap, told[:1500]))
 p.stdin.write(b"quit\t0\n")
 p.stdin.close()
 expect("it ends as it should", p.wait(20) == 0)

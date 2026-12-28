@@ -221,4 +221,6 @@ u32 Source_Places(TypeSource const *s, Arena *arena, String8 key, u32 max, HeapP
  * runtime's */
 u32 Source_Chunks(TypeSource const *s, Look const *look, Arena *arena, String8 key, u32 **out);
 b32 Source_ObjectAt(TypeSource const *s, Arena *arena, u64 addr, HeapObject *out); /* the same: whose the address is */
+/* is it in a union there? Then which member is meant isn't known. *around: the path to the union */
+b32 Source_InUnion(TypeSource const *s, Arena *arena, u64 addr, String8 *around);
 String8 Source_ValueWhole(TypeSource const *s, Arena *arena, HeapObject const *of, u32 field, u64 most, u64 *all);
