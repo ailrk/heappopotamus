@@ -87,8 +87,9 @@ internal String8 ghc_region(u32 cls, Arena *arena, String8 *name) {
     return Str8F(arena, "gen%u", gen);
 }
 
-/* Is there any of the collector that doesn't move (--nonmoving-gc)? Of its objects some values are another's (in
- * tests/cells.py one in seven); why isn't known, it is neither the marks nor the segments being cleared: so it is said */
+/* Is there any of the collector that doesn't move (--nonmoving-gc)? What its objects point to is another's now and then (in
+ * tests/cells.py one value in seven); why isn't known, it is neither the marks nor the segments being cleared: so it isn't
+ * said */
 internal b32 has_segments(Chunk const *chunks, u32 n) {
     for (u32 i = 0; i < n; i++)
         if (chunks[i].cls == GHC_NONMOVING)
@@ -1646,9 +1647,9 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
         "number. One smaller than a word (Int8, Word16) stands with what was left beside it, and looks bigger.");
     if (has_segments(chunks, n))
         out->values_told = Str8Lit(
-            "Some values here may be another object's: this program runs with --nonmoving-gc, and that "
-            "collector's objects can't be read for sure. A strict number may also be shown as another kind than "
-            "it is (a Word or a Char as an Int).");
+            "`?`: not said. This program runs with --nonmoving-gc, and what a field points to can't be told for "
+            "sure with that collector. A strict number can, but it may be shown as another kind than it is (a "
+            "Word or a Char as an Int).");
     if (!ghc_ipes(p)->count)
         out->hint = Str8Lit("GHC says where each is made only if the program is built with -finfo-table-map");
     ScratchRelease(t);
@@ -1757,13 +1758,20 @@ typedef struct {
     u64 words;
 } GhcAt;
 
-/* is it in a file of the program's, where its constants are? */
-internal b32 in_files(GhcMoment *m, u64 addr) {
-    Mapping const *in = Maps_Find(m->c->g.maps, addr);
-    if (!in && !m->maps.count)
-        m->maps = Proc_Maps(m->p, m->t.arena); /* (a library loaded since) */
-    in = in ? in : Maps_Find(m->maps, addr);
+/* Is it in a file of the program's, where its constants are? Zeroed data (.bss) is, too, an anonymous mapping right behind the
+ * file's last, which Linux 6.6 may call [heap]: GHC 9.12 has the small numbers there, filled in at the start */
+internal b32 in_files_of(Mappings maps, u64 addr) {
+    Mapping const *in = Maps_Find(maps, addr);
+    while (in && (!in->path.size || Str8Match(in->path, Str8Lit("[heap]"))) && in > maps.maps && in[-1].hi == in->lo &&
+           in[-1].path.size)
+        in--;
     return in && !in->anonymous && in->path.size && in->path.str[0] == '/';
+}
+
+internal b32 in_files(GhcMoment *m, u64 addr) {
+    if (!m->maps.count && !Maps_Find(m->c->g.maps, addr))
+        m->maps = Proc_Maps(m->p, m->t.arena); /* (a library loaded since) */
+    return in_files_of(m->c->g.maps, addr) || (m->maps.count && in_files_of(m->maps, addr));
 }
 
 /* the bytes from an address on: of the heap as it was then, of a constant as it is; 0: they aren't known */
@@ -1826,7 +1834,7 @@ internal GhcAt closure_at(GhcMoment *m, u64 pointer) {
 }
 
 /* bytes that no closure says are its own (a ByteString's): of the heap as it was, else where they are now, if no collection came
- * that may have given their place to others; those of a file or of malloc's stay */
+ * that may have given their place to others; those of a file stay (one of malloc's isn't told from them here) */
 internal u8 const *data_at(GhcMoment *m, u64 addr, u32 len) {
     u8 const *held = read_at(&m->reading.read, addr, len);
     u8 const *now = held ? 0 : Rt_ReadBytes(m->p, m->t.arena, addr, len);
@@ -2510,6 +2518,7 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
     if (!at.gi || at.addr != addr)
         return b_false;
     u32 type = census_of(m->c, at.info, at.gi);
+    b32 doubt = has_segments(m->reading.read.chunks, m->reading.n);
     *out = (HeapObject){ .addr = addr,
                          .when = m->when,
                          .mark = mark_of(m, &at),
@@ -2522,6 +2531,13 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
         out->data = b.at, out->data_len = b.n;
     if (m->c->types[type].kind == Type_Thunk)
         out->says = Str8(0, 0);
+    if (doubt) { /* (only what it has in itself is its own for sure) */
+        out->mark = 0;
+        if (at.gi->type != 42) {
+            out->says = Str8(0, 0);
+            out->full = out->data = out->data_len = 0;
+        }
+    }
     HeapPlace by;
     if (ghc_place(&m->c->g, m->arena, at.info, &by)) {
         usize cut = Str8FindByteRev(by.file, '/');
@@ -2536,7 +2552,6 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
     all = Min(all, (u64)FIELDS);
     GhcNames const *names = ghc_names(&m->c->g, at.info, GHC_DEEP);
     out->fields = PushArray(m->arena, ObjectField, all + names->count + 2);
-    b32 doubt = has_segments(m->reading.read.chunks, m->reading.n);
     if (first == 2 && at.gi->type >= 15 && at.gi->type <= 22)
         out->fields[out->field_count++] = (ObjectField){
             .name = Str8Lit("(free)"), .off = 8, .len = 8, .says = Str8Lit("kept for its value"), .kind = Type_Other
@@ -2561,7 +2576,7 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
         }
         ObjectField *f = &out->fields[out->field_count++];
         u64 v = word_of(&at, (u32)(first + i));
-        *f = (ObjectField){ .off = off, .len = 8, .kind = Type_Value, .certain = i < pointers && !doubt };
+        *f = (ObjectField){ .off = off, .len = 8, .kind = Type_Value, .certain = i < pointers };
         if (named)
             f->name = Str8Copy(m->arena, named->name), f->within = within_of(m, named);
         if (i >= pointers) {
@@ -2572,8 +2587,9 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
             continue;
         }
         GhcAt to = closure_at(m, v);
-        if (!to.gi) {
+        if (!to.gi || (doubt && !in_files(m, to.addr))) {
             f->says = Str8Lit("?");
+            f->certain = to.gi == 0;
             continue;
         }
         HeapType const *is = &m->c->types[census_of(m->c, to.info, to.gi)];
@@ -2723,6 +2739,8 @@ internal String8 ghc_value_whole(Proc *p, Chunk const *chunks, u32 n, Arena *are
         to = object_make(&m, at, b_true, &x) && field < x.field_count && x.fields[field].to_key.size
                  ? word_of(&of, x.fields[field].off / 8)
                  : 0;
+    } else if (at && has_segments(m.reading.read.chunks, m.reading.n) && closure_at(&m, at).gi->type != 42) {
+        to = 0; /* (what it points to isn't said there) */
     }
     if (to)
         whole = whole_of(&m, to, most, all);

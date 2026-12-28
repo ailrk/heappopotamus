@@ -28,7 +28,7 @@ def of_cells():
 
 
 ask("open", "\t".join([program, "type", "+RTS", *rts, "-RTS"]))
-box, right, wrong, rng, looks = None, 0, [], random.Random(2), 0
+box, right, small, wrong, rng, looks = None, 0, 0, [], random.Random(2), 0
 end = time.time() + 20 + seconds
 while time.time() < end:
     if not box or looks % 10 == 0:
@@ -51,6 +51,12 @@ while time.time() < end:
         for value in row if own else []:
             name, _, says = value.partition(" = ")
             says = says.split(", made by")[0]
+            if name == "low" and says[:4] == "Just":
+                if says == f"Just {int(own) % 10}":
+                    small += 1
+                elif says != "Just _":
+                    wrong.append(f"Cell {own}: {value[:80]}")
+                continue
             told = [x or y or z for x, y, z in re.findall(r'"n(\d+)"|Inner (\d+)|\((\d+),', says)]
             if name == "cell" or (not told and not re.search(r"\d{6}", says)):
                 continue
@@ -64,5 +70,5 @@ for w in wrong[:5]:
     print(w)
 if wrong:
     print(f"{len(wrong)} of another object's,", end=" ")
-print(f"{right} right")
-sys.exit(bool(wrong) or right < 100)
+print(f"{right} right, {small} small numbers")
+sys.exit(bool(wrong) or right < 100 or small < 20)
