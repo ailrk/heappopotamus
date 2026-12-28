@@ -13,6 +13,7 @@ wrong = []
 # who made it -> what it is; the maker itself: two contradict each other, so only who made it is said
 WANT = {"make_few": "struct Session *[4]", "make_many": "struct Session *[1000]", "make_row": "struct Session[250]",
         "make_begun": "struct Visit", "make_counts": "int[2000]", "make_text": "make_text", "make_unsaid": "struct Session[20]",
+        "make_pairs": "struct Pair[301]",
         "make_untold": "make_untold", "make_numbers": "make_numbers"}
 CROWD = "400000"
 
@@ -70,6 +71,8 @@ for grain, *crowd in (("address",), ("site",), ("site", CROWD)):
         p = Program(grain, *crowd)
         said = p.says(maker)
         p.end()
+        if crowd and maker == "make_pairs": # (a pointer may say otherwise yet)
+            want = maker
         if said != want:
             wrong.append(f"by {' '.join([grain, *crowd])}, what {maker} made: {said!r}, not {want!r}")
 

@@ -307,13 +307,14 @@ internal void pointer_words(DwFile *df, i64 t, u64 off, b32 in_union, u8 *is, u6
 }
 
 typedef enum {
-    Bytes_Nothing, /* all zero, or not to be read */
+    Bytes_Nothing, /* all zero, not to be read, or as well the one as the other */
     Bytes_For,
     Bytes_Against,
 } BytesSay;
 
 /* What the bytes of a chunk say of a guess that it is several of a struct. For it: where that has a pointer there is one, or 0,
- * and somewhere else there is something that is none. A row of pointers has only those, a row of numbers none */
+ * and somewhere else there is something that is none. A row of pointers has them everywhere, a row of numbers nowhere. A struct
+ * of nothing but pointers, or whose numbers are still 0, looks like both */
 internal BytesSay bytes_say(Proc *p, Mappings maps, DwFile *df, i64 type, Chunk const *c) {
     enum {
         READ = 65536,
@@ -326,17 +327,17 @@ internal BytesSay bytes_say(Proc *p, Mappings maps, DwFile *df, i64 type, Chunk 
     u64 words = size / 8, len = Min(c->size, Max((u64)ENOUGH, size)) / size * size;
     u8 *is = PushArray(t.arena, u8, words), *bytes = Rt_ReadBytes(p, t.arena, c->addr, (u32)len);
     pointer_words(df, type, 0, b_false, is, words, 0);
-    b32 fits = b_true, speaks = b_false, empty = b_true;
+    b32 fits = b_true, speaks = b_false, strange = b_false;
     for (u64 at = 0; bytes && fits && at < len; at += 8) {
         u64 v = GetLE(bytes + at, 8);
         b32 leads = v && Maps_Find(maps, v & ~7ull) != 0;
         u8 member = is[at % size / 8];
-        empty = empty && !v;
         fits = member != 1 || !v || leads;
         speaks = speaks || (!member && v && !leads);
+        strange = strange || (!member && leads); /* (a pointer where the struct has none) */
     }
     ScratchRelease(t);
-    return empty ? Bytes_Nothing : fits && speaks ? Bytes_For : Bytes_Against;
+    return !fits || (strange && !speaks) ? Bytes_Against : speaks ? Bytes_For : Bytes_Nothing;
 }
 
 /* A chunk's type by what is known of it alone: a pointer that leads to it, and the line that allocated it. The same type

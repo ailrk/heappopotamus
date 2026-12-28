@@ -80,6 +80,19 @@ __attribute__((noinline)) static void *make_unsaid(void) {
     return all;
 }
 
+/* a struct that has only pointers: its bytes say nothing for it, nor against it */
+struct Pair {
+    char *key, *value;
+};
+void *pairs;
+
+__attribute__((noinline)) static void *make_pairs(void) {
+    struct Pair *all = calloc(301, sizeof *all);
+    for (int i = 0; i < 301; i++)
+        all[i] = (struct Pair){ text, text + 4 };
+    return all;
+}
+
 /* a row of numbers that nothing with a type leads to */
 __attribute__((noinline)) static void *make_numbers(struct Session *of) {
     int *all = calloc(2000, sizeof *all);
@@ -105,6 +118,7 @@ int main(int argc, char **argv) {
     begun = make_begun();
     counts = make_counts(few[1]);
     text = make_text(few[1]);
+    pairs = make_pairs();
     untold = make_untold();
     for (int i = argc > 1 ? atoi(argv[1]) : 0; i > 0; i--) {
         struct Node *node = malloc(sizeof *node);
