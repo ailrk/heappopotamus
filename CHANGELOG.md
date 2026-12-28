@@ -16,8 +16,17 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs a newer lopan.
   disagree, or say nothing, it stands under `type not known`, by the function
   that made it; and what is more than its struct says `begins with` it. A
   type's values can be changed there, as in a call site's box. The map opens
-  so now; `g` has the call sites, as before. Only from malloc; for C++ and
-  Rust it isn't tried.
+  so now; `g` has the call sites, as before. Only from malloc; for C++ it
+  isn't tried.
+- **And a Rust program's**, if it has debug info (a release build with `debug =
+  true`; tried with Rust 1.83, 1.92 and 1.100): how many of each type, also
+  those in a `Vec`, a `VecDeque` or a `HashMap`, and their values as Rust writes
+  them: `Some("nick-4")`, `{"one": 1}`, and behind a `Box<dyn Animal>` the type
+  it is, `Dog {"rex", 30}`. How many are in a list isn't known if nothing that
+  is found holds it, as one in use by a function that is at work, or if it is a
+  queue of plain numbers that goes round the end of its memory: then it says
+  `room for Job`. Not read either: what a union or a `MaybeUninit` holds, and
+  numbers of 16 bytes.
 - **A Python program's map opens by type** (3.12 to 3.14): your classes, how many
   there are of each, and what they hold: `Report  x20  4.8 KB, holds 130 MB`
   in a script with pandas. It needs no privileges and no PYTHONMALLOC: the
