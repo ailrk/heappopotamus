@@ -146,6 +146,10 @@ else). Most programs hardly notice; a tight allocation loop runs
 hundreds of times slower. Full speed returns when you close the map.
 Starting the program from lopan costs far less.
 
+By call site, a program with very many small blocks also costs memory:
+heappopotamus can take many times as much as the program at its peak. For a
+C program of 96 MB, with 1,500,000 blocks, that was 783 MB (measured once).
+
 End heappopotamus by closing the map, not with `kill -9`: killed while
 attached, it took the program with it in 4 of some 1,900 tries (`SIGTRAP`,
 on a very busy machine). Closed, never in 700.
