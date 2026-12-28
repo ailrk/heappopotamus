@@ -21,7 +21,6 @@ enum {
     LONGEST = 1 << 20, /* a longer text is told in parts of so much */
     ASKED_MOST = 64 << 10,
     BLOCK = 4096, /* what is looked for is looked for in so much at a time: its hits are sorted by address after each */
-    PAGES = 4096, /* of so many the system is asked at once whether there is anything */
     SHARDS = 64,
     HEAD = 32,
     SAYS = 256,
@@ -69,15 +68,12 @@ struct HeapSearch {
     SearchKind kind;
     Region *regions;
     u32 region_count, region;
-    u64 at; /* read next */
-    /* which pages are there (/proc/PID/pagemap); fd < 0: not known */
-    i32 pages_fd;
+    u64 at;      /* read next */
+    Pages pages; /* which are there */
     /* A program somebody else started stays as it is: a page it never touched, read, takes a page table of it, and one in swap
      * comes back into its memory, which may be at its limit. So only what is known to be there is read */
     b32 careful;
-    u64 page, pages_from;
-    u32 pages_n;
-    u64 *pages;
+    u64 page; /* how big one is */
     /* the buffer: `have` bytes from the address `base` on; those before from8, from16 are done with */
     u8 *buf;
     u64 base;
@@ -609,40 +605,29 @@ internal void look(HeapSearch *s, b32 last) {
 }
 
 typedef enum {
-    Page_Read,
-    Page_Nothing,
-    Page_LeftOut,
-    Page_Swapped,
-    Page_Unseen
-} PageIs;
+    Do_Read,
+    Do_Nothing, /* there is nothing */
+    Do_LeaveOut,
+    Do_LeaveSwapped,
+    Do_LeaveUnseen
+} PageDo;
 
-/* what is taken for a page of which it isn't known whether it is there */
-internal PageIs page_unknown(HeapSearch *s, Region const *r) {
-    return s->careful ? Page_Unseen : r->ours ? Page_Read : Page_LeftOut;
-}
-
-internal PageIs page_is(HeapSearch *s, Region const *r, u64 addr) {
-    if (s->pages_fd < 0)
-        return page_unknown(s, r);
-    if (addr < s->pages_from || addr >= s->pages_from + s->pages_n * s->page) {
-        u64 n = Min((r->hi - addr + s->page - 1) / s->page, (u64)PAGES);
-        isize got = pread(s->pages_fd, s->pages, n * 8, (off_t)(addr / s->page * 8));
-        s->pages_from = addr;
-        s->pages_n = got > 0 ? (u32)(got / 8) : 0;
-        if (!s->pages_n) {
-            if (s->careful) { /* (nor will the rest be seen: not asked again page by page) */
-                close(s->pages_fd);
-                s->pages_fd = -1;
-            }
-            return page_unknown(s, r);
-        }
+internal PageDo page_do(HeapSearch *s, Region const *r, u64 addr) {
+    switch (Proc_PageIs(&s->pages, addr)) {
+    case Page_Unknown:
+        return s->careful ? Do_LeaveUnseen : r->ours ? Do_Read : Do_LeaveOut;
+    case Page_Never:
+        return r->file ? Do_LeaveOut : Do_Nothing;
+    case Page_Guard:
+        return Do_Nothing;
+    case Page_Filed:
+        return Do_LeaveOut;
+    case Page_Swapped:
+        return s->careful ? Do_LeaveSwapped : Do_Read;
+    case Page_There:
+        break;
     }
-    u64 page = s->pages[(addr - s->pages_from) / s->page];
-    if (!(page >> 62)) /* neither there nor swapped out */
-        return r->file ? Page_LeftOut : Page_Nothing;
-    if (page >> 61 & 1)
-        return Page_LeftOut; /* a file's page as it is in the file, or one that is shared */
-    return s->careful && !(page >> 63) ? Page_Swapped : Page_Read;
+    return Do_Read;
 }
 
 b32 Search_Step(HeapSearch *s, u32 ms) {
@@ -658,17 +643,16 @@ b32 Search_Step(HeapSearch *s, u32 ms) {
         }
         Region const *r = &s->regions[s->region];
         s->at = Max(s->at, r->lo);
-        PageIs is = page_is(s, r, s->at);
+        PageDo is = page_do(s, r, s->at);
         /* as far as the pages are alike: a piece of them, or all that are to be passed over */
         u64 to = Min(r->hi, (s->at / s->page + 1) * s->page);
-        while (to < r->hi &&
-               (is == Page_Read ? to - s->at < PIECE : s->pages_fd < 0 || to < s->pages_from + s->pages_n * s->page) &&
-               page_is(s, r, to) == is)
-            to = Min(r->hi, is != Page_Read && s->pages_fd < 0 ? r->hi : to + s->page);
-        if (is != Page_Read) {
-            st->left_out += is == Page_LeftOut ? to - s->at : 0;
-            st->swapped += is == Page_Swapped ? to - s->at : 0;
-            st->unseen |= is == Page_Unseen;
+        while (to < r->hi && (is == Do_Read ? to - s->at < PIECE : to < Proc_PagesEnd(&s->pages)) &&
+               page_do(s, r, to) == is)
+            to = Min(r->hi, is != Do_Read && s->pages.fd < 0 ? r->hi : to + s->page);
+        if (is != Do_Read) {
+            st->left_out += is == Do_LeaveOut ? to - s->at : 0;
+            st->swapped += is == Do_LeaveSwapped ? to - s->at : 0;
+            st->unseen |= is == Do_LeaveUnseen;
             s->at = to;
         } else {
             if (s->base + s->have != s->at) {
@@ -839,7 +823,7 @@ HeapSearch *Search_Begin(Memory *mem, Mappings maps, SearchAsk ask, String8 *wro
     s->kind = ask.kind;
     s->whose = ask.whose;
     s->whose_of = ask.whose_of;
-    s->pages_fd = -1;
+    s->pages.fd = -1;
     s->careful = mem->live && Proc_Attached(mem->live);
     String8 no = { 0 };
     switch (ask.kind) {
@@ -884,13 +868,8 @@ HeapSearch *Search_Begin(Memory *mem, Mappings maps, SearchAsk ask, String8 *wro
         s->regions[s->region_count++] = (Region){ m->lo, m->hi, s->state.all, file, m->writable || !file };
         s->state.all += m->hi - m->lo;
     }
-    if (mem->live) {
-        ArenaTemp t = ScratchGet(&arena, 1);
-        s->pages_fd =
-            open(Str8CStr(t.arena, Str8F(t.arena, "/proc/%d/pagemap", Proc_Pid(mem->live))), O_RDONLY | O_CLOEXEC);
-        ScratchRelease(t);
-        s->pages = PushArrayNoZero(arena, u64, PAGES);
-    }
+    if (mem->live)
+        s->pages = Proc_Pages(mem->live, arena);
     s->buf = PushArrayNoZero(arena, u8, LONGEST + PIECE + 64);
     if (ask.kind == Search_AllTexts) {
         letters_make(s);
@@ -929,8 +908,7 @@ HeapSearch *Search_Begin(Memory *mem, Mappings maps, SearchAsk ask, String8 *wro
 void Search_Release(HeapSearch *s) {
     if (!s)
         return;
-    if (s->pages_fd >= 0)
-        close(s->pages_fd);
+    Proc_PagesClose(&s->pages);
     if (s->table)
         OS_MemRelease(s->table, s->table_size);
     ArenaRelease(s->arena);
