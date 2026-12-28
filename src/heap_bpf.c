@@ -62,10 +62,11 @@ struct Bpf {
     int config_fd;
     pthread_t thread;
     b32 stop;
-    pthread_mutex_t poll_lock; /* the ring is polled by one at a time: the thread, or Bpf_Drain */
+    pthread_mutex_t poll_lock; /* the ring is read by one at a time: the thread, or who asks (take_up_to_now) */
     b32 multi;                 /* the probes are uprobe multi links (else perf events) */
     TapEvent batch[BATCH];
     u32 batched;
+    u64 until; /* an event later than this ends the reading of the ring */
 };
 
 internal int quiet_print(enum libbpf_print_level level, char const *fmt, va_list args) {
@@ -94,30 +95,31 @@ internal int on_event(void *ctx, void *data, size_t size) {
     MemCopy(t->frames, e->frames, t->nframes * sizeof(u64));
     if (b->batched == BATCH)
         flush(b);
-    return 0;
+    return e->time_ns > b->until ? -1 : 0; /* (this one is taken) */
+}
+
+/* The events up to now into the model: a free's is in the ring before the memory goes back, an allocation's before the
+ * program has the address. No further than now: the ring is read as long as something comes, and from a program whose
+ * threads never rest something always does. (A little further, as two processors' events may stand in the other order) */
+internal void take_up_to_now(void *ctx) {
+    Bpf *b = (Bpf *)ctx;
+    pthread_mutex_lock(&b->poll_lock);
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now); /* (the events' clock) */
+    b->until = (u64)now.tv_sec * 1000000000ull + (u64)now.tv_nsec + 20000;
+    ring_buffer__consume(b->ring);
+    flush(b);
+    pthread_mutex_unlock(&b->poll_lock);
 }
 
 internal void *bpf_main(void *arg) {
     Bpf *b = (Bpf *)arg;
     while (!__atomic_load_n(&b->stop, __ATOMIC_ACQUIRE)) {
-        pthread_mutex_lock(&b->poll_lock);
-        ring_buffer__poll(b->ring, 0);
-        flush(b);
-        pthread_mutex_unlock(&b->poll_lock);
+        take_up_to_now(b);
         struct timespec ts = { 0, 2 * 1000000 }; /* events wait in the ring meanwhile */
         nanosleep(&ts, 0);
     }
     return 0;
-}
-
-/* The events up to now into the model. (What comes meanwhile is taken too, or not: Bpf_Drain goes on until there is none,
- * which a program that is at work may never let happen) */
-internal void caught_up(void *ctx) {
-    Bpf *b = (Bpf *)ctx;
-    pthread_mutex_lock(&b->poll_lock);
-    ring_buffer__consume(b->ring);
-    flush(b);
-    pthread_mutex_unlock(&b->poll_lock);
 }
 
 /* which of the capabilities attaching needs this process has, in effect */
@@ -426,7 +428,7 @@ Bpf *Bpf_Attach(Proc *p, Model *m, String8 const *files, u32 nfiles, Arena *aren
         return 0;
     }
     pthread_create(&b->thread, 0, bpf_main, b);
-    Model_FedBy(m, caught_up, b);
+    Model_FedBy(m, take_up_to_now, b);
     return b;
 }
 
@@ -501,11 +503,7 @@ u64 Bpf_Allocators(Bpf *b) {
 }
 
 void Bpf_Drain(Bpf *b) {
-    pthread_mutex_lock(&b->poll_lock);
-    while (ring_buffer__consume(b->ring) > 0) {
-    }
-    flush(b);
-    pthread_mutex_unlock(&b->poll_lock);
+    take_up_to_now(b);
 }
 
 u64 Bpf_Lost(Bpf *b) {
