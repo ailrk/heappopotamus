@@ -126,6 +126,7 @@ typedef struct {
     u32 tree_whole_count;
     b32 pending;    /* buckets the view would show are still to come (a few a build) */
     u64 sel_addr;   /* the chunk selected when it was built (0: none, or no chunk) */
+    u64 sel_bucket; /* the bucket selected then, its key (0: none) */
     u8 *linked;     /* by bucket: shown because the selected chunk points into it */
     b32 texts;      /* chunks shown have their text (the view is close enough to read it) */
     u64 *sight;     /* ids (Str8Hash) of nodes that only came into or went out of sight, sorted */
