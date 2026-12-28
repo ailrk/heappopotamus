@@ -98,7 +98,7 @@ __attribute__((noinline)) static void leak_some(int n) {
     }
 }
 
-static char *big;
+static char *volatile big; /* (or a compiler that sees nobody read it leaves the malloc out: gcc 13) */
 
 __attribute__((noinline)) static void big_buffer(void) {
     /* 2 MB: more than the room left at the top of the main heap anywhere (malloc takes a big one from
