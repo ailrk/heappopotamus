@@ -59,7 +59,8 @@ struct Proc {
     b32 dead;
     b32 attached; /* running before us: not ours to end */
     b32 paused;
-    b32 stopped_before; /* it was stopped when Proc_Pause came: not ours to start again */
+    Halt *halt;         /* what holds it for Proc_Pause; 0 while paused: it stood still before, and stays so */
+    String8 not_paused; /* why Proc_Pause couldn't */
     u32 execs;          /* times it started another program in its place (exec): the same pid, another memory */
     int mem_fd;         /* /proc/PID/mem, opened once it runs: bound to its memory as it was then (0: not yet) */
     u64 mem_probe;      /* an address mapped then */
@@ -701,15 +702,9 @@ internal b32 all_stopped(Proc *p) {
     return all;
 }
 
-/* The program stopped by us, if one is (its pid; 0: none). A signal that ends heappopotamus while a
- * program stands still for it (lopan sends SIGTERM to a source it takes for hanging) would leave the
- * user's program stopped for good: it is started again first, then the signal does what it does. And what
- * was started here ends, with all that it started. SIGKILL cannot be met so */
-internal volatile sig_atomic_t g_stopped_pid;
-
+/* A signal that ends heappopotamus ends what was started here, with all that it started: SIGKILL cannot be met so. (A program that
+ * stands still for us goes on by itself then, whatever ends us: heap_halt.c) */
 internal void let_go(int sig) {
-    if (g_stopped_pid)
-        kill((pid_t)g_stopped_pid, SIGCONT);
     if (g_started_pid)
         end_all(g_started_at, 0);
     signal(sig, SIG_DFL);
@@ -730,66 +725,33 @@ internal void ends_watched(void) {
     watched = b_true;
 }
 
+/* the longest that is read in one pause, far more than any took: if we hang, it goes on after that */
+#define PAUSE_MS (5 * 60 * 1000)
+
 b32 Proc_Pause(Proc *p) {
     if (p->dead || p->paused)
         return p->paused;
-    /* stopped already, by its user (Ctrl-Z, a debugger's stop): it stays so when this is over */
-    p->stopped_before = all_stopped(p);
-    if (p->stopped_before) {
-        p->paused = b_true;
-        return b_true;
-    }
-    ends_watched();
-    g_stopped_pid = p->pid; /* (before it is stopped: a signal between the two starts what runs anyway) */
-    if (kill(p->pid, SIGSTOP) != 0) {
-        g_stopped_pid = 0;
-        return b_false;
+    p->not_paused = Str8(0, 0);
+    /* It stands still already: stopped by its user (Ctrl-Z, a debugger's stop), or held by a longer pause (Halt_Begin). It stays
+     * so when this is over */
+    if (!all_stopped(p)) {
+        p->halt = Halt_Begin(p->pid, !p->attached, PAUSE_MS, p->arena, &p->not_paused);
+        if (!p->halt)
+            return b_false;
     }
     p->paused = b_true;
-    for (u32 i = 0; i < 200 && !all_stopped(p); i++) {
-        struct timespec ts = { 0, 5 * 1000000 };
-        nanosleep(&ts, 0);
-    }
-    /* a thread that has not stopped in a second: not stopped, and said so (it is let go again) */
-    if (!all_stopped(p)) {
-        Proc_Resume(p);
-        return b_false;
-    }
     return b_true;
 }
 
-/* The stops that are waiting for it (the user's Ctrl-Z, a SIGSTOP), sent while it stood still for us: of
- * the signals pending for the process (`ShdPnd` of /proc/PID/status), those that stop; a bit each */
-internal u64 stops_pending(Proc *p) {
-    ArenaTemp t = ScratchGet(0, 0);
-    String8 status = proc_file(t.arena, Str8F(t.arena, "/proc/%d/status", p->pid));
-    usize at = Str8FindSubstr(status, Str8Lit("ShdPnd:"));
-    u64 pending = 0;
-    if (at != STR8_NOT_FOUND) {
-        String8 rest = Str8Skip(status, at + 7);
-        pending = Str8ToU64(Str8Trim(Str8Prefix(rest, Min(rest.size, Str8FindByte(rest, '\n')))), 16);
-    }
-    ScratchRelease(t);
-    return pending &
-           ((1ull << (SIGSTOP - 1)) | (1ull << (SIGTSTP - 1)) | (1ull << (SIGTTIN - 1)) | (1ull << (SIGTTOU - 1)));
+String8 Proc_WhyNotPaused(Proc *p) {
+    return p->not_paused;
 }
 
 void Proc_Resume(Proc *p) {
     if (!p->paused)
         return;
-    /* Our SIGCONT throws away every stop that waits, the user's with ours: a Ctrl-Z that came while it
-     * stood still for us was lost. So those are sent again after it, and the program meets them itself,
-     * as if we had not been there: it stops, or blocks it, or tidies its terminal first, as it would.
-     * (Not left stopped instead: a stop it would not have obeyed held it in ours for good.) */
-    if (!p->stopped_before) {
-        u64 stops = stops_pending(p);
-        kill(p->pid, SIGCONT);
-        int again[] = { SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU };
-        for (u32 i = 0; i < ArrayCount(again); i++)
-            if (stops >> (again[i] - 1) & 1)
-                kill(p->pid, again[i]);
-        g_stopped_pid = 0;
-    }
+    Halt_End(p->halt);
+    p->halt = 0;
     p->paused = b_false;
 }
 
