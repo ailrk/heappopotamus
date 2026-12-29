@@ -265,8 +265,9 @@ Stack Model_Stack(Model *m, u32 id);
 u32 Model_NoStack(Model *m); /* the stack of no frames: for chunks found, not seen allocated */
 ModelStats Model_Stats(Model *m);
 /* every event the program has made so far is taken (the tap's ring read to its end): to be asked with the
- * program stopped (Proc_Pause), so that what the model says then is how the program is */
-void Model_Settle(Model *m);
+ * program stopped (Proc_Pause), so that what the model says then is how the program is. false: a thread was stopped in the
+ * middle of writing one, and what came behind it can't be read until that thread goes on */
+b32 Model_Settle(Model *m);
 /* What the program had done when this was called is taken: it isn't waited for what it does since, nor longer than some
  * milliseconds. After something of a running program's memory was read, Model_At then says whose it was */
 void Model_CatchUp(Model *m);

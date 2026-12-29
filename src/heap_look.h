@@ -56,6 +56,7 @@ struct Look {
     i32 pid;
     Model *model;    /* who watches it: for the stacks its chunks were allocated from. 0: a look somebody made up */
     b32 alive, held; /* held: ended, and kept as it was to be read */
+    b32 still;       /* and all its threads were stopped then: nothing in it changes any more */
     b32 tap_trouble; /* the tap did not load in it */
     u64 runtimes;    /* the specs' allocators it has (bit i: allocator i) */
 

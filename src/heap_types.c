@@ -487,7 +487,7 @@ internal void types_ask(Map *map, TypesKept *k, Look const *look, Memory *memory
     k->now_ms = look->held ? k->now_ms : Map_Clock();
     b32 ends = look->held && !k->end;
     if (ends)
-        k->end = k->answered && !k->of_malloc ? MapEnd_Kept : MapEnd_Reading;
+        k->end = k->answered && (!k->of_malloc || !look->still) ? MapEnd_Kept : MapEnd_Reading;
     if (k->end && k->end != MapEnd_Reading)
         return;
     /* (one that is at it is let go on: it rests after, by what all of it took) */
