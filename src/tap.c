@@ -107,7 +107,8 @@ __attribute__((noinline)) internal b32 stand(TapRing *r, u64 until, b32 mine) {
             sched_yield();
         } else {
             struct timespec ts = { 0, halt ? 1000000 : 50000 };
-            nanosleep(&ts, 0);
+            /* (not the C library's: a thread may be cancelled in that, and malloc and free are no such places) */
+            syscall(SYS_nanosleep, &ts, 0);
         }
     }
     errno = kept;
