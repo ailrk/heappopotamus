@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """node_threads.py HEAPPOPOTAMUS NODE: by type, a Node.js program with worker threads (toys/node/shop/threads.js), each with a heap of
 its own: each class's number over all of them, what is young as well, and an object's own table counted with it. The threads there from
-the beginning, and begun once the map is open. Prints what is wrong; exits 1 if anything is."""
+the beginning, and begun once the map is open; and with a collection that clears pages each time (what is left in those looks like an
+object at times: one run in three had one too many). Prints what is wrong; exits 1 if anything is."""
 import os, re, shutil, subprocess, sys, tempfile, time
 
 hp, node = map(os.path.realpath, sys.argv[1:3])
@@ -11,11 +12,11 @@ wrong = []
 
 
 class Session:
-    def __init__(self, when):
+    def __init__(self, when, *flags):
         self.state = tempfile.mkdtemp()
         self.p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=shop,
                                   env=dict(os.environ, XDG_STATE_HOME=self.state, XDG_CONFIG_HOME=self.state))
-        self.ask("open", T.join([node, "type", "--expose-gc", "threads.js", when]))
+        self.ask("open", T.join([node, "type", "--expose-gc", *flags, "threads.js", when]))
 
     def ask(self, word, body=""):
         b = body.encode()
@@ -49,8 +50,8 @@ def count(said, name):
 
 
 ALL = {"Tray": 500 + 3 * 200, "Task": 3 * 400, "Fresh": 3 * 300, "名前": 70}
-for when in "now", "4000":
-    s = Session(when)
+for when, *flags in ("now",), ("4000",), ("now", "--compact-on-every-full-gc"):
+    s = Session(when, *flags)
     if when != "now":
         said = s.until(lambda m: count(m, "Tray"))
         alone = said.get("Tray", "")
@@ -59,7 +60,7 @@ for when in "now", "4000":
     said = s.until(lambda m: all(count(m, k) == n for k, n in ALL.items()))
     for k, n in ALL.items():
         if count(said, k) != n:
-            wrong.append(f"threads {when}: {k} {n} times: {said.get(k)}")
+            wrong.append(f"threads {' '.join([when, *flags])}: {k} {n} times: {said.get(k)}")
     if "holds" in said.get("Tray", "holds"):
         wrong.append(f"threads {when}: a map's table is counted with it: {said.get('Tray')}")
     s.end()

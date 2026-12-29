@@ -916,18 +916,48 @@ internal void v8_object_add(V8Objects *list, Arena *arena, V8Object object) {
     list->items[list->count++] = object;
 }
 
+/* A collection that clears a page leaves where each object was its new address, without the 1 a reference has, instead of its map;
+ * the page may be there for a while yet. How much to pass over, 0: the word is none such. (Else the walk goes on inside of what
+ * was there: a class's own word for the map of its objects was taken for the beginning of one) */
+internal u64 v8_moved(Proc *p, V8 *v, u64 word, u32 only) {
+    u32 page = word & 7 ? ~0u : v8_page_of(v, word);
+    if (page == ~0u || word < v->page_start[page])
+        return 0;
+    u8 const *there = v8_at(v, word, 8);
+    u64 info = there ? v8_begins(p, v, GetLE(there, 8), only) : 0;
+    return info ? v8_size(p, v, word, info, v->page_hi[page]) : 0;
+}
+
 /* each page's objects, one after another */
 internal V8Objects v8_objects(Proc *p, V8 *v, u16 const *space, Arena *arena) {
+    enum {
+        IN_STEP = 8
+    };
     V8Objects out = { 0 };
     for (u32 k = 0; k < v->page_count; k++) {
         u64 at = v->page_start[k], end = v->page_hi[k];
         u8 const *pb = v->page_bytes[k];
+        /* Behind what moved away is what was there before: in a page that was cleared, and in the part of one in use that isn't
+         * handed out yet. Something in it looks like an object at times. What is one stands in a row with others, each where the
+         * one before ends, up to the page's end: so a short row that ends before is none */
+        u32 row = 0, row_at = 0; /* how many in it, and out.count before it */
+        b32 past = b_false;      /* behind something that moved away, and no long row since */
         u32 only = v8_code_space(space[k]) ? (u32)(v8_map(p, v, GetLE(pb + (at - v->page_lo[k]), 8)) >> 16) : 0;
         while (at + 8 <= end) {
             u64 w = GetLE(pb + (at - v->page_lo[k]), 8);
             u64 info = v8_begins(p, v, w, only);
             if (!info) {
-                at += 8; /* not an object's start (unused, or what is not read): the next map */
+                /* not an object's start (moved away, unused, or what is not read): the next map. (Something is behind what moved,
+                 * or was: else it was no such word) */
+                u64 moved = v8_moved(p, v, w, only), next = moved && at + moved + 8 <= end ? at + moved : 0;
+                u64 then = next ? GetLE(pb + (next - v->page_lo[k]), 8) : 0;
+                b32 fits = moved && at + moved <= end &&
+                           (!next || !then || v8_begins(p, v, then, only) || v8_moved(p, v, then, only));
+                if (past && row && row < IN_STEP)
+                    out.count = row_at;
+                past = !v8_young_space(space[k]) && (moved || (past && row < IN_STEP));
+                row = 0;
+                at += fits ? moved : 8;
                 continue;
             }
             u64 size = v8_size(p, v, at, info, end);
@@ -937,11 +967,16 @@ internal V8Objects v8_objects(Proc *p, V8 *v, u16 const *space, Arena *arena) {
                 size = 0; /* (0 behind it is fine: what isn't handed out yet) */
             if (!size) {
                 size = 8;
-                while (at + size + 8 <= end && !v8_begins(p, v, GetLE(pb + (at + size - v->page_lo[k]), 8), only))
-                    size += 8;
+                for (u64 next; at + size + 8 <= end; size += 8) {
+                    next = GetLE(pb + (at + size - v->page_lo[k]), 8);
+                    if (v8_begins(p, v, next, only) || v8_moved(p, v, next, only))
+                        break;
+                }
             }
             if (at + size > end)
                 size = end - at;
+            row_at = row ? row_at : out.count;
+            row++;
             if (!v8_free(v, info))
                 v8_object_add(&out, arena, (V8Object){ at, (u32)size, space[k], (u16)(info >> 16) });
             at += size;
