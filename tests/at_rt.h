@@ -1,3 +1,16 @@
+/* is it still one of its type's? What ended lies there for a while, and is no longer listed: a thread of Java's own compiler */
+internal b32 at_listed(Runtime const *rt, Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u32 most,
+                       u64 addr) {
+    ArenaTemp t = ArenaTempBegin(arena);
+    HeapObject *rows = PushArray(arena, HeapObject, most);
+    u32 some = rt->values(p, chunks, n, arena, key, 0, most, rows);
+    b32 found = b_false;
+    for (u32 i = 0; i < some; i++)
+        found = found || rows[i].addr == addr;
+    ArenaTempEnd(t);
+    return found;
+}
+
 /*
  * Whose an address is (Runtime.objects_at), asked of a heap that stands still: of each type's first objects each word, and what
  * its table says of the same object. A line for each type: how many addresses were asked, of how many a field was told; and
@@ -66,7 +79,8 @@ internal void at_told(Runtime const *rt, Proc *p, Chunk const *chunks, u32 n, Ar
                                   : !field_of[i].name.size && !field_of[i].len);
                 /* (the runtime's own threads go on, too: a thunk that was there may be computed by now) */
                 HeapObject now;
-                if (!same && !rt->value_at(p, chunks, n, arena, key, is->addr, is->mark, is->when, &now)) {
+                if (!same && (!rt->value_at(p, chunks, n, arena, key, is->addr, is->mark, is->when, &now) ||
+                              !at_listed(rt, p, chunks, n, arena, key, ROWS, is->addr))) {
                     went++;
                     continue;
                 }
