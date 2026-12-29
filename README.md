@@ -74,9 +74,6 @@ from: it is of the program that was.
 
 ### A program already running
 
-On a Linux newer than 6.6, heappopotamus 0.4.1 and older can crash the
-machine when they attach: take 0.5.0 or newer.
-
 ```sh
 just caps                           # once after each build: lets heappopotamus attach (asks for your password)
 lopan 1234 --with dist/heappopotamus     # attach to process 1234

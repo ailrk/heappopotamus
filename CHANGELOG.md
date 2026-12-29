@@ -10,7 +10,7 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - C by type: with very many objects (seen with 1.3 million) heappopotamus ended
   at a page of a type's `values`, after taking gigabytes of memory. Such pages
   also come much faster now.
-- Haskell by type: on a busy machine a few hundred objects that live could be shown as
+- Haskell by type: on a busy machine objects that live could be shown as
   gone, and as new a moment later, if the program began to collect all of its heap just
   as heappopotamus read it.
 - A script that starts the program in its place: now and then it wasn't said that the map is
