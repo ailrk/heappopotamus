@@ -14,9 +14,11 @@ CopyCount Copies_Begin(Arena *arena, Chunk const *chunks, u32 count) {
                         .seen = PushArray(arena, u8, count + 1) };
 }
 
+/* Both halves of the product of 128 bits. The lower one alone won't do: there a word's highest bit changes only the highest of
+ * the sum, whatever the rest is, and the next word can take that back. (1, 2, 3, 4) and (1, -2, -3, -4) were the same so */
 internal u64 mixed(u64 sum, u64 word) {
-    sum = (sum ^ word) * 0x9fb21c651e98df25ull;
-    return sum ^ sum >> 32;
+    unsigned __int128 all = (unsigned __int128)(sum ^ word ^ 0xa0761d6478bd642full) * 0xe7037ed1a0b428dbull;
+    return (u64)all ^ (u64)(all >> 64);
 }
 
 void Copies_Add(CopyCount *c, u32 chunk, u8 const *bytes, u64 size) {
