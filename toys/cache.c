@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define MOST 1000
@@ -53,16 +54,24 @@ __attribute__((noinline)) static void request_timed_out(int at, int key) {
     replace(at, key);
 }
 
+static long now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
 static void *worker(void *arg) {
     unsigned seed = (unsigned)(long)arg;
+    long every = twice ? 3000 : 200, next = now_ms() + every;
     for (long i = 1;; i++) {
         int key = rand_r(&seed) % 100000, at = key % MOST;
         char *answer = malloc((size_t)(200 + key % 200));
         answer[0] = 0;
         pthread_mutex_lock(&lock);
-        if ((long)arg == 1 && i % (twice ? 300000 : 20000) == 0)
+        if ((long)arg == 1 && i % 100 == 0 && now_ms() >= next) {
             request_timed_out(at, key);
-        else if (!slots[at] || slots[at]->key != key)
+            next = now_ms() + every;
+        } else if (!slots[at] || slots[at]->key != key)
             replace(at, key);
         pthread_mutex_unlock(&lock);
         free(answer);

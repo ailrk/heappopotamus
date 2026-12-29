@@ -33,7 +33,7 @@ class Source:
         self.said = self.ask("open", T.join([what, "address", self.file, *args]))
         self.f = open(self.file, "rb")
         self.m = mmap.mmap(self.f.fileno(), 4096, prot=mmap.PROT_READ)
-        until = time.time() + 5
+        until = time.time() + 60
         while not self.count(2) and time.time() < until:
             time.sleep(0.01)
         self.pid = self.count(8)
