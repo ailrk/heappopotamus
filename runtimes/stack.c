@@ -64,8 +64,10 @@ typedef struct {
     u32 frame_count;
 } St;
 
-/* the threads' names, by their place in St.tids: for the regions' names (asked without the program) */
+/* the threads' names and numbers, by their place in St.tids: for the regions' names and ids (asked without the program). By its
+ * number, as a place is given to another thread after it, and whoever had chosen its box would be shown that one */
 global char g_stack_names[ST_THREADS_MAX][112];
+global i32 g_stack_tids[ST_THREADS_MAX];
 
 internal St *st_ctx(Proc *p) {
     b32 fresh;
@@ -162,6 +164,7 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
             s->tids[slot] = th->tid;
             s->sps[slot] = 0;
         }
+        g_stack_tids[slot] = th->tid;
         if (th->tid == Proc_Pid(p))
             snprintf(g_stack_names[slot], sizeof(g_stack_names[slot]), "main thread");
         else
@@ -295,7 +298,7 @@ internal String8 st_region(u32 cls, Arena *arena, String8 *name) {
     u32 slot = cls ? cls - 1 : 0;
     *name =
         Str8F(arena, "Stack: %s", slot < ST_THREADS_MAX && g_stack_names[slot][0] ? g_stack_names[slot] : "a thread");
-    return Str8F(arena, "thread%u", slot);
+    return Str8F(arena, "thread%d", slot < ST_THREADS_MAX ? g_stack_tids[slot] : 0);
 }
 
 /* the function an address is in, as people read it; empty if none is known */
