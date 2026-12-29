@@ -72,6 +72,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   next one.
 - A runtime of your own has to be built again: its interface has a new number (7). New in it: `objects_at`, whose the addresses are
   that a search found ([docs/by-type.md](docs/by-type.md)).
+- Python by type with `PYTHONMALLOC=debug`: an object's size went 16 or 32 bytes past its end. Haskell by type with
+  `--nonmoving-gc`: a thread's size went into what lies behind it.
 
 ## Unreleased
 

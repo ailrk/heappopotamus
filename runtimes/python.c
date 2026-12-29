@@ -2015,6 +2015,14 @@ internal u64 py_addr(PyCensus *c, u32 block) {
     return pool->addr + at + py_pad(c, pool->bytes + at, pool->size) + off;
 }
 
+/* how far in its block it begins: behind the allocator's checks and what Python keeps before it */
+internal u64 py_before(PyCensus *c, u32 block, u64 addr) {
+    if (block >= c->big_first)
+        return addr - c->big[block - c->big_first].addr;
+    PyPool *pool = &c->pools[SortedAfter(c->pools, c->pool_count, first, block) - 1];
+    return addr - (pool->addr + PY_POOL_HEAD + (u64)(block - pool->first) * pool->size);
+}
+
 /* the object at an address: its block, PY_NONE if none that was read begins there */
 internal u32 py_object_at(PyCensus *c, u64 addr) {
     u64 start = 0;
@@ -2376,7 +2384,7 @@ internal HeapObject py_object_read(PyCensus *c, Arena *arena, u32 block, u64 onl
     py_span(c, addr + 8, 8, Span_Place);
     u64 type = have >= 16 ? GetLE(o + 8, 8) : 0;
     HeapObject out = { .addr = addr,
-                       .size = (u32)Min(size - self->off, 0xffffffffull),
+                       .size = (u32)Min(size - py_before(c, block, addr), 0xffffffffull),
                        .bytes = py_counted(c)[block],
                        .key = Str8Copy(arena, c->types[self->type].is.key) };
     PyRow r = { c, arena, PushArray(arena, ObjectField, max), 0, max, only };
