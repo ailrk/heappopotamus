@@ -2892,6 +2892,40 @@ internal b32 jvm_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, Str
     return x.k != 0;
 }
 
+/* whose the addresses are: a space with some of them is walked once. What of the young ones nothing leads to is nobody's, as in the
+ * table of its class */
+internal b32 jvm_objects_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 const *addrs, u32 count, Object *out,
+                            Field *field_of, ObjectLife *life) {
+    Unused(chunks), Unused(n), Unused(life);
+    JvmTeller t;
+    Arena *data;
+    if (!teller_open(p, arena, &t, &data))
+        return b_false;
+    for (u32 i = 0; i < t.read.count; i++) {
+        JvmWalker w = space_walker(p, t.j, &t.read, i);
+        u32 left = 0;
+        for (u32 j = 0; j < count; j++)
+            left += addrs[j] >= w.lo && addrs[j] - w.lo < w.got;
+        while (left && jvm_next(&w)) {
+            Object of = { 0 };
+            for (u32 j = 0; j < count; j++) {
+                if (addrs[j] < w.lo + w.at || addrs[j] - w.lo - w.at >= w.size)
+                    continue;
+                left--;
+                if (!in_use(&t.read, i, w.at))
+                    continue;
+                if (!of.key.size) {
+                    JvmObject x = { w.k, w.bytes + w.at, w.lo + w.at, w.size };
+                    of = object_tell(&t, &x, b_true);
+                }
+                Rt_ObjectOf(&of, addrs[j], &out[j], &field_of[j]);
+            }
+        }
+    }
+    ArenaRelease(data);
+    return b_true;
+}
+
 /* a text whole; of an array, a list or a map its items, one after another */
 internal String8 jvm_value_whole(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark,
                                  u64 when, u32 field, u64 most, u64 *all) {
@@ -3054,6 +3088,7 @@ internal Runtime const Runtime_Jvm = {
     .types = jvm_types,
     .values = jvm_values,
     .value_at = jvm_value_at,
+    .objects_at = jvm_objects_at,
     .held_by = jvm_held_by,
     .value_whole = jvm_value_whole,
 };

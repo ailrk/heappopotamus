@@ -40,6 +40,7 @@ internal void reads_many(Proc *p, u64 const *src, u8 **dst, u32 const *want, u32
 #include "made_rt.h"
 #include <stdlib.h>
 #include <string.h>
+#include "at_rt.h"
 
 internal void told_object(FILE *f, char const *what, HeapObject const *o) {
     fprintf(f, "%s\t%.*s\t%llx\t%llx\t%.*s", what, Str8Expand(o->key), (unsigned long long)o->addr,
@@ -184,6 +185,8 @@ internal b32 told_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
         told_failing(p, chunks, n, arena, out, (u32)atoi(getenv("PY_FAILS")), f);
     if (getenv("PY_PLACES"))
         made_told(&Runtime_Python, p, chunks, n, arena, out, f);
+    if (getenv("PY_AT"))
+        at_told(&Runtime_Python, p, chunks, n, arena, out, f);
     fclose(f);
     return known;
 }
