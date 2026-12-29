@@ -4,7 +4,7 @@
  * how to tell one is there, which functions give out and take back its
  * chunks and where in their arguments the sizes and addresses are, which
  * frames of a stack are its own and not the call site. heap_bpf.c puts the
- * probes in from these; heap_map.c names the groups and call sites by them.
+ * probes in from these; heap_groups.c names the groups and call sites by them.
  *
  * glibc's malloc is allocator 0: the tap's and the probes' own (heap_bpf.bpf.c).
  */

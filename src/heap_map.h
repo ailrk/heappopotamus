@@ -267,7 +267,7 @@ Order Order_Make(Arena *arena, Look const *look, u64 const *was_whole, u32 was_w
 
 /* "12 KB", "3 MB": a size as people read it */
 
-/* ---- the layout (heap_map.c) ---- */
+/* ---- the layout (heap_flow.c) ---- */
 
 /* node i's size, and its children in columns, from theirs: children before parents. prev: the build before, which what
  * was there keeps its place from. lines, ord: of chunks */

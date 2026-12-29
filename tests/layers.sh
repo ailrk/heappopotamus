@@ -18,16 +18,26 @@ halts | Map_ Dwarf_ Dw_ Bpf_
 dwarf runtime | Look_ Watch_ Map_ Types_
 dwarf_read | Proc_ Look_ Watch_ Map_ Types_ Runtime_
 dwarf_types dwarf_find dwarf_pick dwarf_say dwarf_heap dwarf_census dwarf_makers dwarf_rust dwarf_rust_short dwarf_short dwarf_cpp dwarf_cpp_short dwarf_libcxx | Look_ Watch_ Map_ Types_ Runtime_
-map types order objects | Proc_ Model_ Dwarf_ Dw_ Bpf_
-page | Proc_ Dwarf_ Dw_ Bpf_ Watch_ Model_
+pen | Proc_ Model_ Dwarf_ Dw_ Bpf_ Watch_ Look_ Map_ Types_ Source_ Runtime_
+groups text flow shown layers map types order objects | Proc_ Model_ Dwarf_ Dw_ Bpf_
+page page_write page_source page_read page_panel page_values page_types page_object page_search | Proc_ Dwarf_ Dw_ Bpf_ Watch_ Model_
 serve | Dwarf_ Dw_ Rt_
 runtimes | Look_ Watch_ Map_ Types_ Model_ Bpf_ Dw_
 '
 allowed='
 bpf Runtime_ 1
-page Dwarf_ 10
-page Model_ 2
-page Proc_ 21
+page Dwarf_ 1
+page Proc_ 6
+page_panel Dwarf_ 5
+page_panel Model_ 1
+page_panel Proc_ 6
+page_source Dwarf_ 1
+page_source Proc_ 1
+page_types Proc_ 1
+page_values Dwarf_ 2
+page_write Dwarf_ 1
+page_write Model_ 1
+page_write Proc_ 7
 '
 calls() { # FILE FAMILY: how often it calls one of them, outside comments and its own definitions
     awk '{ line = $0; out = ""

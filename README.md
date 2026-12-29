@@ -1044,8 +1044,22 @@ src/
   heap_order.c         where a shape's chunks are drawn: chains, trees, bands, a table's cells
   heap_copies.c        which chunks have the very same content, counted from the bytes heap_held.c reads
   heap_held.c          which chunks something points to, asked of all the program's memory
-  heap_map.c           the map of a look, in lopan's format (heap_map.h: what its files share)
-  heap_page.c          a chunk's pages: its bytes, and what each field is; the editor's panel; what is written from them
+  heap_map.c           the map of a look, in lopan's format (heap_map.h: what its files share; heap_build.h: those that build it)
+  heap_groups.c        its chunks in groups, and a group's cut into buckets by address
+  heap_text.c          a chunk's text on it, what changed there, how many lines it has
+  heap_flow.c          where the boxes are
+  heap_shown.c         which buckets a view opens
+  heap_layers.c        what it says of each box beside its size: growing, copies, how tight it lies
+  heap_page.c          a chunk's pages: its bytes, and what each field is (heap_page.h: what the files of the pages share)
+  heap_pen.c           a page as it is written: lines, colours, links, tables
+  heap_page_panel.c    the editor's panel beside the bytes
+  heap_page_read.c     bytes of no known type, as what they may be
+  heap_page_values.c   a box's chunks as tables
+  heap_page_types.c    a type's page, and its objects as a table or as bytes
+  heap_page_object.c   one object, whole, and what holds it
+  heap_page_search.c   the texts in memory, and what was looked for
+  heap_page_source.c   lines of the program's source, and where it was halted
+  heap_page_write.c    a value written into the program
   heap_out.c           the output buffer all of it is written through
   heap_names.c         a function's name as people read it: C++ and Rust demangled
   heap_walk.c          the chunks a running program already had, read from its heap

@@ -1300,7 +1300,7 @@ internal b32 stand_still(Session *s) {
 }
 
 /* It started another program in its place (exec) since the last look: the chunks known are the first one's and are dropped (a page's
- * ids from before are refused where they are written, heap_page.c). The tap goes along if it can; what a runtime keeps is read in
+ * ids from before are refused where they are written, heap_page_write.c). The tap goes along if it can; what a runtime keeps is read in
  * any case */
 internal void exec_seen(Session *s) {
     u32 execs = Proc_Execs(s->proc);
