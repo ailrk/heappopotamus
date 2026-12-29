@@ -22,9 +22,9 @@ def look():
 
 
 def told(index):
-    """by function: its layer's value and its card, without how long ago it was counted"""
+    """by function: its layer's value and its card, without how long ago it was counted, and how tight its chunks lie"""
     value = {f[1]: int(f[3]) for f in index if f[0] == "a" and f[2] == "copies"}
-    card = {f[1]: re.sub(r", \d+ s ago", "", f[3]) for f in index if f[0] == "l"}
+    card = {f[1]: re.sub(r"^On [\d,]+ cache lines, .* times as many\. ?|, \d+ s ago", "", f[3]) for f in index if f[0] == "l"}
     return {i[5:]: (value.get(i, 0), card.get(i, "")) for i in (f[1] for f in index if f[0] == "n") if re.fullmatch(r"site-\w+", i)}
 
 

@@ -1801,50 +1801,45 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
         /* (a site of thousands of blocks: from afar each is a dot, and so many values cost a tenth of a look; there a
          * block has its value once it is gone into) */
         b32 dot = nd->kind == N_Bucket && !nd->promoted && nodes[nd->parent].count > DOTS_BLOCKS;
+        /* what a site's card says beside its layers' values, in one record; of a block its page says it (there are thousands) */
+        b32 card = nd->kind == N_Group;
+        String8 lies = Str8(0, 0), same = Str8(0, 0);
         if (copy_of && !dot) {
             CopySums sums = copies_sum(look, copy_of, of, count);
             if (sums.copy_bytes) {
                 Layer_Value(o, nd->id, "copies", copies_share(sums));
                 said_copies += nd->kind == N_Group;
             }
-            String8 says = nd->kind == N_Group ? copies_say(t.arena, look, sums) : Str8(0, 0);
-            if (says.size) {
-                OutStr(o, Str8Lit("l\t"));
-                OutField(o, nd->id);
-                OutF(o, "\t%.*s\t", Str8Expand(nd->hash));
-                OutField(o, says);
-                OutStr(o, Str8Lit("\n"));
-            }
+            if (card)
+                same = copies_say(t.arena, look, sums);
         }
         Layer_Value(o, nd->id, "age", middle_of(births, count));
         said_age += nd->kind == N_Group;
         if (count > 1 && !dot) {
             u64 value;
-            String8 says = Str8(0, 0); /* on its card; of a block its page says it (there are thousands) */
-            b32 card = nd->kind == N_Group;
             if (look->reach) {
                 Steps s = steps_to(units, look, of, count);
                 value = s.all ? Max((u64)s.far * 100 / s.all, 1ull) : 0; /* (a layer's value is never 0) */
                 if (card)
-                    says = steps_say(t.arena, s);
+                    lies = steps_say(t.arena, s);
             } else {
                 b32 moves;
                 Spread s = chunks_tight(units, look, of, count, &moves);
                 value = Spread_Layer(&s);
                 if (card)
-                    says = Types_Tight(t.arena, &s, moves);
-            }
-            if (says.size) {
-                OutStr(o, Str8Lit("l\t"));
-                OutField(o, nd->id);
-                OutF(o, "\t%.*s\t", Str8Expand(nd->hash));
-                OutField(o, says);
-                OutStr(o, Str8Lit("\n"));
+                    lies = Types_Tight(t.arena, &s, moves);
             }
             if (value) {
                 Layer_Value(o, nd->id, "spread", value);
                 said_spread += nd->kind == N_Group;
             }
+        }
+        if (lies.size || same.size) {
+            OutStr(o, Str8Lit("l\t"));
+            OutField(o, nd->id);
+            OutF(o, "\t%.*s\t", Str8Expand(nd->hash));
+            OutField(o, lies.size && same.size ? Str8Cat3(t.arena, lies, Str8Lit(" "), same) : lies.size ? lies : same);
+            OutStr(o, Str8Lit("\n"));
         }
         if (!known)
             continue;
