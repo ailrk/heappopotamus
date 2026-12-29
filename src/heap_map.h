@@ -181,6 +181,7 @@ struct Map {
     u64 parts_of, parts_born;
     MapLit lit;      /* what was chosen in the grain before (Map_SetLit) */
     u32 found_pages; /* and that of what was looked for (Map_Found) */
+    b32 halts;       /* boxes have the tab TAB_HALT (Map_SetHalts) */
     u32 texts_pages; /* the program's own tab of all texts in its memory has so many; 0: there is none (Map_Texts) */
     struct TypesKept
         *types;    /* by type: what the runtime said last, and each type's place (heap_types.c); 0: never asked */

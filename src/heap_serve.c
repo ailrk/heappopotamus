@@ -30,6 +30,7 @@
  */
 
 #define _GNU_SOURCE
+#include "heap_halts.h"
 #include "heap_look.h"
 #include "heap_memory.h"
 #include "heap_search.h"
@@ -302,21 +303,30 @@ typedef struct {
     b32 view_new;  /* a view came that shows other chunks: say so at the next `changed` */
     /* news (says): what is to be told in the window's log, until it asks */
     Out news;
-    u64 lost_told;            /* events lost, as last told */
-    b32 paused;               /* the window paused (Space): the map as it was then, the view still followed */
-    Halt *halt;               /* the program is held for it (0: it runs on) */
-    b32 halt_tried;           /* that was tried in this pause: once */
-    u8 halt_not[256];         /* and why it isn't held, or no more */
-    b32 moved;                /* and as it was later than that: only pages were kept of then (look_whole) */
-    u8 moved_to[16];          /* the grain chosen at that moment, in the menu's words */
-    b32 moved_late;           /* it had ended by then: nothing to be read of it */
-    b32 kinds_told;           /* what each kind of change means here, told (once, after open) */
-    b32 marks_told;           /* what changed in the map as it is now, told: asked again, nothing did */
-    u64 rate_events, rate_ms; /* events taken and when, at the last stats: events a second since */
-    b32 ended_told;           /* the program's end, told */
-    b32 end_read;             /* and that it is being read by type: it is told when that is through */
-    b32 ended_still;          /* it has ended, and its other threads were stopped, for good */
-    b32 ended_tried;          /* that was tried */
+    u64 lost_told;    /* events lost, as last told */
+    b32 paused;       /* the window paused (Space): the map as it was then, the view still followed */
+    Halt *halt;       /* the program is held for it (0: it runs on) */
+    b32 halt_tried;   /* that was tried in this pause: once */
+    u8 halt_not[256]; /* and why it isn't held, or no more */
+    Halts *halts;     /* what it is to be halted at by itself; 0: it has no tap that could */
+    b32 met_halt;     /* one of these was met: it stands, by the tap, until the window has paused and goes on */
+    b32 met_paused;   /* the window has */
+    b32 window_halts; /* it knows of halts (`can-halt` in its first refresh) */
+    u64 met_ms;
+    WhenMet met;
+    u8 met_why[256], met_at[512]; /* a sentence, and the box */
+    b32 met_tried;                /* that was done, and what came of it is: */
+    Halt *met_held;               /* all its threads, taken by the model's thread as soon as it stood (met_hold) */
+    b32 moved;                    /* and as it was later than that: only pages were kept of then (look_whole) */
+    u8 moved_to[16];              /* the grain chosen at that moment, in the menu's words */
+    b32 moved_late;               /* it had ended by then: nothing to be read of it */
+    b32 kinds_told;               /* what each kind of change means here, told (once, after open) */
+    b32 marks_told;               /* what changed in the map as it is now, told: asked again, nothing did */
+    u64 rate_events, rate_ms;     /* events taken and when, at the last stats: events a second since */
+    b32 ended_told;               /* the program's end, told */
+    b32 end_read;                 /* and that it is being read by type: it is told when that is through */
+    b32 ended_still;              /* it has ended, and its other threads were stopped, for good */
+    b32 ended_tried;              /* that was tried */
     /* index-delta: what the window was sent last */
     Arena *owners_arena;
     Owners owners;
@@ -931,11 +941,123 @@ internal void halt_begin(Session *s, Arena *arena) {
     halt_why(s, Str8Lit("each time it was stopped a thread stood in the middle of malloc"));
 }
 
+/* ---- halted at something that happened (heap_halts.h) ---- */
+
+/* It stands in the tap: its threads that allocate nothing are held, too. By the model's thread, in the same millisecond: the window
+ * asks the next time in 800 */
+internal void met_hold(void *of) {
+    Session *s = of;
+    Arena *arena = ArenaAlloc(MB(1));
+    Halt *held = 0;
+    /* (It may have been let go a moment ago, and not every thread yet. A thread that can't be stopped takes a second at each try, and
+     * meanwhile nobody reads what the program tells: that once) */
+    for (u64 begun = OS_NowMs(); !held && OS_NowMs() - begun < 100;) {
+        String8 error;
+        held = Halt_Begin(Proc_Pid(s->proc), !Proc_Attached(s->proc), HALT_ASKED_MS, arena, &error);
+        struct timespec ts = { 0, 5000000 };
+        if (!held)
+            nanosleep(&ts, 0);
+    }
+    /* (not to be held, by gdb say: whoever allocates stands all the same) */
+    s->met_held = held;
+    __atomic_store_n(&s->met_tried, b_true, __ATOMIC_RELEASE);
+    ArenaRelease(arena);
+}
+
+/* what the model's thread holds is ours from now on; it is on its way as soon as the program stands, and takes a second at most */
+internal Halt *met_taken(Session *s) {
+    for (u32 i = 0; i < 20000 && !__atomic_load_n(&s->met_tried, __ATOMIC_ACQUIRE); i++) {
+        struct timespec ts = { 0, 100000 };
+        nanosleep(&ts, 0);
+    }
+    Halt *held = s->met_held;
+    s->met_held = 0;
+    __atomic_store_n(&s->met_tried, b_false, __ATOMIC_RELEASE);
+    return held;
+}
+
+/* the threads are about to go on by themselves: then the tap's word, too */
+internal void met_left(void *of) {
+    Session *s = of;
+    Model_GoOn(s->model, s->met.nth);
+}
+
+/* it goes on: first the tap's word, then the threads */
+internal void met_end(Session *s) {
+    if (!s->met_halt)
+        return;
+    s->met_halt = s->met_paused = b_false;
+    Model_GoOn(s->model, s->met.nth);
+    halt_end(s);
+}
+
+/* has it been halted since the last question? *of a sentence and a place, and it is for us to let it go on */
+internal void met_see(Session *s, Arena *arena) {
+    WhenMet now;
+    b32 stands = s->halts && Model_Halted(s->model, &now, 0);
+    /* (it went on by itself, as nobody asked or in the middle of an answer: then what held it ends, too. It may stand anew by now) */
+    if (s->met_halt && (!stands || now.nth != s->met.nth))
+        met_end(s);
+    if (!stands || s->met_halt)
+        return;
+    s->met_halt = b_true;
+    s->met_paused = b_false;
+    s->met_ms = OS_NowMs();
+    Halt *held = met_taken(s);
+    s->met = now;
+    if (s->halt) /* (a pause holds it already: then it couldn't, and is none) */
+        Halt_End(held);
+    else
+        s->halt = held;
+    if (s->halt)
+        Halt_OnLeave(s->halt, met_left, s);
+    String8 why, place;
+    Halts_Met(s->halts, &s->met, arena, &why, &place);
+    if (s->look) {
+        s->met.stack = Halts_Calls(s->look, s->proc, &s->met.stack);
+        s->met.before = Halts_Calls(s->look, s->proc, &s->met.before);
+    }
+    snprintf((char *)s->met_why, sizeof(s->met_why), "%.*s", Str8Expand(why));
+    snprintf((char *)s->met_at, sizeof(s->met_at), "%.*s", Str8Expand(place));
+    s->built_ms = 0; /* (the map is to be of this moment) */
+    if (!s->window_halts)
+        say(s, place,
+            Str8F(arena, "**the program stands still**: %.*s. Press Space twice and it runs on", Str8Expand(why)));
+}
+
+/* the end of a refresh's first line: that it stands, why and where */
+internal void met_out(Session *s, Out *o) {
+    OutStr(o, Str8Lit("\thalted\t"));
+    OutField(o, Str8C((char const *)s->met_why));
+    OutStr(o, Str8Lit("\t"));
+    OutField(o, Str8C((char const *)s->met_at));
+}
+
+internal b32 met_page(Session *s, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans) {
+    if (!s->halts || k != 1 || !s->look || !Halts_For(id))
+        return b_false;
+    u32 count;
+    HaltRow *rows = Halts_Rows(s->halts, s->look, s->proc, arena, id, &count);
+    b32 here = s->met_halt && (Str8Match(id, Str8Lit(".")) || Str8Match(id, Str8C((char const *)s->met_at)));
+    Map_HaltPage(s->map, s->proc, arena, rows, count, here ? Str8C((char const *)s->met_why) : Str8(0, 0),
+                 &s->met.stack, s->met.freed_before ? &s->met.before : 0, text, spans);
+    return b_true;
+}
+
 internal void session_close(Session *s) {
+    if (s->halts)
+        Model_OnHalt(s->model, 0, 0);
+    met_end(s);
+    Halts_Release(s->halts);
+    s->halts = 0;
     halt_end(s);        /* (before anybody waits for the program) */
     Bpf_Detach(s->bpf); /* first: its thread feeds the model */
     s->bpf = 0;
     Model_Stop(s->model);
+    /* (its thread may have held the program just now, and nobody has taken that over) */
+    Halt_End(s->met_held);
+    s->met_held = 0;
+    s->met_tried = b_false;
     Proc_Stop(s->proc);
     if (s->map)
         Map_Release(s->map);
@@ -1100,6 +1222,11 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
     s->watch = Watch_Make(s->proc, s->model);
     s->live = Memory_Live(s->proc);
     Map_SetRelative(s->map, b_true);
+    if (!s->bpf && Proc_Ring(s->proc)) {
+        s->halts = Halts_Make();
+        Map_SetHalts(s->map, b_true);
+        Model_OnHalt(s->model, met_hold, s);
+    }
     /* let it get going, so the first map is not empty: until its allocations pause, a second at most */
     u64 last = ~0ull;
     for (u32 quiet = 0, i = 0; quiet < 3 && i < 20; i++) {
@@ -1672,6 +1799,8 @@ internal b32 page_made(Session *s, Arena *arena, String8 id, String8 tab, u64 k,
         *spans = Str8(0, 0);
     } else if (Str8Match(tab, Str8Lit(TAB_TEXTS)))
         known = Str8Match(id, Str8Lit(".")) && texts_page(s, arena, k, panel, key, text, spans);
+    else if (Str8Match(tab, Str8Lit(TAB_HALT)))
+        known = !panel && met_page(s, arena, id, k, text, spans);
     else if (Str8Match(tab, Str8Lit(TAB_FOUND)))
         known = Str8Match(id, Str8Lit(".")) && found_page(s, arena, k, panel, key, text, spans);
     else if (!tab.size)
@@ -1777,6 +1906,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         OutStr(o, Str8Lit("no program open (ask `open` first)"));
         return Str8Lit("no");
     }
+    met_see(s, arena);
     if (Str8Match(word, Str8Lit("refresh"))) {
         /* refresh [FLAGS \n VIEW]: CHANGED MS PARSED [HALT] (PARSED: the chunks whose memory was read, those shown), then
          * what there is to tell, a line each. Asked every look, the view with it when that changed: built
@@ -1793,11 +1923,22 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
                 paused = b_true;
             else if (Str8Match(w, Str8Lit("halt")))
                 halt = b_true;
+            else if (Str8Match(w, Str8Lit("can-halt")))
+                s->window_halts = b_true;
             else if (Str8Match(w, Str8Lit("all")))
                 s->built_ms = 0; /* look at everything this time */
         }
+        /* It stands by itself: until the window, which may not know of it yet, has paused and goes on again; or hasn't paused in all
+         * the time that a halt lasts unasked */
+        if (s->met_halt &&
+            (paused ? s->halt && !halt_holds(s) : s->met_paused || OS_NowMs() - s->met_ms > HALT_ASKED_MS))
+            met_end(s);
+        /* (halted in a pause that held nothing: the pause is of this moment from now on) */
+        if (s->met_halt && paused && !s->met_paused && s->paused)
+            s->paused = s->moved = b_false;
+        s->met_paused = s->met_halt && paused;
         /* (told to pause without `halt` after all, or not at all: it goes on) */
-        if (!paused || !halt)
+        if ((!paused || !halt) && !s->met_halt)
             halt_end(s);
         if (!paused)
             s->halt_tried = b_false;
@@ -1805,9 +1946,10 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         if (paused && !s->paused) {
             /* the map stays as it is now; events go on being taken (nothing queues up). Held, it is looked at anew: the map is of
              * the moment that it stands in */
-            if (halt)
+            if (halt && !s->met_halt)
                 halt_begin(s, arena);
-            stands = s->halt != 0;
+            s->halt_tried = s->halt_tried || s->met_halt;
+            stands = s->halt != 0 || s->met_halt;
             if (stands)
                 s->built_ms = 0;
             if (!s->built || stands)
@@ -1836,7 +1978,9 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             OutF(o, "%u\t%llu\t%u", sight || stands ? 1 : 0, (unsigned long long)Map_LastMs(s->map),
                  Map_Promoted(s->map));
             /* asked for, how it stands: `halted`, or why it isn't */
-            if (halt) {
+            if (s->met_halt) {
+                met_out(s, o);
+            } else if (halt) {
                 OutStr(o, Str8Lit("\t"));
                 OutField(o, halt_holds(s) ? Str8Lit("halted") : Str8C((char const *)s->halt_not));
             }
@@ -1858,6 +2002,10 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
              : more  ? 2
                      : 0,
              (unsigned long long)Map_LastMs(s->map), Map_Promoted(s->map));
+        if (s->met_halt)
+            met_out(s, o);
+        else if (s->halts && s->look && s->look->alive)
+            Halts_Arm(s->halts, s->look, s->proc);
         String8 news = OutString(&s->news);
         if (news.size || s->built)
             OutStr(o, Str8Lit("\n"));
@@ -1936,7 +2084,14 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         b32 done = b_false;
         if (!Str8Match(op[0], Str8Lit("write")))
             message = Str8Lit("heappopotamus writes a page's bytes and fields (`write`), nothing else");
-        else if (Map_IsChoice(op[1]))
+        else if (Halts_IsEdit(op[1])) {
+            if (!s->halts || !s->look) {
+                message = Str8Lit("only a program that is opened with the tap can be halted so");
+            } else {
+                done = Halts_Set(s->halts, s->look, arena, op[1], op[3], &undo, &message);
+                Halts_Arm(s->halts, s->look, s->proc);
+            }
+        } else if (Map_IsChoice(op[1]))
             /* (what a chunk is read as: nothing is written into the program) */
             done = Map_Choose(s->map, s->proc, arena, op[1], op[3], &undo, &message);
         else {
@@ -1993,17 +2148,23 @@ void Heap_Serve(void) {
         Out o = OutMake();
         /* A window sends its next question ahead of the answer for one thing alone, that the program is to go on: then it goes on
          * in the middle of the answer. (Come with this one it is here already) */
-        if (s->halt && in->at < in->len)
+        if (in->at < in->len) {
+            met_end(s);
             halt_end(s);
+        }
         if (s->halt) {
             Halt_Longer(s->halt, HALT_ANSWER_MS);
             Halt_Watch(s->halt, in->fd);
         }
+        if (s->met_halt)
+            Model_HaltFor(s->model, HALT_ANSWER_MS);
         String8 answer = serve_one(s, t.arena, word, body, &o);
         if (s->halt) {
             Halt_Watch(s->halt, -1);
             Halt_Longer(s->halt, HALT_ASKED_MS);
         }
+        if (s->met_halt)
+            Model_HaltFor(s->model, HALT_ASKED_MS);
         wire_write(answer, OutString(&o));
         if (trace.size) {
             u64 done_ms = OS_NowMs();

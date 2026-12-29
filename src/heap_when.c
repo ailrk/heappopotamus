@@ -12,9 +12,10 @@ typedef struct {
 
 typedef struct {
     WhenKind kind;
+    u32 tag;
     u64 addr, most, live;
-    b32 passed; /* When_MoreLive: said already */
-    b32 over;   /* When_Freed: it was */
+    u64 high; /* When_MoreLive: so many were told, or are no matter */
+    b32 over; /* When_Freed: it was */
 } Cond;
 
 struct When {
@@ -142,7 +143,11 @@ When *When_Make(WhenCond const *conds, u32 count) {
     u64 all = 0;
     b32 twice = b_false;
     for (u32 i = 0; i < w->count; i++) {
-        w->conds[i] = (Cond){ .kind = conds[i].kind, .addr = conds[i].addr, .most = conds[i].most };
+        w->conds[i] = (Cond){ .kind = conds[i].kind,
+                              .tag = conds[i].tag,
+                              .addr = conds[i].addr,
+                              .most = conds[i].most,
+                              .high = Max(conds[i].most, conds[i].high) };
         all += conds[i].path_count;
         twice = twice || conds[i].kind == When_FreedTwice;
     }
@@ -196,6 +201,7 @@ internal Freed *freed_slot(When const *w, u64 addr) {
 internal void met_by(When const *w, u32 cond, u64 addr, u64 size, Stack const *stack, WhenMet *met, b32 *any) {
     if (!*any)
         *met = (WhenMet){ .cond = cond,
+                          .tag = w->conds[cond].tag,
                           .kind = w->conds[cond].kind,
                           .addr = addr,
                           .size = size,
@@ -211,9 +217,9 @@ b32 When_Alloc(When *w, u64 addr, u64 size, Stack const *stack, WhenMet *met) {
         if ((c->kind != When_Allocated && c->kind != When_MoreLive) || !of_paths(w, i, stack, size))
             continue;
         c->live++;
-        if (c->kind == When_MoreLive && (c->live <= c->most || c->passed))
+        if (c->kind == When_MoreLive && c->live <= c->high)
             continue;
-        c->passed = b_true;
+        c->high = c->live;
         met_by(w, i, addr, size, stack, met, &any);
     }
     /* (given out anew: whoever frees it now frees this one) */
@@ -228,7 +234,6 @@ b32 When_Free(When *w, u64 addr, Stack const *by, Stack const *made, u64 size, W
         Cond *c = &w->conds[i];
         if (c->kind == When_MoreLive && made && c->live && of_paths(w, i, made, size)) {
             c->live--;
-            c->passed = c->passed && c->live > c->most;
         } else if (c->kind == When_Freed && !c->over && made && c->addr == addr) {
             c->over = b_true;
             met_by(w, i, addr, size, by, met, &any);
