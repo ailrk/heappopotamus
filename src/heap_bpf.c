@@ -37,6 +37,9 @@
 #include "heap_bpf_waits_o.h" /* and those that can wait for our word, for kernels that have bpf_loop */
 
 #define FRAMES 8 /* heap_bpf.bpf.c's */
+/* a heap that can't be read just then is walked again after 1 ms, 2, 4 ... so long at most; if to stop it and walk takes no longer than that */
+#define AGAIN_MS      16
+#define AGAIN_WALK_MS 50
 
 /* what the probes write: heap_bpf.bpf.c's struct event */
 typedef struct {
@@ -634,19 +637,38 @@ Bpf *Bpf_Begin(Proc *p, Model *m, Arena *arena, u64 each, WalkStats *walked, Str
     Bpf *b = Bpf_Attach(p, m, 0, 0, arena, error);
     if (!b)
         return 0;
-    ArenaTemp t = ScratchGet(&arena, 1);
-    if (!Proc_Pause(p)) {
-        *error = Str8F(arena, "process %d could not be paused to read its heap: %.*s", Proc_Pid(p),
-                       Str8Expand(Proc_WhyNotPaused(p)));
+    /* nothing of a walk is kept until the last one: what the program did before that, the probes told */
+    u64 back = 0;
+    b32 missed = b_false;
+    for (u32 again_ms = 1;; again_ms *= 2) {
+        if (again_ms > 1)
+            nanosleep(&(struct timespec){ 0, (long)(again_ms / 2) * 1000000 }, 0);
+        u64 begun = OS_NowMs();
+        if (!Proc_Pause(p)) {
+            /* (it could be the time before: once more, as without this it would have been attached to by now) */
+            if (again_ms > 1 && !missed) {
+                missed = b_true;
+                continue;
+            }
+            *error = Str8F(arena, "process %d could not be paused to read its heap: %.*s", Proc_Pid(p),
+                           Str8Expand(Proc_WhyNotPaused(p)));
+            Bpf_Detach(b);
+            return 0;
+        }
+        Bpf_Drain(b);
+        ArenaTemp t = ScratchGet(&arena, 1);
+        u32 n = 0;
+        Chunk *before = Heap_Walk(p, Proc_Maps(p, t.arena), t.arena, each, &n, walked);
+        back += walked->back_from_swap;
+        /* (if it takes long, to stop all its threads or to walk, it isn't done again: the program stands still for it each time) */
+        b32 again = walked->caught && again_ms <= AGAIN_MS && OS_NowMs() - begun <= AGAIN_WALK_MS;
+        if (!again)
+            Model_Seed(m, before, n, walked->left_out);
+        Proc_Resume(p);
         ScratchRelease(t);
-        Bpf_Detach(b);
-        return 0;
+        if (!again)
+            break;
     }
-    Bpf_Drain(b);
-    u32 n = 0;
-    Chunk *before = Heap_Walk(p, Proc_Maps(p, t.arena), t.arena, each, &n, walked);
-    Model_Seed(m, before, n, walked->left_out);
-    Proc_Resume(p);
-    ScratchRelease(t);
+    walked->back_from_swap = back;
     return b;
 }
