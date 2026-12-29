@@ -31,6 +31,8 @@ void Halts_Arm(Halts *h, Look *look, Proc *p);
 void Halts_Met(Halts *h, WhenMet const *met, Arena *arena, String8 *why, String8 *place);
 /* that isn't asked for any more (WhenCond.tag). Its box; empty: it wasn't */
 String8 Halts_Unset(Halts *h, u32 tag, Arena *arena);
+/* Another program runs in its place: nothing is asked for any more of the boxes and blocks of the one before. Of how many was it? */
+u32 Halts_Another(Halts *h);
 
 /* the program's own calls of a stack: without the tap's, which come first */
 Stack Halts_Calls(Look const *look, Proc *p, Stack const *stack);

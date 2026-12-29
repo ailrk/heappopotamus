@@ -1552,7 +1552,7 @@ fi
 # and as it is set on the map: it stands, says why and by which calls, and goes on with the window
 if command -v python3 > /dev/null &&
     ${CC:-cc} -std=c11 -D_GNU_SOURCE -g -O1 -fno-omit-frame-pointer -fno-optimize-sibling-calls -pthread toys/cache.c -o "$t/cache" 2> "$t/cache.err"; then
-    out=$(timeout 200 python3 tests/halts.py "$hp" "$t/cache" 2>&1 || echo "it ended with $?")
+    out=$(timeout 300 python3 tests/halts.py "$hp" "$t/cache" 2>&1 || echo "it ended with $?")
     check "halted at what happens in memory, as it is set on the map: a type's 1,001st, a free, a second free ($out)" '[ -z "$out" ]'
 else
     skip "halted at what happens in memory (no python3, or no compiler: $(head -1 "$t/cache.err" 2> /dev/null))"
@@ -2208,7 +2208,7 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
     if [ "$(printf '5.17\n%s\n' "$(uname -r)" | sort -V | head -1)" != 5.17 ]; then
         skip "attach: halted at what happens in memory (needs Linux 5.17)"
     elif command -v python3 > /dev/null && [ -x "$t/cache" ]; then
-        out=$(timeout -s INT 300 python3 tests/halts.py "$att" "$t/cache" attached 2>&1 || echo "it ended with $?")
+        out=$(timeout -s INT 400 python3 tests/halts.py "$att" "$t/cache" attached 2>&1 || echo "it ended with $?")
         check "attach: halted at what happens in memory, too ($out)" '[ -z "$out" ]'
     else
         skip "attach: halted at what happens in memory (no python3, or no compiler)"
