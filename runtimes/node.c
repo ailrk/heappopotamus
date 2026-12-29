@@ -1663,6 +1663,7 @@ typedef struct V8Census {
     HeapType *types;
     u32 count, cap, shapes;
     RtCache by_key;
+    RtCache not_own;      /* the same for what isn't the program's own, once by_key is full */
     RtCache shape;        /* the plain objects' shapes that have a type of their own; and some that found no room */
     RtCache many;         /* functions that have a type of their own */
     RtCache lost;         /* what led to nothing in a reading (v8_lost_one) */
@@ -1738,6 +1739,9 @@ internal b32 v8_kind_is(V8 const *v, u32 type, char const *name) {
 internal u32 v8_census_add(V8Census *c, HeapType type, b32 undecided) {
     b32 found;
     u64 *slot = Rt_CacheSlot(&c->by_key, Str8Hash(type.key) | 1, &found);
+    /* (what isn't the program's own has room left when its classes have taken all: which is met first is chance) */
+    if (!slot && type.whose != Whose_Own)
+        slot = Rt_CacheSlot(&c->not_own, Str8Hash(type.key) | 1, &found);
     if (found && *slot)
         return (u32)*slot - 1;
     if (!slot)
@@ -2071,6 +2075,7 @@ internal b32 v8_heap_read(Proc *p, V8 *v, Arena *arena, u64 until, V8Heap *h) {
         c->types = PushArrayNoZero(c->arena, HeapType, c->cap);
         c->undecided = PushArray(c->arena, u8, c->cap);
         c->by_key = Rt_CacheMake(c->arena, 1 << 16);
+        c->not_own = Rt_CacheMake(c->arena, 1 << 14);
         c->shape = Rt_CacheMake(c->arena, 1 << 13);
         c->many = Rt_CacheMake(c->arena, 1 << 16);
         c->lost = Rt_CacheMake(c->arena, 1 << 16);
