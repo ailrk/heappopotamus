@@ -106,7 +106,9 @@ typedef struct {
 
 typedef struct {
     Arena *arena;
-    String8 index;
+    b32 made;      /* it was built, and has an index */
+    Out said;      /* the index, as it was written */
+    String8 index; /* the same; none any more once the next build has begun */
     Place *places; /* by key */
     u32 place_count;
     BuiltBucket *buckets;
@@ -161,6 +163,8 @@ typedef struct {
 } Build;
 
 void Build_LetGo(Build *b); /* all it has, and its look; it can be built in again */
+void Build_LetIndexGo(Build *b);
+void Build_Say(Build *b, Out o); /* its index; o is the build's then */
 
 /* a site's (or a region's) bytes over the last GROW_TICKS steps of GROW_STEP ms, the least and the most of each:
  * what the layer `growing` is told from. A few kilobytes, whatever the heap */

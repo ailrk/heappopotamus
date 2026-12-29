@@ -62,8 +62,21 @@ Map *Map_Make(void) {
     return map;
 }
 
+void Build_LetIndexGo(Build *b) {
+    if (b->said.arena)
+        OutRelease(&b->said);
+    b->index = Str8(0, 0);
+}
+
+void Build_Say(Build *b, Out o) {
+    b->said = o;
+    b->index = OutString(&b->said);
+    b->made = b->index.size != 0;
+}
+
 void Build_LetGo(Build *b) {
     Arena *arena = b->arena;
+    Build_LetIndexGo(b);
     Look_Release(b->look);
     ArenaClear(arena);
     MemZero(b, sizeof(*b));
@@ -78,10 +91,10 @@ void Map_Forget(Map *map) {
 
 void Map_Release(Map *map) {
     Types_Release(map);
-    ArenaRelease(map->builds[0].arena);
-    ArenaRelease(map->builds[1].arena);
-    Look_Release(map->builds[0].look);
-    Look_Release(map->builds[1].look);
+    for (u32 i = 0; i < 2; i++) {
+        Build_LetGo(&map->builds[i]);
+        ArenaRelease(map->builds[i].arena);
+    }
     ArenaRelease(map->keep);
 }
 
@@ -387,7 +400,7 @@ internal void split_range(Cut *cut, u32 i0, u32 i1, Range range) {
 
 /* the bucket with an id in a build: its range, if it is of the group `key`; false if none */
 internal b32 held_range(Build *was, String8 id, String8 key, Range *range) {
-    if (!was->index.size || !id.size)
+    if (!was->made || !id.size)
         return b_false;
     if (Str8HasPrefix(id, Str8Lit("0x"))) {
         /* a chunk: the bucket it was in */
@@ -1869,7 +1882,7 @@ internal void texts_make(Map *map, Build *b, Build *prev, TNode *nodes, u32 firs
             } else if (was) {
                 memo->prev = Str8Copy(arena, was->prev);
                 memo->changed_ms = was->changed_ms;
-            } else if (prev->index.size && chunks[cn->chunk].born_ns != BORN_BEFORE &&
+            } else if (prev->made && chunks[cn->chunk].born_ns != BORN_BEFORE &&
                        chunks[cn->chunk].born_ns > prev->latest_born) {
                 memo->changed_ms = now; /* new since the last look (not one shown again) */
             }
@@ -1956,7 +1969,7 @@ internal void kinds_mark(Build *b, Build *prev, ViewKind view, TNode *nodes, u32
     u32 const *site = look->site;
     b->marks = PushArray(arena, Mark, node_count + 1);
     b->mark_count = node_count;
-    b32 compare = prev->index.size && prev->look != look;
+    b32 compare = prev->made && prev->look != look;
     Chunk const *was = prev->look ? prev->look->chunks : 0;
     u32 nwas = prev->look ? prev->look->count : 0;
     u8 *kind = PushArray(arena, u8, node_count + 1);
@@ -2132,6 +2145,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     Build *b = &map->builds[map->cur];
     Arena *arena = b->arena; /* (empty: let go at the end of the build before) */
     b->look = Look_Keep(look);
+    Build_LetIndexGo(prev); /* (whoever was told it has what it needs of it) */
 
     u32 n = look->count;
     Chunk const *chunks = look->chunks;
@@ -2516,7 +2530,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         }
         for (u32 bi = 0; bi < bucket_total; bi++) {
             TNode *bn = &nodes[bucket_first + bi];
-            BuiltBucket *was = prev->index.size ? built_find(prev, bn->id) : 0;
+            BuiltBucket *was = prev->made ? built_find(prev, bn->id) : 0;
             bx[bi] = (BucketBox){ bn->x,
                                   bn->y,
                                   bn->w,
@@ -2874,8 +2888,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         }
     }
     index_flush(map, &o, b_true);
-    b->index = Str8Copy(arena, OutString(&o));
-    OutRelease(&o);
+    Build_Say(b, o);
     OutRelease(&refs);
     OutRelease(&edges);
     b->live_bytes = stats.live_bytes;
@@ -2935,7 +2948,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     /* what only came into or went out of sight since the last build: a bucket opened or closed by
      * the view, a chunk shown that was alive before (or no longer shown, though still alive). lopan
      * shows these without calling them changes (index-delta's shown and hidden) */
-    if (prev->index.size) {
+    if (prev->made) {
         ArenaTemp t = ScratchGet(&arena, 1);
         u64 *sight = PushArrayNoZero(arena, u64, b->bucket_count + 3 * b->promoted + prev->memo_count + 1);
         u32 ns = 0;
