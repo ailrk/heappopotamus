@@ -62,15 +62,19 @@ static long now_ms(void) {
 
 static void *worker(void *arg) {
     unsigned seed = (unsigned)(long)arg;
-    long every = twice ? 3000 : 200, next = now_ms() + every;
+    long every = twice ? 3000 : 400, last = now_ms(), next = last + every;
     for (long i = 1;; i++) {
         int key = rand_r(&seed) % 100000, at = key % MOST;
         char *answer = malloc((size_t)(200 + key % 200));
         answer[0] = 0;
         pthread_mutex_lock(&lock);
-        if ((long)arg == 1 && i % 100 == 0 && now_ms() >= next) {
+        long now = (long)arg == 1 && i % 100 == 0 ? now_ms() : 0;
+        if (now > last + 300) /* (it stood still for a while: that doesn't count) */
+            next = now + every;
+        last = now ? now : last;
+        if (now >= next) {
             request_timed_out(at, key);
-            next = now_ms() + every;
+            next = now + every;
         } else if (!slots[at] || slots[at]->key != key)
             replace(at, key);
         pthread_mutex_unlock(&lock);
