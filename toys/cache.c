@@ -1,7 +1,8 @@
 /* A cache that is to hold at most 1000 entries, and four threads that ask it. Whoever replaces an entry frees it, but for one that
  * somebody holds: that is left to its last user, and one path forgets it. So once in a while there is an entry more than it knows of.
  * With `twice`: an entry is freed that was freed already. With `child`: one more thread, that can't be stopped, as it waits for a
- * child of vfork. With `letters`: one that has a block for 2 ms, and then none for 8. (To be halted at: tests/halts.py) */
+ * child of vfork. With `letters`: one that has a block for 2 ms, and then none for 8.
+ * With `again`: after 3 s it starts itself anew in its place (exec). (To be halted at: tests/halts.py) */
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -121,6 +122,10 @@ int main(int argc, char **argv) {
         pthread_create(&waits, 0, writes_letters, 0);
     for (long i = 0; i < 4; i++)
         pthread_create(&t[i], 0, worker, (void *)(i + 1));
+    if (argc > 1 && !strcmp(argv[1], "again")) {
+        sleep(3);
+        execv("/proc/self/exe", (char *[]){ "cache", 0 });
+    }
     pthread_join(t[0], 0);
     return 0;
 }

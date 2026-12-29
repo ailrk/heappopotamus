@@ -354,6 +354,19 @@ String8 Halts_Unset(Halts *h, u32 tag, Arena *arena) {
     return Str8Copy(arena, Str8(a->id, a->id_len));
 }
 
+u32 Halts_Another(Halts *h) {
+    u32 n = 0;
+    for (u32 i = 0; i < WHEN_MOST; i++) {
+        Asked *a = &h->asked[i];
+        if (!a->on || a->kind == When_FreedTwice) /* (that is asked of whichever program it is) */
+            continue;
+        a->on = b_false;
+        n++;
+    }
+    h->changed = b_true;
+    return n;
+}
+
 void Halts_Met(Halts *h, WhenMet const *met, Arena *arena, String8 *why, String8 *place) {
     Asked *a = met->tag < WHEN_MOST && h->asked[met->tag].on ? &h->asked[met->tag] : 0;
     *place = a ? Str8Copy(arena, Str8(a->id, a->id_len)) : Str8Lit(".");
