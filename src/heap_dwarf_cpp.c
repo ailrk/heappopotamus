@@ -84,15 +84,15 @@ internal b32 ends_with(String8 s, String8 end) {
 
 /* is an entry of that path? `path` ends with its name, before that is what it is in */
 internal b32 has_path(DwFile const *df, i64 i, String8 path) {
-    for (i64 at = i; at >= 0 && df->dies[at].tag != T_compile_unit; at = Dw_Parent(df, at)) {
-        String8 name = without_args(df->dies[at].name);
-        if (df->dies[at].tag == T_namespace && !name.size)
+    for (i64 at = i; at >= 0 && Die_Tag(df, at) != T_compile_unit; at = Dw_Parent(df, at)) {
+        String8 name = without_args(Die_Name(df, at));
+        if (Die_Tag(df, at) == T_namespace && !name.size)
             name = Str8Lit("_GLOBAL__N_1");
         if (!ends_with(path, name))
             return b_false;
         path = Str8Prefix(path, path.size - name.size);
         if (!path.size)
-            return Dw_Parent(df, at) < 0 || df->dies[Dw_Parent(df, at)].tag == T_compile_unit;
+            return Dw_Parent(df, at) < 0 || Die_Tag(df, Dw_Parent(df, at)) == T_compile_unit;
         if (!ends_with(path, Str8Lit("::")))
             return b_false;
         path = Str8Prefix(path, path.size - 2);
@@ -127,7 +127,7 @@ internal Table *table_of(Tables *all, DwState *s, DwHeap const *heap, Arena *are
     *t = (Table){ .word = word,
                   .path = path,
                   .last = colon == STR8_NOT_FOUND ? path : Str8Skip(path, colon + 1),
-                  .file = (u32)(df - s->files),
+                  .file = Dw_FileNumber(s, df),
                   .unsure = unsure,
                   .kind = NO_KIND };
     (void)Rt_CacheSlot(&all->by_last, Str8Hash(t->last) | 1, &found);
@@ -147,14 +147,8 @@ internal u32 owner_of(Census *c, DwState *s, DwHeap const *heap, u32 file, u64 f
     String8 path;
     u64 vaddr;
     DwFile *df = Proc_FileAddress(heap->p, heap->maps, fn_at, &path, &vaddr) ? Dw_File(heap->p, s, path) : 0;
-    i64 fn = df == &s->files[file] ? Dw_Function(df, vaddr) : -1, is;
-    if (fn < 0 || df->dies[fn].low != vaddr || !Dw_Scopes(df, fn, vaddr, &is, 1))
-        return NO_KIND;
-    /* (Dw_Scopes says the innermost first; the function itself is what its origins lead to) */
-    is = Dw_Origin(df, fn);
-    i64 in = Dw_Parent(df, is);
-    return in >= 0 && (df->dies[in].tag == T_class || df->dies[in].tag == T_struct) ? Kind_OfDie(c, s, file, in)
-                                                                                    : NO_KIND;
+    i64 is = df == Dw_FileAt(s, file) ? Dw_FunctionBegins(df, vaddr) : -1, in = is >= 0 ? Dw_Parent(df, is) : -1;
+    return Die_Tag(df, in) == T_class || Die_Tag(df, in) == T_struct ? Kind_OfDie(c, s, file, in) : NO_KIND;
 }
 
 /* Of several classes with a table's name: the one of which there are functions in the table. A class has its own there, and
@@ -190,16 +184,16 @@ internal u32 told_by_functions(Census *c, DwState *s, DwHeap const *heap, Table 
 
 /* each table's class, looked for in all of them at once: a big program has millions of entries */
 internal void tables_find(Tables *all, Census *c, DwState *s, DwHeap const *heap) {
-    for (u32 f = 0; f < s->file_count; f++) {
-        DwFile *df = &s->files[f];
+    for (u32 f = 0; f < Dw_FileCount(s); f++) {
+        DwFile *df = Dw_FileAt(s, f);
         b32 any = b_false, found;
         for (u32 i = 0; i < all->count; i++)
             any = any || all->items[i].file == f;
-        for (u32 k = 0; any && k < df->count; k++) {
-            Die const *d = &df->dies[k];
-            if ((d->tag != T_class && d->tag != T_struct) || d->decl || !d->name.size)
+        for (i64 k = any ? Die_From(df, 0, T_class, T_struct) : -1; k >= 0;
+             k = Die_From(df, k + 1, T_class, T_struct)) {
+            if (Die_IsDeclared(df, k) || !Die_Name(df, k).size)
                 continue;
-            String8 last = without_args(d->name);
+            String8 last = without_args(Die_Name(df, k));
             (void)Kept_Has(&all->by_last, Str8Hash(last) | 1, &found);
             for (u32 i = 0; found && i < all->count; i++)
                 if (all->items[i].file == f && Str8Match(all->items[i].last, last) &&
@@ -242,7 +236,7 @@ internal void Cpp_SayThemselves(Census *c, DwState *s, DwHeap const *heap) {
     enum {
         BATCH = 512
     };
-    ArenaTemp t = ScratchGet(&c->data, 1);
+    ArenaTemp t = Census_Scratch(c);
     Tables all = { .items = PushArrayNoZero(t.arena, Table, TABLES),
                    .by_word = Rt_CacheMake(t.arena, 1 << 18),
                    .by_last = Rt_CacheMake(t.arena, TABLES * 2) };
@@ -252,7 +246,7 @@ internal void Cpp_SayThemselves(Census *c, DwState *s, DwHeap const *heap) {
         u8 *dst[BATCH];
         u32 len[BATCH], got[BATCH], chunk[BATCH], n = 0;
         for (; at < heap->count && n < BATCH; at++) {
-            if (heap->chunks[at].size < 8 || c->said[at].chosen)
+            if (heap->chunks[at].size < 8 || Census_IsChosen(c, at))
                 continue;
             src[n] = heap->chunks[at].addr;
             dst[n] = (u8 *)&word[n];
@@ -260,12 +254,9 @@ internal void Cpp_SayThemselves(Census *c, DwState *s, DwHeap const *heap) {
             chunk[n++] = at;
         }
         Proc_ReadMany(heap->p, src, dst, len, got, n);
-        if (heap->model)
-            Model_CatchUp(heap->model);
+        Census_CatchUp(c);
         for (u32 i = 0; i < n; i++) {
-            Table const *is = got[i] == 8 && Known_Lives(heap->model, &c->all[chunk[i]])
-                                  ? table_of(&all, s, heap, t.arena, word[i])
-                                  : 0;
+            Table const *is = got[i] == 8 && Census_Lives(c, chunk[i]) ? table_of(&all, s, heap, t.arena, word[i]) : 0;
             of[chunk[i]] = is ? (u32)(is - all.items) + 1 : 0;
         }
     }
@@ -274,12 +265,11 @@ internal void Cpp_SayThemselves(Census *c, DwState *s, DwHeap const *heap) {
     for (u32 i = 0; all.count && i < heap->count; i++) {
         Table const *is = of[i] ? &all.items[of[i] - 1] : 0;
         Chunk const *chunk = &heap->chunks[i];
-        if (!is || is->kind == NO_KIND || c->kinds[is->kind].size > chunk->size)
+        if (!is || is->kind == NO_KIND || Kind_At(c, is->kind)->size > chunk->size)
             continue;
-        u64 size = c->kinds[is->kind].size, rest = chunk->size % size;
+        u64 size = Kind_At(c, is->kind)->size, rest = chunk->size % size;
         b32 whole = !rest || (chunk->born_ns == BORN_BEFORE && rest < ROUNDED_BY);
-        c->said[i].itself = is->kind;
-        c->said[i].itself_many = whole ? so_many(heap->p, chunk, is->word, size) : 0;
+        Census_SaysItself(c, i, is->kind, whole ? so_many(heap->p, chunk, is->word, size) : 0);
     }
     ScratchRelease(t);
 }
@@ -287,8 +277,8 @@ internal void Cpp_SayThemselves(Census *c, DwState *s, DwHeap const *heap) {
 /* ---- the library's containers ---- */
 
 i64 Cpp_RoomFor(DwFile *df, i64 i) {
-    String8 name = df->dies[i].name;
-    if (!Cpp_Is(&df->dies[i]))
+    String8 name = Die_Name(df, i);
+    if (!Die_Is(df, i, &Language_Cpp))
         return -1;
     if (!Str8HasPrefix(name, Str8Lit("__aligned_membuf<")) && !Str8HasPrefix(name, Str8Lit("__aligned_buffer<")))
         return Libcxx_RoomFor(df, i);
@@ -311,7 +301,7 @@ enum {
 };
 
 internal String8 Cpp_NodeName(Arena *arena, DwFile *df, i64 i) {
-    String8 name = df->dies[i].name;
+    String8 name = Die_Name(df, i);
     static char const *const in[] = { "a set", "a list", "a hash set", "a shared_ptr" };
     static char const *const clang[] = { "__tree_node<", "__list_node<", "__hash_node<", "__shared_ptr_emplace<" };
     u64 off;
@@ -336,58 +326,83 @@ b32 Cpp_IsNode(String8 name) {
     return Libcxx_IsNode(name);
 }
 
+/* the entries of the nodes in a file, each name once; 0: not looked for yet */
+typedef struct {
+    i64 *entries;
+    u32 count;
+} Nodes;
+
+/* what is kept while a census lasts */
+typedef struct {
+    u32 chars; /* the kind of C++'s letters, + 2; 1: the program has none; 0: not looked for yet */
+    u32 files;
+    Nodes *of; /* by file */
+} Kept;
+
+internal Kept *kept(Census *c, DwState *s) {
+    Kept *k = Census_Kept(c, &Language_Cpp, sizeof(Kept));
+    if (Dw_FileCount(s) > k->files) { /* (more were read since) */
+        Nodes *more = PushArray(Census_Arena(c), Nodes, Dw_FileCount(s));
+        if (k->files)
+            MemCopy(more, k->of, k->files * sizeof(Nodes));
+        k->of = more;
+        k->files = Dw_FileCount(s);
+    }
+    return k;
+}
+
 /* the entries of a file's nodes, looked for once */
-internal void nodes_read(Census *c, DwState *s, u32 file) {
+internal Nodes nodes_read(Census *c, DwState *s, u32 file) {
     enum {
         NODES = 1 << 14
     };
-    DwFile *df = &s->files[file];
-    ArenaTemp t = ScratchGet(&c->data, 1);
+    DwFile *df = Dw_FileAt(s, file);
+    ArenaTemp t = Census_Scratch(c);
     RtCache names = Rt_CacheMake(t.arena, NODES * 2);
     i64 *found = PushArrayNoZero(t.arena, i64, NODES);
     u32 count = 0;
-    for (u32 i = 0; i < df->count && count < NODES; i++) {
-        Die const *d = &df->dies[i];
-        if ((d->tag != T_struct && d->tag != T_class) || d->decl || !Cpp_Is(d) || !Cpp_IsNode(d->name))
+    for (i64 i = Die_From(df, 0, T_struct, T_class); i >= 0 && count < NODES;
+         i = Die_From(df, i + 1, T_struct, T_class)) {
+        if (Die_IsDeclared(df, i) || !Die_Is(df, i, &Language_Cpp) || !Cpp_IsNode(Die_Name(df, i)))
             continue;
         b32 seen;
-        (void)Rt_CacheSlot(&names, Str8Hash(d->name) | 1, &seen);
+        (void)Rt_CacheSlot(&names, Str8Hash(Die_Name(df, i)) | 1, &seen);
         if (!seen)
             found[count++] = i;
     }
-    c->nodes[file] = PushArrayNoZero(c->data, i64, count + 1);
-    MemCopy(c->nodes[file], found, count * sizeof(i64));
-    c->node_count[file] = count;
-    c->nodes_read[file] = b_true;
+    Nodes out = { PushArrayNoZero(Census_Arena(c), i64, count + 1), count };
+    MemCopy(out.entries, found, count * sizeof(i64));
     ScratchRelease(t);
+    return out;
 }
 
 /* The kind of a container's nodes: of those made for the very type that the container is made for. Its name alone may be
  * another's of another namespace: the container's own name has it whole */
 internal u32 node_of(Census *c, DwState *s, u32 file, i64 container, String8 param, u32 which) {
-    DwFile *df = &s->files[file];
+    DwFile *df = Dw_FileAt(s, file);
     i64 of = Dw_TypeFor(df, container, param);
     of = of >= 0 ? Dw_Strip(df, of) : -1;
     if (of < 0)
         return NO_KIND;
-    if (!c->nodes_read[file])
-        nodes_read(c, s, file);
+    Nodes *nodes = &kept(c, s)->of[file];
+    if (!nodes->entries)
+        *nodes = nodes_read(c, s, file);
     String8 const name = Str8C(node_types[which].name);
-    for (u32 i = 0; i < c->node_count[file]; i++) {
-        i64 node = c->nodes[file][i];
-        String8 its = df->dies[node].name;
+    for (u32 i = 0; i < nodes->count; i++) {
+        i64 node = nodes->entries[i];
+        String8 its = Die_Name(df, node);
         if (!Str8HasPrefix(its, name))
             continue;
         i64 in = Dw_TypeFor(df, node, Str8C(node_types[which].param));
         in = in >= 0 ? Dw_Strip(df, in) : -1;
-        if (in < 0 || Dw_Size(df, in) != Dw_Size(df, of) || !Str8Match(df->dies[in].name, df->dies[of].name))
+        if (in < 0 || Dw_Size(df, in) != Dw_Size(df, of) || !Str8Match(Die_Name(df, in), Die_Name(df, of)))
             continue;
         its = Str8Skip(its, name.size);
         usize end = Str8FindByteRev(its, node_types[which].flag ? ',' : '>');
         its = end == STR8_NOT_FOUND ? its : Str8Prefix(its, end);
         while (its.size && its.str[its.size - 1] == ' ')
             its = Str8Prefix(its, its.size - 1);
-        if (Str8FindSubstr(df->dies[container].name, its) != STR8_NOT_FOUND)
+        if (Str8FindSubstr(Die_Name(df, container), its) != STR8_NOT_FOUND)
             return Kind_OfDie(c, s, file, node);
     }
     return NO_KIND;
@@ -403,18 +418,18 @@ b32 Cpp_IsNodeBase(Kind const *is) {
 }
 
 internal u32 Cpp_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *out, u32 before, u32 count) {
-    if (c->types[file].types[type].kind != DwType_Struct)
+    if (Census_Type(c, file, type)->kind != DwType_Struct)
         return count;
-    i64 die = c->trees[file].die_of[type];
+    i64 die = Census_Entry(c, file, type);
     count = Libcxx_Pointers(c, s, file, die, off, out, before, count);
-    String8 const name = s->files[file].dies[die].name;
+    String8 const name = Die_Name(Dw_FileAt(s, file), die);
     u32 its = count - before;
     KindPtr *own = &out[before];
     if (!Str8HasPrefix(name, Str8Lit("_")))
         return count;
     /* (which are the base's: a node begins with those) */
     u32 bases = 0;
-    while (bases < its && own[bases].to != NO_KIND && Cpp_IsNodeBase(&c->kinds[own[bases].to]))
+    while (bases < its && own[bases].to != NO_KIND && Cpp_IsNodeBase(Kind_At(c, own[bases].to)))
         bases++;
     if (Str8HasPrefix(name, Str8Lit("_Rb_tree_node<")) && bases >= 3) {
         own[0].to = NO_KIND; /* the one above: the first's is where the owner is */
@@ -440,9 +455,9 @@ internal u32 Cpp_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, Ki
     } else if (Str8HasPrefix(name, Str8Lit("_Hashtable<"))) {
         u32 node = node_of(c, s, file, die, Str8Lit("_Value"), Node_Hash);
         for (u32 i = 0; i < its && node != NO_KIND; i++)
-            if (own[i].to != NO_KIND && Str8Match(c->kinds[own[i].to].name, Str8Lit("_Hash_node_base")))
+            if (own[i].to != NO_KIND && Str8Match(Kind_At(c, own[i].to)->name, Str8Lit("_Hash_node_base")))
                 own[i].to = node;
-        if (its && own[0].to != NO_KIND && c->kinds[own[0].to].row)
+        if (its && own[0].to != NO_KIND && Kind_At(c, own[0].to)->row)
             own[0].len_at = own[0].off + 8 + 1; /* (how many places it has: right behind it) */
     } else if (Str8HasPrefix(name, Str8Lit("_Vector_base<")) && its == 3 && own[0].to != NO_KIND) {
         /* the first, behind the last, behind the room */
@@ -451,7 +466,7 @@ internal u32 Cpp_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, Ki
         return before + 1;
     } else if (Str8HasPrefix(name, Str8Lit("_Deque_base<")) && its == 9 && own[8].off == own[0].off + QUEUE_BYTES - 8) {
         /* its list of blocks, how many it has room for; then from where to where it is filled (Cpp_QueueMet) */
-        u32 of = Kind_OfDie(c, s, file, Dw_TypeFor(&s->files[file], die, Str8Lit("_Tp")));
+        u32 of = Kind_OfDie(c, s, file, Dw_TypeFor(Dw_FileAt(s, file), die, Str8Lit("_Tp")));
         if (of != NO_KIND && own[0].to != NO_KIND) {
             own[0].blocks = of + 1;
             own[0].queue = QUEUE_BYTES;
@@ -473,7 +488,7 @@ internal void Cpp_QueueMet(Census *c, Proc *p, u8 const *queue, KindPtr const *p
         BLOCKS = 1 << 16
     };
     /* the list and its room; two places: in a block, where that begins and ends, and which of the list it is */
-    u64 w[QUEUE_BYTES / 8], each = c->kinds[kind].size;
+    u64 w[QUEUE_BYTES / 8], each = Kind_At(c, kind)->size;
     for (u32 i = 0; i < ArrayCount(w); i++)
         w[i] = GetLE(queue + i * 8, 8);
     u64 from = w[2], from_begin = w[3], from_end = w[4], from_at = w[5], to = w[6], to_begin = w[7], to_at = w[9];
@@ -485,10 +500,9 @@ internal void Cpp_QueueMet(Census *c, Proc *p, u8 const *queue, KindPtr const *p
     if (count > BLOCKS)
         return;
     List_Met(c, w[0], list, (ListSays){ .items = count, .first = (from_at - w[0]) / 8, .maybe = maybe });
-    ArenaTemp t = ScratchGet(&c->data, 1);
+    ArenaTemp t = Census_Scratch(c);
     u8 *blocks = Rt_ReadBytes(p, t.arena, from_at, (u32)count * 8);
-    if (c->model)
-        Model_CatchUp(c->model);
+    Census_CatchUp(c);
     for (u64 i = 0; blocks && i < count; i++) {
         u64 first = i ? 0 : (from - from_begin) / each, end = i + 1 < count ? room : (to - to_begin) / each;
         if (end >= first)
@@ -499,33 +513,35 @@ internal void Cpp_QueueMet(Census *c, Proc *p, u8 const *queue, KindPtr const *p
 }
 
 /* C++'s own, or C's, which it shares its letters and its allocator with? */
-internal b32 not_others(Die const *d) {
-    return d->c || Cpp_Is(d);
+internal b32 not_others(DwFile const *df, i64 i) {
+    return Die_IsC(df, i) || Die_Is(df, i, &Language_Cpp);
 }
 
 /* the kind of C++'s letters, from any file of the program's that has them */
 internal u32 chars(Census *c, DwState *s) {
+    Kept *k = kept(c, s);
     u32 kind = NO_KIND;
-    for (u32 f = 0; f < s->file_count && !c->chars && kind == NO_KIND; f++)
-        for (u32 i = 0; i < s->files[f].count && kind == NO_KIND; i++)
-            if (not_others(&s->files[f].dies[i]) && s->files[f].dies[i].tag == T_base &&
-                Str8Match(s->files[f].dies[i].name, Str8Lit("char")))
+    for (u32 f = 0; f < Dw_FileCount(s) && !k->chars && kind == NO_KIND; f++) {
+        DwFile *df = Dw_FileAt(s, f);
+        for (i64 i = Die_From(df, 0, T_base, 0); i >= 0 && kind == NO_KIND; i = Die_From(df, i + 1, T_base, 0))
+            if (not_others(df, i) && Str8Match(Die_Name(df, i), Str8Lit("char")))
                 kind = Kind_OfDie(c, s, f, i);
-    if (!c->chars)
-        c->chars = kind == NO_KIND ? 1 : kind + 2;
-    return c->chars > 1 ? c->chars - 2 : NO_KIND;
+    }
+    if (!k->chars)
+        k->chars = kind == NO_KIND ? 1 : kind + 2;
+    return k->chars > 1 ? k->chars - 2 : NO_KIND;
 }
 
 /* Is a function of the library, or none of the program's C++? Past one that isn't nobody is asked: what a program's own
  * allocator asks for is no list */
 internal b32 of_library(DwFile const *df, i64 fn) {
-    if (df->dies[fn].c || Str8HasPrefix(df->dies[fn].name, Str8Lit("operator new")))
+    if (Die_IsC(df, fn) || Str8HasPrefix(Die_Name(df, fn), Str8Lit("operator new")))
         return b_true; /* (malloc itself, and who counts it) */
     i64 at = fn;
-    for (i64 up = Dw_Parent(df, at); up >= 0 && df->dies[up].tag != T_compile_unit; up = Dw_Parent(df, at))
+    for (i64 up = Dw_Parent(df, at); up >= 0 && Die_Tag(df, up) != T_compile_unit; up = Dw_Parent(df, at))
         at = up;
-    return df->dies[at].tag == T_namespace &&
-           (Str8Match(df->dies[at].name, Str8Lit("std")) || Str8Match(df->dies[at].name, Str8Lit("__gnu_cxx")));
+    return Die_Tag(df, at) == T_namespace &&
+           (Str8Match(Die_Name(df, at), Str8Lit("std")) || Str8Match(Die_Name(df, at), Str8Lit("__gnu_cxx")));
 }
 
 internal u32 Cpp_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, Room *room) {
@@ -534,9 +550,9 @@ internal u32 Cpp_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, Ro
         SCOPES = 64
     };
     /* (its call site alone says less: that is a function, and may have put several of the library's into it) */
-    if (!heap->model)
+    Stack frames;
+    if (!Makers_Stack(heap, chunk, &frames))
         return NO_KIND;
-    Stack frames = Model_Stack(heap->model, heap->chunks[chunk].stack);
     for (u32 up = 0; up < Min(frames.nframes, (u32)FRAMES); up++) {
         u64 pc = frames.frames[up];
         DwFile *df;
@@ -544,7 +560,7 @@ internal u32 Cpp_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, Ro
         u32 deep = Makers_FunctionsAt(s, heap, pc, &df, scopes, SCOPES);
         if (!deep) {
             /* (the library itself comes without debug info: a text's functions are told by their names) */
-            ArenaTemp t = ScratchGet(&c->data, 1);
+            ArenaTemp t = Census_Scratch(c);
             String8 written = Proc_Symbol(heap->p, heap->maps, pc, t.arena).written;
             b32 text = Str8HasPrefix(written, Str8Lit("_ZNSt7__cxx1112basic_stringIc")) ||
                        Str8HasPrefix(written, Str8Lit("_ZNSt3__112basic_stringIc"));
@@ -554,29 +570,29 @@ internal u32 Cpp_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, Ro
         }
         b32 library = b_true;
         for (u32 i = 0; i < deep && library; i++) {
-            if (!not_others(&df->dies[scopes[i]]))
+            if (!not_others(df, scopes[i]))
                 return NO_KIND;
-            i64 in = Str8Match(df->dies[scopes[i]].name, Str8Lit("allocate")) ? Dw_Parent(df, scopes[i]) : -1;
-            if (in >= 0 && (Str8HasPrefix(df->dies[in].name, Str8Lit("__new_allocator<")) ||
-                            Str8HasPrefix(df->dies[in].name, Str8Lit("new_allocator<")) ||
-                            (Str8HasPrefix(df->dies[in].name, Str8Lit("allocator<")) && of_library(df, scopes[i])))) {
+            i64 in = Str8Match(Die_Name(df, scopes[i]), Str8Lit("allocate")) ? Dw_Parent(df, scopes[i]) : -1;
+            if (in >= 0 && (Str8HasPrefix(Die_Name(df, in), Str8Lit("__new_allocator<")) ||
+                            Str8HasPrefix(Die_Name(df, in), Str8Lit("new_allocator<")) ||
+                            (Str8HasPrefix(Die_Name(df, in), Str8Lit("allocator<")) && of_library(df, scopes[i])))) {
                 i64 is = Dw_TypeFor(df, in, Str8Lit("_Tp"));
-                u32 kind = Kind_OfDie(c, s, (u32)(df - s->files), is);
+                u32 kind = Kind_OfDie(c, s, Dw_FileNumber(s, df), is);
                 is = is >= 0 ? Dw_Strip(df, is) : -1;
                 /* (clang's std::function has what it calls apart, one of it) */
-                b32 one = is >= 0 && Str8HasPrefix(df->dies[is].name, Str8Lit("__func<"));
-                b32 list = kind != NO_KIND && !one && !c->kinds[kind].node && c->kinds[kind].kind != Type_Bytes;
+                b32 one = is >= 0 && Str8HasPrefix(Die_Name(df, is), Str8Lit("__func<"));
+                b32 list = kind != NO_KIND && !one && !Kind_At(c, kind)->node && Kind_At(c, kind)->kind != Type_Bytes;
                 *room = list ? Room_List : Room_One;
                 return kind;
             }
             /* (a text's own functions ask for nothing else, though the one that does may be the library's, not to be seen here) */
             in = Dw_Parent(df, scopes[i]);
-            if (in >= 0 && Str8HasPrefix(df->dies[in].name, Str8Lit("basic_string<char,")))
+            if (in >= 0 && Str8HasPrefix(Die_Name(df, in), Str8Lit("basic_string<char,")))
                 return chars(c, s);
             /* (a std::function has what it calls apart, if that is big) */
-            in = Str8HasPrefix(df->dies[scopes[i]].name, Str8Lit("_M_create")) ? Dw_Parent(df, scopes[i]) : -1;
-            if (in >= 0 && Str8HasPrefix(df->dies[in].name, Str8Lit("_Base_manager<")))
-                return Kind_OfDie(c, s, (u32)(df - s->files), Dw_TypeFor(df, in, Str8Lit("_Functor")));
+            in = Str8HasPrefix(Die_Name(df, scopes[i]), Str8Lit("_M_create")) ? Dw_Parent(df, scopes[i]) : -1;
+            if (in >= 0 && Str8HasPrefix(Die_Name(df, in), Str8Lit("_Base_manager<")))
+                return Kind_OfDie(c, s, Dw_FileNumber(s, df), Dw_TypeFor(df, in, Str8Lit("_Functor")));
             library = of_library(df, scopes[i]);
         }
         if (!library)

@@ -3,7 +3,7 @@
 
 /* What the two files share that know Rust's library: heap_dwarf_rust.c (its memory), heap_dwarf_rust_short.c (its values) */
 
-#include "heap_dwarf_heap.h"
+#include "heap_lang.h"
 
 extern Language const Language_Rust;
 /* is a type or a function of Rust's own library? */

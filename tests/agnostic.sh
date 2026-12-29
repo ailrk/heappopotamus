@@ -10,7 +10,7 @@ cd "${1:-.}" || exit 2
 # These know Rust's or C++'s own library. That goes to plugins with ABI 7. The list only gets shorter: a file that has
 # none any more is to be taken out, and it is empty before the version after 0.5.0
 to_move='
-heap_dwarf_cpp.c heap_dwarf_cpp_short.c heap_dwarf_heap.h heap_dwarf_rust.c heap_dwarf_rust_short.c heap_dwarf_say.c heap_look.c
+heap_dwarf_cpp.c heap_dwarf_cpp_short.c heap_dwarf_rust.c heap_dwarf_rust_short.c heap_dwarf_say.c heap_look.c
 heap_lang.c heap_lang_rust.h
 '
 # and this one stays: how a compiler writes a function's name into a file is that format's, as C++'s and Rust's manglings

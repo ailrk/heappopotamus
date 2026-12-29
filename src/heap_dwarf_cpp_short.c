@@ -10,7 +10,7 @@
 /* the type of a member; -1: there is none */
 internal i64 member_type(DwFile *df, i64 i, char const *name) {
     i64 member = i >= 0 ? Dw_Member(df, i, name) : -1;
-    return member >= 0 && df->dies[member].type ? Dw_At(df, df->dies[member].type) : -1;
+    return Die_Type(df, member);
 }
 
 /* what one of a variant's is wrapped in, taken off */
@@ -18,7 +18,7 @@ internal i64 unwrapped(DwFile *df, i64 type) {
     i64 core = type >= 0 ? Dw_Strip(df, type) : -1;
     if (core < 0)
         return type;
-    String8 name = df->dies[core].name;
+    String8 name = Die_Name(df, core);
     i64 in = Str8HasPrefix(name, Str8Lit("_Uninitialized<")) ? Dw_TypeFor(df, core, Str8Lit("_Type"))
              : Str8HasPrefix(name, Str8Lit("__alt<"))        ? member_type(df, core, "__value")
                                                              : -1;
@@ -37,9 +37,9 @@ u32 Cpp_VariantsOf(DwFile *df, i64 i, i64 *types, u32 most) {
     } const known[] = { { "_Variadic_union<", "_M_first", "_M_rest" }, { "__union<", "__head", "__tail" } };
     for (u32 k = 0; k < ArrayCount(known); k++) {
         u32 count = 0;
-        for (i64 in = i; in >= 0 && df->dies[in].tag == T_union && count < MOST; count++) {
+        for (i64 in = i; in >= 0 && Die_Tag(df, in) == T_union && count < MOST; count++) {
             i64 first =
-                Str8HasPrefix(df->dies[in].name, Str8C(known[k].name)) ? member_type(df, in, known[k].first) : -1;
+                Str8HasPrefix(Die_Name(df, in), Str8C(known[k].name)) ? member_type(df, in, known[k].first) : -1;
             if (first < 0)
                 break;
             if (count < most)
@@ -54,18 +54,18 @@ u32 Cpp_VariantsOf(DwFile *df, i64 i, i64 *types, u32 most) {
 }
 
 b32 Cpp_OneOf(DwFile *df, i64 i, OneOf *out) {
-    Die const *d = &df->dies[i];
-    if (!Cpp_Is(d) || (d->tag != T_struct && d->tag != T_class))
+    if (!Die_Is(df, i, &Language_Cpp) || (Die_Tag(df, i) != T_struct && Die_Tag(df, i) != T_class))
         return b_false;
-    b32 maybe = Str8HasPrefix(d->name, Str8Lit("_Optional_payload_base<"));
-    b32 gcc = Str8HasPrefix(d->name, Str8Lit("_Variant_storage<")), clang = Str8HasPrefix(d->name, Str8Lit("__base<"));
-    if (Str8HasPrefix(d->name, Str8Lit("__optional_destruct_base<"))) {
+    b32 maybe = Str8HasPrefix(Die_Name(df, i), Str8Lit("_Optional_payload_base<"));
+    b32 gcc = Str8HasPrefix(Die_Name(df, i), Str8Lit("_Variant_storage<")),
+        clang = Str8HasPrefix(Die_Name(df, i), Str8Lit("__base<"));
+    if (Str8HasPrefix(Die_Name(df, i), Str8Lit("__optional_destruct_base<"))) {
         /* (clang's optional: a union without a name, of what is in it and a letter for none) */
         u64 off = 0;
         i64 flag = Dw_Member(df, i, "__engaged_"), its = Libcxx_OptionalOf(df, i, &off);
-        if (flag < 0 || its < 0 || df->dies[flag].value < 0)
+        if (flag < 0 || its < 0 || Die_Value(df, flag) < 0)
             return b_false;
-        *out = (OneOf){ .off = off, .at = (u64)df->dies[flag].value, .first = 1, .count = 1, .at_size = 1 };
+        *out = (OneOf){ .off = off, .at = (u64)Die_Value(df, flag), .first = 1, .count = 1, .at_size = 1 };
         out->type[0] = its;
         return b_true;
     }
@@ -73,13 +73,13 @@ b32 Cpp_OneOf(DwFile *df, i64 i, OneOf *out) {
         return b_false;
     i64 them = Dw_Member(df, i, maybe ? "_M_payload" : gcc ? "_M_u" : "__data");
     i64 which = Dw_Member(df, i, maybe ? "_M_engaged" : gcc ? "_M_index" : "__index");
-    if (them < 0 || which < 0 || df->dies[them].value < 0 || df->dies[which].value < 0 || !df->dies[them].type ||
-        !df->dies[which].type)
+    if (them < 0 || which < 0 || Die_Value(df, them) < 0 || Die_Value(df, which) < 0 || Die_Type(df, them) < 0 ||
+        Die_Type(df, which) < 0)
         return b_false;
-    i64 in = Dw_Strip(df, Dw_At(df, df->dies[them].type));
-    *out = (OneOf){ .off = (u64)df->dies[them].value,
-                    .at = (u64)df->dies[which].value,
-                    .at_size = (u32)Dw_Size(df, Dw_At(df, df->dies[which].type)) };
+    i64 in = Dw_Strip(df, Die_Type(df, them));
+    *out = (OneOf){ .off = (u64)Die_Value(df, them),
+                    .at = (u64)Die_Value(df, which),
+                    .at_size = (u32)Dw_Size(df, Die_Type(df, which)) };
     if (maybe) {
         out->type[0] = unwrapped(df, member_type(df, in, "_M_value"));
         out->first = 1;
@@ -187,10 +187,10 @@ String8 Cpp_ShortName(Arena *arena, String8 name) {
 
 String8 Cpp_Entry(Arena *arena, DwFile *df, i64 pair) {
     i64 is = Dw_Strip(df, pair);
-    if (is < 0 || !Str8HasPrefix(df->dies[is].name, Str8Lit("pair<")))
+    if (is < 0 || !Str8HasPrefix(Die_Name(df, is), Str8Lit("pair<")))
         return Str8(0, 0);
     i64 key = Dw_TypeFor(df, is, Str8Lit("_T1")), value = Dw_TypeFor(df, is, Str8Lit("_T2"));
-    if (key < 0 || value < 0 || df->dies[key].tag != T_const)
+    if (key < 0 || value < 0 || Die_Tag(df, key) != T_const)
         return Str8(0, 0); /* (a set of pairs: a map's key can't be changed) */
     return Str8F(arena, "%.*s -> %.*s", Str8Expand(Cpp_ShortName(arena, Dw_Name(arena, df, key))),
                  Str8Expand(Cpp_ShortName(arena, Dw_Name(arena, df, value))));
@@ -200,26 +200,25 @@ String8 Cpp_Entry(Arena *arena, DwFile *df, i64 pair) {
 
 internal b32 is_word(DwFile *df, i64 t) {
     i64 core = Dw_Strip(df, t);
-    return core >= 0 && (df->dies[core].tag == T_pointer || df->dies[core].tag == T_base) && Dw_Size(df, core) == 8;
+    return core >= 0 && (Die_Tag(df, core) == T_pointer || Die_Tag(df, core) == T_base) && Dw_Size(df, core) == 8;
 }
 
 /* a member by its name, in a struct or in whatever that is made of: its type, and where it is from there; -1: none.
  * word: only a pointer or a number of 8 bytes */
 internal i64 found_in(DwFile *df, i64 t, char const *name, b32 word, u32 depth, u64 *off) {
     i64 core = t >= 0 ? Dw_Strip(df, t) : -1;
-    if (core < 0 || depth > 8 || (df->dies[core].tag != T_struct && df->dies[core].tag != T_class))
+    if (core < 0 || depth > 8 || (Die_Tag(df, core) != T_struct && Die_Tag(df, core) != T_class))
         return -1;
-    for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > df->dies[core].depth; k++) {
-        Die const *m = &df->dies[k];
-        if (m->depth != df->dies[core].depth + 1 || (m->tag != T_member && m->tag != T_inheritance) || !m->type ||
-            m->value < 0)
+    for (i64 k = Die_Child(df, core); k >= 0; k = Die_Next(df, k)) {
+        if ((Die_Tag(df, k) != T_member && Die_Tag(df, k) != T_inheritance) || Die_Type(df, k) < 0 ||
+            Die_Value(df, k) < 0)
             continue;
-        i64 type = Dw_At(df, m->type);
+        i64 type = Die_Type(df, k);
         u64 in = 0;
-        b32 it = Str8Match(m->name, Str8C(name)) && (!word || is_word(df, type));
+        b32 it = Str8Match(Die_Name(df, k), Str8C(name)) && (!word || is_word(df, type));
         i64 is = it ? type : found_in(df, type, name, word, depth + 1, &in);
         if (is >= 0) {
-            *off = (u64)m->value + in;
+            *off = (u64)Die_Value(df, k) + in;
             return is;
         }
     }
@@ -249,13 +248,12 @@ internal b32 line_of(DwFile *df, i64 i, Line *out) {
         { "shared_ptr<", Line_Pointer, b_false, "_M_ptr", 0, 0, 0 },
         { "weak_ptr<", Line_Pointer, b_false, "_M_ptr", 0, 0, 0 },
     };
-    Die const *d = &df->dies[i];
-    if (!Cpp_Is(d) || (d->tag != T_struct && d->tag != T_class))
+    if (!Die_Is(df, i, &Language_Cpp) || (Die_Tag(df, i) != T_struct && Die_Tag(df, i) != T_class))
         return b_false;
     if (Libcxx_Line(df, i, out))
         return b_true;
     for (u32 k = 0; k < ArrayCount(known); k++) {
-        if (!Str8HasPrefix(d->name, Str8C(known[k].name)))
+        if (!Str8HasPrefix(Die_Name(df, i), Str8C(known[k].name)))
             continue;
         *out = (Line){ .kind = known[k].kind, .keys = known[k].keys, .of = -1 };
         /* (another's, of the same name, has no such members: they are called as no program may call its own) */
@@ -264,7 +262,7 @@ internal b32 line_of(DwFile *df, i64 i, Line *out) {
             return b_false;
         if (known[k].kind == Line_Pointer) {
             first = Dw_Strip(df, first);
-            out->of = df->dies[first].type ? Dw_Strip(df, Dw_At(df, df->dies[first].type)) : -1;
+            out->of = Die_Type(df, first) >= 0 ? Dw_Strip(df, Die_Type(df, first)) : -1;
             return b_true;
         }
         if (!known[k].param)
@@ -284,16 +282,15 @@ internal b32 is_wide(DwFile *df, i64 t, u32 depth) {
     i64 core = Dw_Strip(df, t);
     if (core < 0 || depth > 6)
         return b_false;
-    Die const *d = &df->dies[core];
-    if (d->tag == T_base)
+    if (Die_Tag(df, core) == T_base)
         return Dw_Size(df, core) == 16;
-    if (d->tag == T_array)
-        return d->type && is_wide(df, Dw_At(df, d->type), depth + 1);
-    if (d->tag != T_struct && d->tag != T_class && d->tag != T_union)
+    if (Die_Tag(df, core) == T_array)
+        return Die_Type(df, core) >= 0 && is_wide(df, Die_Type(df, core), depth + 1);
+    if (Die_Tag(df, core) != T_struct && Die_Tag(df, core) != T_class && Die_Tag(df, core) != T_union)
         return b_false;
-    for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth; k++)
-        if ((df->dies[k].tag == T_member || df->dies[k].tag == T_inheritance) && df->dies[k].depth == d->depth + 1 &&
-            df->dies[k].type && is_wide(df, Dw_At(df, df->dies[k].type), depth + 1))
+    for (i64 k = Die_Child(df, core); k >= 0; k = Die_Next(df, k))
+        if ((Die_Tag(df, k) == T_member || Die_Tag(df, k) == T_inheritance) && Die_Type(df, k) >= 0 &&
+            is_wide(df, Die_Type(df, k), depth + 1))
             return b_true;
     return b_false;
 }
@@ -348,11 +345,11 @@ internal String8 item_said(ShortIn const *in, Line const *line, u8 const *b, u32
     i64 pair = line->keys ? Dw_Strip(df, line->of) : -1;
     if (pair >= 0 && Cpp_Entry(in->arena, df, pair).size) {
         i64 key = Dw_Member(df, pair, "first"), value = Dw_Member(df, pair, "second");
-        if (key >= 0 && value >= 0 && df->dies[key].value >= 0 && df->dies[value].value >= 0) {
-            i64 key_is = Dw_At(df, df->dies[key].type), value_is = Dw_At(df, df->dies[value].type);
+        if (key >= 0 && value >= 0 && Die_Value(df, key) >= 0 && Die_Value(df, value) >= 0) {
+            i64 key_is = Die_Type(df, key), value_is = Die_Type(df, value);
             return Str8F(in->arena, "%.*s: %.*s",
-                         Str8Expand(Short_Item(in, key_is, b + df->dies[key].value, Dw_Size(df, key_is), deep)),
-                         Str8Expand(Short_Item(in, value_is, b + df->dies[value].value, Dw_Size(df, value_is), deep)));
+                         Str8Expand(Short_Item(in, key_is, b + Die_Value(df, key), Dw_Size(df, key_is), deep)),
+                         Str8Expand(Short_Item(in, value_is, b + Die_Value(df, value), Dw_Size(df, value_is), deep)));
         }
     }
     return Short_Item(in, line->of, b, line->each, deep);
@@ -473,18 +470,17 @@ internal i64 one_of_in(DwFile *df, i64 core, u64 *at) {
     for (u32 i = 0; i < LEVELS && core >= 0; i++) {
         i64 only = -1;
         u32 count = 0;
-        for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > df->dies[core].depth; k++) {
-            Die const *m = &df->dies[k];
-            if ((m->tag != T_inheritance && m->tag != T_member) || m->depth != df->dies[core].depth + 1 || !m->type ||
-                m->value < 0 || Dw_Size(df, Dw_At(df, m->type)) <= 1)
+        for (i64 k = Die_Child(df, core); k >= 0; k = Die_Next(df, k)) {
+            if ((Die_Tag(df, k) != T_inheritance && Die_Tag(df, k) != T_member) || Die_Type(df, k) < 0 ||
+                Die_Value(df, k) < 0 || Dw_Size(df, Die_Type(df, k)) <= 1)
                 continue;
             only = k;
             count++;
         }
         if (count != 1)
             return -1;
-        *at += (u64)df->dies[only].value;
-        core = Dw_Strip(df, Dw_At(df, df->dies[only].type));
+        *at += (u64)Die_Value(df, only);
+        core = Dw_Strip(df, Die_Type(df, only));
         OneOf of;
         if (core >= 0 && Cpp_OneOf(df, core, &of))
             return core;
@@ -494,8 +490,7 @@ internal i64 one_of_in(DwFile *df, i64 core, u64 *at) {
 
 b32 Cpp_Short(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, Short *out) {
     DwFile *df = in->df;
-    Die const *d = &df->dies[core];
-    if (!Cpp_Is(d))
+    if (!Die_Is(df, core, &Language_Cpp))
         return b_false;
     /* what is in it is all that it is: one of several, the room for one, a container's node */
     OneOf of;
@@ -509,11 +504,11 @@ b32 Cpp_Short(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, Shor
         }
         its = of.type[which - of.first];
         at = of.off;
-    } else if (its < 0 && Str8HasPrefix(d->name, Str8Lit("_")) && Cpp_IsNode(d->name)) {
+    } else if (its < 0 && Str8HasPrefix(Die_Name(df, core), Str8Lit("_")) && Cpp_IsNode(Die_Name(df, core))) {
         its = found_in(df, core, "_M_storage", b_false, 0, &at);
         its = its >= 0 ? its : Libcxx_InNode(df, core, &at);
-    } else if (its < 0 &&
-               (Str8HasPrefix(d->name, Str8Lit("optional<")) || Str8HasPrefix(d->name, Str8Lit("variant<")))) {
+    } else if (its < 0 && (Str8HasPrefix(Die_Name(df, core), Str8Lit("optional<")) ||
+                           Str8HasPrefix(Die_Name(df, core), Str8Lit("variant<")))) {
         its = one_of_in(df, core, &at);
     }
     if (its >= 0) {

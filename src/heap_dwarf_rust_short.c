@@ -9,14 +9,13 @@
 /* a struct's member by name, or (name 0) the first that has a size: its type, and *off more by where it is; -1: none */
 internal i64 member(DwFile *df, i64 t, char const *name, u64 *off) {
     i64 core = t >= 0 ? Dw_Strip(df, t) : -1;
-    for (u32 k = (u32)core + 1; core >= 0 && k < df->count && df->dies[k].depth > df->dies[core].depth; k++) {
-        Die const *m = &df->dies[k];
-        if (m->tag != T_member || m->depth != df->dies[core].depth + 1 || !m->type || m->value < 0)
+    for (i64 k = Die_Child(df, core); k >= 0; k = Die_Next(df, k)) {
+        if (Die_Tag(df, k) != T_member || Die_Type(df, k) < 0 || Die_Value(df, k) < 0)
             continue;
-        i64 is = Dw_At(df, m->type);
-        if (name ? !Str8Match(m->name, Str8C(name)) : !Dw_Size(df, is))
+        i64 is = Die_Type(df, k);
+        if (name ? !Str8Match(Die_Name(df, k), Str8C(name)) : !Dw_Size(df, is))
             continue;
-        *off += (u64)m->value;
+        *off += (u64)Die_Value(df, k);
         return is;
     }
     return -1;
@@ -25,9 +24,8 @@ internal i64 member(DwFile *df, i64 t, char const *name, u64 *off) {
 /* how many members with a size it has */
 internal u32 member_count(DwFile *df, i64 core) {
     u32 count = 0;
-    for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > df->dies[core].depth; k++)
-        count += df->dies[k].tag == T_member && df->dies[k].depth == df->dies[core].depth + 1 && df->dies[k].type &&
-                 Dw_Size(df, Dw_At(df, df->dies[k].type)) > 0;
+    for (i64 k = Die_Child(df, core); k >= 0; k = Die_Next(df, k))
+        count += Die_Tag(df, k) == T_member && Die_Type(df, k) >= 0 && Dw_Size(df, Die_Type(df, k)) > 0;
     return count;
 }
 
@@ -36,15 +34,16 @@ internal i64 inner(DwFile *df, i64 t, char const *name, u64 *off, u32 deep) {
     i64 core = t >= 0 ? Dw_Strip(df, t) : -1;
     if (core < 0 || deep > 8)
         return -1;
-    Die const *d = &df->dies[core];
-    if (name ? d->tag == T_struct && Str8HasPrefix(d->name, Str8C(name)) : d->tag == T_pointer)
+    if (name ? Die_Tag(df, core) == T_struct && Str8HasPrefix(Die_Name(df, core), Str8C(name))
+             : Die_Tag(df, core) == T_pointer)
         return core;
-    for (u32 k = (u32)core + 1; d->tag == T_struct && k < df->count && df->dies[k].depth > d->depth; k++) {
-        Die const *m = &df->dies[k];
-        if (m->tag != T_member || m->depth != d->depth + 1 || !m->type || m->value < 0)
+    if (Die_Tag(df, core) != T_struct)
+        return -1;
+    for (i64 k = Die_Child(df, core); k >= 0; k = Die_Next(df, k)) {
+        if (Die_Tag(df, k) != T_member || Die_Type(df, k) < 0 || Die_Value(df, k) < 0)
             continue;
-        u64 at = *off + (u64)m->value;
-        i64 found = inner(df, Dw_At(df, m->type), name, &at, deep + 1);
+        u64 at = *off + (u64)Die_Value(df, k);
+        i64 found = inner(df, Die_Type(df, k), name, &at, deep + 1);
         if (found >= 0) {
             *off = at;
             return found;
@@ -86,7 +85,7 @@ internal b32 number(DwFile *df, i64 t, char const *name, u8 const *b, u64 size, 
 b32 Rust_IsDropped(DwFile *df, i64 core, u8 const *b, u64 size, u64 *off) {
     u64 strong, weak;
     *off = 16;
-    return Lang_Of(&df->dies[core]) == &Language_Rust && df->dies[core].tag == T_struct &&
+    return Die_Is(df, core, &Language_Rust) && Die_Tag(df, core) == T_struct &&
            number(df, core, "strong", b, size, &strong) && number(df, core, "weak", b, size, &weak) && !strong &&
            Rust_IsLibrary(df, core);
 }
@@ -179,15 +178,15 @@ internal String8 tree_first(ShortIn const *in, i64 tree, u8 const *b, u64 size, 
     if (!room || key < 0 || at + room > size)
         return unread;
     i64 some = Dw_VariantOf(df, Dw_Strip(df, root), b + at, room, &which, &which_len);
-    if (some < 0 || !df->dies[some].type || df->dies[some].value < 0)
+    if (some < 0 || Die_Type(df, some) < 0 || Die_Value(df, some) < 0)
         return unread;
-    at += (u64)df->dies[some].value;
-    i64 node = member(df, Dw_At(df, df->dies[some].type), "__0", &at);
+    at += (u64)Die_Value(df, some);
+    i64 node = member(df, Die_Type(df, some), "__0", &at);
     if (node < 0 || at + Dw_Size(df, node) > size || !number(df, node, "height", b + at, size - at, &height) ||
         height > LEVELS)
         return unread;
     i64 pointer = inner(df, node, 0, &at, 0);
-    i64 leaf = pointer >= 0 && df->dies[pointer].type ? Dw_At(df, df->dies[pointer].type) : -1;
+    i64 leaf = Die_Type(df, pointer);
     u64 each = leaf >= 0 ? Dw_Size(df, leaf) : 0, keys = 0, values = 0, count = 0;
     if (!each || each > SHORT_READ || at + 8 > size || member(df, leaf, "keys", &keys) < 0 ||
         member(df, leaf, "vals", &values) < 0)
@@ -280,17 +279,9 @@ internal i64 behind(ShortIn const *in, u64 vtable) {
     DwFile *df = in->df;
     String8 path;
     u64 vaddr;
-    if (!in->maps || !Proc_FileAddress(in->p, *in->maps, vtable, &path, &vaddr) || !Str8Match(path, df->path))
+    if (!in->maps || !Proc_FileAddress(in->p, *in->maps, vtable, &path, &vaddr) || !Str8Match(path, Dw_Path(df)))
         return -1;
-    for (u32 i = 0; i < df->global_count; i++) {
-        Die const *v = &df->dies[df->globals[i]];
-        if (v->addr != vaddr || Lang_Of(v) != &Language_Rust || !v->type)
-            continue;
-        i64 table = Dw_At(df, v->type);
-        if (table >= 0 && df->dies[table].tag == T_struct && df->dies[table].origin)
-            return Dw_At(df, df->dies[table].origin);
-    }
-    return -1;
+    return Dw_OfTable(df, vaddr, &Language_Rust);
 }
 
 /* `Box<dyn T>`, `&dyn T`, and Rc's, Arc's and Weak's, where it lies behind the counts, as its alignment has it */
@@ -302,14 +293,13 @@ internal b32 trait_object(ShortIn const *in, i64 t, u8 const *b, u64 size, u32 d
         return b_false;
     table = GetLE(b + table_at, 8);
     i64 is = behind(in, table), leads = Dw_Strip(df, to);
-    i64 counts = leads >= 0 && df->dies[leads].type ? Dw_At(df, df->dies[leads].type) : -1;
+    i64 counts = Die_Type(df, leads);
     b32 is_counted = member(df, counts, "strong", &(u64){ 0 }) >= 0 && member(df, counts, "weak", &(u64){ 0 }) >= 0;
     if (is < 0) {
         /* (a constant's isn't described: then the trait is all that is known) */
         i64 pointer = Dw_Strip(df, to);
-        String8 trait = pointer >= 0 && df->dies[pointer].type
-                            ? Dw_Name(in->arena, df, Dw_At(df, df->dies[pointer].type))
-                            : Str8(0, 0);
+        String8 trait =
+            pointer >= 0 && Die_Type(df, pointer) >= 0 ? Dw_Name(in->arena, df, Die_Type(df, pointer)) : Str8(0, 0);
         out->ptr = (i64)at;
         out->says = Short_Cut(in->arena, trait, SHORT_NAME);
         return trait.size > 0;
@@ -344,12 +334,11 @@ internal b32 wide(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, 
     i64 to = member(df, core, "data_ptr", &at);
     if (to < 0 || at + 8 > size || !number(df, core, "length", b, size, &len))
         return b_false;
-    i64 pointer = Dw_Strip(df, to),
-        item = pointer >= 0 && df->dies[pointer].type ? Dw_At(df, df->dies[pointer].type) : -1;
+    i64 pointer = Dw_Strip(df, to), item = Die_Type(df, pointer);
     if (item < 0)
         return b_false;
     u64 addr = GetLE(b + at, 8);
-    String8 name = df->dies[core].name;
+    String8 name = Die_Name(df, core);
     b32 letters = Str8Match(name, Str8Lit("&str")) || Str8Match(name, Str8Lit("&mut str")) ||
                   Str8HasPrefix(name, Str8Lit("alloc::boxed::Box<str")) || Str8HasPrefix(name, Str8Lit("Box<str"));
     b32 list = Str8HasPrefix(name, Str8Lit("&[")) || Str8HasPrefix(name, Str8Lit("&mut [")) ||
@@ -387,16 +376,16 @@ internal b32 shared(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep
     wide_one = wide_one >= 0 ? member(df, wide_one, "pointer", &at) : -1;
     u64 thin = at;
     i64 is = inner(df, core, 0, &(u64){ 0 }, 0);
-    if (wide_one < 0 || is < 0 || !df->dies[is].type || thin + 8 > size)
+    if (wide_one < 0 || is < 0 || Die_Type(df, is) < 0 || thin + 8 > size)
         return b_false;
-    i64 counted = Dw_At(df, df->dies[is].type);
+    i64 counted = Die_Type(df, is);
     i64 its = member(df, counted, "data", &behind);
     if (its < 0)
         its = member(df, counted, "value", &behind);
     out->ptr = (i64)thin;
     u64 to = GetLE(b + thin, 8);
     if (number(df, wide_one, "length", b + thin, size - thin, &len)) {
-        if (Str8FindSubstr(df->dies[core].name, Str8Lit("<str")) == STR8_NOT_FOUND || its < 0)
+        if (Str8FindSubstr(Die_Name(df, core), Str8Lit("<str")) == STR8_NOT_FOUND || its < 0)
             return b_false;
         out->says = text(in, to + behind, len, b_false, deep, &out->full);
         return out->says.size > 0;
@@ -423,14 +412,13 @@ internal b32 enum_said(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 d
         out->says = Str8Lit("not read");
         return b_true;
     }
-    Die const *m = &df->dies[v];
-    i64 its = m->type ? Dw_Strip(df, Dw_At(df, m->type)) : -1;
-    u64 at = (u64)Max(m->value, (i64)0);
+    i64 its = Die_Type(df, v) >= 0 ? Dw_Strip(df, Die_Type(df, v)) : -1;
+    u64 at = (u64)Max(Die_Value(df, v), (i64)0);
     b32 tuple = its >= 0 && Rust_IsTuple(df, its, &count);
     String8 in_it = its >= 0 && at <= size ? Short_Members(in, its, b + at, size - at, deep, &count) : Str8(0, 0);
-    out->says = !in_it.size
-                    ? m->name
-                    : Str8F(in->arena, tuple ? "%.*s(%.*s)" : "%.*s {%.*s}", Str8Expand(m->name), Str8Expand(in_it));
+    out->says = !in_it.size ? Die_Name(df, v)
+                            : Str8F(in->arena, tuple ? "%.*s(%.*s)" : "%.*s {%.*s}", Str8Expand(Die_Name(df, v)),
+                                    Str8Expand(in_it));
     return b_true;
 }
 
@@ -456,8 +444,8 @@ i64 Rust_Around(DwFile *df, i64 core, u64 *off) {
         char const *name, *member;
     } const around[] = { { "RefCell<", "value" }, { "Mutex<", "data" }, { "RwLock<", "data" } };
     *off = 0;
-    String8 name = df->dies[core].name;
-    if (df->dies[core].tag != T_struct || !Rust_IsLibrary(df, core) || ONE_OF(name, texts) || ONE_OF(name, lists) ||
+    String8 name = Die_Name(df, core);
+    if (Die_Tag(df, core) != T_struct || !Rust_IsLibrary(df, core) || ONE_OF(name, texts) || ONE_OF(name, lists) ||
         ONE_OF(name, maps) || ONE_OF(name, trees) || ONE_OF(name, counted))
         return -1;
     for (u32 i = 0; i < ArrayCount(around); i++)
@@ -468,7 +456,7 @@ i64 Rust_Around(DwFile *df, i64 core, u64 *off) {
 
 b32 Rust_Short(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, Short *out) {
     DwFile *df = in->df;
-    String8 name = df->dies[core].name;
+    String8 name = Die_Name(df, core);
     b32 is_enum;
     if (enum_said(in, core, b, size, deep, out, &is_enum) || is_enum)
         return b_true;

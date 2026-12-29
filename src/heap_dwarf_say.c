@@ -3,7 +3,7 @@
  * Numbers, enums, text, pointers (to what), structs within.
  */
 
-#include "heap_lang.h"
+#include "heap_dwarf.h"
 
 /* the group that is open at the level the next field is in; NULL at the top */
 internal OpenGroup *emit_in_group(Emit *e) {
@@ -694,7 +694,7 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
                 name.str[2] <= '9')
                 name = Str8Skip(name, 2); /* (a tuple's: `x.0` in Rust) */
             e->other = other || (d->tag == T_union && union_members++ > 0);
-            i64 of_member = Lang_MemberType(df, core, m);
+            i64 of_member = Lang_MemberType(df, core, k);
             String8 its_path = Str8F(e->arena, "%.*s.%.*s", Str8Expand(path), Str8Expand(name));
             if (dropped && (u64)place >= counts) {
                 u64 its = Dw_Size(df, Dw_At(df, m->type));
