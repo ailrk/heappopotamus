@@ -1736,6 +1736,17 @@ if command -v objcopy > /dev/null; then
     rm "$t/apart/id/.debug/bank.debug" && cp "$t/apart/other/bank.debug" "$t/apart/id/.debug/"
     check "debug info of another build isn't, by its sum or its id" \
         '[ -x "$t/apart/other/bank" ] && ! { said "$t/apart/other/bank"; said "$t/apart/id/bank"; } | grep -qxF "$(echo "$whole" | grep "  x" | head -1)"'
+    # one that seems to be a terabyte isn't read through for its checksum
+    mkdir -p "$t/apart/huge" && cp "$t/apart/sum/whole" "$t/apart/huge/whole" && apart huge . 2>> "$t/apart.err" &&
+        python3 -c 'import os, sys; os.truncate(sys.argv[1], 1 << 40)' "$t/apart/huge/bank.debug" 2>> "$t/apart.err"
+    if [ "$(wc -c < "$t/apart/huge/bank.debug")" -gt 4294967296 ]; then
+        begun=$(date +%s)
+        said "$t/apart/huge/bank" > "$t/apart/left"
+        check "debug info beside the program: a file of a terabyte is let be ($(($(date +%s) - begun)) s)" \
+            '[ -s "$t/apart/left" ] && [ $(($(date +%s) - begun)) -lt 20 ]'
+    else
+        skip "debug info beside the program: a file of a terabyte (none can be made here)"
+    fi
     # as distributions pack it: made smaller (Debian), and what several programs have in common in a file of its own (Fedora)
     if command -v dwz > /dev/null; then
         mkdir -p "$t/apart/deb" "$t/apart/rpm" # (DWARF 4: dwz doesn't read all that clang writes in 5)

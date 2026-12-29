@@ -13,7 +13,8 @@
 #include <zlib.h>
 
 #define INFLATED_MAX (1ull << 31)
-#ifndef DEBUG_ROOT /* (tests/run.sh builds it with another) */
+#define SUMMED_MAX   GB(4) /* a bigger file isn't read through for its checksum: it may be sparse, and no end to it */
+#ifndef DEBUG_ROOT         /* (tests/run.sh builds it with another) */
 #define DEBUG_ROOT "/usr/lib/debug"
 #endif
 
@@ -227,7 +228,8 @@ internal u32 elf_checksum(Arena *arena, ElfFile const *file) {
 internal ElfFile elf_if_its(Arena *arena, String8 path, String8 id, u32 const *sum) {
     ElfFile file = Elf_OpenPath(arena, path);
     String8 its = elf_build_id(arena, &file);
-    b32 right = id.size && its.size ? Str8Match(id, its) : sum && elf_checksum(arena, &file) == *sum;
+    b32 right =
+        id.size && its.size ? Str8Match(id, its) : sum && file.size <= SUMMED_MAX && elf_checksum(arena, &file) == *sum;
     if (file.there && !right)
         Elf_Close(&file);
     return file;
@@ -261,7 +263,7 @@ ElfFile Elf_Beside(Arena *arena, ElfFile const *file, String8 root, String8 path
     return found;
 }
 
-ElfFile Elf_Common(Arena *arena, ElfFile const *file) {
+ElfFile Elf_Common(Arena *arena, ElfFile const *file, String8 root) {
     /* its path, a 0, its build id. The path may be from where the file itself is, behind all links to it */
     String8 link = Elf_Section(arena, file, ".gnu_debugaltlink"), path = elf_name(link, 0);
     if (!path.size)
@@ -274,5 +276,6 @@ ElfFile Elf_Common(Arena *arena, ElfFile const *file) {
         path =
             Str8F(arena, "%.*s%.*s", Str8Expand(Str8Prefix(its, its.size - Str8PathBase(its).size)), Str8Expand(path));
     }
+    path = Str8F(arena, "%.*s%.*s", Str8Expand(root), Str8Expand(path));
     return elf_if_its(arena, path, Str8Skip(link, elf_name(link, 0).size + 1), 0);
 }

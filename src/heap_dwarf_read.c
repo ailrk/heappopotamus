@@ -397,7 +397,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                          .addr = Elf_Section(t.arena, &f, ".debug_addr"),
                          .ranges = Elf_Section(t.arena, &f, ".debug_ranges"),
                          .rnglists = Elf_Section(t.arena, &f, ".debug_rnglists") };
-        ElfFile common = Elf_Common(t.arena, &f);
+        ElfFile common = Dw_OpenCommon(t.arena, p, &f);
         sec.info = both_of(t.arena, &f, &common, ".debug_info", &sec.own_info);
         sec.abbrev = both_of(t.arena, &f, &common, ".debug_abbrev", &sec.own_abbrev);
         sec.str = both_of(t.arena, &f, &common, ".debug_str", &sec.own_str);
