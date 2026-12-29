@@ -276,12 +276,32 @@ internal void params_add(Params *out, Arena *arena, DwFile *df, i64 of) {
     }
 }
 
-internal Params params_of(Arena *arena, DwFile *df, i64 fn) {
-    Params out = { .count = 0 };
-    params_add(&out, arena, df, fn);
+/* What is kept of an entry of a file: one number for each question */
+typedef enum {
+    Kept_Optimized = 1, /* a unit: is it? */
+    Kept_Merged,        /* a generic type: may functions of it be several's? */
+    Kept_Params,        /* a function: what it is made for */
+    Kept_Rival,         /* a type: is there one that may be meant in its place? */
+    Kept_RivalList,
+} KeptOf;
+internal u64 *kept_of(Census *c, DwState *s, DwFile *df, KeptOf what, i64 of, b32 *found) {
+    if (!c->rust.cap)
+        c->rust = Rt_CacheMake(c->data, 1 << 16);
+    return Rt_CacheSlot(&c->rust, ((u64)what << 8 | (u64)(df - s->files)) << 40 | (u64)of, found);
+}
+
+internal Params const *params_of(Census *c, DwState *s, DwFile *df, i64 fn) {
+    b32 found;
+    u64 *slot = kept_of(c, s, df, Kept_Params, fn, &found);
+    if (found)
+        return (Params const *)*slot;
+    Params *out = PushStruct(c->data, Params);
+    params_add(out, c->data, df, fn);
     for (i64 in = Dw_Parent(df, fn); in >= 0 && df->dies[in].tag != T_compile_unit; in = Dw_Parent(df, in))
         if (df->dies[in].tag != T_namespace)
-            params_add(&out, arena, df, in); /* (a closure's is the function it is written in) */
+            params_add(out, c->data, df, in); /* (a closure's is the function it is written in) */
+    if (slot)
+        *slot = (u64)out;
     return out;
 }
 
@@ -351,6 +371,27 @@ internal i64 rival_of(Arena *arena, DwFile *df, i64 type, Params const *by) {
     return -1;
 }
 
+/* May a function be one of several? Of one that is written in a generic type, `push` of Worker<Message>, not if the program has
+ * no other Worker of something as big */
+internal b32 may_be_merged(Census *c, DwState *s, DwFile *df, i64 fn) {
+    i64 in = Dw_Parent(df, fn);
+    usize open = in >= 0 && df->dies[in].tag == T_struct ? Str8FindByte(df->dies[in].name, '<') : STR8_NOT_FOUND;
+    u64 size = open == STR8_NOT_FOUND ? 0 : Dw_Size(df, Dw_TypeFor(df, in, Str8Lit("T")));
+    if (!size)
+        return b_true;
+    b32 found;
+    u64 unkept, *slot = kept_of(c, s, df, Kept_Merged, in, &found);
+    if (found)
+        return (b32)*slot;
+    slot = slot ? slot : &unkept;
+    *slot = 0;
+    String8 begins = Str8Prefix(df->dies[in].name, open + 1);
+    for (u32 i = 0; i < df->count && !*slot; i++)
+        *slot = df->dies[i].tag == T_struct && Str8HasPrefix(df->dies[i].name, begins) &&
+                !Str8Match(df->dies[i].name, df->dies[in].name) && Dw_Size(df, Dw_TypeFor(df, i, Str8Lit("T"))) == size;
+    return (b32)*slot;
+}
+
 /* has the program lists of another type that is as big? */
 internal b32 has_rival_list(DwFile *df, i64 type) {
     u64 size = Dw_Size(df, type);
@@ -371,10 +412,8 @@ internal b32 is_optimized(Census *c, DwState *s, DwFile *df, i64 fn) {
         unit = Dw_Parent(df, unit);
     if (unit < 0)
         return b_false;
-    if (!c->optimized.cap)
-        c->optimized = Rt_CacheMake(c->data, 1 << 12);
     b32 found;
-    u64 unkept, *slot = Rt_CacheSlot(&c->optimized, ((u64)(df - s->files) + 1) << 40 | (u64)unit, &found);
+    u64 unkept, *slot = kept_of(c, s, df, Kept_Optimized, unit, &found);
     if (found)
         return (b32)*slot;
     u32 kept = 0, all = 0, in = 0; /* (in: the function with code that this is in; 0: none) */
@@ -394,6 +433,16 @@ internal b32 is_optimized(Census *c, DwState *s, DwFile *df, i64 fn) {
     return (b32)*slot;
 }
 
+/* has it another type that may be meant? */
+internal b32 has_rival(Census *c, DwState *s, DwFile *df, i64 type, b32 list) {
+    b32 found;
+    u64 unkept, *slot = kept_of(c, s, df, list ? Kept_RivalList : Kept_Rival, type, &found);
+    slot = slot ? slot : &unkept;
+    if (!found)
+        *slot = list ? has_rival_list(df, type) : rival_of(c->data, df, type, 0) >= 0;
+    return (b32)*slot;
+}
+
 /* where the question stands, going up the stack */
 typedef struct {
     i64 is; /* the type, as far as is known */
@@ -403,15 +452,16 @@ typedef struct {
 } Asked;
 
 /* The functions of one frame, from `from` out. In it `said`: it was already named further in, in the same code */
-internal void ask_frame(Arena *arena, DwFile *df, Asked *ask, i64 const *scopes, u32 from, u32 deep, b32 said) {
+internal void ask_frame(Census *c, DwState *s, Arena *arena, DwFile *df, Asked *ask, i64 const *scopes, u32 from,
+                        u32 deep, b32 said) {
     for (u32 i = from; i < deep && !ask->told && !ask->lost; i++) {
-        Params by = params_of(arena, df, scopes[i]);
+        Params const *by = params_of(c, s, df, scopes[i]);
         b32 library = Rust_IsLibrary(df, scopes[i]);
-        if (by.count && is_said(ask->path, &by, 0)) {
+        if (by->count && is_said(ask->path, by, 0)) {
             said = b_true;
             continue;
         }
-        if (!by.count || !library) {
+        if (!by->count || !library) {
             ask->told = said;
             ask->lost = !said;
             continue;
@@ -419,16 +469,17 @@ internal void ask_frame(Arena *arena, DwFile *df, Asked *ask, i64 const *scopes,
         if (said)
             continue; /* (`collect<Map<..>>`, around what makes the list) */
         i64 other = -1;
-        for (u32 k = 0; k < by.count && other < 0; k++)
-            if (by.is_t[k] && Dw_Size(df, by.type[k]) == Dw_Size(df, ask->is))
-                other = by.type[k];
-        other = other < 0 ? rival_of(arena, df, ask->is, &by) : other;
+        for (u32 k = 0; k < by->count && other < 0; k++)
+            if (by->is_t[k] && Dw_Size(df, by->type[k]) == Dw_Size(df, ask->is))
+                other = by->type[k];
+        other = other < 0 && has_rival(c, s, df, ask->is, b_false) ? rival_of(arena, df, ask->is, by) : other;
         if (other < 0)
             continue;
         ask->is = other;
         ask->path = path_of(arena, df, &ask->is);
         said = b_true;
     }
+    ask->told = ask->told || (said && deep && !may_be_merged(c, s, df, scopes[deep - 1]));
 }
 
 /* The type that memory was asked for, where a function of frame `at` says `made`. list: it is room for some. -1: nobody knows */
@@ -446,19 +497,16 @@ internal i64 meant_by(Census *c, DwState *s, DwHeap const *heap, Stack const *fr
     Asked ask = { .is = made };
     ask.path = path_of(t.arena, df, &ask.is);
     i64 const was = ask.is;
-    for (Params by; ask.is >= 0 && named < deep; named++) {
-        by = params_of(t.arena, df, scopes[named]);
-        if (is_said(ask.path, &by, 0))
-            break;
-    }
+    while (ask.is >= 0 && named < deep && !is_said(ask.path, params_of(c, s, df, scopes[named]), 0))
+        named++;
     if (ask.is >= 0 && is_optimized(c, s, df, scopes[deep - 1])) {
-        ask_frame(t.arena, df, &ask, scopes, named, deep, b_true);
+        ask_frame(c, s, t.arena, df, &ask, scopes, named, deep, b_true);
         for (u32 up = at + 1; !ask.told && !ask.lost && up < Min(frames->nframes, (u32)FRAMES); up++) {
             deep = Makers_FunctionsAt(s, heap, frames->frames[up], &in, scopes, SCOPES);
             if (in == df) /* (Rust's library may have no debug info) */
-                ask_frame(t.arena, df, &ask, scopes, 0, deep, b_false);
+                ask_frame(c, s, t.arena, df, &ask, scopes, 0, deep, b_false);
         }
-        if (!ask.told && (list ? has_rival_list(df, ask.is) : rival_of(t.arena, df, ask.is, 0) >= 0))
+        if (!ask.told && has_rival(c, s, df, ask.is, list))
             ask.is = made = -1;
     }
     i64 out = ask.is == was ? made : ask.is;

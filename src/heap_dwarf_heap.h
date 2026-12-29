@@ -154,8 +154,8 @@ typedef struct {
     i64 *nodes[DW_FILES]; /* the entries of the nodes of C++'s containers, each name once */
     u32 node_count[DW_FILES];
     b32 nodes_read[DW_FILES];
-    RtCache crates;    /* of a Rust program, by their names, hashed: whose (Rust_Whose); no room: not looked for yet */
-    RtCache optimized; /* a file's unit: is it? (heap_dwarf_rust.c) */
+    RtCache crates; /* of a Rust program, by their names, hashed: whose (Rust_Whose); no room: not looked for yet */
+    RtCache rust;   /* what was found out of its functions and types (heap_dwarf_rust.c) */
     RtCache bases[DW_FILES]; /* names of the classes that others inherit from (is_base) */
     Kind *kinds;
     u32 kind_count, kinds_cap;
