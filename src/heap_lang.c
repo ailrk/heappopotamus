@@ -34,8 +34,10 @@ Language const *Lang_At(u32 lang) {
 }
 
 b32 Lang_IsC(u64 said) {
-    return said == 0x01 || said == 0x02 || said == 0x0c || said == 0x1d ||
-           said == 0x2c; /* (of 1989, any, 1999, 2011, 2017) */
+    b32 c =
+        said == 0x01 || said == 0x02 || said == 0x0c || said == 0x1d || said == 0x2c; /* 1989, any, 1999, 2011, 2017 */
+    b32 assembler = said == 0x31 || said == 0x8001; /* (the second is what assemblers say) */
+    return c || assembler;
 }
 
 u32 Lang_OfUnit(u64 said) {
