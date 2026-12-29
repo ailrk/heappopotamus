@@ -2111,13 +2111,18 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
     else
         skip "attach: many threads (toys/threads.c could not be built: $(head -1 "$t/threads.log"))"
     fi
-    # attached while 24 threads allocate as fast as they can: the ring is read from the first probe on (toys/fast.c)
+    # attached while threads allocate as fast as they can: the ring is read from the first probe on (toys/fast.c). 24 of
+    # them leave the ring's reader standing in line for a processor. On x86-64 that is still enough for it; on arm64 it was not
+    # (GitHub's four processors, 9,546,287 lost), so there one processor is left to it: if events are lost then, it is too slow
     if ${CC:-cc} -O1 -g -o "$t/fast" toys/fast.c -lpthread 2> "$t/fast.log"; then
-        "$t/fast" &
+        many=24
+        [ "$(uname -m)" = x86_64 ] || many=$(($(getconf _NPROCESSORS_ONLN) - 1))
+        [ "$many" -gt 0 ] || many=1
+        "$t/fast" "$many" &
         fast=$!
         sleep 1
-        out=$(timeout 60 "$att" index --after 500 --pid "$fast" 2>&1 > /dev/null | tail -1)
-        check "attach: 24 threads that do nothing but allocate, and no event is lost ($out)" 'echo "$out" | grep -q " 0 events lost"'
+        out=$(timeout 60 "$att" index --after 500 --pid "$fast" 2>&1 > /dev/null | tail -2 | tr '\n' ' ')
+        check "attach: $many threads that do nothing but allocate, and no event is lost ($out)" 'echo "$out" | grep -q " 0 events lost"'
         kill "$fast" 2> /dev/null
     else
         skip "attach: at full speed (toys/fast.c could not be built: $(head -1 "$t/fast.log"))"

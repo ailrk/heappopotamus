@@ -155,7 +155,8 @@ Starting the program from lopan costs far less.
 If a program allocates faster than heappopotamus can take it in, events are
 lost (`lost` in the statistics). Blocks whose end was among them stay on the
 map though they were freed, and the map says so at its top. Open it anew
-then. On four processors 24 threads that did nothing else lost none, 64 did.
+then. On four x86-64 processors 24 threads that did nothing else lost
+none, 48 did; on four arm64 ones 24 did (tried once).
 
 By call site, a program with very many small blocks also costs memory:
 heappopotamus can take many times as much as the program at its peak. For a
