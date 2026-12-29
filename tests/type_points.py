@@ -94,6 +94,18 @@ for plugin in sys.argv[3:5]:
     else:
         expect("by type, with objects: the pointer names the object", "0x10000100 +8 (64 B," in said(s, c), said(s, c))
 
+    # what is looked for in all of its memory and stands in an object: where it is, and never a page's size and how far into it
+    word = str(0x1111111111111111)
+    s.ask("find", "20" + T + word)
+    time.sleep(0.8)
+    for _ in range(60):
+        found = [l for l in s.page(".", "found")[0] if re.match(r"0x10000\S* +" + word, l)]
+        if found:
+            break
+        time.sleep(0.1)
+        s.look("all")
+    expect(f"{which}, by type: a place found in the heap", found and all(("64 B, +" in l) != paged and "4096 B" not in l for l in found), found[:3])
+
     # nothing of a heap whose objects move is changed: not in an object, not in the room between two, not by an id made up for it
     lines, spans = s.page("0x10000000", "bytes")
     expect(f"{which}, by type: nothing to write with", "not to be changed here" in lines[0] and

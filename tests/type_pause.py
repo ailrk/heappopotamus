@@ -141,8 +141,8 @@ expect("the new moment: their bytes are of it, too", filled(now) == (["22"], Fal
 expect("the new moment is said, once, and in the stats", told(said) == (1, ["at by address"]), told(said))
 said = s.look("paused")
 expect("and stays said in the stats alone", told(said) == (0, ["at by address"]), told(said))
-expect("an object that is there is found", "0x10000000" in s.ask("find", "5" + T + "0x10000000"))
-expect("one that is gone isn't", "0x10001f80" not in s.ask("find", "5" + T + "0x10001f80"))
+expect("an object that is there is found", NL + "0x10000000" + T in s.ask("find", "5" + T + "0x10000000"))
+expect("one that is gone isn't", NL + "0x10001f80" + T not in s.ask("find", "5" + T + "0x10001f80"))
 expect("nor on the map", "0x10000000\t" in now and "0x10001f80\t" not in now)
 
 # what was written is there, and its undo works
