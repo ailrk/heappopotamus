@@ -1706,7 +1706,7 @@ internal u32 v8_census_add(V8Census *c, HeapType type, b32 undecided) {
     if (found && *slot)
         return (u32)*slot - 1;
     if (!slot)
-        return 0;
+        return 0; /* more types than are kept: the first has them (`others`) */
     if (c->count == c->cap) {
         u32 cap = c->cap * 2;
         HeapType *more = PushArrayNoZero(c->arena, HeapType, cap);
@@ -1725,6 +1725,9 @@ internal u32 v8_census_add(V8Census *c, HeapType type, b32 undecided) {
     *slot = c->count;
     return c->count - 1;
 }
+
+#define V8_PATTERNS   Str8Lit("patterns of literals")
+#define V8_PROTOTYPES Str8Lit("prototypes of classes")
 
 /* (V8's own `Map` is another thing than JavaScript's) */
 internal u32 v8_census_named(V8Heap *h, u8 whose, u8 kind, String8 name) {
@@ -2036,6 +2039,9 @@ internal b32 v8_heap_read(Proc *p, V8 *v, Arena *arena, u64 until, V8Heap *h) {
         c->shape = Rt_CacheMake(c->arena, 1 << 13);
         c->many = Rt_CacheMake(c->arena, 1 << 16);
         c->lost = Rt_CacheMake(c->arena, 1 << 16);
+        String8 others = Str8Lit("others, of too many types to tell apart");
+        v8_census_add(c, (HeapType){ .key = others, .name = others, .whose = Whose_Library, .kind = Type_Value },
+                      b_false);
         char path[64], cwd[4096];
         snprintf(path, sizeof(path), "/proc/%d/cwd", (int)Proc_Pid(p));
         ssize_t n = readlink(path, cwd, sizeof(cwd));
@@ -2043,6 +2049,10 @@ internal b32 v8_heap_read(Proc *p, V8 *v, Arena *arena, u64 until, V8Heap *h) {
         c->package = v8_started_in(p, arena, c);
     }
     h->c = v->census;
+    if (h->c->count == 1) { /* (asked for when all others are there: they have their place however many those are) */
+        v8_census_named(h, Whose_Runtime, Type_Other, V8_PATTERNS);
+        v8_census_named(h, Whose_Runtime, Type_Other, V8_PROTOTYPES);
+    }
     h->starts = PushArray(arena, u64 *, v->page_count + 1);
     h->before = PushArray(arena, u32 *, v->page_count + 1);
     for (u32 k = 0, i = 0; k < v->page_count; k++) {
@@ -2107,7 +2117,7 @@ internal void v8_types_say(V8Heap *h) {
         }
     }
     /* (what V8 copies for each time a literal is come by is no object of the program's) */
-    u32 patterns = v8_census_named(h, Whose_Runtime, Type_Other, Str8Lit("patterns of literals"));
+    u32 patterns = v8_census_named(h, Whose_Runtime, Type_Other, V8_PATTERNS);
     for (u32 i = 0; i < h->count; i++) {
         if (!v8_has(v, v8_instance_type(h, i), K_SITE))
             continue;
@@ -2118,7 +2128,7 @@ internal void v8_types_say(V8Heap *h) {
             !(is->whose == Whose_Own && !h->c->undecided[h->type[to]] && is->module.size))
             h->type[to] = patterns;
     }
-    u32 prototypes = v8_census_named(h, Whose_Runtime, Type_Other, Str8Lit("prototypes of classes"));
+    u32 prototypes = v8_census_named(h, Whose_Runtime, Type_Other, V8_PROTOTYPES);
     for (u32 i = 0; i < h->count && v->f_initial >= 0; i++) {
         if (!v8_is_function(v, v8_instance_type(h, i)))
             continue;
@@ -3287,7 +3297,7 @@ internal b32 v8_never(Proc *p, HeapTypes *out) {
 
 internal b32 v8_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
     enum {
-        LINKS = 1 << 16
+        LINKS = HEAP_LINKS_MOST
     };
     Unused(chunks), Unused(n);
     MemZero(out, sizeof(*out));
