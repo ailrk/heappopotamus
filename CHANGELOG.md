@@ -16,6 +16,12 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   By type, in Python, Haskell, Go, Java, .NET and Node.js each place is told by the
   object it is in, with its field (`Account.number, 32 B, +16`), and beside it
   stands who holds that.
+- **A program you attach to stays in the foreground of its terminal.** It stood still as
+  after Ctrl-Z while its heap was read, and for a moment at each value you changed. So
+  its shell put it in the background, Ctrl-C no longer reached it, and `kill -9` of
+  heappopotamus at that moment left it stopped. Now it stands still as under a
+  debugger, and goes on by itself whatever ends heappopotamus. One that already runs
+  under a debugger or `strace` can't be attached to: heappopotamus says who has it.
 - **What you chose stays marked** when you go to another grain, with lopan 0.11: a
   struct's chunks among all others by address, or whose call site they are. And `g`
   says what is missing where `type` can't be had.
