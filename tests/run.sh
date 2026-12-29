@@ -671,7 +671,7 @@ if command -v go > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/toy-go" 
     check "go: the heap walked, every object a chunk, those Go keeps a type for named by it; why there is no tap" \
         'grep -q "is a Go program: .* walked" "$t/goerr" && grep -q "${tab}Go heap: small objects (512 B or less)  " "$t/go" &&
          [ "$(awk -F"$tab" "\$1 == \"n\" && \$4 == \"chunk\" && \$8 == \"main.Record\"" "$t/go" | wc -l)" -eq 50 ] &&
-         grep -q "${tab}\[\]\*main.Person (room for [0-9]*)$" "$t/go"'
+         grep -q "${tab}\[\]\*main.Person ([0-9]* places)$" "$t/go"'
     # without its symbols, bound to the C library (as docker is) and not: known as Go all the same, and nothing
     # says that its heap is read
     # (the loader is the toy's: with an older C library than the tap was built with, as in a nix shell on Ubuntu, the
@@ -700,6 +700,10 @@ if command -v go > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/toy-go" 
     out=$(has_all "$t/go-fields2" 'main\.Record\.Label = "record-[0-9]+"' 'main\.Record\.Next \(\*main\.Record\) -> pointer to' \
         '\[[0-9]+\] \(\*main\.Person\) -> pointer to')
     check "go: without debug info, by Go's own types ($out)" '[ -z "$out" ]'
+    if command -v python3 > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/slices-go" slices.go) 2> "$t/go.log"; then
+        out=$(python3 tests/go_slices.py "$hp" "$t/slices-go" 2>&1)
+        check "go: an array says what is in it, and how much of it its slice uses now ($out)" '[ -z "$out" ]'
+    fi
     # by type: so many of each, single ones with their fields, what holds them; what `append` left behind said apart
     out=$(python3 tests/go_types.py "$hp" "$t/toy-go" "$t/toy-go-nodwarf" 2>&1)
     check "go: the heap by type ($out)" '[ -z "$out" ]'

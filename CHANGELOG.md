@@ -126,6 +126,10 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   it had one page, with its bytes at the very end.
 - By type, an object you follow lies in its own place among the others of its type. Of a
   type with more than 5,000 it lay across the boxes of its thousands.
+- Go by type: an array says what is in it and how much of it its slice uses,
+  `1 used of 4: [Person "person-0"]`, instead of `room for 4`. Where no slice was found that
+  leads to it: `4 places`. In C++ and Rust a block of which nobody knows what is
+  filled says so.
 
 ## 0.5.0
 
