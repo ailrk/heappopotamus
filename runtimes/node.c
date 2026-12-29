@@ -128,6 +128,7 @@ typedef struct {
     u8 *stack; /* the main thread's, of the same moment */
     u64 stack_bytes;
     b32 at_once, torn; /* asked: only if all is of one moment; and it wasn't */
+    b32 whole;         /* asked: only if none of it is left out (cut) */
     /* the heap by type (below) */
     i64 f_context, f_initial, sfi_script, script_name, m_proto, t_first_context, t_last_context, t_symbol, t_sfi,
         t_script;
@@ -925,7 +926,7 @@ internal V8Object *v8_read(Proc *p, V8 *v, Mappings maps, Arena *arena, u32 *cou
     v->page_flags = PushArrayNoZero(v->walk_arena, u64, nmd + 1);
     v->page_owner = PushArrayNoZero(v->walk_arena, u64, nmd + 1);
     v->page_md = PushArrayNoZero(v->walk_arena, u64, nmd + 1);
-    v->cut = b_false;
+    v->cut = v->torn = b_false;
     v->left_out = 0;
     u64 *starts = v->page_start = PushArrayNoZero(v->walk_arena, u64, nmd + 1);
     u16 *space = PushArrayNoZero(arena, u16, nmd + 1);
@@ -1026,6 +1027,8 @@ internal V8Object *v8_read(Proc *p, V8 *v, Mappings maps, Arena *arena, u32 *cou
         *only = space;
         return 0;
     }
+    if (v->whole && v->cut)
+        return 0; /* (before any of it is read: that would take twice as much as is said here) */
     /* The program runs on while it is read. What is old first, then how far all is used by now, then what is young: so what an
      * old object points to is there. The page that was filled as it began is kept in mind: it tells of a collection */
     V8Areas const before = areas;
@@ -3113,7 +3116,10 @@ internal b32 v8_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTyp
         return v8_never(p, out);
     Arena *aside = ArenaAlloc(GB(64));
     V8Heap h;
-    if (!v8_heap_seen(p, v, aside, &h) || v->cut) {
+    v->whole = b_true;
+    b32 seen = v8_heap_seen(p, v, aside, &h);
+    v->whole = b_false;
+    if (!seen) {
         if (v->cut)
             out->never = Str8Lit("its heap has more than 1 GB, and that is not read by type yet");
         v8_pages_forget(v);
