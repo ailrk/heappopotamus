@@ -290,15 +290,19 @@ def crowd():
     s = Session("--expose-gc", code)
     others = "type/others, of too many types to tell apart"
     kept = left = 0
+    looks = []
     for _ in range(40):  # (it makes them for a while)
         s.look()
         n = {i: int(m[1].replace(",", "")) for i, name in s.nodes.items() for m in [re.search(r"  x([\d,]+)", name)] if m}
         kept, left = sum(k for i, k in n.items() if re.search(r"crowd\.js:K\d+$", i)), n.get(others, 0)
-        if 20000 < kept < 72000 <= kept + left < 73500:
+        looks.append((kept, left))
+        # (V8's own objects and Node's stand under their types, however many classes there are)
+        if 20000 < kept < 72000 <= kept + left < 72100:
             break
         time.sleep(0.5)
     else:
-        expect("of too many classes each object is counted, and those left over under a name of their own", False, (kept, left))
+        expect("of too many classes each object is counted, and those left over under a name of their own", False,
+               (subprocess.run([node, "--version"], capture_output=True, text=True).stdout.strip(), looks[-4:]))
     s.end()
 
 
