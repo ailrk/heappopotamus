@@ -407,6 +407,10 @@ leaves it out, and the room the runtime keeps, and what gained less than
 64 KB in the last minute. The lines say which types
 point to which.
 
+Reading a heap by type takes a while (seconds, for a million objects), so it is
+done again only when ten times as long has passed. When what you see is five
+seconds old or more, the program's box says so: `as it was 12 s ago`.
+
 **Java**: the program's own are the classes from a folder, from the jar it
 was started with, and from jars named after that one (`shop.jar`,
 `shop-core.jar`); those of other jars are libraries'. What is new counts as
