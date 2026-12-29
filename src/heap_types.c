@@ -2055,7 +2055,12 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
         OutStr(&o, Str8Lit("\na\t"));
         OutField(&o, nd->id);
         if (nd->kind == N_Thousand) {
-            OutStr(&o, Str8Lit("\twhat\ta thousand of them\nb\t"));
+            u64 before = (u64)(nd->line0 - 1) * OPEN_GROUP, all = Max(k->rows[nd->type].is.count, before + 1);
+            OutStr(&o, Str8Lit("\twhat\ta thousand of them\na\t"));
+            OutField(&o, nd->id);
+            OutStr(&o, Str8Lit("\ttabs\t"));
+            object_tabs(&o, pages_of(Min(all - before, (u64)OPEN_GROUP)));
+            OutStr(&o, Str8Lit("\nb\t"));
         } else {
             OutStr(&o, Str8Lit("\twhat\tone object\na\t"));
             OutField(&o, nd->id);
@@ -2167,6 +2172,12 @@ b32 Types_PageOf(Map *map, Arena *arena, String8 id, u64 k, TypePage *out) {
         return b_false;
     if (Types_About(map, arena, id, &out->about)) {
         out->first = (k - 1) * OBJECTS_ROWS;
+        TNode const *nd = &b->tree[node_find(b, id)];
+        if (nd->kind == N_Thousand) {
+            if (out->first >= OPEN_GROUP)
+                return b_false;
+            out->first += (u64)(nd->line0 - 1) * OPEN_GROUP;
+        }
         return out->first < Max(out->about.type.count, 1ull);
     }
     TypesKept *kept = map->types;
@@ -2288,10 +2299,10 @@ b32 Types_BoxOf(Map *map, String8 id, ObjectId *out, b32 *gone, b32 *closed) {
     return box != 0;
 }
 
-b32 Types_BoxStill(Map *map, String8 id, TypeSource const *from, HeapObject const *now) {
+SameHow Types_BoxStill(Map *map, String8 id, TypeSource const *from, HeapObject const *now) {
     OpenType const *in = 0;
     ObjectBox const *box = Objects_Find(&map->types->open, id, &in);
-    return box && Objects_Still(in, box, now, Source_Block(from, now));
+    return box ? Objects_Still(in, box, now, Source_Block(from, now)) : Same_Unsure;
 }
 
 u32 Types_Places(Map *map, TypeSource const *from, String8 key, HeapPlace const **out, String8 *told) {

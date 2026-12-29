@@ -31,7 +31,7 @@ for rate in ("1", "20", "100", "1000"):
 
     def look():
         time.sleep(1.1)
-        ask("refresh", NL + T.join(["0", "0", "30000", "30000", "20", "", "150"]))
+        ask("refresh", NL + T.join(["0", "0", "30000", "30000", "0.1", "", "150"])) # (from afar: near a type each object has a box, and that takes longer)
         rows = [l.split(T) for l in ask("index-delta", "0").split(NL)]
         return {r[1]: r[7] for r in rows if r[0] == "n" and r[1].startswith("type/")}
 

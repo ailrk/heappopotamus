@@ -14,8 +14,8 @@ typedef struct {
     u32 count, columns; /* a column for each field, and the last for all they say together */
     u64 *addr;
     u64 when; /* HeapObject.when: of one look all have the same */
-    /* The block each lies in alone, by its place and its birth: the same, and it is the same object; another, and it is another.
-     * SAME_BEFORE: made before anybody looked, which says it only of one with a birth. 0: not known, or it shares it */
+    /* The block each lies in, by its birth, and the place in it: the same, and it is the same object, or an array's same element, whatever
+     * it says; another, and it is another. SAME_BEFORE: made before anybody looked, which says it only of one with a birth. 0: not known */
     u64 *block;
     u64 *said; /* count * columns: 0, not known or not computed yet; 1, nothing (null, an empty text); else a hash */
 } SameLook;
@@ -25,7 +25,14 @@ typedef enum {
     Same_Known,  /* it is that one of before */
     Same_Alike,  /* one of several that say just the same: which can't be known, and doesn't show */
     Same_New,
+    Same_Perhaps, /* it stands where that one stood, and only what changes in nearly all of them is another: maybe it is that one */
 } SameHow;
+
+typedef enum {
+    Column_Unknown,
+    Column_Stays,
+    Column_Changes, /* in nearly all of them, as a position does: that it is another says nothing */
+} SameColumn;
 
 typedef struct {
     i32 *was;   /* of each one now: which of before; -1: none that is known */
@@ -39,6 +46,8 @@ typedef struct {
 typedef struct {
     u32 columns;
     u32 kept[SAME_FIELDS], changed[SAME_FIELDS];
+    u8 is
+        [SAME_FIELDS]; /* SameColumn: by the last two looks between which it changed anywhere. Only where nothing moves */
 } SameLearnt;
 
 #define SAME_BEFORE 1
@@ -46,7 +55,8 @@ typedef struct {
 /* blocks: SameLook.block; 0: of none is it known */
 SameLook Same_Look(Arena *arena, HeapObject const *objects, u64 const *blocks, u32 count);
 
-/* Where nothing moves: is what one says now (a look of one) still said by the one that was `at` there? By the same rules */
-b32 Same_Still(Arena *arena, SameLook const *look, u32 at, SameLook const *one);
+/* Where nothing moves: is what one says now (a look of one) still said by the one that was `at` there? By the same rules: Same_Known,
+ * Same_Perhaps, else it isn't, or nobody can say */
+SameHow Same_Still(Arena *arena, SameLook const *look, SameLearnt const *learnt, u32 at, SameLook const *one);
 
 SameSaid Same_Tell(Arena *arena, SameLook const *before, SameLook const *now, SameLearnt *learnt);

@@ -247,14 +247,14 @@ internal u32 still_known(Census const *c, DwHeap const *heap, u64 addr) {
     return same ? at - 1 : NO_KIND;
 }
 
-b32 Dwarf_HeapAlone(DwHeap const *heap, u64 addr, b32 *before) {
+b32 Dwarf_HeapBlock(DwHeap const *heap, u64 addr, b32 *before) {
     Census const *c = heap_kept(heap->p)->done;
     u32 at = c ? still_known(c, heap, addr) : NO_KIND;
     if (at == NO_KIND || c->all[at].kind == NO_KIND)
         return b_false;
     Known const *k = &c->all[at];
     *before = k->born == BORN_BEFORE;
-    return !k->slots && (c->kinds[k->kind].row || k->many == 1);
+    return b_true;
 }
 
 /* where in a chunk the object begins that a place in it is in */

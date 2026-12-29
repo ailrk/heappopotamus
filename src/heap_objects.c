@@ -123,6 +123,7 @@ internal void objects_take(OpenTypes *open, OpenType *of, HeapObject const *obje
                             .when = objects[i].when,
                             .size = objects[i].size,
                             .slot = was ? was->slot : ~0u,
+                            .perhaps = was && (was->perhaps || said.how[i] == Same_Perhaps),
                             .says = box_says(arena, &objects[i]) };
         if (!again || said.how[i] == Same_Unsure)
             quiet[quiets++] = box->serial;
@@ -213,14 +214,14 @@ ObjectBox const *Objects_Find(OpenTypes const *open, String8 id, OpenType const 
     return 0;
 }
 
-b32 Objects_Still(OpenType const *of, ObjectBox const *box, HeapObject const *now, u64 block) {
+SameHow Objects_Still(OpenType const *of, ObjectBox const *box, HeapObject const *now, u64 block) {
     if (box->when || now->when) /* (one that may be moved is asked for by its mark) */
-        return b_true;
+        return Same_Known;
     ArenaTemp t = ScratchGet(0, 0);
     SameLook one = Same_Look(t.arena, now, &block, 1);
-    b32 still = Same_Still(t.arena, &of->look, (u32)(box - of->boxes), &one);
+    SameHow still = Same_Still(t.arena, &of->look, &of->learnt, (u32)(box - of->boxes), &one);
     ScratchRelease(t);
-    return still;
+    return still == Same_Known && box->perhaps ? Same_Perhaps : still;
 }
 
 void Objects_Release(OpenTypes *open) {

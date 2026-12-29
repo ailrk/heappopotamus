@@ -14,8 +14,9 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
   object, in its place, also where a collector moves that in memory; what is new
   lights up, and what is gone leaves its place empty for a look. Where it can't
   be told whether an object is new or was changed, the type's box says of how
-  many. For C, C++, Rust, Python, Haskell, Java, .NET, Go and Erlang; not for
-  OCaml, PHP and Node.js, which have no map by type yet.
+  many, and the page of one that may be another says so. For C, C++, Rust,
+  Python, Haskell, Java, .NET, Go and Erlang; not for OCaml, PHP and Node.js,
+  which have no map by type yet.
 - **A C program's map by type**, if it is built with debug info (`cc -g`): so
   many of each struct, in the file that declares it, what points to what, and
   each one's fields and who holds it. It is read from the program as it is:
@@ -44,10 +45,11 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
   if it is a queue of plain numbers that goes round the end of its memory: then
   it says `room for Job`. Not read either: what a union or a `MaybeUninit`
   holds, and numbers of 16 bytes. The values are only to look at. In an
-  optimized program two channels whose messages look the same in memory can be
-  told as one type, as the compiler makes both with one function, and what waits
-  there is then read as the other's; where a pointer shows it, the channel stands
-  under `type not known`.
+  optimized program two lists or two channels whose items look the same in memory
+  can be told as one type, as the compiler makes both with one function: a list
+  that nothing found holds then says `room for` the other's type, and what waits
+  in a channel is read as the other's; where a pointer shows it, the channel
+  stands under `type not known`.
 - **A Python program's map opens by type** (3.12 to 3.14): your classes, how many
   there are of each, and what they hold: `Report  x20  4.8 KB, holds 130 MB`
   in a script with pandas. It needs no privileges and no PYTHONMALLOC: the

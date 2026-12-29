@@ -1344,6 +1344,12 @@ if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g toy
 else
     skip "C by type: a box for each object (no python3 or no compiler)"
 fi
+if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g toys/places.c -o "$t/places" 2> "$t/places.err"; then
+    out=$(python3 tests/places.py "$hp" "$t/places" toys/sessions.py 2>&1)
+    check "by type: an array's elements keep their boxes while its block is there, and only then; what can't be told is said ($out)" '[ -z "$out" ]'
+else
+    skip "by type: an array's elements keep their boxes (no python3 or no compiler)"
+fi
 if command -v python3 > /dev/null; then
     out=$(python3 tests/boxes.py "$hp" .Order 10 python3 toys/orders.py 2> "$t/boxes.seen")
     check "python: near a type a box for each object, whose page is never another's that has its place now ($(cat "$t/boxes.seen") $out)" '[ -z "$out" ]'

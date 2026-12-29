@@ -1391,7 +1391,7 @@ internal b32 same_is_same(void) {
     Arena *arena = ArenaAlloc(GB(1));
     HeapObject *a = PushArray(arena, HeapObject, PEOPLE), *b = PushArray(arena, HeapObject, PEOPLE);
     enum {
-        CASES = 9
+        CASES = 10
     };
     char const *what[CASES] = {
         "all known again, moved, a value changed",
@@ -1403,6 +1403,8 @@ internal b32 same_is_same(void) {
         "nothing moves: what stands in a freed one's place points to the same address, which tells nothing",
         "nothing moves: the new first of a list leads to the same next one as the old first did, and isn't it",
         "nothing moves: a block with another birth is another, and with the same one the same, whatever it says",
+        "nothing moves: what is another in all of them at once is no news: each may be the one it was, and that is "
+        "said",
     };
     b32 ok = b_true;
     u64 *blocks = PushArray(arena, u64, PEOPLE), *blocks_now = PushArray(arena, u64, PEOPLE);
@@ -1422,6 +1424,8 @@ internal b32 same_is_same(void) {
                     a[i].fields[2].says = b[i].fields[2].says = Str8F(arena, "0x5555%08x", i * 5008);
                 if (c == 7)
                     a[i].fields[2].says = b[i].fields[2].says = Str8F(arena, "{%u}", i * 3);
+                if (c == 9)
+                    b[i].fields[0].says = Str8F(arena, "%u", 70000 + i);
                 blocks[i] = blocks_now[i] = c == 8 ? 100 + i : 0;
                 if (c == 8 && (i * 7 + 13) % PEOPLE < 10)
                     blocks_now[i] = 100 + PEOPLE + i;
@@ -1454,6 +1458,11 @@ internal b32 same_is_same(void) {
         /* (in the list the numbers are learnt to be fixed on the way: from then on the others are new) */
         b32 holds = !wrong && known == (c == 2 ? 0 : PEOPLE - come) && left == fresh &&
                     (c == 7 ? fresh + said.unsure == come : fresh == told) && (c < 5 || c >= 7 || said.unsure == come);
+        if (c == 9) {
+            holds = said.unsure == PEOPLE;
+            for (u32 i = 0; i < PEOPLE; i++)
+                holds = holds && said.how[i] == Same_Perhaps && said.was[i] == (i32)i && !said.left[i];
+        }
         if (!holds)
             printf("FAIL  same: %s (%u known, %u new, %u gone, %u wrong)\n", what[c], known, fresh, left, wrong);
         ok = ok && holds;

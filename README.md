@@ -412,14 +412,21 @@ counts as just made.
 
 **Go near a type, and each of its objects has a box of its own**, with what it
 says of itself. An object keeps its box and its place for as long as it is
-there, also where a collector moves it in memory. New ones light up; one that is
-gone leaves its place empty for a look. A click chooses one: its page has its
-fields and who holds it.
+there, also where a collector moves it in memory; when it doesn't, stands below.
+New ones light up; one that is gone leaves its place empty for a look. A click
+chooses one: its page has its fields and who holds it.
 
 - An object that was moved is known again by a value that only it has (a number,
   a name). Of those that say just the same nobody can tell which is which, and
   you don't see it. Where it can't be told whether one is new or was changed, it
   isn't lit, and the type's box says of how many that is so.
+- In C, C++ and Rust an element of an array is its place: `particles[7]` keeps its
+  box whatever is written there, until the array's memory is freed or moved.
+- Where nothing moves and a block's birth isn't known (Python; what a C program
+  had before you attached), an object can be told only by its values. If most of
+  those that are its own change all the time, as a position does, it keeps its
+  box, and its page says that it can't be told whether it is still the same one.
+  If they change in only a few objects at a time, those get new boxes.
 - It can still be wrong in rare cases: where one goes and another comes that has
   the same number by chance.
 - Up to 5,000 objects have a box each. A type with more opens into groups of

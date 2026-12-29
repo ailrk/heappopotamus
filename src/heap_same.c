@@ -6,9 +6,13 @@
  *  2. by a value that tells: of a column nearly all of whose values are one object's own in both looks. It has to be the only one with
  *     that value, before and now; two such values that lead to different ones are no answer, and more than half of what else both
  *     say has to be the same.
- * Where nothing is ever moved, one stays where it is, but its place may have been given to another since: there it is the same one
- * if most of the values that tell are the same (one is not enough: what a list begins with now leads to the same next one as what it
- * began with before), and one at a place where there was none is new. Where the block it lies in is known by its birth, that decides.
+ * Where nothing is ever moved, one stays where it is, but its place may have been given to another since. If the block it lies in is known
+ * by its birth, that decides, and in an array the place: `particles[7]` is that one, whatever stands in it. Else it is the same one if most
+ * of the values that tell are the same (one is not enough: what a list begins with now leads to the same next one as what it began with
+ * before); one at a place where there was none is new.
+ * A value that is another in nearly all of them, as a particle's position, speaks neither for it nor against it. If nothing else speaks
+ * against it, it may be that one: it keeps its box, and it is said that nobody knows. But one that says what another said before was moved
+ * up in its array, and isn't the one that stood there.
  * An address never tells: malloc gives the one that comes the buffer, too, of the one that went.
  * What says exactly the same as one before takes its place: which of them it is nobody can know, nor see.
  * One with a value that nobody had is new, and one whose value nobody has any more is gone; but not where the two say the same but for
@@ -182,37 +186,91 @@ internal void by_place(Arena *arena, SameLook const *before, SameLook const *now
     }
 }
 
-b32 Same_Still(Arena *arena, SameLook const *look, u32 at, SameLook const *one) {
-    u64 lay = look->block[at], lies = one->block[0];
-    if (lay && lies && (lay != lies || lies > SAME_BEFORE))
-        return lay == lies;
+/* what speaks for one's being the one that stood there, by the values that tell */
+typedef struct {
+    u32 same, other;
+    u32 changing; /* another value, in a column where nearly all have another: neither for it nor against it */
+    u32 moved;    /* of those, so many that another said before */
+    b32 fixed;    /* another value where no value ever was another */
+} Speaks;
+
+internal void speaks_of(Speaks *sp, SameLearnt const *learnt, u32 column, u64 a, u64 b, b32 elsewhere) {
+    u32 is = column < SAME_FIELDS ? learnt->is[column] : Column_Stays;
+    if (a == b) {
+        sp->same++;
+    } else if (is == Column_Stays) {
+        sp->other++;
+        sp->fixed = sp->fixed || (column < SAME_FIELDS && learnt->kept[column] >= FIXED && !learnt->changed[column]);
+    } else {
+        sp->changing++;
+        sp->moved += elsewhere;
+    }
+}
+
+/* lay, lies: the blocks then and now; all: they say just the same */
+internal SameHow how_of(Speaks const *sp, u64 lay, u64 lies, b32 all) {
+    if (lies > SAME_BEFORE && lay == lies)
+        return Same_Known;
+    b32 another = lay && lies && lay != lies;
+    /* (nothing is as it was, and most of it is what another said: all were moved up in their array) */
+    b32 moved_up = !sp->same && sp->moved * 2 > sp->changing;
+    if (!another && !sp->fixed && sp->same > sp->other + sp->changing)
+        return Same_Known;
+    if (!sp->other && all)
+        return Same_Alike;
+    if (sp->fixed ||
+        (another && sp->same <= sp->other + sp->changing)) /* (one that realloc left where it was says what it said) */
+        return Same_New;
+    return another || sp->other || moved_up ? Same_Unsure : Same_Perhaps;
+}
+
+SameHow Same_Still(Arena *arena, SameLook const *look, SameLearnt const *learnt, u32 at, SameLook const *one) {
     u64 const *before = &look->said[(usize)at * look->columns], *now = one->said;
     /* (a look has as many columns as the one with the most fields: this one may have fewer) */
-    u32 same = 0, other = 0, last = Min(look->columns, one->columns) - 1;
+    u32 last = Min(look->columns, one->columns) - 1;
+    Speaks sp = { 0 };
     for (u32 c = 0; c < last; c++) {
-        u32 n, own;
         if (before[c] < 2 || now[c] < 2)
             continue;
         ArenaTemp t = ArenaTempBegin(arena);
-        column_of(arena, look, c, &n, &own);
+        u32 n, own;
+        SameValue *v = column_of(arena, look, c, &n, &own);
+        if ((u64)own * 100 >= (u64)n * TELLING) {
+            u32 k = SortedFrom(v, n, hash, now[c]);
+            speaks_of(&sp, learnt, c, before[c], now[c], k < n && v[k].hash == now[c]);
+        }
         ArenaTempEnd(t);
-        if ((u64)own * 100 >= (u64)n * TELLING)
-            *(before[c] == now[c] ? &same : &other) += 1;
     }
-    return same > other || (!other && before[look->columns - 1] == now[one->columns - 1]);
+    SameHow how = how_of(&sp, look->block[at], one->block[0], before[look->columns - 1] == now[one->columns - 1]);
+    return how == Same_Alike ? Same_Known : how;
 }
 
 /* Where nothing moves */
 internal void tell_unmoved(Arena *arena, SameLook const *before, SameLook const *now, SameLearnt *learnt, SameSaid *out,
                            i32 *to) {
+    enum {
+        NEARLY_ALL = 80 /* of a hundred */
+    };
     by_place(arena, before, now, out->was, to);
-    /* which columns tell who is who, in both looks */
-    u8 *tells = PushArray(arena, u8, now->columns + before->columns);
-    for (u32 c = 0; c < now->columns && before->columns == now->columns; c++) {
-        u32 n, m, own_n, own_m;
-        column_of(arena, before, c, &n, &own_n);
+    /* which columns tell who is who, in both looks: those of before, by value; and which of them change all the time */
+    u32 last = now->columns - 1, columns = before->columns == now->columns ? last : 0;
+    SameValue **tells = PushArray(arena, SameValue *, columns + 1);
+    u32 *many = PushArray(arena, u32, columns + 1);
+    for (u32 c = 0; c < columns; c++) {
+        u32 n, m, own_n, own_m, both = 0, changed = 0;
+        SameValue *v = column_of(arena, before, c, &n, &own_n);
         column_of(arena, now, c, &m, &own_m);
-        tells[c] = n && m && (u64)own_n * 100 >= (u64)n * TELLING && (u64)own_m * 100 >= (u64)m * TELLING;
+        if (!n || !m || (u64)own_n * 100 < (u64)n * TELLING || (u64)own_m * 100 < (u64)m * TELLING)
+            continue;
+        tells[c] = v, many[c] = n;
+        for (u32 i = 0; i < now->count; i++) {
+            u64 a = out->was[i] == NOBODY ? 0 : before->said[(usize)out->was[i] * before->columns + c],
+                b = now->said[(usize)i * now->columns + c];
+            both += a > 1 && b > 1;
+            changed += a > 1 && b > 1 && a != b;
+        }
+        if (changed && c < SAME_FIELDS)
+            learnt->is[c] = (u64)changed * 100 >= (u64)both * NEARLY_ALL ? Column_Changes : Column_Stays;
     }
     for (u32 i = 0; i < now->count; i++) {
         i32 w = out->was[i];
@@ -220,40 +278,27 @@ internal void tell_unmoved(Arena *arena, SameLook const *before, SameLook const 
             out->how[i] = Same_New;
             continue;
         }
-        u32 last = now->columns - 1, same = 0, other = 0;
-        b32 fixed = b_false;
-        for (u32 c = 0; c < last && before->columns == now->columns; c++) {
-            u64 a = before->said[(usize)w * before->columns + c], b = now->said[(usize)i * now->columns + c];
-            if (a < 2 || b < 2 || !tells[c])
+        u64 const *says = &now->said[(usize)i * now->columns], *said = &before->said[(usize)w * before->columns];
+        Speaks sp = { 0 };
+        for (u32 c = 0; c < columns; c++) {
+            if (said[c] < 2 || says[c] < 2 || !tells[c])
                 continue;
-            *(a == b ? &same : &other) += 1;
-            fixed = fixed || (a != b && c < SAME_FIELDS && learnt->kept[c] >= FIXED && !learnt->changed[c]);
+            u32 k = SortedFrom(tells[c], many[c], hash, says[c]);
+            speaks_of(&sp, learnt, c, said[c], says[c], k < many[c] && tells[c][k].hash == says[c]);
         }
-        u64 a = before->said[(usize)w * before->columns + before->columns - 1],
-            b = now->said[(usize)i * now->columns + last];
         u64 lay = before->block[w], lies = now->block[i];
-        b32 very = lies > SAME_BEFORE && lay == lies, another = lay && lies && lay != lies;
-        if (very || (!another && same > other && !fixed))
-            out->how[i] = Same_Known;
-        else if (!other && a == b)
-            out->how[i] = Same_Alike;
-        else if (fixed || (another && same <= other)) /* (one that realloc left where it was says what it said) */
-            out->how[i] = Same_New;
-        else
-            out->how[i] = Same_Unsure;
-        b32 known = very || (out->how[i] == Same_Known && same > 1);
-        for (u32 c = 0; c < last && c < SAME_FIELDS && known && before->columns == now->columns; c++) {
-            u64 x = before->said[(usize)w * before->columns + c], y = now->said[(usize)i * now->columns + c];
-            if (x && y)
-                *(x == y ? &learnt->kept[c] : &learnt->changed[c]) += 1;
-        }
+        out->how[i] = (u8)how_of(&sp, lay, lies, said[before->columns - 1] == says[last]);
+        b32 known = out->how[i] == Same_Known && (sp.same > 1 || (lies > SAME_BEFORE && lay == lies));
+        for (u32 c = 0; c < columns && c < SAME_FIELDS && known; c++)
+            if (said[c] && says[c])
+                *(said[c] == says[c] ? &learnt->kept[c] : &learnt->changed[c]) += 1;
     }
     for (u32 i = 0; i < now->count; i++) {
         i32 w = out->was[i];
-        if (w != NOBODY && out->how[i] != Same_Known && out->how[i] != Same_Alike) {
+        out->unsure += out->how[i] == Same_Unsure || out->how[i] == Same_Perhaps;
+        if (w != NOBODY && (out->how[i] == Same_New || out->how[i] == Same_Unsure)) {
             out->left[w] = out->how[i] == Same_New ? 1 : 2;
             out->was[i] = NOBODY;
-            out->unsure += out->how[i] == Same_Unsure;
         }
     }
     for (u32 i = 0; i < before->count; i++)

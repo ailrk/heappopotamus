@@ -6,6 +6,7 @@
 #pragma once
 #include "heap_look.h"
 #include "heap_memory.h"
+#include "heap_same.h"
 
 #define BUCKET_MAX  32   /* chunks in a new bucket at most (unless they sit closer than 16 bytes, which they cannot) */
 #define SPLIT_AT    64   /* one that is there is cut only when it has more than this */
@@ -336,8 +337,8 @@ typedef struct {
 String8 Types_ObjectId(Arena *arena, u64 addr, u64 mark, u64 when, u64 place, String8 key);
 b32 Types_ObjectOf(String8 id, ObjectId *out); /* false: no object's */
 /* the object of a box in its type's box: where it is now. false: no such box; gone: there was one, by its id */
-/* is what was read at a box's place still its object? */
-b32 Types_BoxStill(Map *map, String8 id, TypeSource const *from, HeapObject const *now);
+/* is what was read at a box's place still its object? (Objects_Still) */
+SameHow Types_BoxStill(Map *map, String8 id, TypeSource const *from, HeapObject const *now);
 /* closed: its type doesn't show its objects now, so nobody can say */
 b32 Types_BoxOf(Map *map, String8 id, ObjectId *out, b32 *gone, b32 *closed);
 /* The rows of the page of a type's table that was written last. A cell is asked for by what stays the same when the objects

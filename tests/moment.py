@@ -24,7 +24,7 @@ def boxes():
     """the classes' boxes, those the map has by now"""
     ask("refresh", "\n" + "\t".join(["0", "0", "300000", "300000", "9", "", "150"]))
     said = [line.split("\t") for line in ask("index-delta", "0").split("\n")]
-    return {c: f[1] for f in said for c in CLASSES if f[0] == "n" and re.search(r"(^|[:/])[\w.:]*[.]" + c + "$", unescape(f[1]))}
+    return {c: f[1] for f in said for c in CLASSES if f[0] == "n" and unescape(f[1]).startswith("type/") and re.search(r"(^|[:/])[\w.:]*[.]" + c + "$", unescape(f[1]))}
 
 
 ask("open", "\t".join([program[0], "type", *program[1:]]))

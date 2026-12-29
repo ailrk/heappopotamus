@@ -181,7 +181,7 @@ Runtime const *Source_Untyped(Look const *look);
 b32 Source_Debug(Proc *p, Mappings maps);
 /* as Runtime.types and what stands under it (heap.h) */
 b32 Source_Types(TypeSource const *s, Arena *arena, HeapTypes *out);
-/* the block an object lies in alone, as SameLook.block has it (heap_same.h) */
+/* the block an object lies in, as SameLook.block has it (heap_same.h) */
 u64 Source_Block(TypeSource const *s, HeapObject const *of);
 u32 Source_Values(TypeSource const *s, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out);
 /* only those one place made (HeapPlace.id; 0: of which none is known) */

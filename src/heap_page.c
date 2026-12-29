@@ -1075,6 +1075,8 @@ b32 Map_OfChunks(Map *map, Arena *arena, String8 id) {
     TypeAbout about;
     if (Str8HasPrefix(id, Str8Lit("line/")) || Str8HasPrefix(id, Str8Lit("made/")))
         return b_false; /* (by call site: what a runtime made) */
+    if (Str8HasPrefix(id, Str8Lit("thousand/")))
+        return b_false; /* (a part of a type's objects: as those of a runtime's, whoever says them) */
     return !Str8HasPrefix(id, Str8Lit("type/")) || (Types_About(map, arena, id, &about) && about.type.chunks);
 }
 
@@ -1970,6 +1972,7 @@ typedef struct {
     String8 says; /* of no known type: what else is known */
     u32 left;     /* the array goes on: so many are not shown */
     u32 table;    /* which of the page's tables it is in, from 1; 0: none yet */
+    b32 gone;     /* the program freed it since the look */
 } ValueRow;
 
 /* where a chunk of no known type can be told from another: what its runtime says of its first fields, else the
@@ -2009,7 +2012,9 @@ internal void values_only(TypedObject *object) {
 }
 
 /* the rows of one type from `first` on, as a table: a line of names, then a line each */
-internal void values_table(Pen *pen, Map *map, Proc *p, ValueRow *rows, u32 count, u32 first, u32 table) {
+/* of_type: the type the page is of, empty if it isn't a type's */
+internal void values_table(Pen *pen, Map *map, Proc *p, ValueRow *rows, u32 count, u32 first, u32 table,
+                           String8 of_type) {
     enum {
         WIDEST = 24
     };
@@ -2042,7 +2047,10 @@ internal void values_table(Pen *pen, Map *map, Proc *p, ValueRow *rows, u32 coun
 
     if (pen->line > 1)
         pen_newline(pen);
-    String8 what = typed ? shape->type : Str8Lit("type not known");
+    b32 gone = b_true; /* (of those nothing is read: they are what the look said) */
+    for (u32 i = first; i < count; i++)
+        gone = gone && (rows[i].table != table || rows[i].gone);
+    String8 what = typed ? shape->type : gone && of_type.size ? of_type : Str8Lit("type not known");
     pen_put(pen,
             Str8F(arena, "%.*s, %u row%s%s", Str8Expand(what), ways, ways == 1 ? "" : "s",
                   typed && shape->more ? "; its first fields: the panel has all" : ""),
@@ -2163,6 +2171,9 @@ b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
         return b_false;
     u32 first = (u32)(k - 1) * VALUES_ROWS, end = Min(block.count, first + VALUES_ROWS);
 
+    TypeAbout about;
+    String8 of =
+        Str8HasPrefix(id, Str8Lit("type/")) && Types_About(map, arena, id, &about) ? about.type.name : Str8(0, 0);
     ValueRow *rows = PushArray(arena, ValueRow, (usize)(end - first) * ELEMENTS);
     u32 count = 0;
     for (u32 i = first; i < end; i++) {
@@ -2178,7 +2189,8 @@ b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
         if (!typed) {
             rows[count++] = (ValueRow){ .chunk = at, .says = value_says(map, p, arena, c, site) };
             if (!Look_Lives(look, at))
-                rows[count - 1].says = Str8Lit("gone: the program freed it since the last look");
+                rows[count - 1].says = Str8Lit("gone: the program freed it since the last look"),
+                             rows[count - 1].gone = b_true;
             continue;
         }
         u32 shown = (u32)Min(object.count, (u64)ELEMENTS), begun = count;
@@ -2191,8 +2203,9 @@ b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
         }
         if (!Look_Lives(look, at)) { /* (another's values, maybe) */
             count = begun;
-            rows[count++] =
-                (ValueRow){ .chunk = at, .says = Str8Lit("gone: the program freed it since the last look") };
+            rows[count++] = (ValueRow){ .chunk = at,
+                                        .says = Str8Lit("gone: the program freed it since the last look"),
+                                        .gone = b_true };
             continue;
         }
         rows[count - 1].left = (u32)Min(object.count - shown, (u64)~0u);
@@ -2206,7 +2219,7 @@ b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
     u32 tables = 0;
     for (u32 i = 0; i < count; i++)
         if (!rows[i].table)
-            values_table(&pen, map, p, rows, count, i, ++tables);
+            values_table(&pen, map, p, rows, count, i, ++tables, of);
     *text = Str8Copy(arena, OutString(&pen.out));
     *spans = spans_text(arena, &pen.spans);
     OutRelease(&pen.out);
@@ -3532,7 +3545,8 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
     HeapObject it = { 0 };
     String8 name = key_name(map, arena, of.key);
     b32 there = Source_ValueAt(&from, arena, of.key, of.addr, of.mark, of.when, &it);
-    b32 other = there && boxed && !Types_BoxStill(map, id, &from, &it);
+    SameHow still = there && boxed ? Types_BoxStill(map, id, &from, &it) : Same_Known;
+    b32 other = still != Same_Known && still != Same_Perhaps;
     if (!there || other) {
         pen_topic(&pen, name,
                   other ? Str8Lit(BOX_GONE)
@@ -3558,6 +3572,13 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
             Types_ObjectSays(map, id, it.says.size ? it.says : name);
         }
 
+        if (still == Same_Perhaps)
+            pen_line(
+                &pen,
+                Str8Lit(
+                    "this is what stands there now: whether it is still the same one can't be told, as nearly all of "
+                    "them change"),
+                Paint_Comment);
         object_part(&pen, panel, "fields");
         u32 wide = 5, count = 0, header = object_header(&from, &it);
         FieldRow *fields = PushArray(arena, FieldRow, it.field_count + 2 + UNFOLDED_ROWS);
