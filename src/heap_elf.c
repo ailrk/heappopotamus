@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <zlib.h>
+#include <zstd.h>
 
 #define INFLATED_MAX (1ull << 31)
 #define SUMMED_MAX   GB(4) /* a bigger file isn't read through for its checksum: it may be sparse, and no end to it */
@@ -179,13 +180,21 @@ internal String8 elf_inflated(Arena *arena, String8 raw) {
     if (raw.size < sizeof(head))
         return Str8(0, 0);
     MemCopy(&head, raw.str, sizeof(head));
-    if (head.ch_type != ELFCOMPRESS_ZLIB || head.ch_size > INFLATED_MAX)
-        return Str8(0, 0); /* (zstd: not read) */
+    b32 zstd = head.ch_type == ELFCOMPRESS_ZSTD;
+    if ((!zstd && head.ch_type != ELFCOMPRESS_ZLIB) || head.ch_size > INFLATED_MAX)
+        return Str8(0, 0);
     u8 *out = PushArrayNoZero(arena, u8, head.ch_size + 1);
+    u8 const *packed = raw.str + sizeof(head);
+    usize packed_size = raw.size - sizeof(head);
     uLongf size = (uLongf)head.ch_size;
-    uLong packed = (uLong)(raw.size - sizeof(head));
-    b32 whole = uncompress(out, &size, raw.str + sizeof(head), packed) == Z_OK && size == head.ch_size;
-    return whole ? Str8(out, size) : Str8(0, 0);
+    b32 whole;
+    if (zstd) {
+        size = ZSTD_decompress(out, head.ch_size, packed, packed_size);
+        whole = !ZSTD_isError(size);
+    } else {
+        whole = uncompress(out, &size, packed, (uLong)packed_size) == Z_OK;
+    }
+    return whole && size == head.ch_size ? Str8(out, size) : Str8(0, 0);
 }
 
 String8 Elf_Section(Arena *arena, ElfFile const *file, char const *name) {

@@ -51,6 +51,7 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   read only if it is of the very same build. Nothing is fetched.
 - **C++ by type with debug info as distributions pack it** (made smaller by dwz): `Point in a list`, `long -> Point in a map`, and an
   optional by what is in it. They were told as `begins with _List_node<Point>`, and the optional by the library's own members.
+- Debug info compressed with zstd (`gcc -g -gz=zstd`) is read, too. The map said there was none.
 - The tab of all texts says from whom each is: the function that got the memory,
   a stack, a library's data. What is freed and still there is told as that.
 - By type the map says how old it is, when that is five seconds or more: `as it was

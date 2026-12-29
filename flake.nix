@@ -24,7 +24,7 @@
           HEAPPOPOTAMUS_VERSION = version;
           src = pkgs.lib.cleanSource ./.;
           nativeBuildInputs = [ pkgs.just pkgs.pkg-config ];
-          buildInputs = [ pkgs.libbpf pkgs.elfutils pkgs.zlib ];
+          buildInputs = [ pkgs.libbpf pkgs.elfutils pkgs.zlib pkgs.zstd ];
           # the probes (src/heap_bpf.bpf.c): clang without nix's wrapper, which adds flags BPF cannot take
           BPF_CC = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
           BPF_CFLAGS = "-I${pkgs.libbpf}/include -I${pkgs.linuxHeaders}/include";
@@ -53,7 +53,7 @@
       devShells = forAll (pkgs: {
         default = pkgs.mkShell.override { stdenv = pkgs.clangStdenv; } {
           packages = [ pkgs.just pkgs.clang-tools pkgs.gdb pkgs.python3 pkgs.pkg-config pkgs.bpftools pkgs.dwz ];
-          buildInputs = [ pkgs.libbpf pkgs.elfutils pkgs.zlib ];
+          buildInputs = [ pkgs.libbpf pkgs.elfutils pkgs.zlib pkgs.zstd ];
           BPF_CC = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
           BPF_CFLAGS = "-I${pkgs.libbpf}/include -I${pkgs.linuxHeaders}/include";
           # other allocators, for the tests (run with probes: `just caps`)

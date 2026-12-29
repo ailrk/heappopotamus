@@ -79,7 +79,7 @@ srcs   := base + " " + archs + " \
            src/heap_page_search.c \
            src/heap_serve.c \
            src/main.c"
-libs   := "-lm -lpthread -lz $(pkg-config --libs libbpf)"
+libs   := "-lm -lpthread -lz -lzstd $(pkg-config --libs libbpf)"
 # what the plugins need of the link, whatever the libraries are (package gives its own): the program's
 # functions exported for them to call (Proc_*, Rt_*, Str8*...), and dlopen
 plugins := "-rdynamic -ldl"
