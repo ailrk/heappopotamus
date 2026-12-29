@@ -99,7 +99,7 @@ for plugin in sys.argv[3:5]:
     s.ask("find", "20" + T + word)
     time.sleep(0.8)
     for _ in range(60):
-        found = [l for l in s.page(".", "found")[0] if re.match(r"0x10000\S* +" + word, l)]
+        found = [l for l in s.page(".", "found")[0] if re.match(rf"0x10000\S* .* {word} ", l)]
         if found:
             break
         time.sleep(0.1)
