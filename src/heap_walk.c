@@ -44,6 +44,13 @@
 #define ARENA_TOP      96     /* offsetof(struct malloc_state, top) */
 #define ARENA_TOP_BARE 8      /* the same in glibc 2.44, which has no fastbins */
 #define NFASTBINS      10
+/* What a chunk takes of our memory by the time it is on the map. All of them together get half of what the machine has left */
+#ifndef CHUNK_COST
+#define CHUNK_COST 400
+#endif
+#ifndef CHUNKS_MOST
+#define CHUNKS_MOST (1u << 27)
+#endif
 #ifndef WALK_MAX       /* (tests/run.sh builds it with less) */
 #define WALK_MAX GB(1) /* a heap bigger than this is not read */
 #endif
@@ -74,7 +81,8 @@ typedef struct {
     Region *regions;
     u32 region_count;
     Raw *raw;
-    u32 raw_count, raw_cap;
+    u32 raw_count, raw_cap, raw_most;
+    b32 full; /* the main heap has more chunks than that: it is left out */
     Arena *arena;
 } Walk;
 
@@ -169,6 +177,11 @@ internal u32 walk_heap(Walk *w, u64 start, u64 end, b32 exact, b32 push, u64 *to
             return n + 1;
         }
         u64 next = word_at(w, c + size + 8);
+        if (push && !exact && w->raw_count >= w->raw_most) {
+            w->full = b_true;
+            w->raw_count = first;
+            return 0;
+        }
         if (push)
             raw_push(w, (Raw){ c, size, (next & PREV_INUSE) != 0, b_false });
         n++;
@@ -533,6 +546,8 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
     MemZero(stats, sizeof(*stats));
     Walk w = { 0 };
     w.arena = arena;
+    u64 free = Rt_MemoryFree(); /* (0: not known) */
+    w.raw_most = free ? (u32)Min(free / 2 / CHUNK_COST, (u64)CHUNKS_MOST) : CHUNKS_MOST;
     u32 most = 2 * maps.count + OLDER_MOST + 8;
     w.regions = PushArray(arena, Region, most);
     u64 *tcaches = PushArray(arena, u64, most);
@@ -558,7 +573,7 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
             Region r = read_region(p, m->lo, hi - m->lo, arena);
             w.regions[w.region_count++] = r;
             /* its first chunk: at the start, unless something took a little of it before malloc */
-            for (u64 s = m->lo; s < m->lo + 4096 && s < hi; s += 16) {
+            for (u64 s = m->lo; s < m->lo + 4096 && s < hi && !w.full; s += 16) {
                 u64 top = 0;
                 u32 first = w.raw_count;
                 if (walk_heap(&w, s, hi, b_false, b_true, &top) >= 2) {
@@ -572,7 +587,7 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
                 }
             }
             /* (caught while a piece is cut off its top, say. Without glibc it is musl's own books, and nothing is missing) */
-            if (!main_top && has_glibc(maps))
+            if (!main_top && (w.full || has_glibc(maps)))
                 stats->left_out += hi - m->lo;
             while (maps.maps[i].hi < hi)
                 i++;
@@ -591,7 +606,7 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
                 continue;
             /* the newest is where its arena's top is */
             b32 fastbins, newest = arena_top(p, ar, &fastbins) - lo < size;
-            b32 may = newest || (older + size <= OLDER_READ && older_count < OLDER_MOST);
+            b32 may = w.raw_count < w.raw_most && (newest || (older + size <= OLDER_READ && older_count < OLDER_MOST));
             if (may && !newest)
                 older += size, older_count++;
             u64 tcache = 0;

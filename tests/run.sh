@@ -1319,6 +1319,8 @@ if heaps_built; then
     check "attach: heaps in several pieces, threads' too: all their blocks are found, and none that was freed ($out)" '[ -z "$out" ]'
     out=$(heaps_built '-DWALK_MAX=MB(32)' -DOLDER_READ=0 && "$t/heaps" some 1 2>&1)
     check "attach: and heaps over the limit ($out)" '[ -z "$out" ]'
+    out=$(heaps_built -DCHUNKS_MOST=500 && "$t/heaps" some 1 2>&1)
+    check "attach: and heaps of more blocks than there is memory for ($out)" '[ -z "$out" ]'
 else
     skip "attach: heaps in several pieces: the test did not build ($(grep error "$t/heaps.log" | head -1))"
 fi

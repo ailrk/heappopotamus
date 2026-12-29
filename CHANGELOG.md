@@ -187,6 +187,11 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
   64 MB, a single block over 1 GB. The threads' heaps are read now, up to 1 GB more
   of all together, and such blocks are found; of what is still not read the top says
   how much it is.
+- **Attached to a program with very many small blocks, heappopotamus could take
+  more memory than the machine had** (over 6 GB for 25 million), and the system
+  then ends a program. What is there before you attach may take half of the free
+  memory now; if the main heap has more blocks than that, it is left out, and
+  the top says so.
 - Attached to a C or C++ program just as it gave memory back at its heap's end,
   the map could lack its whole main heap, without a word. That heap is read now. If
   malloc is caught at work and the heap can't be read, the top says so.

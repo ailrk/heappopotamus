@@ -1037,6 +1037,9 @@ tools/embed.c          a file as a C array (the probes, into the binary)
   but two things aren't: a value opened whole, two steps down or more (at
   most 1 in 200), and which place in a list `held by` names (at most 1 in
   65).
+- What a program had before you attached may take half of the memory that
+  is free, at some 400 bytes a chunk. If its main heap has more chunks than
+  that, or is over 1 GB, it is left out, and the map's top says so.
 - Attaching brings back what the system had moved to swap: heappopotamus
   reads the program's memory, so all of its heap is in memory again, after a
   later look too. A program near a memory limit of its own can be slowed down
