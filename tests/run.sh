@@ -2102,6 +2102,14 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
         '[ "$(grep -cxE "table_put|list_push" "$t/since")" -gt 50 ] && ! grep -qvxE "table_put|list_push" "$t/since"'
     check "attach: no event lost" 'grep -q " 0 events lost" "$t/atterr"'
     check "attach: the program goes on after (it is not ours to end)" 'kill -0 "$running"'
+    # one in the foreground of a terminal stays there: its shell never hears that it stood still
+    if command -v python3 > /dev/null; then
+        out=$(timeout 300 python3 tests/foreground.py "$att" "$toy" $(command -v bash) $(command -v zsh) 2>&1)
+        rc=$?
+        check "attach: a program in front of its terminal stays there, also if heappopotamus is killed as it holds it (exit $rc: $(echo "$out" | tr '\n' ';' | cut -c1-600))" '[ "$rc" = 0 ]'
+    else
+        skip "attach: a program in front of its terminal (no python3)"
+    fi
     # many threads at once: nothing of one's call in another's, every block with its own size and place
     if ${CC:-cc} -O1 -g -fno-omit-frame-pointer -o "$t/threads" toys/threads.c -lpthread 2> "$t/threads.log"; then
         "$t/threads" &
