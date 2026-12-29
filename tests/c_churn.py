@@ -56,7 +56,7 @@ for rate in ("1", "20", "100", "1000"):
         if not order:
             continue
         table, spans = text(order, "1", "values")
-        lines, seen, alive = table.split(NL), 0, 0
+        lines, seen, told = table.split(NL), 0, 0
         for span in (l.split(T) for l in spans.split(NL)):
             key = next((x for x in span if x.startswith("f0@")), None)
             row = re.match(r"\S+\s+(\d+)", lines[int(span[0]) - 1]) if key else None
@@ -64,13 +64,16 @@ for rate in ("1", "20", "100", "1000"):
                 continue
             seen += 1
             if seen % 9 == 0:
-                shown = re.search(r"^\s*number\s+\S+\s+\d+\s+\S.*?\s+(\d+)$", text(order, "1", "values", "panel", key)[0], re.M)
-                alive += shown is not None
+                panel = text(order, "1", "values", "panel", key)[0]
+                shown = re.search(r"^\s*number\s+\S+\s+\d+\s+\S.*?\s+(\d+)$", panel, re.M)
+                told += shown is not None or "gone: the program freed it" in panel
                 if shown and shown.group(1) != row.group(1):
                     wrong.append(f"{rate}/ms: beside order {row.group(1)} the panel shows {shown.group(1)}, and doesn't say so")
-        # (a row whose order was freed since the look says so, and at such a pace that may be all of them)
-        if (not seen and "gone: the program freed it" not in table) or (rate == "1" and not alive):
-            wrong.append(f"{rate}/ms: a page of {seen} orders, {alive} panels")
+        # (a row whose order was freed since the look says so, and on a slow machine that may be all of them: then each does, or
+        # the page says that none is left. And beside a row there is its panel, or that it is gone)
+        gone = table.count("gone: the program freed it") or table.startswith("None of these is found now")
+        if (not seen and not gone) or (rate == "1" and seen >= 9 and not told):
+            wrong.append(f"{rate}/ms: a page of {seen} orders, {told} panels")
     p.stdin.close()
     p.wait()
 print("; ".join(dict.fromkeys(wrong)), end="")

@@ -989,6 +989,21 @@ internal String8 block_tight(Arena *arena, Block const *block, Look const *look)
                  Str8Expand(Types_Number(arena, s.lines_least)));
 }
 
+/* A page of a type's that has none of its chunks: the count is of a look before this one if counting takes longer than a look (a
+ * slow machine), and a program that makes and frees all the time may have freed them all by then. b_false: no such page */
+internal b32 none_left(Map *map, Arena *arena, String8 id, u64 k, u64 page, b32 bytes, String8 *text, String8 *spans) {
+    TypeAbout about;
+    if (!k || !Str8HasPrefix(id, Str8Lit("type/")) || !Types_About(map, arena, id, &about) ||
+        (k - 1) >= ((bytes ? about.type.bytes : about.type.count) + page - 1) / page)
+        return b_false;
+    *text = Str8F(arena,
+                  "None of these is found now, of %.*s counted: the program may have freed them since. "
+                  "The next look may find others.\n",
+                  Str8Expand(Types_Number(arena, about.type.count)));
+    *spans = Str8(0, 0);
+    return b_true;
+}
+
 internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32 tab, String8 *text,
                         String8 *spans) {
     enum {
@@ -998,7 +1013,7 @@ internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id,
     Look *look = b->look;
     Block block;
     if (!k || !block_find(b, p, arena, id, &block) || (k - 1) >= (block.total + PAGE_BYTES - 1) / PAGE_BYTES)
-        return b_false;
+        return none_left(map, arena, id, k, PAGE_BYTES, b_true, text, spans);
     u64 from = (k - 1) * PAGE_BYTES, to = Min(from + PAGE_BYTES, block.total);
     u32 first = block_at(&block, from), last = block_at(&block, to - 1);
 
@@ -2189,7 +2204,7 @@ b32 Map_Values(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
     Look *look = b->look;
     Block block;
     if (!k || !block_find(b, p, arena, id, &block) || (k - 1) * VALUES_ROWS >= block.count)
-        return b_false;
+        return none_left(map, arena, id, k, VALUES_ROWS, b_false, text, spans);
     u32 first = (u32)(k - 1) * VALUES_ROWS, end = Min(block.count, first + VALUES_ROWS);
 
     TypeAbout about;
