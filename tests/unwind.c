@@ -36,6 +36,15 @@ static u64 words(UnwindTables const *t, u64 pc, u32 sp_reg, u32 fp_reg) {
     return sum;
 }
 
+#ifdef __aarch64__
+/* The sanitizer keeps the stack of each call that returned for a while, to see who still uses it. On arm64 (gcc 13's, seen on
+ * Ubuntu 24.04) that makes the broken tables take minutes, not seconds; heap_unwind.c gives nobody a place on its stack */
+char const *__asan_default_options(void);
+char const *__asan_default_options(void) {
+    return "detect_stack_use_after_return=0";
+}
+#endif
+
 /* where it is with the broken ones: said if its clock ends it */
 static struct {
     int volatile turn;
