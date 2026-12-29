@@ -1053,7 +1053,7 @@ internal void judge_all(Census *c, DwState *s) {
 
 /* Of a program that makes and frees all the time many chunks are gone before anything of them could be read. Such a one is
  * what its siblings are, made at the same place and just as big: what most of them were that lived as they were read,
- * now and at the looks before; if none ever was, what is heard of them */
+ * now and at the looks before; if hardly any ever was, what is heard of them, unless one of those was something else */
 internal void siblings_take(Census *c) {
     enum {
         UNCLEAR = 1, /* (no kind_said) */
@@ -1081,10 +1081,10 @@ internal void siblings_take(Census *c) {
         if (k->kind != NO_KIND || Known_Lives(c->model, k))
             continue;
         u64 key = sibling_key(c, k, k->size), said = tally_says(c->proven, key, PROVEN, 75);
-        if (!said && !tally_of(c->proven, key, UNCLEAR, &(u64){ 0 })) {
-            said = tally_says(&c->heard_of, key, HEARD, 90);
-            if (said && tally_says(&c->heard_of, question_with(said, k->size), HEARD, 90) != key)
-                said = 0;
+        if (!said) {
+            u64 heard = tally_says(&c->heard_of, key, HEARD, 90), so, proven = tally_of(c->proven, key, heard, &so);
+            if (heard && proven == so && tally_says(&c->heard_of, question_with(heard, k->size), HEARD, 90) == key)
+                said = heard;
         }
         u64 kind = said > UNCLEAR ? *Kept_Has(&kinds, said, &found) : 0;
         if (said <= UNCLEAR || !found)
