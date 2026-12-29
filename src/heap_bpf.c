@@ -119,7 +119,11 @@ internal int on_event(void *ctx, void *data, size_t size) {
     t->addr = e->addr;
     t->size = e->size;
     t->time_ns = e->time_ns;
-    MemCopy(t->frames, e->frames, t->nframes * sizeof(u64));
+    /* the caller is the probe's own finding, as it has pushed no frame yet; since about 6.11 the kernel puts it there itself, if the
+     * function begins as most do: then it is there twice */
+    u32 twice = t->nframes > 1 && e->frames[1] == e->frames[0];
+    t->nframes -= twice;
+    MemCopy(t->frames, e->frames + twice, t->nframes * sizeof(u64));
     b32 waits = e->waits && waits_still(b, e, JUDGING);
     if (b->batched == BATCH || waits)
         flush(b, waits ? (i32)e->waits : 0);
