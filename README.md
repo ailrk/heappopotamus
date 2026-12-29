@@ -1089,6 +1089,7 @@ src/
   arch.h, arch.c       what differs by the machine, asked here and nowhere else
   arch_x86_64.c, arch_arm64.c   each machine's answers, both compiled on both
   arch_*.bpf.h         the same for the probes, one of them in each build
+  arch_*.tap.h         and for the tap
   heap_dwarf.c         debug info (DWARF 4, 5): a chunk's type, its members
   heap_lines.c         debug info's line numbers (DWARF 2 to 5): the file and line of an address
   heap_unwind.c        unwind tables (.eh_frame): where in its frame a function has saved a register
