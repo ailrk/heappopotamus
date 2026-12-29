@@ -1030,15 +1030,26 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
         if (walked.left_in_swap >= KB(128)) /* (malloc maps none on its own that is smaller, unless it is told to) */
             swap = Str8F(t.arena, "%.*s. %.*s was left in swap: big blocks in it may be missing on the map",
                          Str8Expand(swap), Str8Expand(Map_SizeText(t.arena, walked.left_in_swap)));
+        /* found by walking: malloc's heap. A program with no malloc to tap (Go) has its own, which each look reads */
+        Runtime const *bare = 0;
+        if (!walked.chunks) {
+            u32 count = 0;
+            String8 *files = Proc_MappedFiles(s->proc, t.arena, &count);
+            bare = Runtime_NoMalloc(Alloc_Detect(files, count));
+        }
+        String8 had =
+            Str8F(t.arena,
+                  ": malloc's heap had **%u chunks** from before, found by walking it (%u heaps, %u kept aside "
+                  "by malloc and left out, %u big ones mapped on their own). From now on each allocation "
+                  "comes with where it was made",
+                  walked.chunks, walked.heaps, walked.cached, walked.mmapped);
+        if (bare)
+            had = Str8F(t.arena, ", a %s program: %s", bare->language, bare->no_malloc);
         say(s, Str8(0, 0),
-            Str8F(
-                t.arena,
-                "attached to %.*s (pid %d): its heap had **%u chunks** from before, found by walking it (%u heaps, %u "
-                "kept aside by malloc and left out, %u big ones mapped on their own). From now on each "
-                "allocation comes with where it was made. It stood still while it was walked: if it runs in a "
-                "terminal, its shell may take it for stopped and put it in the background (`fg` brings it back)%.*s",
-                Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc), walked.chunks, walked.heaps, walked.cached,
-                walked.mmapped, Str8Expand(swap)));
+            Str8F(t.arena,
+                  "attached to %.*s (pid %d)%.*s. It stood still while it was walked: if it runs in a terminal, its "
+                  "shell may take it for stopped and put it in the background (`fg` brings it back)%.*s",
+                  Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc), Str8Expand(had), Str8Expand(swap)));
         ScratchRelease(t);
         s->map = Map_Make();
         s->watch = Watch_Make(s->proc, s->model);
