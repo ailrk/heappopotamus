@@ -360,7 +360,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
     ArenaTemp t = ScratchGet(&a, 1);
     ElfFile f = Dw_Open(t.arena, p, path);
     b32 ok = b_false;
-    if (f.bytes.size) {
+    if (f.there) {
         Sections sec = { Elf_Section(t.arena, &f, ".debug_info"),        Elf_Section(t.arena, &f, ".debug_abbrev"),
                          Elf_Section(t.arena, &f, ".debug_str"),         Elf_Section(t.arena, &f, ".debug_line_str"),
                          Elf_Section(t.arena, &f, ".debug_str_offsets"), Elf_Section(t.arena, &f, ".debug_addr"),
@@ -675,6 +675,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
             Dw_Definitions(df, a);
         }
     }
+    Elf_Close(&f);
     ScratchRelease(t);
     return ok;
 }
