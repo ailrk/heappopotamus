@@ -13,6 +13,8 @@
 
 #include "made_rt.h"
 #include <stdlib.h>
+#include <string.h>
+#include "at_rt.h"
 
 internal b32 told_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
     enum {
@@ -42,7 +44,10 @@ internal b32 told_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapT
         for (u32 i = 0; i < some; i++)
             fprintf(f, "M\t%.*s\t%.*s\n", Str8Expand(key), Str8Expand(made[i].made));
     }
-    made_told(&Runtime_Ghc, p, chunks, n, arena, out, f);
+    if (getenv("HS_AT"))
+        at_told(&Runtime_Ghc, p, chunks, n, arena, out, f);
+    else
+        made_told(&Runtime_Ghc, p, chunks, n, arena, out, f);
     fclose(f);
     return known;
 }

@@ -128,6 +128,21 @@ static inline u64 Rt_PlaceId(String8 module, String8 in, String8 file, u32 line)
     return (h ^ h >> 32) | 1;
 }
 
+/* An answer of objects_at: the object `of`, made with its fields, that addr is in. Told are the object without them, and the first of them
+ * with addr in it, if it has a name (len 0: it isn't in the object itself) */
+static inline void Rt_ObjectOf(Object const *of, u64 addr, Object *out, Field *field_of) {
+    for (u32 i = 0; i < of->field_count && addr >= of->addr; i++) {
+        Field const *is = &of->fields[i];
+        if (is->name.size && addr - of->addr >= is->off && addr - of->addr - is->off < is->len) {
+            *field_of = (Field){ .name = is->name, .within = is->within, .off = is->off, .len = is->len };
+            break;
+        }
+    }
+    *out = *of;
+    out->fields = 0;
+    out->field_count = 0;
+}
+
 /* of n keys in order, the first not less than key (n if none) */
 u32 Rt_LowerBound(u64 const *keys, u32 n, u64 key);
 

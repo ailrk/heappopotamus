@@ -2796,6 +2796,43 @@ internal b32 dotnet_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, 
     return k != ~0u;
 }
 
+/* whose the addresses are (the word in front of an object, its lock, ends the one before it, whose size has it) */
+internal b32 dotnet_objects_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 const *addrs, u32 count,
+                               Object *out, Field *field_of, ObjectLife *life) {
+    Unused(chunks);
+    Unused(n);
+    Unused(life);
+    Dn *d = dn_of(p);
+    if (!d)
+        return b_false;
+    Arena *own = ArenaAlloc(DN_MOST * 4);
+    DnHeap h;
+    b32 read = heap_read(p, d, &h, own);
+    for (u32 i = 0; read && i < count; i++) {
+        u32 s = 0;
+        while (s < h.seg_count && !(addrs[i] >= h.segs[s].at && addrs[i] < h.segs[s].end && h.segs[s].count))
+            s++;
+        if (s == h.seg_count)
+            continue;
+        u32 lo = h.segs[s].first, hi = lo + h.segs[s].count, first = lo;
+        u64 off = addrs[i] - h.segs[s].at;
+        while (lo < hi) {
+            u32 mid = lo + (hi - lo) / 2;
+            if ((u64)h.at[mid] * 8 <= off)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        Object of;
+        if (lo == first || !object_fill(p, d, &h, arena, lo - 1, b_true, &of) || addrs[i] - of.addr >= of.size)
+            continue;
+        object_said(d, &of);
+        Rt_ObjectOf(&of, addrs[i], &out[i], &field_of[i]);
+    }
+    ArenaRelease(own);
+    return read;
+}
+
 /* Where the object is now that was at addr when somebody was told of it. false: a collection came in between, and it can't
  * be told from others */
 internal b32 address_now(Proc *p, Dn *d, DnHeap const *h, u64 *addr) {
@@ -2914,6 +2951,7 @@ internal Runtime const Runtime_Dotnet = {
     .types = dotnet_types,
     .values = dotnet_values,
     .value_at = dotnet_value_at,
+    .objects_at = dotnet_objects_at,
     .held_by = dotnet_held_by,
     .value_whole = dotnet_value_whole,
 };

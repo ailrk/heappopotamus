@@ -2849,6 +2849,53 @@ internal b32 ghc_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, Str
     return found;
 }
 
+/* Whose the addresses are: each block group they are in is walked once. A name that leads to a computed value is no object
+ * here, as in the table of its type */
+internal b32 ghc_objects_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 const *addrs, u32 count, Object *out,
+                            Field *field_of, ObjectLife *life) {
+    Unused(life); /* (only a marking of the whole heap would tell) */
+    GhcMoment m;
+    if (!moment_begin(&m, p, chunks, n, arena))
+        return b_false;
+    GhcRead const *r = &m.reading.read;
+    u32 *in = PushArray(m.t.arena, u32, count + 1); /* the group each is in, its place + 1 */
+    for (u32 i = 0; i < count; i++) {
+        u64 block = (addrs[i] - r->lo) / GHC_BLOCK;
+        u32 k = addrs[i] >= r->lo && block < r->blocks ? r->group[block] : 0;
+        b32 known = k && r->chunks[k - 1].cls != GHC_COMPACT && addrs[i] - r->chunks[k - 1].addr < r->got[k - 1];
+        in[i] = known ? k : 0;
+    }
+    for (u32 i = 0; i < count; i++) {
+        u32 k = in[i], left = 0;
+        if (!k)
+            continue;
+        for (u32 j = i; j < count; j++)
+            left += in[j] == k;
+        u64 base = r->chunks[k - 1].addr;
+        GhcWalker w = ghc_walker(&m.c->g, &r->chunks[k - 1], m.reading.before + (usize)(k - 1) * GHC_BDESCR,
+                                 r->bytes[k - 1], r->got[k - 1]);
+        while (left && ghc_next(&w)) {
+            u64 lo = base + w.at, hi = lo + w.words * 8;
+            Object of = { 0 };
+            for (u32 j = i; j < count; j++) {
+                if (in[j] != k || addrs[j] < lo || addrs[j] >= hi)
+                    continue;
+                in[j] = 0;
+                left--;
+                if (!of.addr && !object_make(&m, lo, b_true, &of))
+                    of = (Object){ .addr = lo }; /* (no key: it is none) */
+                if (!of.key.size)
+                    continue;
+                Rt_ObjectOf(&of, addrs[j], &out[j], &field_of[j]);
+            }
+        }
+        for (u32 j = i; j < count; j++)
+            in[j] = in[j] == k ? 0 : in[j];
+    }
+    moment_end(&m);
+    return b_true;
+}
+
 /* a text, a list or a map whole: the object itself, or what a field of it leads to */
 internal String8 ghc_value_whole(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark,
                                  u64 when, u32 field, u64 most, u64 *all) {
@@ -3152,6 +3199,7 @@ internal Runtime const Runtime_Ghc = {
     .types = ghc_types,
     .values = ghc_values,
     .value_at = ghc_value_at,
+    .objects_at = ghc_objects_at,
     .held_by = ghc_held_by,
     .places = ghc_places,
     .values_made = ghc_values_made,

@@ -3097,6 +3097,29 @@ internal b32 go_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, Stri
     return at != ~0u && k->objects[at].addr == addr && go_is_of(k, at, key) && go_object(p, g, k, at, arena, out, 0);
 }
 
+/* Whose the addresses are, of the objects that were counted last: what came since isn't among them. A map's entries are in blocks of
+ * their own, and of which map only a search would tell: no object */
+internal b32 go_objects_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 const *addrs, u32 count, Object *out,
+                           Field *field_of, ObjectLife *life) {
+    Unused(chunks);
+    Unused(n);
+    Unused(life); /* (its marks are of the last collection, and only if that has ended) */
+    Go *g = go_ctx(p, 0, arena);
+    if (!g || !g->known)
+        return b_false;
+    /* (never as it was when it was counted: what stands at the address is asked about, as it is now) */
+    GoKnown k = *g->known;
+    k.data = 0;
+    for (u32 i = 0; i < count; i++) {
+        u32 at = go_known_at(&k, addrs[i]);
+        Object of;
+        if (at == ~0u || !go_is_of(&k, at, go_known_key(&k, at)) || !go_object(p, g, &k, at, arena, &of, 0))
+            continue;
+        Rt_ObjectOf(&of, addrs[i], &out[i], &field_of[i]);
+    }
+    return b_true;
+}
+
 /* the name of the field of t that is at off */
 internal String8 go_field_at(Proc *p, Go *g, Arena *arena, GoType *t, u64 off, u32 depth) {
     if (!t || depth > 8)
@@ -3251,6 +3274,7 @@ internal Runtime const Runtime_Go = {
     .types = go_types,
     .values = go_values,
     .value_at = go_value_at,
+    .objects_at = go_objects_at,
     .held_by = go_held_by,
     .value_whole = go_value_whole,
 };
