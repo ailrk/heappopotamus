@@ -7,7 +7,8 @@
 #include <stdio.h>
 
 #define EDIT_ID  "halt:"
-#define AGAIN_MS 2000 /* by which calls a box's chunks come is found anew so often at the most */
+#define AGAIN_MS 2000 /* by which calls a box's chunks come is found anew so often at the most, */
+#define BLANK_MS 200  /* and so often while none are known of one */
 
 typedef struct {
     b32 on;
@@ -16,12 +17,17 @@ typedef struct {
     u64 high; /* When_MoreLive: so many live were told */
     u32 id_len;
     u8 id[512]; /* the box */
+    /* by which calls its chunks come, as far as they were seen: at the moment of a look there may be none of them */
+    Arena *kept;
+    CallPath *paths;
+    u32 path_count;
 } Asked;
 
 struct Halts {
     Asked asked[WHEN_MOST];
     b32 changed; /* since they were last given to the model */
     u32 stacks;  /* the highest stack's number then */
+    b32 blank;   /* of one no calls were known then */
     u64 at_ms;
 };
 
@@ -33,8 +39,12 @@ Halts *Halts_Make(void) {
 }
 
 void Halts_Release(Halts *h) {
-    if (h)
-        OS_MemRelease(h, sizeof(*h));
+    if (!h)
+        return;
+    for (u32 i = 0; i < WHEN_MOST; i++)
+        if (h->asked[i].kept)
+            ArenaRelease(h->asked[i].kept);
+    OS_MemRelease(h, sizeof(*h));
 }
 
 internal b32 is_group(String8 id) {
@@ -139,6 +149,33 @@ internal CallPath *paths_of(Look *look, Proc *p, Arena *arena, String8 id, u32 *
     return paths;
 }
 
+/* What was seen this time, with what was before. A call site's calls stay its own; what a type's have in common may turn out to be
+ * others', too: of that only the last is kept */
+internal void paths_keep(Asked *a, CallPath const *paths, u32 count) {
+    if (!count)
+        return;
+    if (!a->kept)
+        a->kept = ArenaAlloc(MB(64));
+    u32 was = Str8HasPrefix(Str8(a->id, a->id_len), Str8Lit("type/")) ? 0 : a->path_count, n = was;
+    ArenaTemp t = ScratchGet(0, 0);
+    CallPath *all = PushArray(t.arena, CallPath, was + count);
+    if (was)
+        MemCopy(all, a->paths, was * sizeof(CallPath));
+    for (u32 i = 0; i < count; i++) {
+        b32 there = b_false;
+        for (u32 k = 0; k < was && !there; k++)
+            there = all[k].nframes == paths[i].nframes && all[k].size == paths[i].size &&
+                    MemCmp(all[k].frames, paths[i].frames, paths[i].nframes * sizeof(u64)) == 0;
+        if (!there)
+            all[n++] = paths[i];
+    }
+    ArenaClear(a->kept);
+    a->paths = PushArrayNoZero(a->kept, CallPath, n);
+    MemCopy(a->paths, all, n * sizeof(CallPath));
+    a->path_count = n;
+    ScratchRelease(t);
+}
+
 void Halts_Arm(Halts *h, Look *look, Proc *p) {
     u32 on = 0, stacks = 0;
     b32 types = b_false; /* (more is known of them from look to look) */
@@ -150,10 +187,12 @@ void Halts_Arm(Halts *h, Look *look, Proc *p) {
         return;
     for (u32 i = 0; on && i < look->count; i++)
         stacks = Max(stacks, look->chunks[i].stack);
-    if (!h->changed && ((stacks == h->stacks && !types) || OS_NowMs() - h->at_ms < AGAIN_MS))
+    if (!h->changed &&
+        ((stacks == h->stacks && !types && !h->blank) || OS_NowMs() - h->at_ms < (h->blank ? BLANK_MS : AGAIN_MS)))
         return;
     ArenaTemp t = ScratchGet(0, 0);
     WhenCond *conds = PushArray(t.arena, WhenCond, WHEN_MOST);
+    h->blank = b_false;
     u32 n = 0;
     for (u32 i = 0; i < WHEN_MOST; i++) {
         Asked *a = &h->asked[i];
@@ -162,8 +201,12 @@ void Halts_Arm(Halts *h, Look *look, Proc *p) {
         WhenCond *c = &conds[n++];
         *c = (WhenCond){ .kind = a->kind, .tag = i, .addr = a->addr, .most = a->most, .high = a->high };
         if (a->kind == When_Allocated || a->kind == When_MoreLive) {
-            u32 unsure;
-            c->paths = paths_of(look, p, t.arena, Str8(a->id, a->id_len), &c->path_count, 0, &unsure);
+            u32 unsure, count;
+            CallPath *paths = paths_of(look, p, t.arena, Str8(a->id, a->id_len), &count, 0, &unsure);
+            paths_keep(a, paths, count);
+            c->paths = a->paths;
+            c->path_count = a->path_count;
+            h->blank = h->blank || !a->path_count;
         }
     }
     Model_HaltWhen(look->model, conds, n);
@@ -255,6 +298,8 @@ b32 Halts_Set(Halts *h, Look *look, Arena *arena, String8 edit, String8 text, St
         return b_false;
     }
     if (a) {
+        if (a->kept)
+            ArenaRelease(a->kept);
         *a = (Asked){ .on = !off, .kind = kind, .addr = addr, .most = most, .id_len = (u32)id.size };
         MemCopy(a->id, id.str, id.size);
     }
