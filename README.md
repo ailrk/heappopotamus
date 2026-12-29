@@ -383,7 +383,7 @@ compilers were tried and what isn't read.
 
 In a language with a runtime, who allocated says little: it is always the
 runtime. Where the runtime can say what its heap is made of (Haskell,
-Python 3.12 to 3.14, Java, .NET 8 to 10, Go from 1.22, Node.js 22 and 24,
+Python 3.12 to 3.14, Java, .NET 8 to 10, Go from 1.22, Node.js 22, 24 and 26,
 and Erlang and Elixir on OTP 27 and 28), the map opens by type:
 
 ![a Haskell program by type: its module Main with Node, Account and Lazy, how many of each and how big; beside it what is not computed yet, the libraries' own, Haskell's own](docs/img/hs-types.png)

@@ -16,6 +16,13 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - **What you chose stays marked** when you go to another grain, with lopan 0.11: a
   struct's chunks among all others by address, or whose call site they are. And `g`
   says what is missing where `type` can't be had.
+- **A Node.js program opens by type**, with Node 22, 24 and 26: how many there are of
+  each class, in the file it is from, what holds what, and each object's fields by
+  name, its private ones, too. A plain object is called by its fields: `{what, n}`.
+  Functions that pile up, such as a callback for each request, have a box of their
+  own and show the variables they keep. Old objects that nothing leads to any more
+  are told apart. A Node that isn't read by type says why, and so does a heap over
+  1 GB.
 - The tab of all texts says from whom each is: the function that got the memory,
   a stack, a library's data. What is freed and still there is told as that.
 - By type the map says how old it is, when that is five seconds or more: `as it was
