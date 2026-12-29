@@ -146,6 +146,12 @@ String8 Proc_WhyNotPaused(Proc *p);
 typedef struct Halt Halt;
 Halt *Halt_Begin(i32 pid, b32 ours, u64 for_ms, Arena *arena, String8 *error);
 b32 Halt_Holding(Halt *h); /* false: it went on by itself, or h is 0 */
+/* As soon as there is something to read at `fd` (-1: not looked for any more) it goes on by itself: while a long answer is made, the
+ * window's next question waits there, and that is to go on */
+void Halt_Watch(Halt *h, i32 fd);
+b32 Halt_WasAsked(Halt *h); /* it went on by itself for that, and not as its time was over */
+/* told as it goes on by itself, by its own thread and before it does; not at Halt_End */
+void Halt_OnLeave(Halt *h, void (*told)(void *ctx), void *ctx);
 void Halt_Longer(Halt *h, u64 for_ms);
 void Halt_End(Halt *h); /* it goes on; h is gone */
 i32 Proc_Pid(Proc *p);
