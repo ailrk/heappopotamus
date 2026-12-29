@@ -10,7 +10,7 @@ bpfarch  := if arch() == "aarch64" { "arm64" } else { "x86" }
 bpfhead  := if arch() == "aarch64" { "src/arch_arm64.bpf.h" } else { "src/arch_x86_64.bpf.h" }
 
 # lopan's base and OS layer (copied from lopan: keep them as they are there)
-base   := "src/base_arena.c src/base_string.c src/base_hash.c src/base_intern.c src/base_sort.c src/os_posix.c"
+base   := "src/base_arena.c src/base_string.c src/base_hash.c src/base_sort.c src/os_posix.c"
 # what differs by the machine: every machine's file, on every machine (src/arch.h)
 archs  := "src/arch.c src/arch_x86_64.c src/arch_arm64.c"
 # a file a line: two who add one each don't meet
