@@ -5,20 +5,20 @@
  * (Dw_Scopes). A pointer says less: a list has its items as one to letters, whatever they are.
  */
 
-#include "heap_dwarf_heap.h"
+#include "heap_lang_rust.h"
 
 /* the type a function makes room for, one or a list of them; -1: it says nothing, and who called it may */
-internal i64 made_for(DwFile *df, i64 fn, RustRoom *room) {
+internal i64 made_for(DwFile *df, i64 fn, Room *room) {
     String8 const t = Str8Lit("T"), name = df->dies[fn].name;
     i64 in = Dw_Parent(df, fn);
     if (in < 0)
         return -1;
     if (Str8HasPrefix(df->dies[in].name, Str8Lit("RawVec<"))) {
-        *room = Rust_List;
+        *room = Room_List;
         return Dw_TypeFor(df, in, t);
     }
     if (Str8HasPrefix(df->dies[in].name, Str8Lit("RawTable<"))) {
-        *room = Rust_Table;
+        *room = Room_Table;
         return Dw_TypeFor(df, in, t);
     }
     /* (Box's are in blocks without a name: alloc::boxed::{impl#0}::new<T>) */
@@ -26,7 +26,7 @@ internal i64 made_for(DwFile *df, i64 fn, RustRoom *room) {
     if (module < 0 || !Str8Match(df->dies[module].name, Str8Lit("boxed")) ||
         !(Str8HasPrefix(name, Str8Lit("new")) || Str8HasPrefix(name, Str8Lit("try_new"))))
         return -1;
-    *room = Str8FindSubstr(name, Str8Lit("slice")) != STR8_NOT_FOUND ? Rust_List : Rust_One;
+    *room = Str8FindSubstr(name, Str8Lit("slice")) != STR8_NOT_FOUND ? Room_List : Room_One;
     return Dw_TypeFor(df, fn, t);
 }
 
@@ -48,7 +48,7 @@ internal u32 letters(Census *c, DwState *s) {
     u32 kind = NO_KIND;
     for (u32 f = 0; f < s->file_count && !c->letters; f++)
         for (u32 i = 0; i < s->files[f].count && kind == NO_KIND; i++)
-            if (s->files[f].dies[i].rust && s->files[f].dies[i].tag == T_base &&
+            if (Lang_Of(&s->files[f].dies[i]) == &Language_Rust && s->files[f].dies[i].tag == T_base &&
                 Str8Match(s->files[f].dies[i].name, Str8Lit("u8")))
                 kind = Kind_OfDie(c, s, f, i);
     if (!c->letters)
@@ -59,7 +59,7 @@ internal u32 letters(Census *c, DwState *s) {
 /* Is a function of Rust's own library, or not Rust at all? Past one that isn't nobody is asked: a list may have an allocator of
  * its own, and what that asks for is no list */
 internal b32 of_library(DwFile const *df, i64 fn) {
-    return !df->dies[fn].rust || Rust_IsLibrary(df, fn);
+    return Lang_Of(&df->dies[fn]) != &Language_Rust || Rust_IsLibrary(df, fn);
 }
 
 b32 Rust_IsLibrary(DwFile const *df, i64 i) {
@@ -126,7 +126,7 @@ internal void crates_read(Census *c, DwState *s) {
         for (u32 i = 0; i < df->count; i++) {
             Die const *d = &df->dies[i];
             b32 found, known;
-            if (!d->rust)
+            if (Lang_Of(d) != &Language_Rust)
                 continue;
             if (d->tag == T_compile_unit) {
                 unit = i;
@@ -165,7 +165,7 @@ internal u64 crate_of(Census *c, String8 module, String8 *crate) {
     return found ? *says : 0;
 }
 
-void Rust_Whose(Census *c, DwState *s, u32 file, i64 die, Kind *kind) {
+internal void Rust_Whose(Census *c, DwState *s, u32 file, i64 die, Kind *kind) {
     DwFile const *df = &s->files[file];
     ArenaTemp t = ScratchGet(&c->data, 1);
     String8 full = Dw_FullName(t.arena, df, die, b_false), name = df->dies[die].name;
@@ -195,10 +195,12 @@ void Rust_Whose(Census *c, DwState *s, u32 file, i64 die, Kind *kind) {
     ScratchRelease(t);
 }
 
-String8 Rust_Told(Census *c, Arena *arena) {
+internal String8 Rust_Told(Census *c, Arena *arena) {
     enum {
         NAMED = 5
     };
+    if (!c->crates.cap)
+        return Str8(0, 0);
     String8 names[NAMED], crate;
     u32 count = 0;
     ArenaTemp t = ScratchGet(&arena, 1);
@@ -515,7 +517,7 @@ internal i64 meant_by(Census *c, DwState *s, DwHeap const *heap, Stack const *fr
     return out;
 }
 
-u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *room) {
+internal u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, Room *room) {
     enum {
         FRAMES = 16,
         SCOPES = 64
@@ -531,14 +533,14 @@ u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *
             i64 is = made_for(df, scopes[i], room);
             if (is >= 0) {
                 /* (`vec![a, b, c]` asks for its room as for one [T; 3]. It is a list from then on, and may get shorter) */
-                i64 row = *room == Rust_One ? Dw_Strip(df, is) : -1;
+                i64 row = *room == Room_One ? Dw_Strip(df, is) : -1;
                 if (row >= 0 && df->dies[row].tag == T_array && df->dies[row].type) {
                     is = Dw_At(df, df->dies[row].type);
-                    *room = Rust_List;
+                    *room = Room_List;
                 }
-                is = meant_by(c, s, heap, &frames, up, is, *room != Rust_One);
+                is = meant_by(c, s, heap, &frames, up, is, *room != Room_One);
                 if (is < 0)
-                    *room = Rust_Several;
+                    *room = Room_Several;
                 return Kind_OfDie(c, s, (u32)(df - s->files), is);
             }
             if (!of_library(df, scopes[i]))
@@ -549,7 +551,7 @@ u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *
         b32 text = makes_text(Proc_Symbol(heap->p, heap->maps, frames.frames[up], t.arena).name);
         ScratchRelease(t);
         if (text) {
-            *room = Rust_List;
+            *room = Room_List;
             return letters(c, s);
         }
     }
@@ -569,14 +571,14 @@ internal DwType const *bare_of(Census const *c, u32 file, u32 type) {
     return &types[types[type].bare];
 }
 
-void Rust_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *out, u32 before, u32 count) {
+internal u32 Rust_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *out, u32 before, u32 count) {
     DwFile *df = &s->files[file];
     i64 die = c->trees[file].die_of[type];
     DwType const is = c->types[file].types[type]; /* (a copy: making a kind may move them) */
     DwField const *len = field_of(&is, "len");
     b32 node = Str8HasPrefix(is.name, Str8Lit("LeafNode<"));
     if (len && bare_of(c, file, len->type)->size != (node ? 2 : 8))
-        return; /* (another's, of the same name) */
+        return count; /* (another's, of the same name) */
     if (Str8HasPrefix(is.name, Str8Lit("RawVec<"))) {
         i64 item = Dw_TypeFor(df, die, Str8Lit("T"));
         u32 to = Kind_OfDie(c, s, file, item);
@@ -670,4 +672,23 @@ void Rust_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *
                 out[i].maybe = out[i].left = b_false;
             }
     }
+    return count;
 }
+
+Language const Language_Rust = {
+    .name = "Rust",
+    .units = { 0x1c },
+    .letters = b_true,
+    .tuples = b_true,
+    .crates = b_true,
+    .owners = b_true,
+    .tables = b_true,
+    .in_short = Rust_Short,
+    .around = Rust_Around,
+    .is_dropped = Rust_IsDropped,
+    .is_tuple = Rust_IsTuple,
+    .whose = Rust_Whose,
+    .told = Rust_Told,
+    .pointers = Rust_Pointers,
+    .made_at = Rust_MadeAt,
+};

@@ -431,7 +431,7 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
             .name = part->path, .off = (u32)part->off, .len = part->len, .says = part->value, .full = part->full
         };
         /* what a container's node has for the container, its neighbours and its colour, is told beside the row */
-        b32 own = kind->node && Cpp_IsOwn(f->name);
+        b32 own = kind->node && kind->lang->is_own && kind->lang->is_own(f->name);
         if (own)
             f->name = Str8F(arena, "(%.*s)", Str8Expand(f->name));
         plain[f - out->fields] = part->kind != Value_Pointer && !own;

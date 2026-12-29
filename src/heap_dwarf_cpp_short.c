@@ -3,7 +3,7 @@
  * optional as what is in them, a pointer that owns something as a pointer; a type's name without what goes without saying.
  */
 
-#include "heap_dwarf_heap.h"
+#include "heap_lang_cpp.h"
 
 /* ---- one of several ---- */
 
@@ -23,11 +23,11 @@ internal i64 unwrapped(DwFile *df, i64 type) {
              : Str8HasPrefix(name, Str8Lit("__alt<"))        ? member_type(df, core, "__value")
                                                              : -1;
     i64 room = in >= 0 ? Dw_Strip(df, in) : -1;
-    room = room >= 0 ? Dw_RoomFor(df, room) : -1;
+    room = room >= 0 ? Cpp_RoomFor(df, room) : -1;
     return room >= 0 ? room : in >= 0 ? in : type;
 }
 
-u32 Dw_VariantsOf(DwFile *df, i64 i, i64 *types, u32 most) {
+u32 Cpp_VariantsOf(DwFile *df, i64 i, i64 *types, u32 most) {
     enum {
         MOST = 256
     };
@@ -53,9 +53,9 @@ u32 Dw_VariantsOf(DwFile *df, i64 i, i64 *types, u32 most) {
     return 0;
 }
 
-b32 Dw_OneOf(DwFile *df, i64 i, OneOf *out) {
+b32 Cpp_OneOf(DwFile *df, i64 i, OneOf *out) {
     Die const *d = &df->dies[i];
-    if (d->c || d->rust || (d->tag != T_struct && d->tag != T_class))
+    if (!Cpp_Is(d) || (d->tag != T_struct && d->tag != T_class))
         return b_false;
     b32 maybe = Str8HasPrefix(d->name, Str8Lit("_Optional_payload_base<"));
     b32 gcc = Str8HasPrefix(d->name, Str8Lit("_Variant_storage<")), clang = Str8HasPrefix(d->name, Str8Lit("__base<"));
@@ -85,7 +85,7 @@ b32 Dw_OneOf(DwFile *df, i64 i, OneOf *out) {
         out->first = 1;
         out->count = 1;
     } else {
-        out->count = Dw_VariantsOf(df, in, out->type, ArrayCount(out->type));
+        out->count = Cpp_VariantsOf(df, in, out->type, ArrayCount(out->type));
     }
     for (u32 k = 0; k < Min(out->count, (u32)ArrayCount(out->type)); k++)
         if (out->type[k] < 0)
@@ -250,7 +250,7 @@ internal b32 line_of(DwFile *df, i64 i, Line *out) {
         { "weak_ptr<", Line_Pointer, b_false, "_M_ptr", 0, 0, 0 },
     };
     Die const *d = &df->dies[i];
-    if (d->c || d->rust || (d->tag != T_struct && d->tag != T_class))
+    if (!Cpp_Is(d) || (d->tag != T_struct && d->tag != T_class))
         return b_false;
     if (Libcxx_Line(df, i, out))
         return b_true;
@@ -443,6 +443,21 @@ internal b32 text_said(ShortIn const *in, Line const *line, u8 const *b, u64 siz
     return b_true;
 }
 
+/* a path without the names that C++'s library has for its own members: `nick._M_payload` is `nick`; `value` if nothing else is
+ * left */
+String8 Cpp_Path(String8 path) {
+    for (;;) {
+        usize dot = Str8FindByteRev(path, '.');
+        String8 last = dot == STR8_NOT_FOUND ? path : Str8Skip(path, dot + 1);
+        if (!path.size)
+            return Str8Lit("value");
+        if (!Str8HasPrefix(last, Str8Lit("_M_")) && !Str8HasPrefix(last, Str8Lit("__")) &&
+            !Str8Match(last, Str8Lit("(anonymous)")))
+            return path;
+        path = dot == STR8_NOT_FOUND ? Str8(0, 0) : Str8Prefix(path, dot);
+    }
+}
+
 b32 Cpp_IsWhole(DwFile *df, i64 core) {
     Line line;
     return line_of(df, core, &line);
@@ -471,7 +486,7 @@ internal i64 one_of_in(DwFile *df, i64 core, u64 *at) {
         *at += (u64)df->dies[only].value;
         core = Dw_Strip(df, Dw_At(df, df->dies[only].type));
         OneOf of;
-        if (core >= 0 && Dw_OneOf(df, core, &of))
+        if (core >= 0 && Cpp_OneOf(df, core, &of))
             return core;
     }
     return -1;
@@ -480,13 +495,13 @@ internal i64 one_of_in(DwFile *df, i64 core, u64 *at) {
 b32 Cpp_Short(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, Short *out) {
     DwFile *df = in->df;
     Die const *d = &df->dies[core];
-    if (d->c || d->rust)
+    if (!Cpp_Is(d))
         return b_false;
     /* what is in it is all that it is: one of several, the room for one, a container's node */
     OneOf of;
-    i64 its = Dw_RoomFor(df, core);
+    i64 its = Cpp_RoomFor(df, core);
     u64 at = 0;
-    if (Dw_OneOf(df, core, &of)) {
+    if (Cpp_OneOf(df, core, &of)) {
         u64 which = of.at + of.at_size <= size ? GetLE(b + of.at, of.at_size) : ~0ull;
         if (which < of.first || which - of.first >= of.count) {
             out->says = Str8Lit("none");

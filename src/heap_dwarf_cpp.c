@@ -10,7 +10,7 @@
  * other only as what they begin with, and the owner's type says what is in them.
  */
 
-#include "heap_dwarf_heap.h"
+#include "heap_lang_cpp.h"
 
 /* the tables that objects of the heap lead to */
 typedef struct {
@@ -238,7 +238,7 @@ internal u32 so_many(Proc *p, Chunk const *of, u64 word, u64 size) {
     return (u32)Min(many, (u64)0xffffffff);
 }
 
-void Cpp_SayThemselves(Census *c, DwState *s, DwHeap const *heap) {
+internal void Cpp_SayThemselves(Census *c, DwState *s, DwHeap const *heap) {
     enum {
         BATCH = 512
     };
@@ -286,9 +286,9 @@ void Cpp_SayThemselves(Census *c, DwState *s, DwHeap const *heap) {
 
 /* ---- the library's containers ---- */
 
-i64 Dw_RoomFor(DwFile *df, i64 i) {
+i64 Cpp_RoomFor(DwFile *df, i64 i) {
     String8 name = df->dies[i].name;
-    if (df->dies[i].c || df->dies[i].rust)
+    if (!Cpp_Is(&df->dies[i]))
         return -1;
     if (!Str8HasPrefix(name, Str8Lit("__aligned_membuf<")) && !Str8HasPrefix(name, Str8Lit("__aligned_buffer<")))
         return Libcxx_RoomFor(df, i);
@@ -310,7 +310,7 @@ enum {
     Node_Hash,
 };
 
-String8 Cpp_NodeName(Arena *arena, DwFile *df, i64 i) {
+internal String8 Cpp_NodeName(Arena *arena, DwFile *df, i64 i) {
     String8 name = df->dies[i].name;
     static char const *const in[] = { "a set", "a list", "a hash set", "a shared_ptr" };
     static char const *const clang[] = { "__tree_node<", "__list_node<", "__hash_node<", "__shared_ptr_emplace<" };
@@ -348,7 +348,7 @@ internal void nodes_read(Census *c, DwState *s, u32 file) {
     u32 count = 0;
     for (u32 i = 0; i < df->count && count < NODES; i++) {
         Die const *d = &df->dies[i];
-        if ((d->tag != T_struct && d->tag != T_class) || d->decl || d->c || d->rust || !Cpp_IsNode(d->name))
+        if ((d->tag != T_struct && d->tag != T_class) || d->decl || !Cpp_Is(d) || !Cpp_IsNode(d->name))
             continue;
         b32 seen;
         (void)Rt_CacheSlot(&names, Str8Hash(d->name) | 1, &seen);
@@ -393,7 +393,7 @@ internal u32 node_of(Census *c, DwState *s, u32 file, i64 container, String8 par
     return NO_KIND;
 }
 
-b32 Cpp_IsOwn(String8 name) {
+internal b32 Cpp_IsOwn(String8 name) {
     return Str8HasPrefix(name, Str8Lit("_M_")) || Str8HasPrefix(name, Str8Lit("__"));
 }
 
@@ -402,7 +402,10 @@ b32 Cpp_IsNodeBase(Kind const *is) {
            (ends_with(is->name, Str8Lit("_node_base")) || Libcxx_IsNodeBase(is->name));
 }
 
-u32 Cpp_Pointers(Census *c, DwState *s, u32 file, i64 die, u64 off, KindPtr *out, u32 before, u32 count) {
+internal u32 Cpp_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *out, u32 before, u32 count) {
+    if (c->types[file].types[type].kind != DwType_Struct)
+        return count;
+    i64 die = c->trees[file].die_of[type];
     count = Libcxx_Pointers(c, s, file, die, off, out, before, count);
     String8 const name = s->files[file].dies[die].name;
     u32 its = count - before;
@@ -451,6 +454,7 @@ u32 Cpp_Pointers(Census *c, DwState *s, u32 file, i64 die, u64 off, KindPtr *out
         u32 of = Kind_OfDie(c, s, file, Dw_TypeFor(&s->files[file], die, Str8Lit("_Tp")));
         if (of != NO_KIND && own[0].to != NO_KIND) {
             own[0].blocks = of + 1;
+            own[0].queue = QUEUE_BYTES;
             own[0].len_at = own[0].off + 8 + 1;
             return before + 1;
         }
@@ -458,7 +462,13 @@ u32 Cpp_Pointers(Census *c, DwState *s, u32 file, i64 die, u64 off, KindPtr *out
     return count;
 }
 
-void Cpp_QueueMet(Census *c, Proc *p, u8 const *queue, u32 list, u32 kind, b32 maybe) {
+internal void Cpp_QueueMet(Census *c, Proc *p, u8 const *queue, KindPtr const *ptr) {
+    u32 list = ptr->to, kind = ptr->blocks - 1;
+    b32 maybe = ptr->maybe;
+    if (ptr->queue == LIBCXX_QUEUE_BYTES) {
+        Libcxx_QueueMet(c, p, queue, list, kind, maybe);
+        return;
+    }
     enum {
         BLOCKS = 1 << 16
     };
@@ -488,12 +498,17 @@ void Cpp_QueueMet(Census *c, Proc *p, u8 const *queue, u32 list, u32 kind, b32 m
     ScratchRelease(t);
 }
 
+/* C++'s own, or C's, which it shares its letters and its allocator with? */
+internal b32 not_others(Die const *d) {
+    return d->c || Cpp_Is(d);
+}
+
 /* the kind of C++'s letters, from any file of the program's that has them */
 internal u32 chars(Census *c, DwState *s) {
     u32 kind = NO_KIND;
     for (u32 f = 0; f < s->file_count && !c->chars && kind == NO_KIND; f++)
         for (u32 i = 0; i < s->files[f].count && kind == NO_KIND; i++)
-            if (!s->files[f].dies[i].rust && s->files[f].dies[i].tag == T_base &&
+            if (not_others(&s->files[f].dies[i]) && s->files[f].dies[i].tag == T_base &&
                 Str8Match(s->files[f].dies[i].name, Str8Lit("char")))
                 kind = Kind_OfDie(c, s, f, i);
     if (!c->chars)
@@ -513,7 +528,7 @@ internal b32 of_library(DwFile const *df, i64 fn) {
            (Str8Match(df->dies[at].name, Str8Lit("std")) || Str8Match(df->dies[at].name, Str8Lit("__gnu_cxx")));
 }
 
-u32 Cpp_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, b32 *list) {
+internal u32 Cpp_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, Room *room) {
     enum {
         FRAMES = 16,
         SCOPES = 64
@@ -539,7 +554,7 @@ u32 Cpp_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, b32 *list) 
         }
         b32 library = b_true;
         for (u32 i = 0; i < deep && library; i++) {
-            if (df->dies[scopes[i]].rust)
+            if (!not_others(&df->dies[scopes[i]]))
                 return NO_KIND;
             i64 in = Str8Match(df->dies[scopes[i]].name, Str8Lit("allocate")) ? Dw_Parent(df, scopes[i]) : -1;
             if (in >= 0 && (Str8HasPrefix(df->dies[in].name, Str8Lit("__new_allocator<")) ||
@@ -550,7 +565,8 @@ u32 Cpp_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, b32 *list) 
                 is = is >= 0 ? Dw_Strip(df, is) : -1;
                 /* (clang's std::function has what it calls apart, one of it) */
                 b32 one = is >= 0 && Str8HasPrefix(df->dies[is].name, Str8Lit("__func<"));
-                *list = kind != NO_KIND && !one && !c->kinds[kind].node && c->kinds[kind].kind != Type_Bytes;
+                b32 list = kind != NO_KIND && !one && !c->kinds[kind].node && c->kinds[kind].kind != Type_Bytes;
+                *room = list ? Room_List : Room_One;
                 return kind;
             }
             /* (a text's own functions ask for nothing else, though the one that does may be the library's, not to be seen here) */
@@ -568,3 +584,25 @@ u32 Cpp_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, b32 *list) 
     }
     return NO_KIND;
 }
+
+Language const Language_Cpp = {
+    .name = "C++",
+    .units = { 0x04, 0x19, 0x1a, 0x21, 0x2a, 0x2b, 0x3a }, /* (any, of 2003, 2011, 2014, 2017, 2020, 2023) */
+    .bases = b_true,
+    .short_name = Cpp_ShortName,
+    .in_short = Cpp_Short,
+    .is_whole = Cpp_IsWhole,
+    .path = Cpp_Path,
+    .room_for = Cpp_RoomFor,
+    .member_type = Libcxx_MemberType,
+    .one_of = Cpp_OneOf,
+    .variants_of = Cpp_VariantsOf,
+    .is_node = Cpp_IsNode,
+    .node_name = Cpp_NodeName,
+    .is_node_base = Cpp_IsNodeBase,
+    .is_own = Cpp_IsOwn,
+    .pointers = Cpp_Pointers,
+    .queue_met = Cpp_QueueMet,
+    .made_at = Cpp_MadeAt,
+    .say_themselves = Cpp_SayThemselves,
+};

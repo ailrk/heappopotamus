@@ -1,10 +1,10 @@
 /*
  * A value in one line, as its language writes it: `7`, `"rick"`, `{7, "cat 7", ...}`; a list by its first items, a pointer by
- * what it leads to, one step deep. Of a language's own library its file says it (Rust_Short); what is left is told by its
+ * what it leads to, one step deep. Of a language's own library its Language says it (heap_lang.h); what is left is told by its
  * members.
  */
 
-#include "heap_dwarf.h"
+#include "heap_lang.h"
 
 String8 Short_Cut(Arena *arena, String8 said, usize most) {
     if (said.size <= most)
@@ -26,8 +26,8 @@ u8 *Short_Read(ShortIn const *in, u64 at, u64 room, u64 len) {
 internal String8 short_name(ShortIn const *in, i64 t) {
     i64 core = Dw_Strip(in->df, t);
     String8 name = Dw_Name(in->arena, in->df, t);
-    if (core >= 0 && !in->df->dies[core].c && !in->df->dies[core].rust)
-        name = Cpp_ShortName(in->arena, name);
+    if (core >= 0)
+        name = Lang_ShortName(Lang_Of(&in->df->dies[core]), in->arena, name);
     return name.size ? Short_Cut(in->arena, name, SHORT_NAME) : Str8Lit("...");
 }
 
@@ -103,7 +103,7 @@ internal u32 utf8_put(u8 *utf, u32 c) {
     return n;
 }
 
-/* one of Rust's letters, a number of 4 bytes: 'x' */
+/* a letter that is a number of 4 bytes: 'x' */
 internal String8 letter(Arena *arena, u32 c) {
     u8 utf[4];
     u32 n = utf8_put(utf, c);
@@ -143,7 +143,7 @@ b32 Dw_Short(ShortIn const *in, i64 t, u8 const *b, u64 len, u32 deep, Short *ou
     Die *d = &df->dies[core];
     switch (d->tag) {
     case T_base:
-        if (d->rust && d->encoding == 0x10 && size == 4)
+        if (Lang_Of(d)->letters && d->encoding == 0x10 && size == 4)
             out->says = letter(in->arena, (u32)GetLE(b, 4));
         else if (size <= 8)
             out->says = Dw_BaseSaid(in->arena, d, b);
@@ -174,15 +174,16 @@ b32 Dw_Short(ShortIn const *in, i64 t, u8 const *b, u64 len, u32 deep, Short *ou
     }
     case T_struct:
     case T_class: {
-        if (d->rust ? Rust_Short(in, core, b, size, deep, out) : Cpp_Short(in, core, b, size, deep, out))
+        if (Lang_Short(in, core, b, size, deep, out))
             break;
         if (deep >= SHORT_DEEP)
             break;
         u32 count;
         String8 in_it = Short_Members(in, core, b, size, deep, &count);
         if (count)
-            out->says = Str8F(in->arena, d->rust && Str8HasPrefix(d->name, Str8Lit("(")) ? "(%.*s)" : "{%.*s}",
-                              Str8Expand(in_it));
+            out->says =
+                Str8F(in->arena, Lang_Of(d)->tuples && Str8HasPrefix(d->name, Str8Lit("(")) ? "(%.*s)" : "{%.*s}",
+                      Str8Expand(in_it));
         break;
     }
     default: /* (a union: which one it holds isn't known) */

@@ -3,7 +3,7 @@
  * Numbers, enums, text, pointers (to what), structs within.
  */
 
-#include "heap_dwarf.h"
+#include "heap_lang.h"
 
 /* the group that is open at the level the next field is in; NULL at the top */
 internal OpenGroup *emit_in_group(Emit *e) {
@@ -485,18 +485,20 @@ internal void part_wrap(Emit *e, TypedField *part, String8 name) {
  * False: it is another struct */
 internal b32 emit_variant(Emit *e, i64 t, i64 core, u64 off, String8 path, u32 depth) {
     DwFile *df = e->df;
+    Language const *lang = Lang_Of(&df->dies[core]);
     u64 size = Dw_Size(df, t), which;
     u32 which_len, fields;
     if (!size || !emit_in(e, off, size))
-        return Rust_VariantOf(df, core, 0, 0, &which, &which_len) != Rust_NoEnum;
+        return Dw_VariantOf(df, core, 0, 0, &which, &which_len) != Variant_NoEnum;
     u8 const *b = Rt_PageAt(e->pg, off);
-    i64 v = Rust_VariantOf(df, core, b, size, &which, &which_len);
-    if (v == Rust_NoEnum)
+    i64 v = Dw_VariantOf(df, core, b, size, &which, &which_len);
+    if (v == Variant_NoEnum)
         return b_false;
     Die const *m = v >= 0 ? &df->dies[v] : 0;
     i64 its = m && m->type ? Dw_At(df, m->type) : -1;
-    b32 tuple = its >= 0 && Rust_IsTuple(df, its, &fields), field_alone = path.size && e->typed && e->alone;
-    if (its < 0)
+    b32 tuple = its >= 0 && lang->is_tuple && lang->is_tuple(df, its, &fields),
+        field_alone = path.size && e->typed && e->alone;
+    if (its < 0 || !lang->is_tuple)
         fields = 0;
     u32 first = e->part_count;
     if (field_alone && !(tuple && fields == 1)) {
@@ -540,31 +542,17 @@ internal b32 emit_variant(Emit *e, i64 t, i64 core, u64 off, String8 path, u32 d
     return b_true;
 }
 
-/* a path without the names that C++'s library has for its own members: `nick._M_payload` is `nick`; `value` if nothing else is
- * left */
-internal String8 without_own(String8 path) {
-    for (;;) {
-        usize dot = Str8FindByteRev(path, '.');
-        String8 last = dot == STR8_NOT_FOUND ? path : Str8Skip(path, dot + 1);
-        if (!path.size)
-            return Str8Lit("value");
-        if (!Str8HasPrefix(last, Str8Lit("_M_")) && !Str8HasPrefix(last, Str8Lit("__")) &&
-            !Str8Match(last, Str8Lit("(anonymous)")))
-            return path;
-        path = dot == STR8_NOT_FOUND ? Str8(0, 0) : Str8Prefix(path, dot);
-    }
-}
-
 /* A value of a language's own library as one part, in one line: a text, a list, a map. Only where an object is told by its type:
  * the editor shows what they are made of, too. False: it is no such, or can't be said */
 internal b32 emit_whole(Emit *e, i64 t, i64 core, u64 off, String8 path, u32 depth) {
     u64 size = Dw_Size(e->df, t);
-    b32 cpp = !e->df->dies[core].rust && Cpp_IsWhole(e->df, core);
-    if (!e->typed || !e->alone || !(cpp || e->df->dies[core].rust) || !size || !emit_in(e, off, size))
+    Language const *lang = Lang_Of(&e->df->dies[core]);
+    if (!e->typed || !e->alone || !size || !lang->in_short || !emit_in(e, off, size) ||
+        (lang->is_whole && !lang->is_whole(e->df, core)))
         return b_false;
-    path = cpp ? without_own(path) : path;
+    path = Lang_Path(lang, path);
     u64 at;
-    i64 in_it = cpp ? -1 : Rust_Around(e->df, core, &at);
+    i64 in_it = lang->around ? lang->around(e->df, core, &at) : -1;
     if (in_it >= 0) {
         Dw_EmitType(e, in_it, off + at, path, depth + 1);
         return b_true;
@@ -573,12 +561,11 @@ internal b32 emit_whole(Emit *e, i64 t, i64 core, u64 off, String8 path, u32 dep
     ShortIn in = short_in(e);
     Short s = { .ptr = -1 };
     u8 const *b = Rt_PageAt(e->pg, off);
-    if (!(cpp ? Cpp_Short(&in, core, b, size, 0, &s) : e->df->dies[core].rust && Rust_Short(&in, core, b, size, 0, &s)))
+    if (!lang->in_short(&in, core, b, size, 0, &s))
         return b_false;
     if (emit_skips(e, off, size))
         return b_true;
-    String8 type = Dw_Name(e->arena, e->df, t);
-    type = cpp ? Cpp_ShortName(e->arena, type) : type;
+    String8 type = Lang_ShortName(lang, e->arena, Dw_Name(e->arena, e->df, t));
     TypedField *part;
     if (s.ptr >= 0) {
         part = emit_part(e, Value_Pointer, off + (u64)s.ptr, 8, path, Str8(0, 0), type);
@@ -592,14 +579,13 @@ internal b32 emit_whole(Emit *e, i64 t, i64 core, u64 off, String8 path, u32 dep
     return b_true;
 }
 
-/* what a struct of C++'s library reads as, in one line; empty: it is none */
+/* what a struct of a language's library reads as, in one line; empty: it is none */
 internal String8 library_said(Emit *e, i64 core, u64 off, u64 size) {
-    if (e->finding || e->df->dies[core].c || e->df->dies[core].rust || !Cpp_IsWhole(e->df, core) ||
-        !emit_in(e, off, size))
+    if (e->finding || !Lang_IsWhole(e->df, core) || !emit_in(e, off, size))
         return Str8(0, 0);
     ShortIn in = short_in(e);
     Short s = { .ptr = -1 };
-    return Cpp_Short(&in, core, Rt_PageAt(e->pg, off), size, 0, &s) ? s.says : Str8(0, 0);
+    return Lang_Short(&in, core, Rt_PageAt(e->pg, off), size, 0, &s) ? s.says : Str8(0, 0);
 }
 
 /* what lies in room that has no name of its own: `_M_storage.first` is `first`. False: its type isn't known */
@@ -608,8 +594,8 @@ internal b32 emit_room(Emit *e, i64 type, u64 off, String8 path, u32 depth) {
     i64 is = Dw_Strip(df, type);
     if (is < 0)
         return b_false;
-    b32 members = (df->dies[is].tag == T_struct || df->dies[is].tag == T_class) && !Cpp_IsWhole(df, is);
-    path = without_own(path);
+    b32 members = (df->dies[is].tag == T_struct || df->dies[is].tag == T_class) && !Lang_IsWhole(df, is);
+    path = Lang_Path(Lang_Of(&df->dies[is]), path);
     Dw_EmitType(e, type, off, members && Str8Match(path, Str8Lit("value")) ? Str8(0, 0) : path, depth + 1);
     return b_true;
 }
@@ -617,15 +603,15 @@ internal b32 emit_room(Emit *e, i64 type, u64 off, String8 path, u32 depth) {
 /* one of several, and which is there a number beside it says: that one, under the name of the whole; false: it is no such struct */
 internal b32 emit_one_of(Emit *e, i64 core, u64 off, String8 path, u32 depth) {
     OneOf of;
-    if (!Dw_OneOf(e->df, core, &of))
+    if (!Lang_OneOf(e->df, core, &of))
         return b_false;
     u64 size = Dw_Size(e->df, core);
-    path = e->alone ? without_own(path) : path;
+    path = e->alone ? Lang_Path(Lang_Of(&e->df->dies[core]), path) : path;
     u64 which = emit_in(e, off + of.at, of.at_size) ? GetLE(Rt_PageAt(e->pg, off + of.at), of.at_size) : ~0ull;
     if (which >= of.first && which - of.first < of.count) {
         i64 type = of.type[which - of.first], is = Dw_Strip(e->df, type);
         b32 members =
-            is >= 0 && (e->df->dies[is].tag == T_struct || e->df->dies[is].tag == T_class) && !Cpp_IsWhole(e->df, is);
+            is >= 0 && (e->df->dies[is].tag == T_struct || e->df->dies[is].tag == T_class) && !Lang_IsWhole(e->df, is);
         Dw_EmitType(e, type, off + of.off, members && Str8Match(path, Str8Lit("value")) ? Str8(0, 0) : path, depth + 1);
         return b_true;
     }
@@ -658,16 +644,14 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
     case T_struct:
     case T_class:
     case T_union:
-        if (d->tag == T_struct &&
-            (d->rust ? emit_variant(e, t, core, off, path, depth) || emit_whole(e, t, core, off, path, depth)
-                     : emit_go(e, core, off, path)))
+        if (d->tag == T_struct && (emit_variant(e, t, core, off, path, depth) || emit_go(e, core, off, path)))
             break;
-        i64 room_for = Dw_RoomFor(df, core);
+        i64 room_for = Lang_RoomFor(df, core);
         if (room_for >= 0 && emit_room(e, room_for, off, path, depth))
             break;
         if (emit_one_of(e, core, off, path, depth))
             break;
-        u32 variants = d->tag == T_union && (!e->typed || e->alone) ? Dw_VariantsOf(df, core, 0, 0) : 0;
+        u32 variants = d->tag == T_union && (!e->typed || e->alone) ? Lang_VariantsOf(df, core, 0, 0) : 0;
         if (!variants && e->typed && e->alone && !d->c && d->tag == T_union)
             variants = one_of_members(df, core);
         if (variants) { /* (its first is all that would be shown, whatever is there) */
@@ -679,13 +663,13 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
             Dw_EmitAdd(e, off, (u32)size, Str8F(e->arena, "%.*s: %.*s", Str8Expand(path), Str8Expand(said)));
             break;
         }
-        if (!d->c && !d->rust && d->tag != T_union && emit_whole(e, t, core, off, path, depth))
+        if (d->tag != T_union && emit_whole(e, t, core, off, path, depth))
             break;
         b32 opened = emit_open(e, path, Dw_Name(e->arena, df, t), off, size), other = e->other;
         u32 union_members = 0;
         u64 counts = 0;
-        b32 dropped = e->typed && e->alone && d->rust && emit_in(e, off, size) &&
-                      Rust_IsDropped(df, core, Rt_PageAt(e->pg, off), size, &counts);
+        b32 dropped = e->typed && e->alone && Lang_Of(d)->is_dropped && emit_in(e, off, size) &&
+                      Lang_Of(d)->is_dropped(df, core, Rt_PageAt(e->pg, off), size, &counts);
         for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth; k++) {
             Die *m = &df->dies[k];
             if ((m->tag != T_member && m->tag != T_inheritance) || m->depth != d->depth + 1 || !m->type)
@@ -706,11 +690,11 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
                 continue;
             }
             String8 name = m->name.size ? m->name : Str8Lit("(anonymous)");
-            if (d->rust && Str8HasPrefix(name, Str8Lit("__")) && name.size > 2 && name.str[2] >= '0' &&
+            if (Lang_Of(d)->tuples && Str8HasPrefix(name, Str8Lit("__")) && name.size > 2 && name.str[2] >= '0' &&
                 name.str[2] <= '9')
                 name = Str8Skip(name, 2); /* (a tuple's: `x.0` in Rust) */
             e->other = other || (d->tag == T_union && union_members++ > 0);
-            i64 of_member = Libcxx_MemberType(df, core, m);
+            i64 of_member = Lang_MemberType(df, core, m);
             String8 its_path = Str8F(e->arena, "%.*s.%.*s", Str8Expand(path), Str8Expand(name));
             if (dropped && (u64)place >= counts) {
                 u64 its = Dw_Size(df, Dw_At(df, m->type));
@@ -794,8 +778,8 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
             if (e->typed) {
                 u64 to = GetLE(Rt_PageAt(e->pg, off), 8);
                 TypedField *part = emit_part(e, Value_Pointer, off, 8, path, Str8(0, 0), type);
-                part->one = e->alone && !d->c && !d->rust;
-                if (d->type && e->chunk_count && (d->rust || part->one)) {
+                part->one = e->alone && Lang_Of(d)->bases;
+                if (d->type && e->chunk_count && (Lang_Of(d)->owners || part->one)) {
                     ShortIn in = short_in(e);
                     part->leads = to ? Short_Leads(&in, Dw_At(df, d->type), to, 0) : Str8Lit("null");
                     part->said = b_true;
@@ -830,7 +814,7 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
                       Str8F(e->arena, "not read: %llu bytes wide", (unsigned long long)size), Dw_Name(e->arena, df, t));
         if (!size || size > 8 || !emit_in(e, off, size) || emit_skips(e, off, size))
             break;
-        if (e->typed && e->alone && d->rust && d->encoding == 0x10) {
+        if (e->typed && e->alone && Lang_Of(d)->letters && d->encoding == 0x10) {
             ShortIn in = short_in(e);
             Short s;
             (void)Dw_Short(&in, t, Rt_PageAt(e->pg, off), size, 0, &s);

@@ -97,8 +97,8 @@ internal String8 told_apart(Census *c, DwFile *df, i64 die, String8 name) {
         Die const *d = &df->dies[die];
         usize at = Dw_HasNamesake(df, die) ? Str8FindSubstr(name, d->name) : STR8_NOT_FOUND;
         if (at != STR8_NOT_FOUND) {
-            String8 full = Dw_FullName(c->data, df, die, d->rust); /* (Rust's crate) */
-            return Str8Cat3(c->data, Str8Prefix(name, at), d->rust ? full : Cpp_ShortName(c->data, full),
+            String8 full = Dw_FullName(c->data, df, die, Lang_Of(d)->crates);
+            return Str8Cat3(c->data, Str8Prefix(name, at), Lang_ShortName(Lang_Of(d), c->data, full),
                             Str8Skip(name, at + d->name.size));
         }
         die = d->tag == T_array || d->tag == T_pointer ? Dw_Strip(df, d->type ? Dw_At(df, d->type) : -1) : -1;
@@ -136,11 +136,11 @@ internal u32 kind_of(Census *c, DwState *s, u32 file, u32 type) {
     }
     Die const *die = &s->files[file].dies[c->trees[file].die_of[bare]];
     String8 name = !record ? is->name : die->name.size ? die->name : named->name;
-    Kind made = { .file = file, .type = bare, .size = is->size, .kind = Type_Value, .rust = die->rust };
+    Kind made = { .file = file, .type = bare, .size = is->size, .kind = Type_Value, .lang = Lang_Of(die) };
     if (record) {
         made.open_end = has_open_end(all, is);
         made.header = !die->c && is_base(c, s, file, name);
-        made.node = !die->c && !die->rust && Cpp_IsNode(name);
+        made.node = made.lang->is_node && made.lang->is_node(name);
         made.key = Str8F(c->data, "%.*s/%llu/%08x", Str8Expand(name), (unsigned long long)is->size,
                          (u32)shape_of(all, is) ^ other);
     } else {
@@ -152,9 +152,10 @@ internal u32 kind_of(Census *c, DwState *s, u32 file, u32 type) {
         if (other)
             made.key = Str8F(c->data, "%.*s/%08x", Str8Expand(made.key), other);
     }
-    if (!die->c && !die->rust) {
-        String8 node = made.node ? Cpp_NodeName(c->data, &s->files[file], c->trees[file].die_of[bare]) : Str8(0, 0);
-        name = node.size ? node : Cpp_ShortName(c->data, name);
+    if (!die->c) {
+        String8 node =
+            made.node ? made.lang->node_name(c->data, &s->files[file], c->trees[file].die_of[bare]) : Str8(0, 0);
+        name = node.size ? node : Lang_ShortName(made.lang, c->data, name);
         if (record && !die->name.size && (Str8Match(name, Str8Lit("struct")) || Str8Match(name, Str8Lit("class"))))
             /* (a lambda, mostly: clang calls it a class) */
             name = Str8F(c->data, "unnamed, line %u", die->decl_line);
@@ -162,8 +163,8 @@ internal u32 kind_of(Census *c, DwState *s, u32 file, u32 type) {
     made.name = made.plain = name;
     if (!die->c && !made.node && !Str8HasPrefix(name, Str8Lit("_")))
         made.name = told_apart(c, &s->files[file], c->trees[file].die_of[bare], name);
-    if (die->rust && !made.row)
-        Rust_Whose(c, s, file, c->trees[file].die_of[bare], &made);
+    if (made.lang->whose && !made.row)
+        made.lang->whose(c, s, file, c->trees[file].die_of[bare], &made);
     u32 kind = kind_add(c, made);
     if (kind != NO_KIND)
         c->kind_of[file][type] = kind + 1;
@@ -250,12 +251,9 @@ internal void ptrs_add(PtrsOf *o, u32 type, u64 off, u32 depth, b32 maybe, PtrIf
     if ((is.kind != DwType_Struct && is.kind != DwType_Union) || o->count == before)
         return;
 
-    i64 die = c->trees[o->file].die_of[bare];
-    Die const *its = &o->s->files[o->file].dies[die];
-    if (its->rust)
-        Rust_Pointers(c, o->s, o->file, bare, off, o->out, before, o->count);
-    else if (!its->c && is.kind == DwType_Struct)
-        o->count = Cpp_Pointers(c, o->s, o->file, die, off, o->out, before, o->count);
+    Language const *lang = Lang_Of(&o->s->files[o->file].dies[c->trees[o->file].die_of[bare]]);
+    if (lang->pointers)
+        o->count = lang->pointers(c, o->s, o->file, bare, off, o->out, before, o->count);
 }
 
 b32 Ptr_Holds(KindPtr const *ptr, u8 const *bytes, u64 at, u64 len) {
@@ -314,7 +312,7 @@ internal u64 ptrs_reach(KindPtr const *ptrs, u32 count, u64 size) {
     u64 to = 8;
     for (u32 i = 0; i < count; i++) {
         KindPtr const *ptr = &ptrs[i];
-        u64 own = !ptr->blocks ? 8 : ptr->split ? LIBCXX_QUEUE_BYTES : QUEUE_BYTES;
+        u64 own = ptr->blocks ? ptr->queue : 8;
         to = Max(to, ptr->off + own);
         /* (they are + 1, and 0 where there is none) */
         to = Max(to, (u64)Max(ptr->len_at, Max(ptr->head_at, ptr->cap_at)) + 7);
@@ -322,6 +320,10 @@ internal u64 ptrs_reach(KindPtr const *ptrs, u32 count, u64 size) {
             to = Max(to, (u64)w->off + w->size);
     }
     return Min(to, size);
+}
+
+internal b32 is_node_base(Kind const *is) {
+    return is->lang->is_node_base && is->lang->is_node_base(is);
 }
 
 Kind *Kind_WithPtrs(Census *c, DwState *s, u32 kind) {
@@ -332,7 +334,7 @@ Kind *Kind_WithPtrs(Census *c, DwState *s, u32 kind) {
         ptrs_add(&of, c->kinds[kind].type, 0, 0, b_false, 0);
         u32 count = of.count;
         for (u32 i = 0; i < count; i++)
-            if (found[i].to != NO_KIND && Cpp_IsNodeBase(&c->kinds[found[i].to]))
+            if (found[i].to != NO_KIND && is_node_base(&c->kinds[found[i].to]))
                 found[i].to = NO_KIND;
         /* (making kinds may have moved them: only now is this one's place taken) */
         Kind *k = &c->kinds[kind];
@@ -584,7 +586,7 @@ internal void made_since(Census *c, DwState *s, u64 v, u32 to) {
 
 /* Room for a list in Rust, and a pointer to such a one, a [T; N] that is as big as all of it: then it is that, and full */
 internal b32 is_all_of_it(Census *c, DwState *s, Known const *k, Evidence const *e, u32 row) {
-    if (!e->list || !c->kinds[e->made].rust || row == NO_KIND || row == e->made || !fits(k, c->kinds[row].size))
+    if (!e->list || !c->kinds[e->made].lang->owners || row == NO_KIND || row == e->made || !fits(k, c->kinds[row].size))
         return b_false;
     u32 file = c->kinds[row].file;
     DwType const *is = &c->types[file].types[c->kinds[row].type];
@@ -749,8 +751,11 @@ internal u32 place_of(DwHeap const *heap, u32 chunk) {
 }
 
 String8 Census_WhoseTold(Census *c, Arena *arena) {
-    if (c->crates.cap)
-        return Rust_Told(c, arena);
+    for (u32 i = 1; i <= Lang_Count(); i++) {
+        String8 told = Lang_At(i)->told ? Lang_At(i)->told(c, arena) : Str8(0, 0);
+        if (told.size)
+            return told;
+    }
     return Str8Lit("what is declared under /usr, /nix/store, /opt or /lib came with the system or a library");
 }
 
@@ -793,7 +798,9 @@ void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, Tally *pro
     }
     globals_in(c, s, p, heap->maps);
     Makers_Ask(c, s, heap);
-    Cpp_SayThemselves(c, s, heap);
+    for (u32 i = 1; i <= Lang_Count(); i++)
+        if (Lang_At(i)->say_themselves)
+            Lang_At(i)->say_themselves(c, s, heap);
     for (u32 i = 0; i < heap->count; i++) {
         Chunk const *of = &heap->chunks[i];
         Evidence *e = &c->said[i];
@@ -909,7 +916,7 @@ internal Verdict begins_or_made(Census *c, DwState *s, Evidence const *e, u32 ki
 internal b32 are_twins(Census const *c, u32 a, u32 b) {
     Kind const *one = &c->kinds[a], *two = &c->kinds[b];
     u64 at = Str8FindSubstr(one->name, Str8Lit("<"));
-    return a != b && one->rust && two->rust && one->size == two->size && at != STR8_NOT_FOUND &&
+    return a != b && one->lang->owners && one->lang == two->lang && one->size == two->size && at != STR8_NOT_FOUND &&
            Str8HasPrefix(two->name, Str8Prefix(one->name, at + 1));
 }
 
@@ -974,7 +981,7 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
         if (!fits_inside(c, s, e, kind))
             return none; /* others lie in it, too: somebody cuts it into pieces */
         u64 many = k->size / c->kinds[kind].size;
-        if (many > 1 && c->kinds[kind].rust && fits_many(k, c->kinds[kind].size))
+        if (many > 1 && c->kinds[kind].lang->owners && fits_many(k, c->kinds[kind].size))
             return (Verdict){ vacant_of(c, kind), 1, 0 };
         if (fits_many(k, c->kinds[kind].size) && !c->kinds[kind].header)
             return (Verdict){ kind, (u32)Min(many, (u64)0xffffffff), 0 };
@@ -988,7 +995,7 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
         return none;
     if (e->row != NO_KIND && e->into[0] == NO_KIND) {
         u64 each = c->kinds[e->row].size, room = k->size - e->row_off;
-        if (c->kinds[e->row].rust && room / each > 1)
+        if (c->kinds[e->row].lang->owners && room / each > 1)
             return (Verdict){ vacant_of(c, e->row), 1, 0 };
         return (Verdict){ e->row, (u32)Min(room / each, (u64)0xffffffff), e->row_off };
     }
@@ -1257,10 +1264,8 @@ internal void read_all(Census *c, DwState *s, Proc *p, Follow const *items, u32 
                 if (v && c->kinds[items[i].kind].size > v - items[i].addr - e * size)
                     continue; /* (into the object itself: it says nothing new) */
                 if (v && ptrs[q].blocks && meet == meet_said) {
-                    if (ptrs[q].split && !gone && at + LIBCXX_QUEUE_BYTES <= got[i])
-                        Libcxx_QueueMet(c, p, dst[i] + at, ptrs[q].to, ptrs[q].blocks - 1, ptrs[q].maybe);
-                    else if (!ptrs[q].split && !gone && at + QUEUE_BYTES <= got[i])
-                        Cpp_QueueMet(c, p, dst[i] + at, ptrs[q].to, ptrs[q].blocks - 1, ptrs[q].maybe);
+                    if (!gone && at + ptrs[q].queue <= got[i] && k->lang->queue_met)
+                        k->lang->queue_met(c, p, dst[i] + at, &ptrs[q]);
                     continue;
                 }
                 if (v && ptrs[q].len_at && ptrs[q].left && meet == meet_said)
@@ -1291,9 +1296,9 @@ internal void read_all(Census *c, DwState *s, Proc *p, Follow const *items, u32 
                                              .first = first,
                                              .cap = cap,
                                              .maybe = ptrs[q].maybe,
-                                             .owner = k->rust ? items[i].addr + at : 0,
+                                             .owner = k->lang->owners ? items[i].addr + at : 0,
                                              .variable = from && c->frames_in,
-                                             .movable = k->rust && in != NO_KIND && c->said[in].chosen &&
+                                             .movable = k->lang->owners && in != NO_KIND && c->said[in].chosen &&
                                                         !c->said[in].list && !is_counted(&ptrs[q]) });
                     continue;
                 }
