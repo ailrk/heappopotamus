@@ -126,10 +126,10 @@ leaves the program running.
 
 **The program stands still while its heap is walked**, once, as you
 attach: every thread is stopped, then started again. For a million
-chunks of the C library's that is about 0.15 s; it grows with the heap,
+chunks of the C library's that is 0.15 to 0.2 s; it grows with the heap,
 and a runtime's own heap (Go, the JVM) is walked in that time as well.
-The C library's is walked for 0.7 s at most, some ten million chunks (so
-it all stands still for about 2 s), and as far as there is memory for them;
+The C library's is walked for 0.7 s at most, 10 to 20 million chunks (so
+it all stands still for up to 3 s), and as far as there is memory for them;
 of what is left out then, the map says at its top how much it is.
 Know this before you attach to a server that is at work. What the system
 has moved to swap stays there, but for the pages with small chunks: each has
