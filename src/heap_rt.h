@@ -16,6 +16,10 @@
 #pragma once
 #include "heap.h"
 
+/* Of what makes a page one moment (heap_hold.c) a runtime calls Proc_HoldAside and Proc_HoldAgain (heap.h), and only one that
+ * reads the whole heap and answers from that for a while, as Python's: what it reads for that is no page's. The rounds
+ * themselves are heap_serve.c's */
+
 /* what a plugin exports, by the name heappopotamus_runtime. The ABI is raised whenever what a runtime
  * sees changes (the Runtime, Chunk, Proc's functions, these): a plugin of another is not loaded */
 #define HEAP_RUNTIME_ABI 6
