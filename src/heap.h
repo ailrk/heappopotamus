@@ -947,8 +947,12 @@ typedef struct {
 } WalkStats;
 /* The live chunks of glibc's heaps, from the headers malloc writes before
  * each chunk: in use when the next one says so, less those it keeps aside
- * for reuse. The program should be paused (Proc_Pause). Sorted by address. */
-Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *stats);
+ * for reuse. The program should be paused (Proc_Pause). Sorted by address.
+ * each: what one takes of our memory by the time all is done with it, which bounds how many are read (0: on a window's map) */
+enum {
+    WALK_FOR_INDEX = 1200 /* the whole index written at once: 1050 to 1150 were measured */
+};
+Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u64 each, u32 *count, WalkStats *stats);
 
 /* The first two words of a chunk that looks in use. malloc may keep it aside to give it out again (a tcache): then they are a
  * link and the program's tcache key, a random number that glibc (2.34 and later) makes for each process */
@@ -992,8 +996,8 @@ String8 Bpf_Summary(Bpf *b, Arena *arena); /* the specs' allocators probed, by n
 u64 Bpf_Allocators(Bpf *b);                /* the same, bit i for allocator i */
 void Bpf_Drain(Bpf *b);                    /* every event so far, into the model */
 /* Bpf_Attach, then what the program had before: paused, its heap walked
- * (Heap_Walk) into the model (Model_Seed); then it goes on */
-Bpf *Bpf_Begin(Proc *p, Model *m, Arena *arena, WalkStats *walked, String8 *error);
+ * (Heap_Walk, which `each` is for) into the model (Model_Seed); then it goes on */
+Bpf *Bpf_Begin(Proc *p, Model *m, Arena *arena, u64 each, WalkStats *walked, String8 *error);
 u64 Bpf_Lost(Bpf *b);    /* events the ring had no room for */
 void Bpf_Detach(Bpf *b); /* the probes taken out: the program runs as before */
 
