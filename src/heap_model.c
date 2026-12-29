@@ -550,10 +550,27 @@ Chunk Model_At(Model *m, u64 addr) {
     return c;
 }
 
-b32 Model_Lives(Model *m, Chunk const *c) {
-    Chunk now = Model_At(m, c->addr);
-    /* (one that was there before the events is known by walking the heap, and maybe not to them) */
+/* (one that was there before the events is known by walking the heap, and maybe not to them) */
+internal b32 is_still(Chunk now, Chunk const *c) {
     return now.size ? now.born_ns == c->born_ns && now.size == c->size : c->born_ns == BORN_BEFORE;
+}
+
+b32 Model_Lives(Model *m, Chunk const *c) {
+    return is_still(Model_At(m, c->addr), c);
+}
+
+void Model_Gone(Model *m, Chunk const *chunks, u32 count, u8 *gone) {
+    enum {
+        BATCH = 4096 /* (who takes the events in has to come in between) */
+    };
+    for (u32 done = 0; done < count; done += BATCH) {
+        pthread_mutex_lock(&m->lock);
+        for (u32 i = done; i < Min(done + BATCH, count); i++) {
+            Chunk const *now = chunks_at(&m->chunks, chunks[i].addr);
+            gone[i] = !is_still(now ? *now : (Chunk){ 0 }, &chunks[i]);
+        }
+        pthread_mutex_unlock(&m->lock);
+    }
 }
 
 Chunk *Model_Snapshot(Model *m, Arena *arena, u32 *count, ModelStats *stats) {

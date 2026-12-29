@@ -12,7 +12,10 @@
  * seen or not. *all_read: every chunk and mapping was read whole; if not (a chunk gone as it was read,
  * a mapping too big to look through), a chunk nothing was found to point to may be held from what was
  * not read, and nothing should be said of any.
+ *
+ * As every chunk's bytes pass by here, those with the very same content are counted from them as well (heap_copies.c).
  */
+#include "heap_copies.h"
 #include "heap_look.h"
 #include "heap_memory.h"
 
@@ -72,6 +75,12 @@ internal void pair_count(Arena *arena, Pairs *pairs, u32 from, u32 to, u32 most)
         pair->to = to;
         pairs->count++;
     }
+}
+
+internal int by_size(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = *(u64 const *)a, y = *(u64 const *)b;
+    return x < y ? -1 : x > y;
 }
 
 internal int by_held(void const *a, void const *b, void *ctx) {
@@ -148,8 +157,28 @@ internal void held_mark(Holders *h, u8 const *bytes, u32 got, u32 self, ChunkRef
     }
 }
 
+/* the sizes of the chunks bigger than a piece, in order */
+internal u64 *big_sizes(Arena *arena, Look const *look, u32 *count) {
+    *count = 0;
+    for (u32 i = 0; i < look->count; i++)
+        *count += look->chunks[i].size > HELD_PIECE;
+    u64 *sizes = PushArrayNoZero(arena, u64, *count + 1);
+    for (u32 i = 0, k = 0; i < look->count; i++)
+        if (look->chunks[i].size > HELD_PIECE)
+            sizes[k++] = look->chunks[i].size;
+    Sort(sizes, *count, sizeof(u64), by_size, 0);
+    return sizes;
+}
+
+/* a runtime that walks its own heap says what is there: its garbage, too, and its objects' own marks are among their bytes */
+internal b32 is_counted(Look const *look, u32 chunk) {
+    u16 allocator = look->chunks[chunk].allocator;
+    Runtime const *rt = allocator ? Look_RuntimeOf(look, allocator) : 0;
+    return !rt || !rt->walk;
+}
+
 u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, u64 *in_swap, SiteLink **links,
-              u32 *link_count, HeldBy **held_by) {
+              u32 *link_count, HeldBy **held_by, Copies **copies) {
     u32 n = look->count;
     Chunk const *chunks = look->chunks;
     u8 *held = PushArray(arena, u8, n + 1);
@@ -158,11 +187,20 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, u64
     *links = 0;
     *link_count = 0;
     *held_by = 0;
+    if (copies)
+        *copies = 0;
     if (!n)
         return held;
     u64 lo = chunks[0].addr, hi = chunks[n - 1].addr + Max(chunks[n - 1].size, 1ull);
     Holders h = { .look = look, .lo = lo, .hi = hi, .held = held, .arena = arena };
     h.first = PushArray(arena, FirstHolder, n);
+    CopyCount same = { 0 };
+    u32 big_count = 0;
+    u64 *big = 0;
+    if (copies) {
+        same = Copies_Begin(arena, chunks, n);
+        big = big_sizes(arena, look, &big_count);
+    }
     Arena *batch = ArenaAlloc(GB(1));
     Pages pages = { .fd = -1 };
     if (memory->live && Proc_Attached(memory->live))
@@ -180,14 +218,29 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, u64
         u64 in_hi = in ? in->hi : 0;
         b32 own = Maps_Own(in) && chunks[done].addr + chunks[done].size <= in_hi;
         if (chunks[done].size > HELD_SMALL) {
+            u64 const size = chunks[done].size;
             b32 none = b_false; /* (a long text: behind its beginning there is none) */
-            for (u64 off = 0; off < chunks[done].size && !none; off += HELD_PIECE) {
+            b32 counted = copies && is_counted(look, done);
+            /* the rest of such a text is read if another chunk is as big, and may be the same */
+            u32 as_big = counted && size > HELD_PIECE ? SortedFromKeys(big, big_count, size) : 0;
+            b32 alike = counted && size > HELD_PIECE && as_big + 1 < big_count && big[as_big + 1] == size;
+            for (u64 off = 0; off < size && (!none || (counted && alike)); off += HELD_PIECE) {
                 ArenaClear(batch);
                 u64 at = chunks[done].addr + off;
-                u32 len = (u32)Min((u64)HELD_PIECE, chunks[done].size - off), got = 0;
+                u32 len = (u32)Min((u64)HELD_PIECE, size - off), got = 0;
                 u8 *dst = PushArrayNoZero(batch, u8, len + 8);
                 b32 late = b_false;
-                Memory_ReadThere(memory, &pages, own, &at, &dst, &len, &got, &late, 1, in_swap);
+                u64 swapped = 0;
+                Memory_ReadThere(memory, &pages, own, &at, &dst, &len, &got, &late, 1, &swapped);
+                if (counted && !swapped && got == len)
+                    Copies_Add(&same, done, dst, len);
+                else if (counted) {
+                    Copies_Not(&same, done);
+                    counted = b_false;
+                }
+                if (none)
+                    continue; /* (read for the copies alone: what points where doesn't hang on it) */
+                *in_swap += swapped;
                 ChunkRefs *refs = off ? 0 : Look_Refs(look, memory->live, batch, 0, done, &dst, &got, 1);
                 none = refs && refs[0].none_after;
                 held_mark(&h, dst, got, done, refs, 0);
@@ -209,11 +262,19 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, u64
             len[i] = (u32)chunks[done + i].size;
             dst[i] = PushArrayNoZero(batch, u8, len[i] + 8);
         }
-        Memory_ReadThere(memory, &pages, own, addr, dst, len, got, late, count, in_swap);
+        u64 swapped = 0;
+        Memory_ReadThere(memory, &pages, own, addr, dst, len, got, late, count, &swapped);
+        *in_swap += swapped;
         ChunkRefs *refs = Look_Refs(look, memory->live, batch, 0, done, dst, got, count);
         for (u32 i = 0; i < count; i++) {
             held_mark(&h, dst[i], got[i], done + i, refs, i);
             *all_read = *all_read && got[i] == len[i];
+            if (!copies || !is_counted(look, done + i))
+                continue;
+            if (swapped || got[i] < len[i]) /* (whose bytes are in swap isn't said) */
+                Copies_Not(&same, done + i);
+            else
+                Copies_Add(&same, done + i, dst[i], len[i]);
         }
         done += count;
     }
@@ -256,5 +317,13 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, u64
         if (h.sites.all[i].count)
             (*links)[(*link_count)++] = h.sites.all[i];
     *held_by = held_by_make(&h);
+    if (copies) {
+        /* the program ran on: at the address of one that is gone by now other bytes may have been */
+        u8 const *gone = Look_Gone(arena, look);
+        for (u32 i = 0; i < n; i++)
+            if (gone[i])
+                Copies_Not(&same, i);
+        *copies = Copies_End(&same);
+    }
     return held;
 }

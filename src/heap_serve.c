@@ -245,6 +245,7 @@ typedef struct {
     SiteLink *site_links; /* and which site's chunks point to which other's */
     u32 site_link_count;
     HeldBy *held_by;            /* and to which chunks */
+    Copies *copies;             /* and which have the very same content */
     b32 unheld_end;             /* it was asked after the program had ended */
     u64 unheld_at, unheld_cost; /* when it was asked last, and how long it took (ms) */
     u32 execs;                  /* Proc_Execs at the last look */
@@ -412,7 +413,8 @@ internal void unheld_say(Session *s) {
         SiteLink *links;
         u32 link_count;
         HeldBy_Release(s->held_by);
-        u8 *held = Look_Held(t.arena, look, s->live, &all_read, &in_swap, &links, &link_count, &s->held_by);
+        Copies_Release(s->copies);
+        u8 *held = Look_Held(t.arena, look, s->live, &all_read, &in_swap, &links, &link_count, &s->held_by, &s->copies);
         free(s->site_links);
         s->site_links = (SiteLink *)malloc(((usize)link_count + 1) * sizeof(SiteLink));
         MemCopy(s->site_links, links, (usize)link_count * sizeof(SiteLink));
@@ -449,6 +451,7 @@ internal void unheld_say(Session *s) {
     MemCopy(look->site_links, s->site_links, (usize)s->site_link_count * sizeof(SiteLink));
     look->site_link_count = s->site_link_count;
     look->held_by = HeldBy_Keep(s->held_by);
+    look->copies = Copies_Keep(s->copies);
     look->unheld_age_ms = asked ? 0 : now - s->unheld_at;
 }
 
@@ -878,7 +881,9 @@ internal void session_close(Session *s) {
     free(s->unheld_bytes);
     free(s->site_links);
     HeldBy_Release(s->held_by);
+    Copies_Release(s->copies);
     s->held_by = 0;
+    s->copies = 0;
     s->site_links = 0;
     s->site_link_count = 0;
     s->unheld_chunks = 0;
