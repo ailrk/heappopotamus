@@ -11,6 +11,13 @@
 
 #define NO_KIND   (~0u)
 #define READ_MOST KB(64) /* of a chunk */
+#define ONE_MOST  MB(1)  /* and of a single object that is bigger: a table of 131,072 pointers */
+
+/* so much is read at once of objects of this size, `all` bytes of them */
+static inline u32 Read_Most(u64 size, u64 all) {
+    return (u32)Min(all, Max((u64)READ_MOST, Min(size, (u64)ONE_MOST)));
+}
+
 #define FROM_ROOT 0x80000000u
 /* malloc's own sizes, all one knows of a chunk that was there before: up to so much more than asked for */
 #define ROUNDED_BY 16

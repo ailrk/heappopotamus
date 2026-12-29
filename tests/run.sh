@@ -1337,6 +1337,12 @@ else
     skip "index: what it takes (no python3, or no compiler: $(head -1 "$t/many.err" 2> /dev/null))"
 fi
 
+# an array of very many pointers is followed to its end, wherever it lies
+if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g toys/table.c -o "$t/table" 2> "$t/table.err"; then
+    out=$("$hp" index --after 3000 --types "$t/table" 2> /dev/null | awk -F"$tab" '$1 == "type" && $9 == "item" { print $4 }')
+    check "C by type: all that a table of 70,000 pointers leads to is known, in a global and in a block (140,000: $out)" '[ "$out" = 140000 ]'
+fi
+
 # near a type, each object has a box of its own (of a C program; a language that moves them: ghc)
 if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g toys/orders.c -o "$t/orders" 2> "$t/orders.err"; then
     out=$(python3 tests/boxes.py "$hp" order/ 10 "$t/orders" 2> "$t/boxes.seen")

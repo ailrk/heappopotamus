@@ -14,7 +14,7 @@
 #include "heap_dwarf_heap.h"
 
 #define BATCH      256       /* pieces of memory read at once */
-#define PTRS_MOST  4096      /* pointers in one object that are followed */
+#define PTRS_MOST  (1 << 17) /* pointers in one object that are followed: a table of a hash has many */
 #define EDGES_MOST (1 << 25) /* pointers kept, for who holds what */
 #define ROUNDS     12
 
@@ -403,7 +403,8 @@ internal b32 may_be(Known const *k, Kind const *is) {
  * another too, or several of it, nobody can say which is there */
 internal u64 believed(Census const *c, KindPtr const *ptrs, u32 count, u32 at, u64 v) {
     enum {
-        MARKS = 7
+        MARKS = 7,
+        NEAR = 1024 /* what may lie in the same place stands near it, in a table of very many, too */
     };
     u32 to = ptrs[at].to;
     if (v & MARKS && to != NO_KIND && !c->kinds[to].row && !(c->kinds[to].size & MARKS))
@@ -413,7 +414,7 @@ internal u64 believed(Census const *c, KindPtr const *ptrs, u32 count, u32 at, u
     u32 chunk = to == NO_KIND ? NO_KIND : chunk_of(c, v);
     if (chunk == NO_KIND || c->all[chunk].addr != v || !may_be(&c->all[chunk], &c->kinds[to]))
         return 0;
-    for (u32 i = 0; i < count; i++) {
+    for (u32 i = at > NEAR ? at - NEAR : 0; i < count && i < at + NEAR; i++) {
         if (!ptrs[i].maybe || ptrs[i].off != ptrs[at].off || ptrs[i].to == to || ptrs[i].to == NO_KIND)
             continue;
         Kind const *other = &c->kinds[ptrs[i].to];
@@ -1153,9 +1154,12 @@ internal void read_all(Census *c, DwState *s, Proc *p, Follow const *items, u32 
     u64 src[BATCH];
     u8 *dst[BATCH];
     u32 len[BATCH], got[BATCH];
+    u64 left = 32 * ONE_MOST; /* (not every one of them may be so big) */
     for (u32 i = 0; i < count; i++) {
         src[i] = items[i].addr;
-        len[i] = (u32)Min(c->kinds[items[i].kind].size * items[i].many, (u64)READ_MOST);
+        u64 size = c->kinds[items[i].kind].size;
+        len[i] = Read_Most(left >= size ? size : 0, size * items[i].many);
+        left -= Min(left, (u64)len[i]);
         dst[i] = PushArrayNoZero(t.arena, u8, len[i] + 8);
     }
     Proc_ReadMany(p, src, dst, len, got, count);

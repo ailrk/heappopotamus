@@ -580,7 +580,7 @@ u32 Dwarf_HeapHeldBy(DwHeap const *heap, Arena *arena, u64 addr, u32 max, HeapOb
             ArenaTemp t = ScratchGet(&arena, 1);
             u64 begin;
             run = Known_Run(from, its->size, o, &begin);
-            u32 len = (u32)Min(its->size * run, (u64)READ_MOST);
+            u32 len = Read_Most(its->size, its->size * run);
             u8 *bytes = Rt_ReadBytes(heap->p, t.arena, from->addr + begin, len);
             for (u32 r = 0; bytes && r < run && !met; r++)
                 for (u32 q = 0; q < its->ptr_count && !met; q++) {
