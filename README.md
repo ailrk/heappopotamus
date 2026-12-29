@@ -313,7 +313,7 @@ a runtime that collects (GHC, Go, the JVM) are left out.
 
 ### Layers
 
-lopan's panel offers three layers of heappopotamus's own (one at a
+lopan's panel offers four layers of heappopotamus's own (one at a
 time). Each box has its own value; the program's box has none, as all
 the map is in it.
 
@@ -350,6 +350,22 @@ the map is in it.
   a chunk are coloured by what was allocated in that time: where it
   grows. Inside one that did not, nothing: what is new there is no
   growth, and the change marks tell it.
+- **copies**: of a hundred bytes, how many are in chunks that are copies
+  of another: as big, and the same byte for byte. The first of each
+  content is no copy, so the boxes' numbers add up. A call site's card
+  says it in words: `127,994 of its 200,911 chunks are copies of another:
+  10222 KB of 27 MB, 36 %.` Chunks of zeros alone are no copies; they are
+  said beside: not filled yet, or never. A pointer counts as its bytes,
+  so two structures alike aren't copies if they point to different
+  chunks. It is there by call site and by address, and counted when
+  the heap is read for what nothing points to, so it may be some seconds
+  old, and says so. In a program you attached to, chunks that were there
+  before are known only as big as malloc made them, and what stands
+  behind a text differs: there may be more copies, and the card says
+  that, too. What a runtime keeps in a heap of its own (GHC, Go, the
+  JVM, Python's small objects) isn't counted. In a call site of more than
+  a thousand blocks, a block is coloured once you zoom into it. Which
+  texts are there often, and what their copies take, the tab `texts` says.
 
 ### What a running program had before
 
@@ -1012,6 +1028,7 @@ src/
   heap_same.c          which object is which from one look to the next, though a collector moved them
   heap_shape.c         the structure a chunk is in: a look of the chunks it reaches (the grain `shape`)
   heap_order.c         where a shape's chunks are drawn: chains, trees, bands, a table's cells
+  heap_copies.c        which chunks have the very same content, counted from the bytes heap_held.c reads
   heap_held.c          which chunks something points to, asked of all the program's memory
   heap_map.c           the map of a look, in lopan's format (heap_map.h: what its files share)
   heap_page.c          a chunk's pages: its bytes, and what each field is; the editor's panel; what is written from them
