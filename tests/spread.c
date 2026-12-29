@@ -141,7 +141,7 @@ internal void toy(Arena *arena, char const *program) {
     }
     nanosleep(&(struct timespec){ 1, 0 }, 0);
     Watch *watch = Watch_Make(p, m);
-    Look *look = Look_Take(watch);
+    Look *look = Look_Take(watch, b_false);
     Memory *memory = Memory_Live(p);
     SpreadUnits units = Spread_Units();
     Spread *out = PushArray(arena, Spread, look->site_count + 1);
