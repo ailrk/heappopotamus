@@ -304,7 +304,7 @@ internal b32 looked_at(Kind kind, char const *want) {
         WalkStats stats;
         b32 paused = Proc_Pause(p);
         u64 start = OS_NowMs();
-        Chunk *chunks = Heap_Walk(p, Proc_Maps(p, arena), arena, &count, &stats);
+        Chunk *chunks = Heap_Walk(p, Proc_Maps(p, arena), arena, 0, &count, &stats);
         u64 took = OS_NowMs() - start;
         Proc_Resume(p);
         wrong = wrong || (kind == Over_A_GB && !is_said(p, chunks, count, &stats));

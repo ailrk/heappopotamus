@@ -79,6 +79,10 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   It says now that Go's heap is read at each look, and of any other program that the chunks it counts are malloc's.
 - Attached to a C program with a heap too big to be read whole, with glibc 2.42 or older: some freed chunks of a thread's
   newest heap stayed on the map.
+- By type, all variables of a thread were missed when what an earlier call had left on its stack looked like its frame. So
+  what only they lead to had no type, and a Rust list that had moved could show items it no longer has.
+- `heappopotamus index --pid` of a program with millions of blocks could take all the memory there is: written out, a block
+  takes three times what it does in the window. It reads fewer blocks now if memory is short, and says how much it left out.
 - In an optimized Rust program two lists or two channels whose items look the same in memory could be told as one type,
   as the compiler makes one function of several that are the same to the byte: which type it was called for is read from who
   called it now. Where that can't be told, it stands under `type not known`; only of two functions written out for two types

@@ -552,7 +552,7 @@ void Bpf_Detach(Bpf *b) {
  * now on is missed; then, paused, the events so far taken and the heap
  * walked for what it had before (heap_walk.c). A chunk the events already
  * know is theirs; a chunk freed since is not in the walk. Then it goes on. */
-Bpf *Bpf_Begin(Proc *p, Model *m, Arena *arena, WalkStats *walked, String8 *error) {
+Bpf *Bpf_Begin(Proc *p, Model *m, Arena *arena, u64 each, WalkStats *walked, String8 *error) {
     Bpf *b = Bpf_Attach(p, m, 0, 0, arena, error);
     if (!b)
         return 0;
@@ -566,7 +566,7 @@ Bpf *Bpf_Begin(Proc *p, Model *m, Arena *arena, WalkStats *walked, String8 *erro
     }
     Bpf_Drain(b);
     u32 n = 0;
-    Chunk *before = Heap_Walk(p, Proc_Maps(p, t.arena), t.arena, &n, walked);
+    Chunk *before = Heap_Walk(p, Proc_Maps(p, t.arena), t.arena, each, &n, walked);
     Model_Seed(m, before, n, walked->left_out);
     Proc_Resume(p);
     ScratchRelease(t);

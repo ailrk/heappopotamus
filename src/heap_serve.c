@@ -1137,7 +1137,7 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
         clock_gettime(CLOCK_MONOTONIC, &now);
         s->model = Model_Make((u64)now.tv_sec * 1000000000ull + (u64)now.tv_nsec);
         WalkStats walked;
-        s->bpf = Bpf_Begin(s->proc, s->model, s->arena, &walked, error);
+        s->bpf = Bpf_Begin(s->proc, s->model, s->arena, 0, &walked, error);
         if (!s->bpf) {
             String8 why = *error;
             session_close(s);
