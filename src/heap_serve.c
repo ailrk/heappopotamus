@@ -1200,9 +1200,11 @@ internal b32 session_refresh(Session *s) {
         }
     }
     MapEnd end = Map_TypesEnd(s->map);
-    if (!s->ended_told && (Proc_Held(s->proc) || !Proc_Alive(s->proc))) {
+    b32 gone = !Proc_Alive(s->proc);
+    /* (one that ended in a pause, or while the look was taken: its threads aren't stopped yet, and it is told when they are) */
+    if (!s->ended_told && (gone || s->ended_tried)) {
         say(s, Str8Lit("."),
-            !Proc_Held(s->proc) ? Str8Lit("the program is gone: the map is as it last was")
+            gone ? Str8Lit("the program is gone: the map is as it last was")
             : !s->ended_still
                 ? Str8Lit("the program has ended and waits, but some of its threads could not be stopped: "
                           "they run on, and what they do is on the map, too")
