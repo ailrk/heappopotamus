@@ -502,7 +502,8 @@ internal b32 found_typed(Session *s, String8 words) {
  * the best first. From the look the map was built of, so by the grain shown: in a shape, what the shape
  * has. What is typed is an address (with 0x or without): the chunk at it; the chunk it is inside, which
  * is what an address from a crash or a debugger mostly is; chunks whose address ends so. And a name: the
- * call sites, or the regions, whose name has it. Nothing is asked of the program for it */
+ * call sites, or the regions, whose name has it. Nothing is asked of the program for it, but where the look has only a runtime's
+ * pages (Look.pages): then for an address its objects are read as they are now, and in a pause that is said */
 internal void serve_find(Session *s, Arena *arena, u32 max, String8 words, Out *o) {
     Look *look = s->look, *whole = 0;
     words = Str8Trim(words);
@@ -522,6 +523,7 @@ internal void serve_find(Session *s, Arena *arena, u32 max, String8 words, Out *
         is_hex = is_hex_digit(hex.str[i]);
     if (is_hex && look->pages) /* (by type a look has no objects of the runtime's: one that has, for this question) */
         look = whole = Look_Take(s->watch, b_false);
+    char const *now = whole && s->paused ? " (as the program is now)" : "";
     if (is_hex) {
         u64 addr = Str8ToU64(hex, 16), mask = hex.size == 16 ? ~0ull : (1ull << (4 * hex.size)) - 1;
         i64 at = Look_ChunkAt(look->chunks, look->count, addr);
@@ -529,9 +531,9 @@ internal void serve_find(Session *s, Arena *arena, u32 max, String8 words, Out *
             Chunk const *c = &look->chunks[at];
             String8 site = look->sites[look->site[at]].name, size = Map_SizeText(arena, c->size);
             String8 where = c->addr == addr
-                                ? Str8F(arena, "%.*s, %.*s", Str8Expand(site), Str8Expand(size))
-                                : Str8F(arena, "0x%llx is inside it, at +%llu: %.*s, %.*s", (unsigned long long)addr,
-                                        (unsigned long long)(addr - c->addr), Str8Expand(site), Str8Expand(size));
+                                ? Str8F(arena, "%.*s, %.*s%s", Str8Expand(site), Str8Expand(size), now)
+                                : Str8F(arena, "0x%llx is inside it, at +%llu: %.*s, %.*s%s", (unsigned long long)addr,
+                                        (unsigned long long)(addr - c->addr), Str8Expand(site), Str8Expand(size), now);
             find_say(o, &said, max, Str8F(arena, "0x%llx", (unsigned long long)c->addr), site, Str8Lit("chunk"), where);
         }
         /* by its end: 5d280 for 0x55555555d280 (at least three digits: fewer would be a chunk in a few) */
@@ -541,7 +543,7 @@ internal void serve_find(Session *s, Arena *arena, u32 max, String8 words, Out *
                 continue;
             String8 site = look->sites[look->site[i]].name;
             find_say(o, &said, max, Str8F(arena, "0x%llx", (unsigned long long)c->addr), site, Str8Lit("chunk"),
-                     Str8F(arena, "%.*s, %.*s", Str8Expand(site), Str8Expand(Map_SizeText(arena, c->size))));
+                     Str8F(arena, "%.*s, %.*s%s", Str8Expand(site), Str8Expand(Map_SizeText(arena, c->size)), now));
         }
     }
     /* the boxes under the program's, by the first part of their name (the rest is their size and count) */
