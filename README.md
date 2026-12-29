@@ -9,26 +9,6 @@ appear, freed ones go, and changed bytes light up.
 heappopotamus works with [lopan](https://github.com/ailrk/lopan/): lopan
 draws the map, heappopotamus tells it what to draw.
 
-> **Do not attach heappopotamus 0.4.1 or older to a running program on a
-> Linux newer than 6.6. It can crash the whole machine, and what isn't saved
-> is lost.** It happens when several threads of the program allocate at
-> once: a fault in the kernel, which our probes set off. Seen on Linux 7.2
-> and 7.3, x86-64; 6.6 held.
->
-> 0.5.0 and newer are mended. With many threads it was tried on Linux 6.6,
-> 7.2 and 7.3, x86-64, and more shortly on 6.18, arm64, in an emulated
-> machine. Other versions are not tried: save your work before you attach
-> there.
->
-> Starting a program with 0.4.1 (`lopan ./program --with
-> heappopotamus`) is safe if you never gave it rights with `just caps` or
-> `setcap`. If you did, take them away first, as some programs, Python among
-> them, are then started with the same probes:
->
-> ```sh
-> sudo setcap -r path/to/heappopotamus
-> ```
-
 ![the heap of a small bank program: a box for each function that allocated, lines between them; beside the map the bytes of its accounts, coloured by field, and the values of one account](docs/img/editor.png)
 
 The editor beside the map ([below](#the-editor)) needs lopan 0.10.0 or
@@ -46,18 +26,7 @@ and unpack it, or build it. The download needs glibc 2.39 or newer
 program is `bin/heappopotamus`, where the commands below say
 `dist/heappopotamus`.
 
-> **In 0.4.1 and older, change a value only in what `malloc` gave out in a
-> C, C++ or Rust program, or in a global variable.** Anywhere else (the
-> heap of Haskell, Java, Python or another runtime, a variable on a
-> thread's stack) what you see may have moved or gone by the time you press
-> Enter, and the value can end up in another object. 0.5.0 and newer
-> refuse such a change.
->
-> With those versions open the program itself, too, not a script that
-> starts it: they can take it for the shell, and what they then say of the
-> memory is wrong.
->
-> Looking at a program you started changes nothing in it.
+Looking at a program you started changes nothing in it.
 
 This page describes the newest source. [CHANGELOG.md](CHANGELOG.md) says
 what came with each release.
@@ -105,8 +74,8 @@ from: it is of the program that was.
 
 ### A program already running
 
-**Not with 0.4.1 or older on a Linux newer than 6.6: it can crash the
-machine.** See the warning at the top.
+On a Linux newer than 6.6, heappopotamus 0.4.1 and older can crash the
+machine when they attach: take 0.5.0 or newer.
 
 ```sh
 just caps                           # once after each build: lets heappopotamus attach (asks for your password)
@@ -582,7 +551,6 @@ stack, where another may take the place unseen: the value would go to
 where the object was, or into another. Nor what Python's own allocator gave
 out, unless it is probed (`just caps`), what malloc gave out unseen (behind
 a wrapper script), or memory a program maps for itself. The page says so.
-0.4.1 and older don't refuse it: don't change values there with them.
 
 The source lines are read from the path the program's debug info names, only if
 that is a plain file whose name ends as a source's does (`.c`, `.rs`,

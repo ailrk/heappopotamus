@@ -29,19 +29,6 @@
 
 <main>
 
-<section class="danger" role="alert">
-  <p><strong>Do not attach heappopotamus 0.4.1 or older to a running program on a Linux newer than 6.6. It can
-    crash the whole machine, and what isn't saved is lost.</strong> It happens when several
-    threads of the program allocate at once: a fault in the kernel, which our probes set off. Seen on Linux 7.2
-    and 7.3, x86-64; 6.6 held.</p>
-  <p>0.5.0 and newer are mended. With many threads it was tried on Linux 6.6, 7.2 and 7.3, x86-64, and more
-    shortly on 6.18, arm64, in an emulated machine. Other versions are not tried: save your work before you
-    attach there.</p>
-  <p>Starting a program with 0.4.1 is safe if you never gave it rights with <code>just caps</code> or
-    <code>setcap</code>. If you did, take them away first, as some programs, Python among them, are then
-    started with the same probes: <code>sudo setcap -r path/to/heappopotamus</code></p>
-</section>
-
 <section>
   <h2>What you see</h2>
   <p>A C, C++ or Rust program built with debug info, and a Haskell, Python, Java, .NET, Go or Erlang
@@ -99,11 +86,6 @@
     <a href="https://github.com/ailrk/heappopotamus/releases/latest">newest release</a> and unpack it.
     It needs lopan 0.9.0 or newer, glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13) and nothing else;
     the program in it is <code>bin/heappopotamus</code>.</p>
-  <p><strong>In 0.4.1 and older, change a value only in what <code>malloc</code> gave out in a C, C++ or
-    Rust program, or in a global variable.</strong> Anywhere else (the heap of Haskell, Java, Python or
-    another runtime, a variable on a thread's stack) what you see may have moved or gone by the time you
-    press Enter, and the value can end up in another object. Open the program itself, too, not a script that starts it: 0.4.1
-    can take it for the shell, and what it then says of the memory is wrong. Looking at a program you started changes nothing in it.</p>
   <p>Or build it from the newest source:</p>
 <pre><code>git clone https://github.com/ailrk/heappopotamus
 cd heappopotamus
@@ -114,8 +96,7 @@ just build           # dist/heappopotamus, its tap, a toy program</code></pre>
 lopan ./dist/toy --with dist/heappopotamus -- its arguments</code></pre>
   <p>It can also attach to a program that runs already, by its process number. It needs rights for that:
     <code>just caps</code> after a build; for the download see the
-    <a href="https://github.com/ailrk/heappopotamus#a-program-already-running">README</a>. <strong>Don't with 0.4.1
-    or older</strong>: see the warning at the top.</p>
+    <a href="https://github.com/ailrk/heappopotamus#a-program-already-running">README</a>.</p>
 <pre><code>lopan 1234 --with dist/heappopotamus</code></pre>
 </section>
 
@@ -142,9 +123,9 @@ lopan ./dist/toy --with dist/heappopotamus -- its arguments</code></pre>
   <p>Only the chunks on screen are read, so big heaps stay quick to look at: with 100,000 chunks, a
     refresh takes about 33 ms.</p>
   <p>You can change what <code>malloc</code> gave out, and the program's variables. The heaps of
-    Haskell, Java, .NET, Node.js, OCaml, Erlang, Go and PHP are for reading only in 0.5.0 and newer: an
-    object there may have moved, or be gone, by the time you press Enter. 0.4.1 doesn't refuse it: see
-    <a href="#try">above</a>.</p>
+    Haskell, Java, .NET, Node.js, OCaml, Erlang, Go and PHP are for reading only: an
+    object there may have moved, or be gone, by the time you press Enter. Looking at a program you started
+    changes nothing in it.</p>
 </section>
 
 <section>
