@@ -552,6 +552,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
             /* its DIEs; its language, C if it says none */
             u32 depth = 0;
             u32 lang = 0;
+            b32 in_c = b_true;
             b32 partial = b_false, lang_said = b_false;
             UnitLang *its = COMMON_ADD(&shared, units, unit_count, unit_cap, UnitLang);
             its->first = n;
@@ -725,6 +726,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                         break;
                     case 0x13: /* language, a unit's */
                         lang = Lang_OfUnit(v.u);
+                        in_c = Lang_IsC(v.u);
                         lang_said = b_true;
                         break;
                     }
@@ -743,7 +745,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                     d.high = df->pieces[pieces_at].high;
                     df->piece_count = pieces_at;
                 }
-                d.c = !lang;
+                d.c = (u8)in_c;
                 d.lang = (u8)lang;
                 b32 of_table = ab->tag == T_struct && holder;
                 if (of_table && Lang_At(lang)->tables)

@@ -27,6 +27,7 @@
  */
 
 #define _GNU_SOURCE
+#include "heap_lang.h"
 #include "heap_look.h"
 #include "heap_memory.h"
 
@@ -497,6 +498,9 @@ internal int cmd_runtimes(void) {
         OutF(&o, "%-8.*s %-8s %.*s\n", Str8Expand(name), rt ? rt->language : "-",
              Str8Expand(path.size ? path : Str8Lit("not found")));
     }
+    Language const *languages[LANGUAGES];
+    (void)Runtime_Languages(languages, LANGUAGES); /* (for what is wrong with them) */
+    OutF(&o, "languages, by debug info:\n%.*s", Str8Expand(Runtime_LanguagesTold(arena)));
     OutF(&o, "looked for in:\n");
     for (String8 rest = Runtime_Dirs(arena); rest.size;) {
         usize nl = Str8FindByte(rest, '\n');

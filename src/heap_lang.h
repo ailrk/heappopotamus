@@ -288,9 +288,21 @@ typedef enum {
 
 /* ---- a language ---- */
 
+/* a part of a struct as its language says it: `value` and `type` as fields have them, and in one line what stands behind its path */
+typedef struct {
+    u32 off, len;
+    b32 pointer;
+    String8 value, type; /* no type: that line alone */
+    String8 note;
+} Part;
+enum {
+    PARTS = 4 /* at most */
+};
+
 struct Language {
     char const *name;
     u16 units[8]; /* the numbers a unit in it has in the debug info (DW_AT_language), the rest 0 */
+    b32 others; /* and it takes those that no language claims, but C's, and is asked last: its names are told in short, and it has none of its library */
 
     /* ---- what holds for all of its types ---- */
 
@@ -304,6 +316,9 @@ struct Language {
 
     /* ---- a type, and a value of it ---- */
 
+    /* a struct that the language says in parts of its own, into out[PARTS]: how many; 0: it is another. b: its bytes; 0: it is only
+     * asked whether it is one */
+    u32 (*parts)(Proc *p, DwFile *df, i64 core, u8 const *b, Arena *arena, Part *out);
     /* a type's name without what goes without saying */
     String8 (*short_name)(Arena *arena, String8 name);
     /* a value in one line; false: it is none of the library's, or can't be said */
@@ -326,6 +341,7 @@ struct Language {
     b32 (*one_of)(DwFile *df, i64 i, OneOf *out);
     /* how many types a union may hold of which something outside of it says which: the first `most` of them; 0: it is another */
     u32 (*variants_of)(DwFile *df, i64 i, i64 *types, u32 most);
+    char const *variants; /* and what such a one is called */
 
     /* ---- the program's memory (heap_dwarf_census.c, heap_dwarf_makers.c) ---- */
 
@@ -353,13 +369,36 @@ struct Language {
 };
 
 enum {
-    LANGUAGES = 3
+    LANGUAGES = 16 /* with C */
 };
-/* the languages there are, 1..Lang_Count(); a unit's by the number it has in the debug info. 0: C.
- * One that none of them claims is read as C++, whose names are told in short and whose library it hasn't */
+/* The languages there are, 1..Lang_Count(): plugins, one each (languages/NAME/, built as lang/NAME.so in the folders of the
+ * runtimes'), loaded when the first unit is met that isn't C. 0: C, which has nothing to say, or one that no plugin claims */
 u32 Lang_Count(void);
 Language const *Lang_At(u32 lang);
 u32 Lang_OfUnit(u64 said);
+b32 Lang_IsC(u64 said);
+/* the numbers that units had and no plugin claimed, in a sentence; empty: none */
+String8 Lang_Missing(Arena *arena);
+/* (heap_runtime.c) loads them, into out[0...]: how many. And where each is, a line each */
+u32 Runtime_Languages(Language const **out, u32 most);
+String8 Runtime_LanguagesTold(Arena *arena);
+
+/* What a language's plugin exports, by the name heappopotamus_language. The ABI is raised whenever what it sees changes, all in
+ * this file and in heap_rt.h */
+#define HEAP_LANGUAGE_ABI 1
+typedef struct {
+    u32 abi;
+    u32 size; /* HEAP_LANGUAGE_SIZES as it was built */
+    Language const *language;
+} LanguagePlugin;
+#define HEAP_LANGUAGE_SIZES                                                                                            \
+    (u32)(sizeof(Language) + sizeof(Part) + sizeof(Short) + sizeof(ShortIn) + sizeof(OneOf) + sizeof(Kind) +           \
+          sizeof(KindPtr) + sizeof(PtrIf) + sizeof(ListSays) + sizeof(DwType) + sizeof(DwField) + sizeof(DwWhen) +     \
+          sizeof(DwHeap) + sizeof(Chunk) + sizeof(Stack) + sizeof(Mapping))
+#define HEAP_LANGUAGE_EXPORT(language)                                                                                 \
+    __attribute__((visibility("default"))) LanguagePlugin const heappopotamus_language = { HEAP_LANGUAGE_ABI,          \
+                                                                                           HEAP_LANGUAGE_SIZES,        \
+                                                                                           &(language) }
 
 /* the questions, with the plain answer where a language has none */
 String8 Lang_ShortName(Language const *lang, Arena *arena, String8 name);

@@ -9,6 +9,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORDS = re.compile(r"(README|CHANGELOG|LICENSE)[^/]*$|docs/|\.github/|\.gitignore$|\.envrc$")
 # a runtime's reader is tried by the part of its name, by the one that has it read badly, by the one that loads them all, and by these
 RUNTIMES = {"python": "ghc views", "ghc": "views", "go": "grains dwarf", "ocaml": "", "jvm": "", "php": "", "beam": "", "node": "", "dotnet": ""}
+# a language's library, by debug info: by its own part, by the one that loads them all, and by these
+LANGUAGES = {"cpp": "rust dwarf", "rust": "", "go": "grains dwarf"}
 # (a stack is on every map: runtimes/stack.c is under all of them, as src/ is)
 # a language's programs, some built by the justfile, under other names; the bad reads are tried on what its part built
 BUILT = {"toys/hs/": "ghc views", "toys/ml/": "ocaml", "toys/go/": "go grains", "toys/java/": "jvm", "toys/php/": "php", "toys/erlang/": "beam",
@@ -83,6 +85,9 @@ def touched(path, parts, before, files):
     if m and m[2] == "h":
         by = [r for r in os.listdir(f"{ROOT}/runtimes") if f'"{m[1]}.h"' in read(f"runtimes/{r}")]
         return set().union(*(touched(f"runtimes/{r}", parts, before, files) for r in by)) or {"all"}
+    m = re.fullmatch(r"languages/(\w+)/\w+\.(c|h)", path)
+    if m and m[1] in LANGUAGES:
+        return {m[1], "allocators", *LANGUAGES[m[1]].split()}
     for folder, names in BUILT.items():
         if path.startswith(folder):
             return {*names.split(), "badreads"}

@@ -1,31 +1,76 @@
-/* The languages that a program's units may be written in, each found by the number its unit has for it; and the plain answers */
+/* The languages that a program's units may be written in, each a plugin and found by the number its unit has for it; the plain
+ * answers where one has none; and what a plugin may ask of the debug info and of the census */
 
+#include <pthread.h>
 #include "heap_dwarf_heap.h"
 
-extern Language const Language_Rust, Language_Cpp;
+global Language const plain = { .name = "C" };
 
-global Language const plain = { .name = "C",
-                                .units = { 0x01, 0x02, 0x0c, 0x1d, 0x2c } }; /* (of 1989, any, of 1999, 2011, 2017) */
-/* (in this order they are asked who made a chunk: Rust's functions may call C++'s) */
-global Language const *const languages[LANGUAGES] = { &plain, &Language_Rust, &Language_Cpp };
+global struct {
+    pthread_mutex_t lock;
+    u32 count; /* with C; 0: not loaded yet. Read without the lock */
+    Language const *of[LANGUAGES];
+    u16 missing[8]; /* what units said and nobody claimed */
+    u32 missing_count;
+} g_lang = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+internal void languages_load(void) {
+    pthread_mutex_lock(&g_lang.lock);
+    if (!g_lang.count) {
+        g_lang.of[0] = &plain;
+        u32 count = 1 + Runtime_Languages(g_lang.of + 1, LANGUAGES - 1);
+        __atomic_store_n(&g_lang.count, count, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&g_lang.lock);
+}
 
 u32 Lang_Count(void) {
-    return ArrayCount(languages) - 1;
+    u32 count = __atomic_load_n(&g_lang.count, __ATOMIC_ACQUIRE);
+    return count ? count - 1 : 0;
 }
 
 Language const *Lang_At(u32 lang) {
-    return languages[lang < ArrayCount(languages) ? lang : 0];
+    return lang && lang <= Lang_Count() ? g_lang.of[lang] : &plain;
+}
+
+b32 Lang_IsC(u64 said) {
+    return said == 0x01 || said == 0x02 || said == 0x0c || said == 0x1d ||
+           said == 0x2c; /* (of 1989, any, 1999, 2011, 2017) */
 }
 
 u32 Lang_OfUnit(u64 said) {
-    for (u32 i = 0; i < ArrayCount(languages); i++)
-        for (u32 k = 0; k < ArrayCount(languages[i]->units) && languages[i]->units[k]; k++)
-            if (languages[i]->units[k] == said)
+    if (Lang_IsC(said))
+        return 0;
+    languages_load();
+    for (u32 i = 1; i <= Lang_Count(); i++)
+        for (u32 k = 0; k < ArrayCount(g_lang.of[i]->units) && g_lang.of[i]->units[k]; k++)
+            if (g_lang.of[i]->units[k] == said)
                 return i;
-    u32 other = 0;
-    while (languages[other] != &Language_Cpp)
-        other++;
-    return other;
+    for (u32 i = 1; i <= Lang_Count(); i++)
+        if (g_lang.of[i]->others)
+            return i;
+    pthread_mutex_lock(&g_lang.lock);
+    u32 at = 0;
+    while (at < g_lang.missing_count && g_lang.missing[at] != said)
+        at++;
+    if (at == g_lang.missing_count && at < ArrayCount(g_lang.missing))
+        g_lang.missing[g_lang.missing_count++] = (u16)said;
+    pthread_mutex_unlock(&g_lang.lock);
+    return 0;
+}
+
+String8 Lang_Missing(Arena *arena) {
+    String8 out = Str8(0, 0);
+    pthread_mutex_lock(&g_lang.lock);
+    for (u32 i = 0; i < g_lang.missing_count; i++)
+        out = Str8F(arena, "%.*s%s0x%x", Str8Expand(out), i ? ", " : "", g_lang.missing[i]);
+    pthread_mutex_unlock(&g_lang.lock);
+    return out.size ? Str8F(arena,
+                            "No plugin knows the library of a language it is written in (DW_AT_language %.*s): its "
+                            "lists, texts "
+                            "and maps are shown as they are made (heappopotamus runtimes)",
+                            Str8Expand(out))
+                    : out;
 }
 
 Language const *Lang_Of(Die const *d) {
@@ -219,10 +264,10 @@ Proc *Census_Proc(Census const *c) {
 }
 
 void *Census_Kept(Census *c, Language const *lang, usize size) {
-    u32 at = 0;
-    while (at < LANGUAGES && languages[at] != lang)
+    u32 at = 1;
+    while (at <= Lang_Count() && Lang_At(at) != lang)
         at++;
-    if (at == LANGUAGES)
+    if (at > Lang_Count())
         return 0;
     if (!c->of_lang[at])
         c->of_lang[at] = PushArray(c->data, u8, size);

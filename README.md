@@ -877,6 +877,14 @@ taken, so one of yours stands in for a built-in one of its name.
 `heappopotamus runtimes` says which each is, whether it loads, and why not;
 a program whose runtime would not load says so in its map's title.
 
+What a language's own library knows of itself, a `std::map` or a Rust `Vec`, is a
+plugin, too, for programs whose types come from debug info: `languages/NAME/`,
+built as `lang/NAME.so` in the same directories (C++, Go, Rust). It is
+found by the language each part of a program says it is written in
+(`DW_AT_language`). Without it the program is read all the same: a list is a
+struct with its members, and the map says that the plugin is missing. What
+one may ask and answer is in `src/heap_lang.h`; `just language FOLDER` builds one.
+
 A runtime of your own is one C file and a spec:
 
 ```c
@@ -1082,12 +1090,14 @@ src/
   arch_*.bpf.h         the same for the probes, one of them in each build
   arch_*.tap.h         and for the tap
   heap_dwarf.c         debug info (DWARF 4, 5): a chunk's type, its members
+  heap_lang.c          the languages' plugins: which there are, and what they may ask (heap_lang.h)
   heap_lines.c         debug info's line numbers (DWARF 2 to 5): the file and line of an address
   heap_unwind.c        unwind tables (.eh_frame): where in its frame a function has saved a register
   heap_helper.c        helpers: programs of yours a spec runs
   heap_serve.c         lopan's remote protocol
   main.c               the `heappopotamus` command
 runtimes/              one runtime each, a plugin (ghc.c, ocaml.c, python.c, go.c, jvm.c, dotnet.c, node.c, beam.c, php.c, stack.c), each built as NAME.so
+languages/             what a language's own library knows of itself, by debug info: cpp/, go/, rust/, each built as lang/NAME.so (src/heap_lang.h)
 allocators/            the allocators' specs
 toys/                  programs with a heap worth looking at: toy.c, toy.cpp, toy.py, stack.c, hs/, ml/, java/, dotnet/, go/, node/, erlang/, php/
 tests/run.sh           end to end; LOPAN_APP=path/to/lopan-app also opens the map in lopan;
