@@ -10,10 +10,20 @@ internal void at_told(Runtime const *rt, Proc *p, Chunk const *chunks, u32 n, Ar
         WORDS = 40
     };
     u32 front_of = 0, moved = 0, gone = 0;
-    /* ($AT_TYPES: only so many of them, from all over: where each question reads the whole heap) */
-    char const *most = getenv("AT_TYPES");
-    u32 step = most ? types->count / Max((u32)atoi(most), 1u) + 1 : 1;
-    for (u32 t = 0; t < types->count; t += step) {
+    /* ($AT_TYPES: only so many of them, where each question reads the whole heap: a third are the first that have many objects,
+     * the others from all over. None without an object: of hundreds of types half may have none, and nothing would be asked) */
+    char const *set = getenv("AT_TYPES");
+    u32 most = set ? Max((u32)atoi(set), 1u) : 0, many = most / 3, some_have = 0, nth = 0;
+    for (u32 t = 0; t < types->count; t++)
+        some_have += types->types[t].count != 0;
+    u32 step = most ? some_have / (most - many) + 1 : 1;
+    for (u32 t = 0; t < types->count; t++) {
+        u64 has = types->types[t].count;
+        b32 taken = !most || (has && nth++ % step == 0);
+        if (!taken && many && has >= ROWS)
+            taken = b_true, many--;
+        if (!taken)
+            continue;
         ArenaTemp one = ArenaTempBegin(arena);
         String8 key = types->types[t].key;
         HeapObject *rows = PushArray(arena, HeapObject, ROWS);
