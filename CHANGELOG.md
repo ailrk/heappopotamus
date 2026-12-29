@@ -17,6 +17,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   says what is missing where `type` can't be had.
 - The tab of all texts says from whom each is: the function that got the memory,
   a stack, a library's data. What is freed and still there is told as that.
+- By type the map says how old it is, when that is five seconds or more: `as it was
+  12 s ago`. A big heap is read only now and then, and nothing told you.
 - By call site, pick a block or a chunk, and a line from who holds it ends at that
   very one, not at its site.
 
