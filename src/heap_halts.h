@@ -32,7 +32,7 @@ void Halts_Met(Halts *h, WhenMet const *met, Arena *arena, String8 *why, String8
 
 /* the program's own calls of a stack: without the tap's, which come first */
 Stack Halts_Calls(Look const *look, Proc *p, Stack const *stack);
-/* that tab, written (heap_page.c). why: it stands, and `stack` is the call; before: where the block was freed the first time; 0:
+/* that tab, written (heap_page_source.c). why: it stands, and `stack` is the call; before: where the block was freed the first time; 0:
  * not known */
 void Map_HaltPage(Map *map, Proc *p, Arena *arena, HaltRow const *rows, u32 count, String8 why, Stack const *stack,
                   Stack const *before, String8 *text, String8 *spans);
