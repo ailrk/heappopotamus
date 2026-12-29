@@ -487,7 +487,8 @@ typedef struct {
      * name (`first.from.px`). Empty: not known, or it wasn't */
     String8 within;
     u64 to_place; /* HeapObject.place of the one it points to */
-} ObjectField;
+} Field;
+typedef Field ObjectField; /* (its name before ABI 7; new code says Field) */
 typedef struct {
     u64 addr;
     /* The number of the collection it was read after: `addr` is good until the next one. Always 0 if nothing moves. It
@@ -513,7 +514,17 @@ typedef struct {
      * it alone (a list's table). Never less than size; 0: the same as size. Only told, nothing is read by it: from addr on
      * there are `size` bytes of it and no more */
     u64 bytes;
-} HeapObject;
+} Object;
+typedef Object HeapObject; /* (its name before ABI 7; new code says Object) */
+/* is an object still used? */
+typedef enum {
+    Life_Unknown,
+    /* something that is used holds it; or it is counted, and then only: somebody holds it. Objects that hold each other in a
+     * ring are counted, too, and are garbage all the same */
+    Life_Living,
+    Life_Dead, /* nobody does: its collector, or its count, says so already */
+} ObjectLife;
+#define RUNTIME_ADDRS 128 /* so many addresses at once (Runtime.objects_at) */
 /* memory the runtime has and no object is in: "kept for later", "not filled yet" */
 typedef struct {
     String8 name, note;
@@ -628,6 +639,20 @@ typedef struct {
      * only where the runtime's heap is, and types() of what is in it: with millions of small objects a chunk for each took more
      * than the program's heap itself. 0: walk is asked, whatever the map shows */
     Chunk *(*walk_pages)(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count);
+    /* Which object each of these addresses is in, wherever in it: as value_at says it, but without its fields (addr: its
+     * beginning; when, mark, size, key, says). field_of: the field of it the address is in, by name and place; no name: in
+     * none it can tell. In no order, at most RUNTIME_ADDRS at once, all of one reading, so all have one `when`.
+     * What a language keeps before an object's own beginning is the object's, too (Python's header for its collector, the
+     * fields it lays in front): such an address is below the `addr` that is told. Where a text's bytes stand apart from its
+     * object (`data`), an address in them is that object's, if that costs no search.
+     * An empty key: in no object, or it can't say which. All three are zero for each address when it is asked (Life_Unknown),
+     * and it leaves them so then. It never guesses from what lies beside. life: Life_Unknown where only a marking of the whole
+     * heap would tell; no walk is made for this alone. false: nothing can be said now.
+     * An address that was found earlier is older than this reading: what was there may have moved, and another lies there
+     * now. Who asks reads again what it found there, in the same pause or with the same `when`, before it writes a name
+     * beside it. 0: the runtime can't tell */
+    b32 (*objects_at)(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 const *addrs, u32 count, Object *out,
+                      Field *field_of, ObjectLife *life);
 } Runtime;
 /* allocator id's runtime (its spec's `describe`), its plugin loaded the first time; 0 if none */
 Runtime const *Runtime_Of(u32 allocator);

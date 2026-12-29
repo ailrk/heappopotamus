@@ -1272,6 +1272,56 @@ internal b32 stop_is_kept(void) {
     return ok;
 }
 
+/* Objects by address (Runtime.objects_at): what a runtime leaves alone is empty, whatever lay there before; one that can't say it
+ * is asked nothing, and so is nobody for too many at once */
+internal u32 g_objects_asked;
+internal b32 made_up_objects(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 const *addrs, u32 count,
+                             Object *out, Field *field_of, ObjectLife *life) {
+    Unused(p), Unused(chunks), Unused(n), Unused(arena);
+    g_objects_asked++;
+    for (u32 i = 0; i < count; i++)
+        if (addrs[i] % 2 == 0) {
+            out[i] = (Object){ .addr = addrs[i], .key = Str8Lit("Made") };
+            field_of[i].name = Str8Lit("age");
+            life[i] = Life_Living;
+        }
+    return addrs[0] != 0; /* (0: it noticed half way that it can't) */
+}
+
+internal b32 objects_by_address(void) {
+    enum {
+        N = RUNTIME_ADDRS + 1
+    };
+    static u64 addrs[N];
+    static Object out[N], none;
+    static Field fields[N];
+    static ObjectLife life[N];
+    for (u32 i = 0; i < N; i++)
+        addrs[i] = 0x1000 + i;
+    Runtime tells = { .name = "made", .objects_at = made_up_objects }, silent = { .name = "silent" };
+    TypeSource s = { .rt = &tells };
+    memset(out, 0x5a, sizeof out), memset(fields, 0x5a, sizeof fields), memset(life, 0x5a, sizeof life);
+    b32 ok = Source_ObjectsAt(&s, 0, addrs, RUNTIME_ADDRS, out, fields, life) && g_objects_asked == 1;
+    for (u32 i = 0; i < RUNTIME_ADDRS; i++) {
+        b32 known = i % 2 == 0;
+        ok = ok && (known ? Str8Match(out[i].key, Str8Lit("Made")) && life[i] == Life_Living
+                          : !memcmp(&out[i], &none, sizeof none) && !fields[i].name.size && life[i] == Life_Unknown);
+    }
+    b32 most = !Source_ObjectsAt(&s, 0, addrs, N, out, fields, life) && g_objects_asked == 1 && !out[0].key.size;
+    addrs[0] = 0;
+    most = most && !Source_ObjectsAt(&s, 0, addrs, 4, out, fields, life) && !out[0].key.size && !out[2].key.size &&
+           !fields[2].name.size && life[2] == Life_Unknown;
+    s.rt = &silent;
+    memset(out, 0x5a, sizeof out);
+    b32 cant = !Source_ObjectsAt(&s, 0, addrs, 4, out, fields, life) && !out[0].key.size && !out[3].addr;
+    printf("%s  objects by address: what isn't known is empty (%s), as with too many at once and where it gives up "
+           "half way (%s) and of a runtime "
+           "that can't "
+           "tell (%s)\n",
+           ok && most && cant ? "ok  " : "FAIL", ok ? "yes" : "no", most ? "yes" : "no", cant ? "yes" : "no");
+    return ok && most && cant;
+}
+
 /* What each machine answers (src/arch.h), all of them asked on whichever this is */
 internal b32 machines_answer(void) {
     u64 cfa = 0, to, held, below, mmapped_x86 = 0x7ffff7e00000, mmapped_arm = 0xfffff7e00000;
@@ -1724,6 +1774,8 @@ int main(int argc, char **argv) {
     if ((!getenv("PROP_ONLY") || strstr("letgo", getenv("PROP_ONLY"))) && !let_go_on_term())
         g_props_failed = 1;
     if ((!getenv("PROP_ONLY") || strstr("stopkept", getenv("PROP_ONLY"))) && !stop_is_kept())
+        g_props_failed = 1;
+    if ((!getenv("PROP_ONLY") || strstr("objectsat", getenv("PROP_ONLY"))) && !objects_by_address())
         g_props_failed = 1;
     return g_props_failed ? 1 : 0;
 }

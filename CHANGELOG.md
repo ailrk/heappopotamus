@@ -67,6 +67,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - By type, a .NET or a Java program that allocates without a pause was missed at about every second look, and its types'
   pages were often without rows: its heap is read right after a collection now, when it is small and there is time until the
   next one.
+- A runtime of your own has to be built again: its interface has a new number (7). New in it: `objects_at`, whose the addresses are
+  that a search found ([docs/by-type.md](docs/by-type.md)).
 
 ## Unreleased
 
