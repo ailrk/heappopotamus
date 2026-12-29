@@ -313,7 +313,8 @@ check "helper: what it says is on the map: a region's name, a chunk of its own w
 check "runtimes: each a plugin, found and loaded" \
     '(for r in ghc:Haskell python:Python go:Go ocaml:OCaml jvm:Java dotnet:.NET php:PHP beam:Erlang node:JavaScript stack:stacks; do grep -q "^${r%%:*}  *${r#*:}  */.*/${r%%:*}.so$" "$t/rts" || exit 1; done)'
 check "languages: each a plugin, found and loaded" \
-    '(for l in cpp go rust; do grep -q "^$l  */.*/lang/$l.so$" "$t/rts" || exit 1; done) && ! grep -q "^problems" "$t/rts"'
+    '(for l in cpp:C++ go:Go rust:Rust; do grep -q "^${l%%:*}  *${l#*:}  */.*/lang/${l%%:*}.so$" "$t/rts" || exit 1; done) && ! grep -q "^problems" "$t/rts"'
+check "languages: C++, which takes what nobody claims, is asked last" '[ "$(grep -o "lang/[a-z]*.so$" "$t/rts" | tail -1)" = lang/cpp.so ]'
 # heappopotamus as it is without the languages' plugins: said to be so, and each type is told by its members
 bare="$t/bare/heappopotamus"
 mkdir -p "$t/bare" && cp -r "$hp" "$(dirname "$hp")/libheappopotamus.so" "$(dirname "$hp")/runtimes" "$t/bare/" && mv "$t/bare/runtimes/lang" "$t/bare/away"
@@ -1956,6 +1957,9 @@ EOF
         dwz -o "$t/apart/cpp/small" "$t/apart/cpp/whole" 2>> "$t/apart.err"
         check "debug info of C++ as a package has it is read ($(wc -l < "$t/apart/cpp.whole") types and functions; $(tail -1 "$t/apart.err"))" \
             'grep -q "Point.* in a list" "$t/apart/cpp.whole" && said "$t/apart/cpp/small" | cmp -s - "$t/apart/cpp.whole"'
+        "$bare" index --after 900 --values Box "$t/apart/cpp/small" > "$t/bare.values" 2> /dev/null
+        check "debug info of C++ as a package has it isn't taken for C's without the plugin" \
+            'grep -q "^value" "$t/bare.values" && ! grep -q "union _\|struct _" "$t/bare.values"'
         # and with what two programs have in common in a file of its own
         cp "$t/apart/cpp/whole" "$t/apart/cpp/one" && cp "$t/apart/cpp/whole" "$t/apart/cpp/two" &&
             (cd "$t/apart/cpp" && dwz -m common -M "$t/apart/cpp/common" one two) 2>> "$t/apart.err"

@@ -390,7 +390,8 @@ internal int fn_cmp(void const *a, void const *b, void *ctx) {
  * it is that of the units which import it */
 #define LANG_UNSAID 0xffu
 typedef struct {
-    u32 lang;  /* or LANG_UNSAID */
+    u32 lang; /* or LANG_UNSAID */
+    b32 in_c;
     u32 first; /* its entries begin there, in DwFile.dies */
 } UnitLang;
 typedef struct {
@@ -426,18 +427,19 @@ internal void common_told(Common *c, DwFile *df) {
         for (b32 more = b_true; more;) {
             more = b_false;
             for (u32 i = 0; i < c->import_count; i++) {
-                u32 lang = c->units[c->imports[i].unit].lang;
-                u32 after = lang == LANG_UNSAID || (only_c && lang)
+                UnitLang from = c->units[c->imports[i].unit];
+                u32 after = from.lang == LANG_UNSAID || (only_c && !from.in_c)
                                 ? 0
                                 : SortedAfter(df->units, df->unit_count, off, c->imports[i].off);
                 if (!after || c->units[after - 1].lang != LANG_UNSAID)
                     continue;
-                c->units[after - 1].lang = lang;
+                c->units[after - 1].lang = from.lang;
+                c->units[after - 1].in_c = from.in_c;
                 more = b_true;
                 for (u32 k = c->units[after - 1].first; k < (after < c->unit_count ? c->units[after].first : df->count);
                      k++) {
-                    df->dies[k].lang = (u8)lang;
-                    df->dies[k].c = !lang;
+                    df->dies[k].lang = (u8)from.lang;
+                    df->dies[k].c = (u8)from.in_c;
                 }
             }
         }
@@ -773,6 +775,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                 dies[n++] = d;
             }
             its->lang = partial && !lang_said ? LANG_UNSAID : lang;
+            its->in_c = in_c;
             at = end;
         }
         df->dies = dies;
