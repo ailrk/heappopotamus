@@ -508,7 +508,7 @@ internal u64 caller_found(Proc *p, Mappings maps, u64 entry, u64 sp, u8 const *s
     return found[best] == 1 ? at[best] : 0;
 }
 
-b32 Dwarf_Frames(Proc *p, Mappings maps, u64 pc, u64 sp, u8 const *stack, u64 len, u32 most, RtFrames *out) {
+FramesRead Dwarf_Frames(Proc *p, Mappings maps, u64 pc, u64 sp, u8 const *stack, u64 len, u32 most, RtFrames *out) {
     u64 const low = sp;
     u64 fp = 0;
     for (u32 i = 0; i < most && out->count < ArrayCount(out->pc); i++) {
@@ -518,15 +518,17 @@ b32 Dwarf_Frames(Proc *p, Mappings maps, u64 pc, u64 sp, u8 const *stack, u64 le
         u64 start;
         UnwindTables const *t = Proc_Unwind(p, maps, pc, &vaddr);
         if (!t || !Unwind_Canonical(t, vaddr, &reg, &above))
-            return b_false;
+            return Frames_Some;
         b32 stacked = Unwind_Returns(t, vaddr, &back), in_register = !i && !stacked && Arch_Here()->link_step;
         if (reg == Arch_Here()->dwarf_fp && !fp)
             fp = fp_found(p, maps, t, vaddr, pc, sp, (u64)above, stack, len, low);
         u64 cfa = reg == Arch_Here()->dwarf_sp         ? sp + (u64)above
                   : reg == Arch_Here()->dwarf_fp && fp ? fp + (u64)above
                                                        : 0;
-        if (cfa < sp || (cfa == sp && !in_register) || cfa & 7 || cfa - low > len)
-            return b_false;
+        if (cfa < sp || (cfa == sp && !in_register) || cfa & 7)
+            return Frames_Some;
+        if (cfa - low > len) /* (as far as that is the same stack still) */
+            return Maps_Find(maps, cfa - 1) == Maps_Find(maps, low) ? Frames_Past : Frames_Some;
         u32 n = out->count++;
         out->pc[n] = pc;
         out->fp[n] = reg == Arch_Here()->dwarf_fp ? fp : 0;
@@ -537,29 +539,29 @@ b32 Dwarf_Frames(Proc *p, Mappings maps, u64 pc, u64 sp, u8 const *stack, u64 le
                          ? caller_found(p, maps, pc - (vaddr - start), cfa, stack, len, low)
                          : 0;
             if (!on)
-                return b_false;
+                return Frames_Some;
             sp = cfa;
             pc = on - 1;
             continue;
         }
         if (!stacked)
-            return b_true; /* (the outermost says that it returns to nowhere) */
+            return Frames_All; /* (the outermost says that it returns to nowhere) */
         u64 ret;
         if (!Unwind_Word(stack, len, low, cfa + (u64)back, &ret))
-            return b_false;
+            return Frames_Some;
         ret = Arch_ReturnAddress(Arch_Here(), ret);
         Mapping *m = ret > 4096 ? Maps_Find(maps, ret) : 0;
         if (!ret)
-            return b_true;
+            return Frames_All;
         if (!m || !m->executable)
-            return b_false;
+            return Frames_Some;
         if (Unwind_Saved(t, vaddr, Arch_Here()->dwarf_fp, &saved) &&
             !Unwind_Word(stack, len, low, cfa + (u64)saved, &fp))
             fp = 0; /* (this one's is not its caller's) */
         sp = cfa;
         pc = ret - 1; /* (in the call it is back from) */
     }
-    return b_false;
+    return Frames_Past;
 }
 
 b32 Dw_FrameBase(Proc *p, Mappings maps, DwFile *df, i64 fn, u64 pc, u64 fp, u64 sp, u64 cfa, u64 *base) {
