@@ -1558,6 +1558,74 @@ void Layer_Value(Out *o, String8 id, char const *layer, u64 value) {
     OutF(o, "\t%s\t%llu\n", layer, (unsigned long long)value);
 }
 
+#define DOTS_BLOCKS 1000 /* a site of more blocks: how tight they are and what is a copy each says only from near */
+
+/* of some chunks: how many are copies of another one, zeros, or could not be counted (heap_copies.c) */
+typedef struct {
+    u32 count, copies, zeros, not_counted, before; /* before: they were there before heappopotamus looked */
+    u64 bytes, copy_bytes, zero_bytes;
+} CopySums;
+
+internal CopySums copies_sum(Look const *look, u8 const *copy_of, u32 const *of, u32 count) {
+    CopySums s = { .count = count };
+    for (u32 k = 0; k < count; k++) {
+        Chunk const *c = &look->chunks[of[k]];
+        u8 is = copy_of[of[k]];
+        s.bytes += c->size;
+        s.copies += is == COPY_YES;
+        s.copy_bytes += is == COPY_YES ? c->size : 0;
+        s.zeros += is == COPY_ZERO;
+        s.zero_bytes += is == COPY_ZERO ? c->size : 0;
+        s.not_counted += is == COPY_NOT;
+        s.before += c->born_ns == BORN_BEFORE && !c->allocator;
+    }
+    return s;
+}
+
+/* of a hundred of their bytes, those of copies: 1 for the least, and 100 for all of them alone */
+internal u64 copies_share(CopySums s) {
+    u64 share = (s.copy_bytes * 100 + s.bytes / 2) / Max(s.bytes, 1ull);
+    return s.copy_bytes == s.bytes ? 100 : Clamp(1ull, share, 99ull);
+}
+
+/* On a site's card. Of chunks that were there before, malloc's size is known and not what was asked for: what stands behind a
+ * text there keeps two that say the same from being alike */
+internal String8 copies_say(Arena *arena, Look const *look, CopySums s) {
+    if (!s.copies && s.zeros < 2)
+        return Str8(0, 0);
+    ArenaTemp t = ScratchGet(&arena, 1);
+    Out o = OutMake();
+    if (s.copies && s.count == 1)
+        OutStr(&o, Str8Lit("A copy of another chunk"));
+    else if (s.copies == s.count)
+        OutF(&o, "All of its %.*s chunks are copies of another: %.*s", Str8Expand(Types_Number(t.arena, s.count)),
+             Str8Expand(Map_SizeText(t.arena, s.bytes)));
+    else if (s.copies)
+        OutF(&o, "%.*s of its %.*s chunks %s of another: %.*s of %.*s, %llu %%",
+             Str8Expand(Types_Number(t.arena, s.copies)), Str8Expand(Types_Number(t.arena, s.count)),
+             s.copies == 1 ? "is a copy" : "are copies", Str8Expand(Map_SizeText(t.arena, s.copy_bytes)),
+             Str8Expand(Map_SizeText(t.arena, s.bytes)), (unsigned long long)copies_share(s));
+    if (s.zeros > 1 && s.zeros == s.count)
+        OutF(&o, "All of its %.*s chunks are zeros: %.*s", Str8Expand(Types_Number(t.arena, s.zeros)),
+             Str8Expand(Map_SizeText(t.arena, s.zero_bytes)));
+    else if (s.zeros > 1)
+        OutF(&o, "%s%.*s%s all zeros: %.*s", s.copies ? "; " : "", Str8Expand(Types_Number(t.arena, s.zeros)),
+             s.copies ? " are" : " of its chunks are", Str8Expand(Map_SizeText(t.arena, s.zero_bytes)));
+    if (look->unheld_age_ms >= 2000)
+        OutF(&o, ", %llu s ago", (unsigned long long)(look->unheld_age_ms / 1000));
+    OutStr(&o, Str8Lit("."));
+    if (s.before)
+        OutStr(&o,
+               Str8Lit(" There may be more: what was there before heappopotamus looked is known only as big as malloc "
+                       "made it."));
+    if (s.not_counted)
+        OutF(&o, " %.*s could not be counted.", Str8Expand(Types_Number(t.arena, s.not_counted)));
+    String8 says = Str8Copy(arena, OutString(&o));
+    OutRelease(&o);
+    ScratchRelease(t);
+    return says;
+}
+
 /* how tight these chunks lie, given by address; *moves: a collector moves some of them */
 internal Spread chunks_tight(SpreadUnits units, Look const *look, u32 const *of, u32 count, b32 *moves) {
     SpreadCount c = { 0 };
@@ -1599,8 +1667,6 @@ internal String8 steps_say(Arena *arena, Steps s) {
                      : Str8(0, 0);
 }
 
-#define SPREAD_BLOCKS 1000 /* a site of more: its blocks say how tight they are only from near */
-
 /* The layers of its own the map has (lopan's docs/layers.md: attributes of the root say what there is,
  * each node's its value). A box's value is its own, not the strongest of what is in it.
  *   memory   a tint: the bytes a box holds. A box is as big as its chunks are many, so its size cannot
@@ -1614,6 +1680,8 @@ internal String8 steps_say(Arena *arena, Steps s) {
  *            grew, a bucket and a chunk have the bytes allocated in that time and still there: where it
  *            grows. Inside one that did not, nothing: what is new there is no growth (the change marks
  *            tell it)
+ *   copies   a tint: of a hundred bytes, how many are in chunks that are copies of another (heap_copies.c), as counted when
+ *            the whole heap was read last. Not there where it wasn't, as in a shape
  *   spread   a tint: how loose a box's chunks lie, on how many of the processor's cache lines for each that would do
  *            if they lay side by side, in hundredths; in a shape, how many of a hundred steps along it lead to another
  *            page. Where things lie, and not whether that hurts */
@@ -1676,6 +1744,13 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
         OutStr(o, Str8Lit("a\t.\tlayer-about:growing\tWhat gained bytes and kept them. Not known yet: watched "
                           "for under five seconds.\n"));
 
+    if (look->copies)
+        OutStr(o, Str8Lit("a\t.\tlayer:copies\ttint\n"
+                          "a\t.\tlayer-about:copies\tOf a hundred bytes, how many are in chunks that are copies of "
+                          "another, byte for byte. The first of each content is no copy.\n"
+                          "a\t.\tlayer-low:copies\tfewer copies\n"
+                          "a\t.\tlayer-high:copies\tmore copies\n"));
+
     /* how many values each layer has, as its `layer-ran` says: of the sites (or regions) alone, not of
      * the buckets and chunks, which come and go with the view: the program's record would change at every
      * move of the window, and in a pause nothing may */
@@ -1684,6 +1759,8 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
     u64 *births = PushArrayNoZero(t.arena, u64, n + 1);
     u8 const *lit = Map_LitChunks(map, t.arena, look);
     u8 *grew = PushArray(t.arena, u8, node_count + 1); /* by node: it is, or is in, a site that grew */
+    u8 const *copy_of = look->copies ? Copies_Of(t.arena, look->copies, chunks, n, 0) : 0;
+    u32 said_copies = 0;
     for (u32 i = 0; i < node_count; i++) {
         TNode const *nd = &nodes[i];
         /* (not the program itself: all the map is in its box, and its colour would be all one saw) */
@@ -1720,11 +1797,26 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
                 fresh += c->size;
         }
         Lit_Say(o, nd->id, lit_bytes, all_bytes);
-        Layer_Value(o, nd->id, "age", middle_of(births, count));
-        said_age += nd->kind == N_Group;
         /* (a site of thousands of blocks: from afar each is a dot, and so many values cost a tenth of a look; there a
          * block has its value once it is gone into) */
-        b32 dot = nd->kind == N_Bucket && !nd->promoted && nodes[nd->parent].count > SPREAD_BLOCKS;
+        b32 dot = nd->kind == N_Bucket && !nd->promoted && nodes[nd->parent].count > DOTS_BLOCKS;
+        if (copy_of && !dot) {
+            CopySums sums = copies_sum(look, copy_of, of, count);
+            if (sums.copy_bytes) {
+                Layer_Value(o, nd->id, "copies", copies_share(sums));
+                said_copies += nd->kind == N_Group;
+            }
+            String8 says = nd->kind == N_Group ? copies_say(t.arena, look, sums) : Str8(0, 0);
+            if (says.size) {
+                OutStr(o, Str8Lit("l\t"));
+                OutField(o, nd->id);
+                OutF(o, "\t%.*s\t", Str8Expand(nd->hash));
+                OutField(o, says);
+                OutStr(o, Str8Lit("\n"));
+            }
+        }
+        Layer_Value(o, nd->id, "age", middle_of(births, count));
+        said_age += nd->kind == N_Group;
         if (count > 1 && !dot) {
             u64 value;
             String8 says = Str8(0, 0); /* on its card; of a block its page says it (there are thousands) */
@@ -1780,6 +1872,8 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
          "a\t.\tlayer-ran:memory\t%u\na\t.\tlayer-ran:age\t%u\na\t.\tlayer-ran:growing\t%u\na\t.\tlayer-ran:spread\t%"
          "u\n",
          said_memory, said_age, said_growing, said_spread);
+    if (copy_of)
+        OutF(o, "a\t.\tlayer-ran:copies\t%u\n", said_copies);
     ScratchRelease(t);
 }
 

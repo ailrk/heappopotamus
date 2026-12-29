@@ -1092,6 +1092,18 @@ internal void golden(void) {
         Map *map = Map_Make();
         Map_SetRelative(map, b_true);
         Look *look = world_look(w);
+        /* chunks as big as each other are copies here, those of 16 bytes are zeros, and one could not be read */
+        ArenaTemp t = ScratchGet(0, 0);
+        look->chunks[2].born_ns = BORN_BEFORE;
+        CopyCount count = Copies_Begin(t.arena, look->chunks, look->count);
+        for (u32 i = 0; i < look->count; i++) {
+            u8 *bytes = PushArray(t.arena, u8, look->chunks[i].size);
+            bytes[0] = look->chunks[i].size != 16;
+            Copies_Add(&count, i, bytes, look->chunks[i].size);
+        }
+        Copies_Not(&count, 0);
+        look->copies = Copies_End(&count);
+        ScratchRelease(t);
         Visible far = { 0, 0, 1e6, 1e6, 0.02, 150, Str8(0, 0), { 0 } };
         Map_Build(map, look, &given.memory, g ? View_Site : View_Address, &far);
         printf("==== by %s, far out\n%.*s", names[g], Str8Expand(Map_Index(map)));
