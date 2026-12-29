@@ -234,13 +234,24 @@ internal int chunk_addr_cmp(void const *a, void const *b, void *ctx) {
     return x < y ? -1 : x > y;
 }
 
+/* The chunks of a look as they are put together, in an arena that holds nothing else: so there is one list of them, which grows
+ * and is merged into in place, and not a copy for each step */
+internal Chunk *list_sized(Arena *arena, u32 n) {
+    usize want = (usize)n * sizeof(Chunk), have = ArenaPos(arena);
+    if (want < have)
+        ArenaPopTo(arena, want);
+    else
+        ArenaPush(arena, want - have);
+    return (Chunk *)(void *)arena->base;
+}
+
 /* the chunks of runtimes that walk their own (GHC's), as they are now, in place of what events
  * said of them (a chunk the events knew keeps its stack and its birth). Sorted by address */
-internal Chunk *walked_in(Watch *map, Look *look, Mappings maps, Chunk *chunks, u32 *n, u64 *live_bytes, b32 by_type,
-                          Arena *arena) {
+internal Chunk *walked_in(Watch *map, Look *look, Mappings maps, Arena *list, u32 *n, u64 *live_bytes, b32 by_type) {
     Proc *p = map->proc;
     Model *m = map->model;
     u32 none = Model_NoStack(m);
+    Chunk *chunks = (Chunk *)(void *)list->base;
     for (u32 id = 1; id < Alloc_Count(); id++) {
         if (!(map->runtimes >> id & 1))
             continue;
@@ -251,12 +262,12 @@ internal Chunk *walked_in(Watch *map, Look *look, Mappings maps, Chunk *chunks, 
         b32 its_pages = by_type && rt->walk_pages;
         look->pages = look->pages || its_pages;
         Rt_LeftOutTaken(p); /* (what was said between two looks is not this walk's) */
-        Chunk *walked = (its_pages ? rt->walk_pages : rt->walk)(p, maps, id, arena, &got);
+        ArenaTemp aside = ScratchGet(&list, 1);
+        Chunk *walked = (its_pages ? rt->walk_pages : rt->walk)(p, maps, id, aside.arena, &got);
         u64 left_out = Rt_LeftOutTaken(p);
         if (left_out)
             look->left_out = Str8F(look->arena, "%.*s of its %s heap are left out: it is too big to be read whole",
-                                   Str8Expand(Rt_SizeText(arena, left_out)), rt->language);
-        Chunk *all = PushArrayNoZero(arena, Chunk, *n + got + 1);
+                                   Str8Expand(Rt_SizeText(look->arena, left_out)), rt->language);
         /* the walk's with what the events knew of each (its stack, its birth); by address, as the rest
          * are: sorted only if its runtime did not give them so, then the two merged */
         b32 sorted = b_true;
@@ -272,27 +283,28 @@ internal Chunk *walked_in(Watch *map, Look *look, Mappings maps, Chunk *chunks, 
         }
         if (!sorted)
             Sort(walked, got, sizeof(Chunk), chunk_addr_cmp, 0);
-        u32 k = 0, wi = 0;
-        for (u32 i = 0; i < *n; i++) {
-            if (chunks[i].allocator == id)
-                continue; /* a walked chunk the events had as its allocator's: the walk's */
-            while (wi < got && walked[wi].addr < chunks[i].addr)
-                all[k++] = walked[wi++];
-            all[k++] = chunks[i];
+        u32 kept = 0;
+        for (u32 i = 0; i < *n; i++)
+            if (chunks[i].allocator != id) /* (else a walked chunk the events had as its allocator's: the walk's) */
+                chunks[kept++] = chunks[i];
+        /* from the end, so that none is written over before it is moved */
+        chunks = list_sized(list, kept + got);
+        for (u32 i = kept, wi = got; wi;) {
+            b32 of_walk = !i || walked[wi - 1].addr >= chunks[i - 1].addr;
+            chunks[i + wi - 1] = of_walk ? walked[wi - 1] : chunks[i - 1];
+            *(of_walk ? &wi : &i) -= 1;
         }
-        while (wi < got)
-            all[k++] = walked[wi++];
+        ScratchRelease(aside);
         /* where the two overlap (the walk is of now, events of a moment ago), the walk's */
         u32 w = 0;
-        for (u32 i = 0; i < k; i++) {
-            if (w && all[i].addr < all[w - 1].addr + all[w - 1].size) {
-                if (all[i].allocator == id && all[w - 1].allocator != id)
-                    all[w - 1] = all[i];
+        for (u32 i = 0; i < kept + got; i++) {
+            if (w && chunks[i].addr < chunks[w - 1].addr + chunks[w - 1].size) {
+                if (chunks[i].allocator == id && chunks[w - 1].allocator != id)
+                    chunks[w - 1] = chunks[i];
                 continue;
             }
-            all[w++] = all[i];
+            chunks[w++] = chunks[i];
         }
-        chunks = all;
         *n = w;
     }
     return chunks;
@@ -402,13 +414,11 @@ Look *Look_Take(Watch *w, b32 by_type) {
         watch_undetect(w);
     }
 
-    /* The chunks are put together in steps (what events said, what helpers found, what runtimes walked),
-     * each step a list of them all: those lists are made aside and only the last is the look's, or a
-     * look of a million chunks held two or three of them for as long as it was kept */
-    ArenaTemp aside = ScratchGet(0, 0);
+    /* the chunks are put together in steps: what events said, what helpers found, what runtimes walked */
+    Arena *list = look->chunk_arena = ArenaAlloc(GB(16));
     ModelStats stats;
     u32 n = 0;
-    Chunk *chunks = Model_Snapshot(m, aside.arena, &n, &stats);
+    Chunk *chunks = Model_Snapshot(m, list, &n, &stats);
     Mappings maps = Proc_Maps(p, arena);
     watch_detect(w, arena);
     /* what the helpers said last: their chunks among the rest, their regions' names */
@@ -450,29 +460,24 @@ Look *Look_Take(Watch *w, b32 by_type) {
         look->said_by = by;
         if (all.chunk_count) {
             /* a chunk not on the map yet (one the events did not see): added, as found */
-            Chunk *more = PushArrayNoZero(aside.arena, Chunk, n + all.chunk_count + 1);
-            MemCopy(more, chunks, (usize)n * sizeof(Chunk));
+            chunks = list_sized(list, n + all.chunk_count);
             u32 k = n, none = Model_NoStack(m);
             for (u32 i = 0; i < all.chunk_count; i++) {
                 HelperChunk *hc = &all.chunks[i];
                 i64 at = Look_ChunkAt(chunks, n, hc->addr);
                 if (at >= 0 || !hc->size)
                     continue;
-                more[k++] = (Chunk){ hc->addr, hc->size, BORN_BEFORE, none, (u16)by[i], 0, 0 };
+                chunks[k++] = (Chunk){ hc->addr, hc->size, BORN_BEFORE, none, (u16)by[i], 0, 0 };
                 stats.live_bytes += hc->size;
             }
             if (k > n) {
-                Sort(more, k, sizeof(Chunk), chunk_addr_cmp, 0);
-                chunks = more;
+                Sort(chunks, k, sizeof(Chunk), chunk_addr_cmp, 0);
                 n = k;
             }
         }
     }
-    chunks = walked_in(w, look, maps, chunks, &n, &stats.live_bytes, by_type, aside.arena);
-    look->chunks = PushArrayNoZero(arena, Chunk, n + 1);
-    MemCopy(look->chunks, chunks, (usize)n * sizeof(Chunk));
-    chunks = look->chunks;
-    ScratchRelease(aside);
+    walked_in(w, look, maps, list, &n, &stats.live_bytes, by_type);
+    chunks = look->chunks = list_sized(list, n + 1);
     look->count = n;
     look->stats = stats;
     if (stats.left_out)
@@ -524,6 +529,8 @@ void Look_Release(Look *look) {
     if (look && !--look->refs) {
         Look *of = look->of;
         HeldBy_Release(look->held_by);
+        if (look->chunk_arena)
+            ArenaRelease(look->chunk_arena);
         ArenaRelease(look->arena);
         Look_Release(of);
     }
