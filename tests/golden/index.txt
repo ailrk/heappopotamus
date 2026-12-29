@@ -40,9 +40,9 @@ a	.	layer-low:copies	fewer copies
 a	.	layer-high:copies	more copies
 a	heap	memory	9000
 a	heap	copies	4
-l	heap	ddd76a39cfd3526c15d25c9cc3228ebe	4 of its 11 chunks are copies of another: 368 B of 9344 B, 4 %. There may be more: what was there before heappopotamus looked is known only as big as malloc made it. 1 could not be counted.
 a	heap	age	1
 a	heap	spread	100
+l	heap	ddd76a39cfd3526c15d25c9cc3228ebe	4 of its 11 chunks are copies of another: 368 B of 9344 B, 4 %. There may be more: what was there before heappopotamus looked is known only as big as malloc made it. 1 could not be counted.
 a	heap/555555510000+4000	memory	9000
 a	heap/555555510000+4000	copies	4
 a	heap/555555510000+4000	age	1
@@ -160,9 +160,9 @@ a	.	layer-low:copies	fewer copies
 a	.	layer-high:copies	more copies
 a	heap	memory	9000
 a	heap	copies	4
-l	heap	ddd76a39cfd3526c15d25c9cc3228ebe	4 of its 11 chunks are copies of another: 368 B of 9344 B, 4 %. There may be more: what was there before heappopotamus looked is known only as big as malloc made it. 1 could not be counted.
 a	heap	age	1
 a	heap	spread	100
+l	heap	ddd76a39cfd3526c15d25c9cc3228ebe	4 of its 11 chunks are copies of another: 368 B of 9344 B, 4 %. There may be more: what was there before heappopotamus looked is known only as big as malloc made it. 1 could not be counted.
 a	heap/555555510000+4000	memory	9000
 a	heap/555555510000+4000	copies	4
 a	heap/555555510000+4000	age	1
@@ -326,26 +326,23 @@ a	.	layer-low:copies	fewer copies
 a	.	layer-high:copies	more copies
 a	site-list_push	memory	300
 a	site-list_push	copies	53
-l	site-list_push	33cfe08ecf778a044b8f24aeb63bdad1	1 of its 2 chunks is a copy of another: 160 B of 304 B, 53 %.
 a	site-list_push	age	1
-l	site-list_push	33cfe08ecf778a044b8f24aeb63bdad1	On 6 cache lines, 5 would do side by side: 1.2 times as many.
 a	site-list_push	spread	120
+l	site-list_push	33cfe08ecf778a044b8f24aeb63bdad1	On 6 cache lines, 5 would do side by side: 1.2 times as many. 1 of its 2 chunks is a copy of another: 160 B of 304 B, 53 %.
 a	site-main	memory	100
 a	site-main	copies	100
-l	site-main	74da3874512bae13f706a82abdcfa8f9	All of its 2 chunks are copies of another: 176 B.
 a	site-main	age	1
-l	site-main	74da3874512bae13f706a82abdcfa8f9	On 4 cache lines, 3 would do side by side: 1.3 times as many.
 a	site-main	spread	130
+l	site-main	74da3874512bae13f706a82abdcfa8f9	On 4 cache lines, 3 would do side by side: 1.3 times as many. All of its 2 chunks are copies of another: 176 B.
 a	site-naïve	memory	100
 a	site-naïve	age	1
 a	site-new\nline	memory	8000
 a	site-new\nline	age	1
 a	site-read_file	memory	300
 a	site-read_file	copies	11
-l	site-read_file	c7dc9911d0f4a9d1f9163cce4b7dd750	1 of its 4 chunks is a copy of another: 32 B of 304 B, 11 %.
 a	site-read_file	age	1
-l	site-read_file	c7dc9911d0f4a9d1f9163cce4b7dd750	On 9 cache lines, 5 would do side by side: 1.8 times as many.
 a	site-read_file	spread	180
+l	site-read_file	c7dc9911d0f4a9d1f9163cce4b7dd750	On 9 cache lines, 5 would do side by side: 1.8 times as many. 1 of its 4 chunks is a copy of another: 32 B of 304 B, 11 %.
 a	site-sl/ash#one	memory	30
 a	site-sl/ash#one	age	0
 a	site-list_push/555555513000+800	memory	300
@@ -524,26 +521,23 @@ a	.	layer-low:copies	fewer copies
 a	.	layer-high:copies	more copies
 a	site-list_push	memory	300
 a	site-list_push	copies	53
-l	site-list_push	33cfe08ecf778a044b8f24aeb63bdad1	1 of its 2 chunks is a copy of another: 160 B of 304 B, 53 %.
 a	site-list_push	age	1
-l	site-list_push	33cfe08ecf778a044b8f24aeb63bdad1	On 6 cache lines, 5 would do side by side: 1.2 times as many.
 a	site-list_push	spread	120
+l	site-list_push	33cfe08ecf778a044b8f24aeb63bdad1	On 6 cache lines, 5 would do side by side: 1.2 times as many. 1 of its 2 chunks is a copy of another: 160 B of 304 B, 53 %.
 a	site-main	memory	100
 a	site-main	copies	100
-l	site-main	74da3874512bae13f706a82abdcfa8f9	All of its 2 chunks are copies of another: 176 B.
 a	site-main	age	1
-l	site-main	74da3874512bae13f706a82abdcfa8f9	On 4 cache lines, 3 would do side by side: 1.3 times as many.
 a	site-main	spread	130
+l	site-main	74da3874512bae13f706a82abdcfa8f9	On 4 cache lines, 3 would do side by side: 1.3 times as many. All of its 2 chunks are copies of another: 176 B.
 a	site-naïve	memory	100
 a	site-naïve	age	1
 a	site-new\nline	memory	8000
 a	site-new\nline	age	1
 a	site-read_file	memory	300
 a	site-read_file	copies	11
-l	site-read_file	c7dc9911d0f4a9d1f9163cce4b7dd750	1 of its 4 chunks is a copy of another: 32 B of 304 B, 11 %.
 a	site-read_file	age	1
-l	site-read_file	c7dc9911d0f4a9d1f9163cce4b7dd750	On 9 cache lines, 5 would do side by side: 1.8 times as many.
 a	site-read_file	spread	180
+l	site-read_file	c7dc9911d0f4a9d1f9163cce4b7dd750	On 9 cache lines, 5 would do side by side: 1.8 times as many. 1 of its 4 chunks is a copy of another: 32 B of 304 B, 11 %.
 a	site-sl/ash#one	memory	30
 a	site-sl/ash#one	age	0
 a	site-list_push/555555513000+800	memory	300
