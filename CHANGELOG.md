@@ -22,6 +22,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   heappopotamus at that moment left it stopped. Now it stands still as under a
   debugger, and goes on by itself whatever ends heappopotamus. One that already runs
   under a debugger or `strace` can't be attached to: heappopotamus says who has it.
+- Attached at the very moment a thread is in the middle of `malloc`: its heap couldn't be
+  read, and what it had from before was missing for the whole session. Now
+  heappopotamus looks again a moment later, a few times if need be.
 - **A program can be halted at what happens in its memory**: when more than so many of
   a type or of a call site live, when one more is allocated, when a block is freed, or
   one is freed twice. It stands in the very call, and the map is of that moment. Set it

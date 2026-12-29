@@ -940,11 +940,12 @@ HelperSays Helper_Says(Helper *h, Arena *arena); /* what it printed last (nothin
 /* ---- the chunks already there (heap_walk.c) ---- */
 
 typedef struct {
-    u32 heaps;            /* regions walked: the main heap, threads' heaps */
-    u32 chunks;           /* live ones found */
-    u32 cached;           /* free ones malloc keeps aside (tcache, fastbins), taken out */
-    u32 mmapped;          /* big chunks with a mapping of their own */
-    u64 left_out;         /* bytes of its heaps that were not read: too big */
+    u32 heaps;    /* regions walked: the main heap, threads' heaps */
+    u32 chunks;   /* live ones found */
+    u32 cached;   /* free ones malloc keeps aside (tcache, fastbins), taken out */
+    u32 mmapped;  /* big chunks with a mapping of their own */
+    u64 left_out; /* bytes of its heaps that were not read: too big, or caught */
+    u64 caught; /* of these: in heaps that a thread was just writing to, in the middle of malloc. A moment later they can be read */
     u64 looked;           /* pages looked at for big chunks, in mappings over 1 GB */
     b32 found_main_arena; /* so its fastbins could be taken out too (glibc before 2.43: newer has none) */
     /* of a program attached to: so much was in swap and came back, as headers are in it; and so much stayed there, where big
@@ -1002,7 +1003,8 @@ String8 Bpf_Summary(Bpf *b, Arena *arena); /* the specs' allocators probed, by n
 u64 Bpf_Allocators(Bpf *b);                /* the same, bit i for allocator i */
 void Bpf_Drain(Bpf *b);                    /* every event so far, into the model */
 /* Bpf_Attach, then what the program had before: paused, its heap walked
- * (Heap_Walk, which `each` is for) into the model (Model_Seed); then it goes on */
+ * (Heap_Walk, which `each` is for) into the model (Model_Seed); then it goes on. A heap caught in the middle of malloc: it goes on
+ * for a moment, and all is walked again, a few times at most */
 Bpf *Bpf_Begin(Proc *p, Model *m, Arena *arena, u64 each, WalkStats *walked, String8 *error);
 u64 Bpf_Lost(Bpf *b);    /* events the ring had no room for */
 void Bpf_Detach(Bpf *b); /* the probes taken out: the program runs as before */
