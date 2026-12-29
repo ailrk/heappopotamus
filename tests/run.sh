@@ -631,6 +631,15 @@ if command -v "$erl" > /dev/null && reads erlang "$("$erl" -noshell -eval 'io:fo
     check "erlang: a page says what each term is: tuples, lists, strings, binaries, maps, by atom ($out)" '[ -z "$out" ]'
     out=$(python3 tests/moves.py "$hp" "^Erlang processes" "$(command -v "$erl")" -noshell -pa "$t" -s toy main 2>&1)
     check "erlang: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
+    # of a heap too big for it that is said, on the page and on the box: the plugin built once more, to read 2 KB at the most
+    mkdir -p "$t/cut-beam/heappopotamus/runtimes"
+    out="it does not build"
+    if ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc -DB_TERMS_MAX=2048 -DB_COUNT_MAX=1024 runtimes/beam.c \
+        -o "$t/cut-beam/heappopotamus/runtimes/beam.so" 2> "$t/cut.err"; then
+        XDG_CONFIG_HOME="$t/cut-beam" "$hp" index --after 2500 --texts --fields 'people_keeper' "$(command -v "$erl")" -noshell -pa "$t" -s toy main > "$t/cut" 2>/dev/null
+        out=$(has_all "$t/cut" 'list cell: head \{person' 'terms: not told, only those in the first 2048 B of a heap are' 'its terms: not counted, as they are more than 1024 B')
+    fi
+    check "erlang: of a process too big for its terms to be read that is said ($out)" '[ -z "$out" ]'
     # by type: processes, their terms, tables, large binaries, against what Erlang says of itself (just asked)
     asked=$(dirname "$hp")/asked
     if [ -x "$asked" ] && "$(dirname "$(command -v "$erl")")/erlc" -o "$t" toys/erlang/shop.erl 2> "$t/erl.log"; then
