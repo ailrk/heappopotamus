@@ -15,6 +15,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/kcmp.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -342,6 +343,25 @@ b32 Halt_WasAsked(Halt *h) {
     b32 asked = h->was_asked;
     pthread_mutex_unlock(&h->lock);
     return asked;
+}
+
+i32 Halt_Sharer(Halt *h, Arena *arena, String8 *name) {
+    ArenaTemp t = ScratchGet(&arena, 1);
+    OS_DirEntries all = OS_DirListKinds(t.arena, Str8Lit("/proc"));
+    i32 found = 0;
+    for (u32 i = 0; i < all.count && !found; i++) {
+        i32 pid = (i32)Str8ToU64(all.names[i], 10); /* (0: none of a process) */
+        if (pid > 0 && pid != h->pid && syscall(SYS_kcmp, h->pid, pid, KCMP_VM, 0, 0) == 0)
+            found = pid;
+    }
+    if (found) {
+        i32 fd = open((char const *)Str8F(t.arena, "/proc/%d/comm", found).str, O_RDONLY | O_CLOEXEC);
+        *name = fd < 0 ? Str8Lit("?") : Str8Copy(arena, Str8Trim(OS_ReadAll(t.arena, fd)));
+        if (fd >= 0)
+            close(fd);
+    }
+    ScratchRelease(t);
+    return found;
 }
 
 void Halt_OnLeave(Halt *h, void (*told)(void *ctx), void *ctx) {

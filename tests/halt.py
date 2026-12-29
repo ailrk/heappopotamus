@@ -53,7 +53,8 @@ class Source:
 
     def look(self, flags=""):
         """the answer's first line, in fields"""
-        return self.ask("refresh", flags + NL + T.join(self.view)).split(NL)[0].split(T)
+        first, _, self.news = self.ask("refresh", flags + NL + T.join(self.view)).partition(NL)
+        return first.split(T)
 
     def map(self):
         """all of it, but for the first line, which counts the answers"""
@@ -209,6 +210,17 @@ s.look()
 time.sleep(0.2)
 expect("the program killed while it is held: said", "ended" in s.ask("refresh", NL) or "gone" in s.ask("index-delta", "0") or not os.path.exists(f"/proc/{s.pid}"))
 s.end()
+
+# a second process in the same memory runs on: that is said, and it ends with the map
+s = Source("shares")
+got = s.look("paused halt")
+was = s.count(3)
+time.sleep(0.1)
+expect("shares: halted, and the other one named", got[3:] == ["halted"] and f"moving (pid {s.count(9)}) has the same memory" in s.news, (got, s.news))
+expect("shares: which runs on", s.count(3) > was and not any(s.moves()))
+s.look()
+s.end()
+expect("shares: it is gone with the map", not os.path.exists(f"/proc/{s.count(9)}"))
 
 # another program in its place, before and while
 s = Source("exec")

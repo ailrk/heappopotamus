@@ -247,7 +247,8 @@ the program (pid 1234)  560 KB, 11503 chunks
   map, if heappopotamus ends in whatever way, and by itself after 30 s in which
   no window asked for anything. What it started runs on. Not halted, and that is
   said: one that another debugger holds, and one with a thread that can't be
-  stopped within a second. Others may take a halted program for dead:
+  stopped within a second. A second process in the very same memory (`clone`
+  with `CLONE_VM`, not a thread) runs on; the log names it. Others may take a halted program for dead:
   connections time out, a watchdog may end it. Some waits (`epoll_wait`,
   `semop`, `sigtimedwait`) end early with `EINTR` when it goes on.
 - **Addresses** are the same on every run: the program is started without
