@@ -76,6 +76,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   as the compiler makes one function of several that are the same to the byte: which type it was called for is read from who
   called it now. Where that can't be told, it stands under `type not known`; only of two functions written out for two types
   of the same size, `fn a() -> Box<A>` and `fn b() -> Box<B>`, one may still be told as the other.
+- Attached to a program that allocates millions of times a second, no event is lost at the start any more; hundreds of freed
+  blocks stayed on the map for good. Where events are lost all the same, the map says at its top that such blocks may stand there.
 - A Rust list that was moved out of a `Box` that stands there yet says `room for Job`, and not how many were in it before.
 - In a Rust program whose library has no debug info, paths that are put together and names that a folder is read for are
   texts, no longer `type not known`.

@@ -505,6 +505,9 @@ Look *Look_Take(Watch *w, b32 by_type) {
                                "at work in it just then; what it allocates from now on is seen%s%.*s",
                                Str8Expand(Rt_SizeText(arena, stats.left_out)), look->left_out.size ? "; " : "",
                                Str8Expand(look->left_out));
+    if (stats.lost)
+        look->left_out = Str8F(arena, "events were lost: blocks that were freed may still stand here%s%.*s",
+                               look->left_out.size ? "; " : "", Str8Expand(look->left_out));
     look->maps = maps;
     look->runtimes = w->runtimes;
 
