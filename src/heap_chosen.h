@@ -14,6 +14,7 @@ typedef struct {
     u64 mark, when, place;
     String8 key; /* its type's */
     u32 group, times;
+    LookNo placed; /* that its thousand was asked for at last */
 } LineEnd;
 
 typedef struct {
@@ -40,4 +41,7 @@ void Chosen_None(Chosen *c);
 /* Is it time to ask who holds it? All of the heap is gone through for that: never while a look is waited for, and seldom if it takes long */
 b32 Chosen_Waits(Chosen const *c, u64 look);
 void Chosen_AskHeld(Chosen *c, TypeSource const *from, u64 look);
+/* The end whose thousand was asked for the longest ago, those never asked for first. 0: all were, at this look. An object stays where it is
+ * and comes into another thousand all the same, as others before it go */
+LineEnd *Chosen_ToPlace(Chosen *c, u64 look);
 void Chosen_Release(Chosen *c);

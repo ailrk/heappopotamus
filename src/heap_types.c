@@ -1614,7 +1614,7 @@ internal void chosen_read(TypesKept *k, Build const *b, Look const *look, Memory
     ArenaTemp t = ScratchGet(0, 0);
     TypeSource from;
     b32 read = memory->live && look->alive && Source_Of(look, memory->live, t.arena, &from) &&
-               Chosen_Read(&k->chosen, &from, hash, &(LineEnd){ of.addr, of.mark, of.when, of.place, of.key, 0, 1 },
+               Chosen_Read(&k->chosen, &from, hash, &(LineEnd){ of.addr, of.mark, of.when, of.place, of.key, 0, 1, 0 },
                            look->serial);
     if (!read && k->chosen.hash != hash)
         Chosen_None(&k->chosen);
@@ -1698,19 +1698,23 @@ void Map_Further(Map *map, Proc *p) {
     ArenaTemp t = ScratchGet(0, 0);
     TypeSource from;
     if (Source_Of(b->look, p, t.arena, &from)) {
-        Chosen_AskHeld(&k->chosen, &from, b->look->serial);
-        u32 left = PLACED;
-        for (u32 way = 0; way < 2; way++) {
-            LineEnds *ends = way ? &k->chosen.held : &k->chosen.out;
-            for (u32 i = 0; i < ends->count && left; i++) {
-                u64 hash = Str8Hash(ends->ends[i].key);
-                HeapType const *is = row_known(k, hash) ? &k->rows[*row_slot(k, hash) - 1].is : 0;
-                if (!is || !splits(k, is) || ends->ends[i].group)
-                    continue;
-                ends->ends[i].group = thousand_of(&from, ends->ends[i].key, is->count, ends->ends[i].addr);
-                left--;
-            }
+        Chosen *c = &k->chosen;
+        u64 look = b->look->serial;
+        Chosen_AskHeld(c, &from, look);
+        Ms begun = Map_Clock();
+        LineEnd *end;
+        for (u32 left = PLACED; left && (end = Chosen_ToPlace(c, look));) {
+            u64 hash = Str8Hash(end->key);
+            HeapType const *is = row_known(k, hash) ? &k->rows[*row_slot(k, hash) - 1].is : 0;
+            u32 was = end->group;
+            b32 asks = is && splits(k, is);
+            end->group = asks ? thousand_of(&from, end->key, is->count, end->addr) : 0;
+            end->placed = look + 1;
+            c->fresh = c->fresh || end->group != was;
+            left -= asks;
         }
+        c->asked_ms = Map_Clock(); /* (all of it is what is done seldom if it takes long) */
+        c->cost_ms += c->asked_ms - begun;
     }
     ScratchRelease(t);
 }

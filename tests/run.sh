@@ -1848,6 +1848,12 @@ if command -v python3 > /dev/null && ${CC:-cc} -g -O1 tests/chosen.c -o "$t/chos
 else
     skip "c by type: a chosen object's lines (no python3, or no compiler: $(head -1 "$t/chosen.err" 2> /dev/null))"
 fi
+if command -v python3 > /dev/null && ${CC:-cc} -g -O1 tests/chosen_far.c -o "$t/chosen_far" 2> "$t/chosen.err"; then
+    out=$(python3 tests/chosen_far.py "$hp" "$t/chosen_far" 2>&1)
+    check "c by type: a chosen object's line ends at the thousand its other end is in, also after others were freed ($out)" '[ -z "$out" ]'
+else
+    skip "c by type: a chosen object's line into a thousand (no python3, or no compiler: $(head -1 "$t/chosen.err" 2> /dev/null))"
+fi
 
 # chunks with the very same content, of a program that knows which it has
 if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer toys/copies.c -o "$t/copies" 2> "$t/copies.err"; then
