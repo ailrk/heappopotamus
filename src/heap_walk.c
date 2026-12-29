@@ -148,6 +148,13 @@ internal u32 walk_heap(Walk *w, u64 start, u64 end, b32 exact, b32 push, u64 *to
             w->raw_count -= push ? 1 : 0;
             return n;
         }
+        /* Caught while free gives the main heap's end back: the kernel has it, and the top still says that it goes on, to the
+         * end of a page that is there no more. (The top's one flag is that what is before it lives) */
+        if (!exact && n > 1 && size >= 32 && (word_at(w, c + 8) & SIZE_BITS) == PREV_INUSE && size < GB(1) &&
+            c + size > end && !((c + size) & 4095)) {
+            *top = c;
+            return n + 1;
+        }
         if (size < 32 || (size & 15) || c + size > end) {
             w->raw_count = first;
             return 0;
@@ -240,6 +247,16 @@ internal u32 take_out_fastbins(Walk *w, u64 arena) {
 
 internal b32 is_libc(String8 path) {
     return Str8HasPrefix(Str8PathBase(path), Str8Lit("libc.so")) || Str8HasPrefix(Str8PathBase(path), Str8Lit("libc-"));
+}
+
+/* is glibc mapped? (musl's file may be named libc.so, too) */
+internal b32 has_glibc(Mappings maps) {
+    for (u32 i = 0; i < maps.count; i++) {
+        String8 file = Str8PathBase(maps.maps[i].path);
+        if (Str8HasPrefix(file, Str8Lit("libc.so.6")) || Str8HasPrefix(file, Str8Lit("libc-2.")))
+            return b_true;
+    }
+    return b_false;
 }
 
 #define LIBC_DATA_MAX MB(16)
@@ -554,6 +571,9 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
                     break;
                 }
             }
+            /* (caught while a piece is cut off its top, say. Without glibc it is musl's own books, and nothing is missing) */
+            if (!main_top && has_glibc(maps))
+                stats->left_out += hi - m->lo;
             while (maps.maps[i].hi < hi)
                 i++;
             continue;

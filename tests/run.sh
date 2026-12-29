@@ -1734,7 +1734,7 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
                 msg index-delta 0
             } | "$att" serve 2> /dev/null | tr -d '\0' | grep -a "^n$tab\.$tab" | cut -f8 > "$t/big_top"
             check "attach: of a heap over 1 GB the map says at its top how much is left out (by $grain: $(cat "$t/big_top"))" \
-                'grep -qE "; [0-9]+ MB of its heap from before are left out: it is too big to be read whole; what it allocates from now on is seen$" "$t/big_top"'
+                'grep -qE "; [0-9]+ MB of its heap from before are left out: too big to be read whole, or malloc was at work in it just then; what it allocates from now on is seen$" "$t/big_top"'
             kill "$big" 2> /dev/null
         done
     fi

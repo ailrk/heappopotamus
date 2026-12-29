@@ -187,6 +187,10 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
   64 MB, a single block over 1 GB. The threads' heaps are read now, up to 1 GB more
   of all together, and such blocks are found; of what is still not read the top says
   how much it is.
+- **Attached to a C or C++ program just as it gave memory back at its heap's end,
+  the map lacked its whole main heap, without a word**: with a program that does
+  little else in two looks of three. If malloc is caught at work and the heap can't
+  be read, the top says so now.
 - Attached: a big block from `posix_memalign` or `aligned_alloc` that was there
   before stood at a wrong address, a little before its own, and stayed on the map
   when it was freed.

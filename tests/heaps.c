@@ -1,7 +1,8 @@
 /* heaps [all | some] [THREADS]: heaps too big to be read whole, or in several pieces, of a program that runs already
  * (src/heap_walk.c). Each block that lives is found, or lies in what is said to be left out; none that was freed is found.
- * `all`: every one is found; `some`: something is left out in each. Prints what is wrong; exits 1 if anything is. Next to
- * nothing of the blocks is touched. (Built with all of heappopotamus but main.c, with small limits for `some`) */
+ * `all`: every one is found, but for a heap that can't be read; `some`: something is left out in each. Prints what is wrong;
+ * exits 1 if anything is. Next to nothing of the blocks is touched. (Built with all of heappopotamus but main.c, with small
+ * limits for `some`) */
 #define _GNU_SOURCE
 #include "heap.h"
 
@@ -119,6 +120,9 @@ typedef enum {
     Come_And_Go,
     Big_Blocks,
     Areas,
+    End_Given_Back,
+    Cut_In_A_Block,
+    Shrinks,
     KINDS
 } Kind;
 global char const *const g_kinds[] = { "the main heap",
@@ -128,7 +132,10 @@ global char const *const g_kinds[] = { "the main heap",
                                        "a thread's blocks of many sizes",
                                        "threads' heaps that come and go",
                                        "big blocks",
-                                       "big areas of the program's own" };
+                                       "big areas of the program's own",
+                                       "the main heap, its top longer than it is",
+                                       "the main heap, cut in a block",
+                                       "the main heap, whose end is given back all the time" };
 
 internal void program(Kind kind) {
     switch (kind) {
@@ -162,6 +169,21 @@ internal void program(Kind kind) {
         for (u32 i = 0; i < 4; i++)
             lives(MB(30 + i));
         break;
+    case End_Given_Back: /* as malloc has it for a moment, when the kernel has the end and its own top doesn't say so yet */
+    case Cut_In_A_Block:
+        for (u32 i = 0; i < 100; i++)
+            lives(BLOCK);
+        free(malloc(BLOCK)); /* (a top of some pages) */
+        u64 end = (u64)(usize)sbrk(0), to = end - 4096;
+        if (kind == Cut_In_A_Block)
+            to = (g_made->live[99] + BLOCK / 2) & ~4095ull;
+        if (sbrk(-(intptr_t)(end - to)) == (void *)-1)
+            _exit(1);
+        break;
+    case Shrinks:
+        for (u32 i = 0; i < 100; i++)
+            lives(BLOCK);
+        break;
     case Areas: /* no block of malloc's in them; and one that has to be found all the same */
         for (u32 i = 0; i < 12; i++) {
             u8 *area = mmap(0, GB(4) + MB(1), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -179,6 +201,21 @@ internal void program(Kind kind) {
              align *= 2) /* (each is found at its own address, not at its mapping's beginning) */
             lives_at(align, 200000 + align);
         break;
+    }
+}
+
+/* the main heap's end taken and given back, again and again */
+internal void shrinks(void) {
+    enum {
+        TURN = 4000
+    };
+    static void *more[TURN];
+    for (;;) {
+        for (u32 i = 0; i < TURN; i++)
+            if ((more[i] = malloc(1100 + i % 3000)))
+                memset(more[i], 0x5b, 1100 + i % 3000);
+        for (u32 i = TURN; i--;)
+            free(more[i]);
     }
 }
 
@@ -214,7 +251,7 @@ internal b32 looked_at(Kind kind, char const *want) {
                   ? Proc_Attach(whom, arena, &error)
                   : 0;
     b32 wrong = !p;
-    for (u32 times = kind == Come_And_Go ? 15 : 1; p && times--;) {
+    for (u32 times = kind == Come_And_Go || kind == Shrinks ? 15 : 1; p && times--;) {
         ArenaTemp t = ArenaTempBegin(arena);
         u32 count, found = 0, back = 0;
         WalkStats stats;
@@ -242,8 +279,10 @@ internal b32 looked_at(Kind kind, char const *want) {
         /* (of small blocks among them a few more) */
         b32 told = missing <= stats.left_out + MB(1), as_wanted = b_true;
         /* (threads that go on: one may be stopped in malloc, its heap as it can't be read. That is left out, and said) */
-        if (!strcmp(want, "all") && kind == Come_And_Go)
+        if (!strcmp(want, "all") && (kind == Come_And_Go || kind == Shrinks))
             as_wanted = found == g_made->live_count || stats.left_out;
+        else if (!strcmp(want, "all") && kind == Cut_In_A_Block)
+            as_wanted = !found && stats.left_out;
         else if (!strcmp(want, "all"))
             as_wanted = found == g_made->live_count && !stats.left_out;
         else if (!strcmp(want, "some") && kind < Big_Blocks)
@@ -287,6 +326,8 @@ int main(int argc, char **argv) {
             program((Kind)atoi(argv[2])), self = getpid();
         if (write(atoi(argv[5]), &self, sizeof(self)) != sizeof(self))
             return 1;
+        if (atoi(argv[2]) == Shrinks)
+            shrinks();
         for (;;)
             pause();
     }
