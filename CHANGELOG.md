@@ -26,6 +26,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   as the compiler makes one function of several that are the same to the byte: which type it was called for is read from who
   called it now. Where that can't be told, it stands under `type not known`; only of two functions written out for two types
   of the same size, `fn a() -> Box<A>` and `fn b() -> Box<B>`, one may still be told as the other.
+- In a Rust program whose library has no debug info, paths that are put together and names that a folder is read for are
+  texts, no longer `type not known`.
 - By type, a .NET or a Java program that allocates without a pause was missed at about every second look, and its types'
   pages were often without rows: its heap is read right after a collection now, when it is small and there is time until the
   next one.
