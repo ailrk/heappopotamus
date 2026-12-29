@@ -27,6 +27,7 @@ typedef struct {
     u64 noise;         /* calls of the other threads that returned */
     u64 block, second; /* addresses */
     u32 errnos_kept;
+    u32 cancel, cancelled; /* the test's word, and that it is done */
 } Shared;
 
 global Shared *g_shared;
@@ -63,6 +64,11 @@ internal void *noise(void *seed) {
     return 0;
 }
 
+internal void *allocates_once(void *arg) {
+    made();
+    return arg;
+}
+
 /* the program: at each word some blocks, or a fault */
 internal void program(void) {
     static void *all[4096];
@@ -74,7 +80,7 @@ internal void program(void) {
     for (u32 did = 0;; did++) {
         while (__atomic_load_n(&g_shared->go, __ATOMIC_ACQUIRE) == did)
             nap_us(100);
-        char what = "maFTx"[did];
+        char what = "maFCTx"[did];
         if (what == 'm') /* 50 blocks */
             for (u32 i = 0; i < 50; i++)
                 all[n++] = made();
@@ -90,6 +96,15 @@ internal void program(void) {
             nap_us(200000);
             unmade(all[7]);
             all[7] = 0;
+        }
+        if (what == 'C') { /* a thread is cancelled as it stands in its malloc */
+            pthread_t t;
+            pthread_create(&t, 0, allocates_once, 0);
+            while (!__atomic_load_n(&g_shared->cancel, __ATOMIC_ACQUIRE))
+                nap_us(100);
+            pthread_cancel(t);
+            __atomic_store_n(&g_shared->cancelled, 1, __ATOMIC_RELEASE);
+            pthread_join(t, 0);
         }
         if (what == 'T') { /* one goes twice; what comes between makes glibc not notice at once */
             void *p = all[3];
@@ -245,6 +260,20 @@ int main(int argc, char **argv) {
     expect("it is freed already", g_shared->freeing == freed + 1 && g_shared->freed == freed);
     Model_GoOn(m, 0);
     expect("it doesn't go on after the free", wait_done(3));
+
+    /* malloc is no place where a thread may be cancelled: it returns first, or a lock that the program holds there is never let go */
+    WhenCond one = { .kind = When_Allocated, .paths = &path, .path_count = 1 };
+    Model_HaltWhen(m, &one, 1);
+    u64 asked = g_shared->asked;
+    go();
+    expect("one more: it isn't halted", wait_halt(m, &met, &tid) && g_shared->asked == asked + 1);
+    __atomic_store_n(&g_shared->cancel, 1, __ATOMIC_RELEASE);
+    for (u32 i = 0; i < 50000 && !__atomic_load_n(&g_shared->cancelled, __ATOMIC_ACQUIRE); i++)
+        nap_us(100);
+    nap_us(50000);
+    Model_GoOn(m, 0);
+    expect("it doesn't go on after a thread was cancelled", wait_done(4));
+    expect("a thread was cancelled inside malloc", g_shared->given == asked + 1);
 
     /* and twice: halted before glibc hears of it; who freed it first is known */
     WhenCond twice = { .kind = When_FreedTwice };
