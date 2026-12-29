@@ -33,8 +33,8 @@ void Elf_Close(ElfFile *file);
  * /proc/PID/root for the files as that program sees them */
 ElfFile Elf_Beside(Arena *arena, ElfFile const *file, String8 root, String8 path);
 /* the file with the debug info that a package's programs have in common (.gnu_debugaltlink, as dwz makes it); there: false, if it
- * says none, or that isn't there */
-ElfFile Elf_Common(Arena *arena, ElfFile const *file);
+ * says none, or that isn't there. root: as above */
+ElfFile Elf_Common(Arena *arena, ElfFile const *file, String8 root);
 
 /* a section by its name (".debug_info"): its bytes, read into the arena, one that is compressed with zlib inflated; empty if
  * there is none such, or it is not in the file */
