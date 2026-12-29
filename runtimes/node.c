@@ -1384,7 +1384,8 @@ internal String8 v8_function_name(V8Say *s, u64 fn) {
                 b32 ident = nm.size > 0 && !(nm.str[0] >= '0' && nm.str[0] <= '9');
                 for (u64 k = 0; k < nm.size && ident; k++)
                     ident = (nm.str[k] >= 'a' && nm.str[k] <= 'z') || (nm.str[k] >= 'A' && nm.str[k] <= 'Z') ||
-                            (nm.str[k] >= '0' && nm.str[k] <= '9') || nm.str[k] == '_' || nm.str[k] == '$';
+                            (nm.str[k] >= '0' && nm.str[k] <= '9') || nm.str[k] == '_' || nm.str[k] == '$' ||
+                            nm.str[k] >= 0x80; /* (a letter of another alphabet) */
                 if (ident)
                     return nm;
             }
