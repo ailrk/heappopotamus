@@ -149,7 +149,7 @@ internal i64 v8k(V8 *v, char const *name) {
     v->lacks = v->lacks ? v->lacks : name;
     return 0;
 }
-/* one that says how far to shift, or where in the bytes of a map: it has to be from lo to hi */
+/* one that says how far to shift, how big an entry is, or where in the bytes of a map: it has to be from lo to hi */
 internal i64 v8k_in(V8 *v, char const *name, i64 lo, i64 hi) {
     i64 k = v8k(v, name);
     if (lo <= k && k <= hi)
@@ -242,7 +242,7 @@ internal V8 *v8_ctx(Proc *p) {
     v->f_shared = v8k_ref(v, "JSFunction__shared");
     v->sfi_name = v8k_ref(v, "SharedFunctionInfo__name_or_scope_info");
     v->d_header = v8k(v, "class_DescriptorArray__header_size__uintptr_t");
-    v->d_size = v8k(v, "prop_desc_size");
+    v->d_size = v8k_in(v, "prop_desc_size", 1, 64);
     v->d_key = v8k(v, "prop_desc_key");
     v->d_details = v8k(v, "prop_desc_details");
     v->d_value = v8k(v, "prop_desc_value");
@@ -273,9 +273,9 @@ internal V8 *v8_ctx(Proc *p) {
     v->buffer_bytes = v8k(v, "class_JSArrayBuffer__byte_length__size_t");
     /* tables of names and of numbers: words before the first entry, and in each */
     v->nd_start = v8k(v, "namedictionary_prefix_start_index") + v8k(v, "namedictionaryshape_prefix_size");
-    v->nd_entry = v8k(v, "namedictionaryshape_entry_size");
+    v->nd_entry = v8k_in(v, "namedictionaryshape_entry_size", 1, 64);
     v->num_start = v8k(v, "namedictionary_prefix_start_index") + v8k(v, "numberdictionaryshape_prefix_size");
-    v->num_entry = v8k(v, "numberdictionaryshape_entry_size");
+    v->num_entry = v8k_in(v, "numberdictionaryshape_entry_size", 1, 64);
     v->scope_locals = v8k(v, "scopeinfo_idx_ncontextlocals");
     v->scope_first = v8k(v, "scopeinfo_idx_first_vars");
     v->t_first_context = v8k(v, "FirstContextType");
