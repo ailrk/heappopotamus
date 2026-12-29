@@ -728,6 +728,8 @@ if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null
     AT_TYPES=15 whose_address node Runtime_Node 'customer-299=string, 32 B, \+16 ' "$(command -v "$node")" toys/node/shop/shop.js
     out=$(python3 tests/node_types.py "$hp" "$(command -v "$node")" 2>&1)
     check "node: by type: each class's number, as V8 counts it, whose it is, every kind of value, what holds what, a leak ($out)" '[ -z "$out" ]'
+    out=$(python3 tests/node_threads.py "$hp" "$(command -v "$node")" 2>&1)
+    check "node: by type: worker threads, there from the beginning and begun later: what is in each one's heap ($out)" '[ -z "$out" ]'
     out=$(python3 tests/node_torn.py "$hp" "$(command -v "$node")" 2>&1)
     check "node: by type: values written while they are read, a text that leads to itself, an item that leads nowhere ($out)" '[ -z "$out" ]'
     out=$(python3 tests/node_lacks.py "$hp" "$(command -v "$node")" 2>&1)
