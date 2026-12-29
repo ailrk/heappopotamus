@@ -1151,8 +1151,8 @@ internal b32 over_another(void) {
     return ok;
 }
 
-internal b32 can_wait(void *ctx, TapAsk const *what) {
-    (void)ctx, (void)what;
+internal b32 can_wait(void *ctx, TapAsk const *what, b32 freed_twice) {
+    (void)ctx, (void)what, (void)freed_twice;
     return b_true;
 }
 
