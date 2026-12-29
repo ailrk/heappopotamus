@@ -1397,7 +1397,8 @@ internal b32 prop_copies(Rng *r, u32 size, Why *why) {
     u64 at = HEAP_LO;
     CopyCount c = Copies_Begin(t.arena, chunks, n);
     for (u32 i = 0; i < n; i++) {
-        u64 is = rng_chance(r, 10) ? rng_between(r, 60, 70) : rng_below(r, 20);
+        b32 of_signs = rng_chance(r, 30);
+        u64 is = of_signs ? 8 * rng_between(r, 1, 3) : rng_chance(r, 10) ? rng_between(r, 60, 70) : rng_below(r, 20);
         chunks[i] =
             (Chunk){ .addr = at, .size = is, .born_ns = rng_chance(r, 20) ? BORN_BEFORE : 1000 + rng_below(r, 50) };
         at += Max(AlignUpPow2(is, 16), 16);
@@ -1405,6 +1406,9 @@ internal b32 prop_copies(Rng *r, u32 size, Why *why) {
         /* (alike but for one byte, at either end or between: the first contents to be taken for one another) */
         if (is && rng_chance(r, 70))
             bytes[i][rng_below(r, 3) * (is - 1) / 2] = (u8)rng_below(r, 3);
+        /* or numbers alike but for their signs, as (x, y) and (x, -y): a sum that mixes poorly takes those for the same */
+        for (u64 k = 3, signs = rng_below(r, 64); of_signs && k < is; k += 4, signs >>= 1)
+            bytes[i][k] = (u8)(0x3f | (signs & 1) << 7);
         for (u32 k = 0; k < 8; k++)
             bytes[i][is + k] = 0xee; /* what is behind it is no part of it */
         u32 how = rng_below(r, 12);
