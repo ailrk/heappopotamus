@@ -254,7 +254,11 @@ void Makers_Ask(Census *c, DwState *s, DwHeap const *heap) {
         }
     }
     /* The weaker words. A function that makes a node and a text returns the node: what it makes single ones of, nothing else
-     * is; and several, one behind the other, are only where nothing is made that doesn't fit */
+     * is; and several, one behind the other, are only where nothing is made that doesn't fit. (Attached to, nobody knows who made
+     * what was there before, and so not what else a function makes: a buffer of 30,000 bytes was 1,250 of 24) */
+    b32 all_seen = b_true;
+    for (u32 i = 0; i < heap->count && all_seen; i++)
+        all_seen = heap->chunks[i].born_ns != BORN_BEFORE;
     for (u32 i = 0; i < heap->count; i++) {
         Chain const *chain = chain_of(&makers, c, s, heap, i);
         Evidence *e = &c->said[i];
@@ -274,7 +278,8 @@ void Makers_Ask(Census *c, DwState *s, DwHeap const *heap) {
         }
         (void)made_of(&makers, c, s, maker, size, &several);
         /* (a small struct divides whatever there is, and one that makes many things makes others, too) */
-        if (several == NO_KIND || c->kinds[several].size < SMALL || m->sizes > FEW || m->step % c->kinds[several].size)
+        if (!all_seen || several == NO_KIND || c->kinds[several].size < SMALL || m->sizes > FEW ||
+            m->step % c->kinds[several].size)
             continue;
         Kept_Has(&makers.makes, pair_of(maker, several), &single);
         if (!single) {
