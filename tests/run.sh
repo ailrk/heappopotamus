@@ -836,9 +836,10 @@ if command -v dotnet > /dev/null && reads dotnet "$(dotnet --list-runtimes 2>/de
         ${CC:-cc} -std=c11 -O2 -fPIC -shared -fvisibility=hidden -Isrc runtimes/dotnet.c -o "$t/quick/dotnet.so" 2>> "$t/churn.log"; then
         out=$(for look in 1 2 3 4 5 6; do
             HEAPPOPOTAMUS_RUNTIMES="$t/quick" "$hp" index --after 1200 --types "$(command -v dotnet)" "$t/dotnet-churn/out/Churn.dll" 2> /dev/null |
-                awk -F"$tab" '$1 == "type" && $9 == "Slotted" && $4 >= 20000 { print $4 }'
-        done | grep -c .)
-        check "dotnet: by type, a program that allocates without a pause ($out of 6 looks)" '[ "$out" -ge 5 ]'
+                awk -F"$tab" '$1 == "type" && $9 == "Slotted" { n = $4 } $1 == "n" && $2 == "." { top = $8 } END { if (n >= 20000) print "found"; else print "missed: " n + 0 " of it, " top }'
+        done)
+        found=$(echo "$out" | grep -c '^found$')
+        check "dotnet: by type, a program that allocates without a pause ($found of 6 looks; $(echo "$out" | grep '^missed' | tr '\n' ';'))" '[ "$found" -ge 5 ]'
         out=$(HEAPPOPOTAMUS_RUNTIMES="$t/quick" python3 tests/moment.py "$hp" 10 "$(command -v dotnet)" "$t/dotnet-churn/out/Churn.dll" 2>&1)
         code=$?
         check "dotnet: no row is of two objects, or of another type, in such a program ($(echo "$out" | tr '\n' ' '))" '[ $code = 0 ]'
