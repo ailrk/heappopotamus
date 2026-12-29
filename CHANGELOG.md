@@ -74,14 +74,28 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   200,911 chunks are copies of another: 10222 KB of 27 MB, 36 %.` That is jq with a file
   of 15 MB: each object has its keys' names for itself. Chunks of zeros alone are said
   beside. What a runtime keeps in a heap of its own isn't counted.
+- **By type, one object has the editor its type has**: its bytes, and beside them its
+  fields and who holds it; in C, C++ and Rust also what its bytes can be read as and
+  where it was allocated. What can be changed at its type can be changed there. Before,
+  it had one page, with its bytes at the very end.
+- **By type, an object you choose shows its own lines**: what its fields lead to, and who
+  holds it, each to the very box of that object where it has one, else to its thousand or
+  its type. The lines follow as the program changes them. Who holds it comes a moment
+  later than the rest, since all of the heap is gone through for that; 60 are drawn at most.
+- Python by type: pages, and looks with an object chosen, come faster (0.05 s of 0.25 with
+  300,000 objects): the program's code is only read where it is asked who made what.
+- Go by type: an array says what is in it and how much of it its slice uses,
+  `1 used of 4: [Person "person-0"]`, instead of `room for 4`. Where no slice was found that
+  leads to it: `4 places`. In C++ and Rust a block of which nobody knows what is
+  filled says so.
 
 ### Fixed
 
 - A script that starts the program in its place: now and then it wasn't said that the map is
   the program's, if that one was there before heappopotamus had looked for the first time.
-- Haskell by type: on a busy machine a few hundred objects that live could be shown as
-  gone, and as new a moment later, if the program began to collect all of its heap just
-  as heappopotamus read it.
+- Haskell by type: on a busy machine objects that live could be shown as gone, and as new
+  a moment later, if the program began to collect all of its heap just as heappopotamus
+  read it.
 - On arm64 a program could end as soon as heappopotamus showed it, if a function with more than 256 KB of variables of its own
   allocated memory: gcc 13.3, Ubuntu 24.04's, writes a wrong unwind table for it.
 - **Attached to a C or C++ program with a heap over 1 GB, its chunks from before are on the map**; it said only that they
@@ -123,22 +137,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - C by type: with very many objects (seen with 1.3 million) heappopotamus
   ended at a page of a type's `values`, after taking gigabytes of memory. In 0.5.0, too.
   Such pages also come much faster now.
-- **By type, one object has the editor its type has**: its bytes, and beside them its
-  fields and who holds it; in C, C++ and Rust also what its bytes can be read as and
-  where it was allocated. What can be changed at its type can be changed there. Before,
-  it had one page, with its bytes at the very end.
-- **By type, an object you choose shows its own lines**: what its fields lead to, and who
-  holds it, each to the very box of that object where it has one, else to its thousand or
-  its type. The lines follow as the program changes them. Who holds it comes a moment
-  later than the rest, since all of the heap is gone through for that; 60 are drawn at most.
-- Python by type: pages, and looks with an object chosen, come faster (0.05 s of 0.25 with
-  300,000 objects): the program's code is only read where it is asked who made what.
 - By type, an object you follow lies in its own place among the others of its type. Of a
   type with more than 5,000 it lay across the boxes of its thousands.
-- Go by type: an array says what is in it and how much of it its slice uses,
-  `1 used of 4: [Person "person-0"]`, instead of `room for 4`. Where no slice was found that
-  leads to it: `4 places`. In C++ and Rust a block of which nobody knows what is
-  filled says so.
 
 ## 0.5.0
 
