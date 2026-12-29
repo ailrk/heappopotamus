@@ -15,10 +15,10 @@ def number(path):
 
 
 class Watched:
-    def __init__(self, at, seconds, grain="type"):
+    def __init__(self, at, seconds, grain="type", stones=200000):
         env = dict(os.environ, XDG_STATE_HOME=at, XDG_CACHE_HOME=at, XDG_CONFIG_HOME=at)
         self.p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
-        self.pid = int(re.search(r"\(pid (\d+)", self.ask("open", "\t".join([aged, grain, "200000", str(seconds), at])))[1])
+        self.pid = int(re.search(r"\(pid (\d+)", self.ask("open", "\t".join([aged, grain, str(stones), str(seconds), at])))[1])
         self.told, self.nodes = "", {}
 
     def ask(self, word, body=""):
@@ -44,10 +44,16 @@ class Watched:
             wrong.append("the map is closed, and the program is still there")
 
 
-old = new = 0
-paused = set()
-with tempfile.TemporaryDirectory() as at:
-    w = Watched(at, 22)
+def ages(stones):
+    """a program with so many Stones, looked at to its end. False: it was read so fast that nothing was ever old"""
+    with tempfile.TemporaryDirectory() as at:
+        return aged_to_its_end(at, stones)
+
+
+def aged_to_its_end(at, stones):
+    old = new = 0
+    paused = set()
+    w = Watched(at, 22, stones=stones)
     end = clock() + 90
     while clock() < end:
         before = clock()
@@ -64,12 +70,15 @@ with tempfile.TemporaryDirectory() as at:
             if not said and before - read > 7:
                 wrong.append(f"{after - read:.1f} s old, and nothing said: {root}")
             old, new = old + bool(said), new + (not said)
-            if said and int(said[1]) >= 6 and not paused:  # in a pause no time goes by
+            if said and not paused:  # in a pause no time goes by
                 for _ in range(3):
                     paused.add(w.look("paused")[0])
                     time.sleep(1.1)
         time.sleep(0.4)
     # (that nothing was new is no fault: where a reading takes 5 s, what it says is old when it is there)
+    if not old and new and not wrong and stones < 1600000:
+        w.end()
+        return False
     if not old or len(paused) != 1:
         wrong.append(f"not all was seen: old {old}, new {new}, in the pause {paused}")
     # its end: until it is read the map says from when it is, and not that all of it was never freed
@@ -79,7 +88,7 @@ with tempfile.TemporaryDirectory() as at:
         time.sleep(0.2)
         root, many = w.look()
     beats = number(at + "/beats")
-    if "as it was" in root or "never freed" not in w.told or many.get("Tick") != 100 or many.get("Stone") != 200000 or many.get("Beat") != beats:
+    if "as it was" in root or "never freed" not in w.told or many.get("Tick") != 100 or many.get("Stone") != stones or many.get("Beat") != beats:
         wrong.append(f"its end: {root} {many}, Beats made: {beats}, told: {'never freed' in w.told}")
     # a value is written while it stands so, and nothing of it runs on
     page = w.ask("files", "\t".join([next(i for i, n in w.nodes.items() if n.startswith("Tick ")), "1", "values"])).rstrip("\n").split("\t")
@@ -91,6 +100,13 @@ with tempfile.TemporaryDirectory() as at:
     if w.threads() != {"t"} or number(at + "/beats") != beats:
         wrong.append(f"it runs on after its end: {w.threads()}, {beats} Beats, then {number(at + '/beats')}")
     w.end()
+    return True
+
+
+# (it is read again after ten times what a reading took: one of half a second is never 5 s old)
+stones = 200000
+while not ages(stones):
+    stones *= 2
 
 with tempfile.TemporaryDirectory() as at:
     w = Watched(at, 1000)
