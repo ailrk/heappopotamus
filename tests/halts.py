@@ -185,6 +185,22 @@ if chunk:
     expect("it is halted once by that", len(s.look()) == 3)
 s.end()
 
+# a call site that has a block only now and then, asked for as it has none
+s = Source("site", "letters")
+time.sleep(1) # (by then every other call was seen)
+for _ in range(3):
+    for _ in range(200):
+        s.look()
+        if "site-letter_new" not in s.names():
+            break
+        time.sleep(0.01)
+    expect("asked of a site that has no block just now", s.set("site-letter_new", 0, "yes")[0] == "1")
+    got = s.until_halt()
+    expect("halted as it has one", len(got) == 6 and got[4] == "one more is allocated: letter_new, 300 B", got)
+    s.set("site-letter_new", 0, "no")
+    s.look()
+s.end()
+
 # in a pause that held nothing: from the halt on it is of that moment
 s = Source("site")
 s.look()
