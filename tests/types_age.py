@@ -1,56 +1,125 @@
 #!/usr/bin/env python3
 """types_age.py HEAPPOPOTAMUS AGED: by type a big heap is read now and then, and the map says how old what it shows is, when it is
-old (aged.c: the Ticks tell the true age). Prints what is wrong; exits 1 if anything is."""
-import os, re, subprocess, sys, tempfile, time
+old (aged.c: the Ticks tell the true age). One that ends is read once more as it stands still, and then all is as it left it; one
+that is killed can't be, and the map says that it is from before. Prints what is wrong; exits 1 if anything is."""
+import os, re, signal, subprocess, sys, tempfile, time
 
 hp, aged = sys.argv[1:3]
-wrong, seen = [], {"old": 0, "new": 0, "paused": set(), "ended": 0}
+wrong = []
+clock = lambda: time.clock_gettime(time.CLOCK_MONOTONIC)
+unescape = lambda t: re.sub(r"\\(.)", lambda m: {"t": "\t", "n": "\n"}.get(m[1], m[1]), t)
+
+
+def number(path):
+    return float(open(path).read())
+
+
+class Watched:
+    def __init__(self, at, seconds):
+        env = dict(os.environ, XDG_STATE_HOME=at, XDG_CACHE_HOME=at, XDG_CONFIG_HOME=at)
+        self.p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+        self.pid = int(re.search(r"\(pid (\d+)", self.ask("open", "\t".join([aged, "type", "200000", str(seconds), at])))[1])
+        self.told, self.nodes = "", {}
+
+    def ask(self, word, body=""):
+        self.p.stdin.write(f"{word}\t{len(body.encode())}\n{body}".encode())
+        self.p.stdin.flush()
+        return self.p.stdout.read(int(self.p.stdout.readline().split(b"\t")[1])).decode(errors="replace")
+
+    def look(self, flags=""):
+        """the program's name on the map, and how many there are of each type"""
+        self.told += self.ask("refresh", flags + "\n0\t0\t300000\t300000\t9\t\t150")
+        self.nodes = {f[1]: f[7] for f in (l.split("\t") for l in self.ask("index-delta", "0").split("\n")) if f[0] == "n" and len(f) > 7}
+        many = (re.match(r"(Tick|Beat|Stone)\s+x([\d,]+)", n) for n in self.nodes.values())
+        return next((n for n in self.nodes.values() if "(pid " in n), ""), {m[1]: int(m[2].replace(",", "")) for m in many if m}
+
+    def threads(self):
+        return {open(f"/proc/{self.pid}/task/{t}/stat").read().rsplit(") ", 1)[1][0] for t in os.listdir(f"/proc/{self.pid}/task")}
+
+    def end(self):
+        self.p.stdin.close()
+        self.p.wait(20)
+        if os.path.exists(f"/proc/{self.pid}"):
+            wrong.append("the map is closed, and the program is still there")
+
+
+old = new = 0
+paused = set()
 with tempfile.TemporaryDirectory() as at:
-    env = dict(os.environ, XDG_STATE_HOME=at, XDG_CACHE_HOME=at, XDG_CONFIG_HOME=at)
-    hippo = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
-
-    def ask(word, body=""):
-        hippo.stdin.write(f"{word}\t{len(body.encode())}\n{body}".encode())
-        hippo.stdin.flush()
-        return hippo.stdout.read(int(hippo.stdout.readline().split(b"\t")[1])).decode(errors="replace")
-
-    def look(flags=""):
-        """the program's name on the map, and so many Ticks"""
-        ask("refresh", flags + "\n0\t0\t300000\t300000\t9\t\t150")
-        names = [f[7] for f in (l.split("\t") for l in ask("index-delta", "0").split("\n")) if f[0] == "n" and len(f) > 7]
-        root = next((n for n in names if "(pid " in n), "")
-        tick = next((re.search(r"x([\d,]+)", n) for n in names if n.startswith("Tick")), None)
-        return root, int(tick[1].replace(",", "")) if tick else None
-
-    clock = lambda: time.clock_gettime(time.CLOCK_MONOTONIC)
-    ask("open", "\t".join([aged, "type", "200000", "22", at + "/began"]))
-    end = clock() + 60
-    while clock() < end and not seen["ended"]:
+    w = Watched(at, 22)
+    end = clock() + 90
+    while clock() < end:
         before = clock()
-        root, ticks = look()
+        root, many = w.look()
         after = clock()
-        said = re.search(r"as it was (\d+) s (ago|before it ended)", root)
-        if "ended)" in root:
-            seen["ended"] = 1
-            if said and said[2] == "ago":
-                wrong.append(f"it has ended, and is said to be so old now: {root}")
-        elif ticks is not None:
-            read = float(open(at + "/began").read()) + ticks / 100  # when what is shown was so
+        if ", ended)" in root:
+            break
+        if "Tick" in many:
+            said = re.search(r"as it was (\d+) s ago", root)
+            read = number(at + "/began") + many["Tick"] / 100  # when what is shown was so
             # (told in whole seconds; and the list of chunks may be a look older than the reading)
             if said and not before - read - 2.5 < int(said[1]) < after - read + 0.5:
                 wrong.append(f"{after - read:.1f} s old, and said: {root}")
             if not said and before - read > 7:
                 wrong.append(f"{after - read:.1f} s old, and nothing said: {root}")
-            seen["old" if said else "new"] += 1
-            if said and int(said[1]) >= 6 and not seen["paused"]:  # in a pause no time goes by
+            old, new = old + bool(said), new + (not said)
+            if said and int(said[1]) >= 6 and not paused:  # in a pause no time goes by
                 for _ in range(3):
-                    seen["paused"].add(look("paused")[0])
+                    paused.add(w.look("paused")[0])
                     time.sleep(1.1)
         time.sleep(0.4)
-    hippo.stdin.close()
-    hippo.wait(20)
-if not seen["old"] or not seen["new"] or not seen["ended"] or len(seen["paused"]) != 1:
-    wrong.append(f"not all was seen: {seen}")
-for w in wrong[:10]:
-    print(w)
+    if not old or not new or len(paused) != 1:
+        wrong.append(f"not all was seen: old {old}, new {new}, in the pause {paused}")
+    # its end: until it is read the map says from when it is, and not that all of it was never freed
+    while "being read" in root and clock() < end:
+        if "before it ended. Its end is being read" not in root or "never freed" in w.told:
+            wrong.append(f"its end is not read yet: {root} {'never freed' in w.told}")
+        time.sleep(0.2)
+        root, many = w.look()
+    beats = number(at + "/beats")
+    if "as it was" in root or "never freed" not in w.told or many.get("Tick") != 100 or many.get("Stone") != 200000 or many.get("Beat") != beats:
+        wrong.append(f"its end: {root} {many}, Beats made: {beats}, told: {'never freed' in w.told}")
+    # a value is written while it stands so, and nothing of it runs on
+    page = w.ask("files", "\t".join([next(i for i, n in w.nodes.items() if n.startswith("Tick ")), "1", "values"])).rstrip("\n").split("\t")
+    spans = [[unescape(f) for f in l.split("\t")] for l in unescape(page[3]).split("\n")]
+    place = next(s for s in spans if len(s) > 7 and s[7] and s[5].startswith("at = "))
+    if not w.ask("edit", "\t".join(["write", place[7], "", "1.5"])).startswith("1"):
+        wrong.append("a value can't be written after its end")
+    time.sleep(0.3)
+    if w.threads() != {"T"} or number(at + "/beats") != beats:
+        wrong.append(f"it runs on after its end: {w.threads()}, {beats} Beats, then {number(at + '/beats')}")
+    w.end()
+
+with tempfile.TemporaryDirectory() as at:
+    w = Watched(at, 1000)
+    end = clock() + 60
+    while "Tick" not in w.look()[1] and clock() < end:
+        time.sleep(0.3)
+    time.sleep(2.5)
+    w.look()
+    os.kill(w.pid, signal.SIGKILL)
+    for _ in range(3):
+        time.sleep(0.4)
+        root, many = w.look()
+    if not re.search(r", gone\).*, as it was (\d+ s|just) before it ended$", root) or "Tick" not in many or "never freed" in w.told:
+        wrong.append(f"killed: {root} {many}, told: {'never freed' in w.told}")
+    w.end()
+# one that ends in the middle of a reading: that is let go, and nothing of it is mixed with what is there at the end
+with tempfile.TemporaryDirectory() as at:
+    w = Watched(at, 1000)
+    root = ""
+    while "being read" not in root and not any(n.startswith("Tick ") for n in w.nodes.values()) and clock() < end + 60:
+        root, many = w.look()
+    if "being read" not in root:
+        wrong.append(f"its first reading was through at one look: {root}")
+    os.kill(w.pid, signal.SIGUSR1)
+    while ("being read" in root or ", ended)" not in root) and clock() < end + 60:
+        time.sleep(0.2)
+        root, many = w.look()
+    beats = number(at + "/beats")
+    if many != {"Tick": 100, "Stone": 200000, "Beat": beats}:
+        wrong.append(f"ended while it was read: {root} {many}, Beats made: {beats}")
+    w.end()
+for line in wrong[:10]:
+    print(line)
 sys.exit(1 if wrong else 0)
