@@ -75,6 +75,24 @@ field() { # the records of type $1
     grep "^$1$tab" "$t/idx" || true
 }
 
+# of a heap too big to be read whole the map says at its top how much is left out, and shows the rest: the runtime's plugin
+# built once more, to read 2 MB at the most
+#   left_out RUNTIME LANGUAGE REGION PROGRAM ARG...
+left_out() {
+    runtime=$1 language=$2 region=$3
+    shift 3
+    mkdir -p "$t/cut-$runtime/heappopotamus/runtimes"
+    if ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc '-DWALK_READ_MAX=(2u << 20)' "runtimes/$runtime.c" \
+        -o "$t/cut-$runtime/heappopotamus/runtimes/$runtime.so" 2> "$t/cut.err"; then
+        XDG_CONFIG_HOME="$t/cut-$runtime" "$hp" index --after $after "$@" > "$t/cut" 2>/dev/null
+        out=$(awk -F"$tab" '$1 == "n" && $2 == "." { print $8 }' "$t/cut")
+        check "$runtime: of a heap too big to be read whole the map says at its top how much is left out ($out)" \
+            'echo "$out" | grep -q "; [0-9]* [KM]B of its $language heap are left out: it is too big to be read whole" && grep -qF "$region" "$t/cut"'
+    else
+        check "$runtime: its plugin is built with a small limit ($(grep -m1 error "$t/cut.err"))" false
+    fi
+}
+
 # ---- a program behind a wrapper ----
 # (one that the tap doesn't go along into, as fexecve starts it: what it gets from malloc, nobody sees given out)
 if command -v python3 > /dev/null; then
@@ -568,6 +586,8 @@ if command -v "$php" > /dev/null && reads php "$("$php" -r 'echo PHP_VERSION;' 2
         'Person\.best = object Person #[0-9]+' '\["host"\] => string "localhost"' '\["port"\] => reference: int 8080' \
         '\[[0-9]+\] => float [0-9.]+' 'text "person-[0-9]+"')
     check "php: a page says what each field is: properties by name, array entries by key ($out)" '[ -z "$out" ]'
+    check "php: a heap that is read whole says nothing of a part left out" '! grep -q "left out" "$t/php"'
+    left_out php PHP "PHP (Zend) heap  " "$(command -v "$php")" -r '$keep = array_map(fn($i) => [$i], range(1, 40000)); sleep(30);'
     out=$(python3 tests/moves.py "$hp" "^PHP .Zend. heap" "$(command -v "$php")" toys/php/toy.php 2>&1)
     check "php: nothing where another object may take the place unseen can be changed, and that is said ($out)" '[ -z "$out" ]'
 else
@@ -624,17 +644,8 @@ if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null
     "$hp" index --after $after "$(command -v "$node")" -e 'globalThis.keep = Array.from({ length: 3000 }, (_, a) => ({ a, t: new BigInt64Array(2).fill(-3n) })); setTimeout(() => {}, 9000)' > "$t/node-minus" 2>&1
     check "node: a number in the heap that would be a pointer to the end of all memory (-3n) is none" \
         'grep -q "V8 heap: old space" "$t/node-minus"'
-    # (the plugin built once more, with a limit that a small heap is over)
     check "node: a heap that is read whole says nothing of a part left out" '! grep -q "left out" "$t/node"'
-    mkdir -p "$t/node-cut/heappopotamus/runtimes"
-    if ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc '-DV8_READ_MAX=(2u << 20)' runtimes/node.c -o "$t/node-cut/heappopotamus/runtimes/node.so" 2> "$t/node-cut.err"; then
-        XDG_CONFIG_HOME="$t/node-cut" "$hp" index --after $after "$(command -v "$node")" toys/node/toy.js > "$t/node-cut/map" 2>/dev/null
-        out=$(awk -F"$tab" '$1 == "n" && $2 == "." { print $8 }' "$t/node-cut/map")
-        check "node: of a heap too big to be read whole the map says at its top how much is left out ($out)" \
-            'echo "$out" | grep -q "; [0-9]* [KM]B of its JavaScript heap are left out: it is too big to be read whole" && grep -q "V8 heap: " "$t/node-cut/map"'
-    else
-        check "node: its plugin is built with a small limit ($(grep -m1 error "$t/node-cut.err"))" false
-    fi
+    left_out node JavaScript "V8 heap: " "$(command -v "$node")" toys/node/toy.js
     out=$(python3 tests/moves.py "$hp" "^V8 heap: " "$(command -v "$node")" toys/node/toy.js 2>&1)
     check "node: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
 else

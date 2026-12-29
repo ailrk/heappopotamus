@@ -247,6 +247,7 @@ internal Chunk *walked_in(Watch *map, Look *look, Mappings maps, Chunk *chunks, 
         if (!rt || !rt->walk)
             continue;
         u32 got = 0;
+        Rt_LeftOutTaken(p); /* (what was said between two looks is not this walk's) */
         Chunk *walked = rt->walk(p, maps, id, arena, &got);
         u64 left_out = Rt_LeftOutTaken(p);
         if (left_out)

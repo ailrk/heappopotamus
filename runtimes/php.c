@@ -31,10 +31,13 @@ enum {
     PHP_PAGE = 4096,
     PHP_PAGES = 512,
     PHP_BINS = 30,
-    PHP_CHUNKS_MAX = 4096,     /* 8 GB of heap */
-    PHP_READ_MAX = 512u << 20, /* chunks read at most each look */
+    PHP_CHUNKS_MAX = 4096, /* 8 GB of heap */
     PHP_CLASSES_MAX = 1 << 13,
 };
+
+#ifndef WALK_READ_MAX              /* (tests/run.sh builds it with less) */
+#define WALK_READ_MAX (512u << 20) /* bytes of chunks read at most each look */
+#endif
 
 internal u32 const php_bin_size[PHP_BINS] = { 8,   16,  24,  32,   40,   48,   56,   64,   80,   96,
                                               112, 128, 160, 192,  224,  256,  320,  384,  448,  512,
@@ -234,16 +237,22 @@ internal Chunk *php_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u3
     /* the chunks, each read whole */
     u64 main_chunk = GetLE(h + z->chunk_off, 8);
     PhpChunk *cs = PushArrayNoZero(arena, PhpChunk, PHP_CHUNKS_MAX);
-    u32 nc = 0;
-    u64 at = main_chunk, read = 0;
+    u32 nc = 0, passed = 0;
+    u64 at = main_chunk, left = 0;
     do {
-        u8 *c = read + PHP_CHUNK <= PHP_READ_MAX ? Rt_ReadBytes(p, arena, at, PHP_CHUNK) : 0;
+        /* (past the limit only who is next and how many of its pages are free, to say how much is left out) */
+        b32 whole = (u64)(nc + 1) * PHP_CHUNK <= WALK_READ_MAX;
+        u8 *c = Rt_ReadBytes(p, arena, at, whole ? PHP_CHUNK : 32);
         if (!c || GetLE(c, 8) != heap)
             break; /* each chunk says its heap */
-        cs[nc++] = (PhpChunk){ at, c, PushArray(arena, u8, PHP_CHUNK / 64) };
-        read += PHP_CHUNK;
+        if (whole)
+            cs[nc++] = (PhpChunk){ at, c, PushArray(arena, u8, PHP_CHUNK / 64) };
+        else
+            passed++, left += (u64)(PHP_PAGES - Min((u32)GetLE(c + 24, 4), (u32)PHP_PAGES)) * PHP_PAGE;
         at = GetLE(c + 8, 8);
-    } while (at && at != main_chunk && nc < PHP_CHUNKS_MAX && !(at & (PHP_CHUNK - 1)));
+    } while (at && at != main_chunk && nc + passed < PHP_CHUNKS_MAX && !(at & (PHP_CHUNK - 1)));
+    if (left)
+        Rt_LeftOut(p, left);
     if (!nc)
         return 0;
     if (!z->map_off && !(z->map_off = php_find_map(cs[0].bytes)))

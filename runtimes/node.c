@@ -31,8 +31,8 @@ enum {
     V8_PAGES_MAX = 1 << 14,
 };
 
-#ifndef V8_READ_MAX              /* (tests/run.sh builds it with less) */
-#define V8_READ_MAX (1ull << 30) /* bytes of pages read at most each look */
+#ifndef WALK_READ_MAX              /* (tests/run.sh builds it with less) */
+#define WALK_READ_MAX (1ull << 30) /* bytes of pages read at most each look */
 #endif
 
 /* how an object whose map says no size is sized, learnt for its kind */
@@ -491,7 +491,7 @@ internal Chunk *v8_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
         if (GetLE(md + v->md_page, 8) != cand[i] || size < (64 << 10) || size > (1ull << 32) || start <= cand[i] ||
             start >= cand[i] + 16384 || end > cand[i] + size || end <= start)
             continue;
-        if (v->page_count == V8_PAGES_MAX || read + (end - cand[i]) > V8_READ_MAX) {
+        if (v->page_count == V8_PAGES_MAX || read + (end - cand[i]) > WALK_READ_MAX) {
             Rt_LeftOut(p, end - start);
             skip_to = cand[i] + size;
             continue;
