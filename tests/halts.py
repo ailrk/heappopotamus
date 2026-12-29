@@ -207,7 +207,14 @@ s.view[4] = "20"
 for _ in range(5):
     s.look()
 def a_chunk():
-    return next((i for i, up in s.parents().items() if i.startswith("0x") and up.startswith("site-entry_new")), "")
+    """one that will be freed: not one that is held (Entry's `users`). Those stay for ever, and the program makes more of them all the time"""
+    with open(f"/proc/{s.pid}/mem", "rb") as mem:
+        for i, up in s.parents().items():
+            if i.startswith("0x") and up.startswith("site-entry_new"):
+                mem.seek(int(i, 16) + 4)
+                if mem.read(4) == bytes(4):
+                    return i
+    return ""
 # (each lives for some milliseconds. As the program runs, the one on the map is gone when it is asked for, and its address another's)
 gone = False
 for _ in range(10):
@@ -223,14 +230,24 @@ for _ in range(10):
         s.set(chunk, 0, "no")
     s.look()
 expect("a block that is gone is said to be, and its address's next one isn't taken for it", gone, s.told)
-# in a pause it is there still
-for _ in range(3):
-    s.look("paused halt")
-chunk = a_chunk()
-expect("a block of its is on the map", chunk)
-if chunk:
+# in a pause it is there still. (Its thread may be in free already, and be through before it is judged: then another one)
+for _ in range(5):
+    for _ in range(3):
+        s.look("paused halt")
+    chunk = a_chunk()
+    expect("a block of its is on the map", chunk)
+    if not chunk:
+        break
     expect("as it is freed", s.set(chunk, 0, "yes")[0] == "1", s.tab(chunk)[0])
-    stands(s, s.until_halt(), rf"the block at {chunk} is about to be freed", chunk)
+    got, end = [], time.time() + 20
+    while time.time() < end and len(got) <= 3 and not any(f"{chunk} was freed before" in l for l in s.told):
+        got = s.look()
+        time.sleep(0.01)
+    if len(got) > 3 or time.time() >= end:
+        break
+if chunk:
+    expect("a block that is waited for is met", len(got) > 3, s.told)
+    stands(s, got, rf"the block at {chunk} is about to be freed", chunk)
     expect("it is still there", chunk in s.names())
     expect("who frees it", "in entry_free" in s.tab(chunk)[0], s.tab(chunk)[0])
     goes_on(s)
