@@ -42,12 +42,7 @@ srcs   := base + " " + archs + " \
            src/heap_dwarf_heap.c \
            src/heap_dwarf_census.c \
            src/heap_dwarf_makers.c \
-           src/heap_dwarf_rust.c \
-           src/heap_dwarf_rust_short.c \
            src/heap_dwarf_short.c \
-           src/heap_dwarf_cpp.c \
-           src/heap_dwarf_cpp_short.c \
-           src/heap_dwarf_libcxx.c \
            src/heap_look.c \
            src/heap_source.c \
            src/heap_same.c \
@@ -96,6 +91,7 @@ build: (tap "-O2 -g") toy bpf (runtimes "-O2 -g")
 runtimes flags="-O2 -g":
     mkdir -p dist/runtimes
     for f in runtimes/*.c; do just cc={{cc}} out=dist/runtimes runtime "$f" "{{flags}}" || exit 1; done
+    for d in languages/*/; do just cc={{cc}} out=dist/runtimes language "$d" "{{flags}}" || exit 1; done
 
 out := "~/.config/heappopotamus/runtimes"
 # one runtime's plugin, yours too (FILE.c defines a Runtime and HEAP_RUNTIME_EXPORTs it: src/heap_rt.h)
@@ -103,6 +99,11 @@ out := "~/.config/heappopotamus/runtimes"
 runtime file flags="-O2 -g":
     mkdir -p {{out}}
     {{cc}} {{warn}} {{flags}} -fPIC -shared -fvisibility=hidden -I{{justfile_directory()}}/src {{file}} -o {{out}}/$(basename {{file}} .c).so
+
+# one language's library, a plugin of all the C files in a folder (languages/NAME, src/heap_lang.h) -> lang/NAME.so, beside the runtimes
+language folder flags="-O2 -g":
+    mkdir -p {{out}}/lang
+    {{cc}} {{warn}} {{flags}} -fPIC -shared -fvisibility=hidden -I{{justfile_directory()}}/src {{folder}}/*.c -o {{out}}/lang/$(basename {{folder}}).so
 
 # the probes for attaching to a running program (src/heap_bpf.bpf.c), as a C array -> dist/heap_bpf_o.h;
 # and the built-in allocator specs (allocators/*.spec), one after another -> dist/allocators_txt.h
@@ -231,8 +232,9 @@ package:
     rm -rf dist/pkg && mkdir -p dist/pkg/heappopotamus-{{version}}/bin dist/pkg/heappopotamus-{{version}}/lib
     cp dist/heappopotamus dist/pkg/heappopotamus-{{version}}/bin/
     cp dist/libheappopotamus.so dist/pkg/heappopotamus-{{version}}/lib/
-    mkdir -p dist/pkg/heappopotamus-{{version}}/lib/heappopotamus/runtimes dist/pkg/heappopotamus-{{version}}/include/heappopotamus
+    mkdir -p dist/pkg/heappopotamus-{{version}}/lib/heappopotamus/runtimes/lang dist/pkg/heappopotamus-{{version}}/include/heappopotamus
     cp dist/runtimes/*.so dist/pkg/heappopotamus-{{version}}/lib/heappopotamus/runtimes/
+    cp dist/runtimes/lang/*.so dist/pkg/heappopotamus-{{version}}/lib/heappopotamus/runtimes/lang/
     cp src/*.h dist/pkg/heappopotamus-{{version}}/include/heappopotamus/
     cp README.md CHANGELOG.md LICENSE dist/pkg/heappopotamus-{{version}}/
     cp -r allocators dist/pkg/heappopotamus-{{version}}/
@@ -270,7 +272,7 @@ compdb: bpf
         sep=''
         for f in {{srcs}} tools/embed.c toys/toy.c; do entry "$f" ''; done
         entry src/tap.c '"-fPIC", "-fvisibility=hidden", "-DARCH_TAP_HEAD=\"{{taphead}}\"",'
-        for f in runtimes/*.c; do entry "$f" '"-fPIC", "-fvisibility=hidden",'; done
+        for f in runtimes/*.c languages/*/*.c; do entry "$f" '"-fPIC", "-fvisibility=hidden",'; done
         # the probes, as `bpf` compiles them: for the BPF machine, GNU C (no -std), their own headers
         bpf='"-target", "bpf", "-D__TARGET_ARCH_{{bpfarch}}", "-DARCH_HEAD=\"{{bpfhead}}\"", "-I.", "-O2", "-g", "-Wall"'
         for inc in {{bpfflags}}; do bpf="$bpf, \"$inc\""; done

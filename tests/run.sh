@@ -312,6 +312,16 @@ check "helper: what it says is on the map: a region's name, a chunk of its own w
 "$hp" runtimes > "$t/rts" 2>&1
 check "runtimes: each a plugin, found and loaded" \
     '(for r in ghc:Haskell python:Python go:Go ocaml:OCaml jvm:Java dotnet:.NET php:PHP beam:Erlang node:JavaScript stack:stacks; do grep -q "^${r%%:*}  *${r#*:}  */.*/${r%%:*}.so$" "$t/rts" || exit 1; done)'
+check "languages: each a plugin, found and loaded" \
+    '(for l in cpp go rust; do grep -q "^$l  */.*/lang/$l.so$" "$t/rts" || exit 1; done) && ! grep -q "^problems" "$t/rts"'
+# heappopotamus as it is without the languages' plugins: said to be so, and each type is told by its members
+bare="$t/bare/heappopotamus"
+mkdir -p "$t/bare" && cp -r "$hp" "$(dirname "$hp")/libheappopotamus.so" "$(dirname "$hp")/runtimes" "$t/bare/" && mv "$t/bare/runtimes/lang" "$t/bare/away"
+bare_is() { # PROGRAM TYPE COUNT NUMBER: without them it ends well, has so many of a type of the program's own, and says what is missing; else why not
+    "$bare" index --after 1000 --by-type "$1" > "$t/bare.map" 2> "$t/bare.err" || echo "it ended with $?;"
+    awk -F"$tab" '$1 == "n" && $2 ~ /^type\// { print $8 }' "$t/bare.map" | grep -q "^$2  x$3  " || echo "no $3 $2;"
+    grep -q "No plugin knows the library of a language it is written in (DW_AT_language 0x$4)" "$t/bare.map" || echo "it isn't said;"
+}
 # a runtime of the user's: a plugin built apart (src/heap_rt.h alone), in their runtimes directory,
 # named by a spec of theirs, says what the toy's chunks are
 mkdir -p "$t/xdg3/heappopotamus/allocators" "$t/xdg3/heappopotamus/runtimes"
@@ -625,6 +635,13 @@ if [ -x "$t/toy-cpp" ] && command -v python3 > /dev/null; then
         out=$(python3 tests/spaces.py "$hp" "$t/spaces-cpp" "$t/spaces-cpp-O" 2>&1)
     check "c++: types of one name in several namespaces, each by its own fields ($out)" '[ -z "$out" ]'
     # the same with clang's own library, if it is here (LIBCXX: what the compiler wants to find it)
+    c++ -g -O0 -std=c++14 -w -o "$t/plain-cpp" toys/hens.cpp -x c++ - 2>> "$t/cpp.log" << 'EOF'
+#include <unistd.h>
+extern "C" void hatch(int n);
+int main() { hatch(40); sleep(30); }
+EOF
+    out=$(bare_is "$t/plain-cpp" Hen 40 21)
+    check "c++: without its plugin a program is read all the same, and that is said ($out)" '[ -z "$out" ]'
     if clang++ -g -O0 -std=c++17 -w -stdlib=libc++ ${LIBCXX:-} -o "$t/values-clang" toys/values.cpp 2>> "$t/cpp.log"; then
         clang++ -g -O0 -std=c++17 -w -stdlib=libc++ ${LIBCXX:-} -o "$t/shop-clang" toys/shop.cpp 2>> "$t/cpp.log"
         clang++ -g -O0 -std=c++17 -w -stdlib=libc++ ${LIBCXX:-} -o "$t/objects-clang" toys/objects.cpp 2>> "$t/cpp.log"
@@ -1057,6 +1074,21 @@ EOF
         rustc -g --edition 2021 -C opt-level=$o -o "$t/spaces-rs" toys/spaces.rs 2>/dev/null && out=$(python3 tests/spaces.py "$hp" "$t/spaces-rs" 2>&1)
         check "rust: types of one name in several modules and functions, each by its own fields (-O$o: $out)" '[ -z "$out" ]'
     done
+    # C++ in the same program: each library knows its own
+    if command -v c++ > /dev/null; then
+        for o in 0 2; do
+            out="it does not build"
+            c++ -g -O$o -w -c toys/hens.cpp -o "$t/hens.o" 2>> "$t/cpp.log" && ar rcs "$t/libhens.a" "$t/hens.o" &&
+                rustc -g --edition 2021 -C opt-level=$o -L "$t" -l static=hens -l dylib=stdc++ -o "$t/hens-rs" toys/hens.rs 2>/dev/null &&
+                out=$("$hp" index --after 1000 --types "$t/hens-rs" 2>/dev/null | awk -F"$tab" '$1 == "type" { print $4 " " $9 }' > "$t/hens.types"
+                    for want in '40 Hen' '40 Hen in a list' '31 Egg'; do grep -qxF "$want" "$t/hens.types" || echo "no $want;"; done)
+            check "rust: a program that calls C++ has the types of both (-O$o: $out)" '[ -z "$out" ]'
+        done
+    else
+        skip "rust: a program that calls C++ (no C++ compiler)"
+    fi
+    out=$(rustc -g --edition 2021 -o "$t/tight-bare" toys/tight.rs 2>/dev/null && bare_is "$t/tight-bare" Purse 100 1c)
+    check "rust: without its plugin a program is read all the same, and that is said ($out)" '[ -z "$out" ]'
 else
     skip "rust: no rustc"
 fi

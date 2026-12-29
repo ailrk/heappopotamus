@@ -1,6 +1,6 @@
 #!/bin/sh
 # layers.sh [DIR]: what each part of src/ may ask of the others. The program is at the bottom (what it has in memory: a
-# look, its bytes), over it what that memory means (the runtimes' plugins, debug info), then the map and its pages, then
+# look, its bytes), over it what that memory means (the runtimes' and the languages' plugins, debug info), then the map and its pages, then
 # lopan's protocol. Below, a line for each file, or a few of one kind: the families of functions it does NOT call, by the
 # beginning of their names. Calls are looked for outside comments.
 #
@@ -17,15 +17,17 @@ source | Map_ Types_ Proc_ Model_ Dw_ Watch_
 halts | Map_ Dwarf_ Dw_ Bpf_
 dwarf runtime | Look_ Watch_ Map_ Types_
 dwarf_read | Proc_ Look_ Watch_ Map_ Types_ Runtime_
-dwarf_types dwarf_find dwarf_pick dwarf_say dwarf_heap dwarf_census dwarf_makers dwarf_rust dwarf_rust_short dwarf_short dwarf_cpp dwarf_cpp_short dwarf_libcxx lang | Look_ Watch_ Map_ Types_ Runtime_
+dwarf_types dwarf_find dwarf_pick dwarf_say dwarf_heap dwarf_census dwarf_makers dwarf_short lang | Look_ Watch_ Map_ Types_ Runtime_
 pen | Proc_ Model_ Dwarf_ Dw_ Bpf_ Watch_ Look_ Map_ Types_ Source_ Runtime_
 groups text flow shown layers map types order objects | Proc_ Model_ Dwarf_ Dw_ Bpf_
 page page_write page_source page_read page_panel page_values page_types page_object page_search | Proc_ Dwarf_ Dw_ Bpf_ Watch_ Model_
 serve | Dwarf_ Dw_ Rt_
 runtimes | Look_ Watch_ Map_ Types_ Model_ Bpf_ Dw_
+languages | Look_ Watch_ Map_ Types_ Model_ Bpf_ Source_ Dwarf_ Runtime_
 '
 allowed='
 bpf Runtime_ 1
+lang Runtime_ 1
 page Dwarf_ 1
 page Proc_ 6
 page_panel Dwarf_ 5
@@ -54,9 +56,10 @@ echo "$rules" | while IFS='|' read -r files families; do
     for file in $files; do
         at=src/heap_$file.c
         [ "$file" = runtimes ] && at=$(echo runtimes/*.c)
+        [ "$file" = languages ] && at=$(echo languages/*/*.c)
         for one in $at; do
             [ -f "$one" ] || { echo "$one is in the rules and there is no such file"; continue; }
-            name=$file; [ "$file" = runtimes ] && name=$one
+            name=$file; [ "$file" = runtimes ] || [ "$file" = languages ] && name=$one
             for family in $families; do
                 n=$(calls "$one" "$family")
                 [ "$n" = 0 ] || echo "$name $family $n"

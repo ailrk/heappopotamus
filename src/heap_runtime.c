@@ -21,7 +21,7 @@
  */
 
 #define _GNU_SOURCE
-#include "heap_rt.h"
+#include "heap_lang.h"
 
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -90,6 +90,26 @@ internal void rt_problem(String8 name, String8 what) {
         Str8F(g_rt_arena, "%.*sruntime %.*s: %.*s\n", Str8Expand(g_rt_problems), Str8Expand(name), Str8Expand(what));
 }
 
+/* what a plugin exports: it begins with its ABI and the size of the structs it was built with. 0, and why, if it won't load */
+internal void const *plugin_open(Arena *arena, String8 name, String8 path, char const *symbol, u32 abi, u32 size) {
+    /* its own symbols first (RTLD_LOCAL): two plugins' helpers of one name stay apart */
+    void *so = dlopen((char const *)Str8F(arena, "%.*s", Str8Expand(path)).str, RTLD_NOW | RTLD_LOCAL);
+    u32 const *plug = so ? dlsym(so, symbol) : 0;
+    if (!so)
+        rt_problem(name, Str8C(dlerror()));
+    else if (!plug)
+        rt_problem(name, Str8F(arena, "%.*s exports no %s", Str8Expand(path), symbol));
+    else if (plug[0] != abi || plug[1] != size || !*(void *const *)(plug + 2))
+        rt_problem(name,
+                   Str8F(arena, "%.*s was built for another heappopotamus (ABI %u, this one's %u): build it again",
+                         Str8Expand(path), plug[0], abi));
+    else
+        return plug;
+    if (so)
+        dlclose(so);
+    return 0;
+}
+
 /* the plugin of a runtime named so, loaded (with the lock held); 0, and why, if it will not load */
 internal Runtime const *rt_load(String8 name) {
     if (!g_rt_arena)
@@ -102,24 +122,103 @@ internal Runtime const *rt_load(String8 name) {
         ScratchRelease(t);
         return 0;
     }
-    /* its own symbols first (RTLD_LOCAL): two plugins' helpers of one name stay apart */
-    void *so = dlopen((char const *)Str8F(t.arena, "%.*s", Str8Expand(path)).str, RTLD_NOW | RTLD_LOCAL);
-    RuntimePlugin const *plug = so ? dlsym(so, "heappopotamus_runtime") : 0;
-    if (!so)
-        rt_problem(name, Str8C(dlerror()));
-    else if (!plug)
-        rt_problem(name, Str8F(t.arena, "%.*s exports no heappopotamus_runtime", Str8Expand(path)));
-    else if (plug->abi != HEAP_RUNTIME_ABI || plug->size != HEAP_RUNTIME_SIZES || !plug->runtime)
-        rt_problem(name, Str8F(t.arena,
-                               "%.*s was built for another heappopotamus (ABI %u, this one's %u): build "
-                               "it again",
-                               Str8Expand(path), plug->abi, HEAP_RUNTIME_ABI));
-    else
-        rt = plug->runtime;
-    if (so && !rt)
-        dlclose(so);
+    RuntimePlugin const *plug =
+        plugin_open(t.arena, name, path, "heappopotamus_runtime", HEAP_RUNTIME_ABI, HEAP_RUNTIME_SIZES);
+    rt = plug ? plug->runtime : 0;
     ScratchRelease(t);
     return rt; /* a plugin loaded stays: its Runtime and what it keeps are used until the end */
+}
+
+typedef struct {
+    String8 name, path;
+} PluginFile;
+
+internal int by_name(void const *a, void const *b, void *ctx) {
+    (void)ctx;
+    return Str8Cmp(((PluginFile const *)a)->name, ((PluginFile const *)b)->name);
+}
+
+/* the languages' plugins, NAME.so in lang/ in the runtimes' folders, by name; of two with one name the first folder's */
+internal u32 language_files(Arena *arena, PluginFile *files, u32 most) {
+    u32 count = 0;
+    for (String8 rest = rt_dir_list(arena); rest.size;) {
+        usize nl = Str8FindByte(rest, '\n');
+        String8 dir = Str8F(arena, "%.*s/lang", Str8Expand(Str8Prefix(rest, nl)));
+        rest = Str8Skip(rest, nl + 1);
+        OS_DirEntries in = OS_DirListKinds(arena, dir);
+        for (u32 i = 0; i < in.count && count < most; i++) {
+            String8 file = in.names[i], end = Str8Lit(".so");
+            if (file.size <= end.size || !Str8Match(Str8Skip(file, file.size - end.size), end))
+                continue;
+            String8 name = Str8Prefix(file, file.size - end.size);
+            u32 at = 0;
+            while (at < count && !Str8Match(files[at].name, name))
+                at++;
+            if (at == count)
+                files[count++] = (PluginFile){ name, Str8PathJoin(arena, dir, file) };
+        }
+    }
+    Sort(files, count, sizeof(PluginFile), by_name, 0);
+    return count;
+}
+
+/* two that claim one number, or the rest: the first has it, and that is said */
+internal void languages_disagree(Arena *arena, Language const *const *all, u32 count) {
+    for (u32 b = 1; b < count; b++)
+        for (u32 a = 0; a < b; a++) {
+            String8 name = Str8C(all[b]->name);
+            if (all[a]->others && all[b]->others)
+                rt_problem(
+                    name, Str8F(arena, "%s takes the languages that nobody claims, too, and goes first", all[a]->name));
+            for (u32 k = 0; k < ArrayCount(all[b]->units) && all[b]->units[k]; k++)
+                for (u32 i = 0; i < ArrayCount(all[a]->units) && all[a]->units[i]; i++)
+                    if (all[a]->units[i] == all[b]->units[k])
+                        rt_problem(name, Str8F(arena, "%s claims language 0x%x, too, and goes first", all[a]->name,
+                                               all[b]->units[k]));
+        }
+}
+
+u32 Runtime_Languages(Language const **out, u32 most) {
+    ArenaTemp t = ScratchGet(0, 0);
+    PluginFile *files = PushArray(t.arena, PluginFile, most);
+    pthread_mutex_lock(&g_rt_lock);
+    if (!g_rt_arena)
+        g_rt_arena = ArenaAlloc(MB(1));
+    u32 found = language_files(t.arena, files, most), count = 0;
+    for (u32 i = 0; i < found; i++) {
+        LanguagePlugin const *plug = plugin_open(t.arena, files[i].name, files[i].path, "heappopotamus_language",
+                                                 HEAP_LANGUAGE_ABI, HEAP_LANGUAGE_SIZES);
+        if (plug)
+            out[count++] = plug->language; /* (a plugin loaded stays) */
+    }
+    /* the one that takes the rest is asked last: what another's functions say of a chunk goes before */
+    u32 to = 0;
+    Language const **rest = PushArray(t.arena, Language const *, most);
+    u32 rest_count = 0;
+    for (u32 i = 0; i < count; i++) {
+        if (out[i]->others)
+            rest[rest_count++] = out[i];
+        else
+            out[to++] = out[i];
+    }
+    for (u32 i = 0; i < rest_count; i++)
+        out[to++] = rest[i];
+    languages_disagree(t.arena, out, count);
+    pthread_mutex_unlock(&g_rt_lock);
+    ScratchRelease(t);
+    return count;
+}
+
+String8 Runtime_LanguagesTold(Arena *arena) {
+    enum {
+        MOST = LANGUAGES - 1
+    };
+    PluginFile files[MOST];
+    String8 out = Str8(0, 0);
+    u32 count = language_files(arena, files, MOST);
+    for (u32 i = 0; i < count; i++)
+        out = Str8F(arena, "%.*s%-8.*s %.*s\n", Str8Expand(out), Str8Expand(files[i].name), Str8Expand(files[i].path));
+    return out;
 }
 
 Runtime const *Runtime_Of(u32 allocator) {

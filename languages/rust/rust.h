@@ -1,11 +1,11 @@
-#ifndef HEAP_LANG_RUST_H
-#define HEAP_LANG_RUST_H
+#ifndef RUST_H
+#define RUST_H
 
-/* What the two files share that know Rust's library: heap_dwarf_rust.c (its memory), heap_dwarf_rust_short.c (its values) */
+/* What the two files share that know Rust's library: memory.c (its memory), values.c (its values) */
 
 #include "heap_lang.h"
 
-extern Language const Language_Rust;
+extern __attribute__((visibility("hidden"))) Language const Language_Rust;
 /* is a type or a function of Rust's own library? */
 b32 Rust_IsLibrary(DwFile const *df, i64 i);
 /* where in a Vec or a VecDeque is for how many it has room; false: it has no such member */

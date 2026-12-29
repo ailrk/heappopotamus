@@ -178,6 +178,9 @@ internal void census_told(Census *c, DwState *s, Proc *p, Arena *arena, HeapType
     out->by_file = b_true;
     out->counted = b_true; /* (what was not freed is there, whether anybody uses it or not) */
     out->told = Census_WhoseTold(c, arena);
+    String8 missing = Lang_Missing(arena);
+    if (missing.size)
+        out->told = Str8F(arena, "%.*s. %.*s", Str8Expand(out->told), Str8Expand(missing));
     b32 stacks = Rt_StacksCut(p)->cut;
     String8 array =
         Str8Lit("Of an array with very many pointers only the beginning is followed, at most 131,072 of them: "

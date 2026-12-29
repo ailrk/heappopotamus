@@ -141,7 +141,7 @@ internal b32 is_allocator_name(String8 name) {
  * allocator's own by its spec (a file of its, or a function: by the name as written or as read, since a
  * mangled name has hashes in it a glob cannot step over) */
 internal b32 frame_is_runtime(Symbol const *sym) {
-    char const *runtime[] = { "libc.so", "libc-", "libstdc++", "libgcc_s", "ld-linux", "libheappopotamus" };
+    char const *runtime[] = { "libc.so", "libc-", "libgcc_s", "ld-linux", "libheappopotamus" };
     for (u32 i = 0; i < ArrayCount(runtime); i++)
         if (Str8HasPrefix(sym->module, Str8C(runtime[i])))
             return b_true;
