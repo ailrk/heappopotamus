@@ -35,7 +35,7 @@ a	.	layer-low:spread	tighter
 a	.	layer-high:spread	looser
 a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
 a	.	layer:copies	tint
-a	.	layer-about:copies	Of a hundred bytes, how many are in chunks that are copies of another, byte for byte. The first of each content is no copy.
+a	.	layer-about:copies	Of a hundred bytes, how many are in chunks that are copies of another, byte for byte. The first of each content is no copy, and chunks of zeros don't count.
 a	.	layer-low:copies	fewer copies
 a	.	layer-high:copies	more copies
 a	heap	memory	9000
@@ -155,7 +155,7 @@ a	.	layer-low:spread	tighter
 a	.	layer-high:spread	looser
 a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
 a	.	layer:copies	tint
-a	.	layer-about:copies	Of a hundred bytes, how many are in chunks that are copies of another, byte for byte. The first of each content is no copy.
+a	.	layer-about:copies	Of a hundred bytes, how many are in chunks that are copies of another, byte for byte. The first of each content is no copy, and chunks of zeros don't count.
 a	.	layer-low:copies	fewer copies
 a	.	layer-high:copies	more copies
 a	heap	memory	9000
@@ -321,7 +321,7 @@ a	.	layer-low:spread	tighter
 a	.	layer-high:spread	looser
 a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
 a	.	layer:copies	tint
-a	.	layer-about:copies	Of a hundred bytes, how many are in chunks that are copies of another, byte for byte. The first of each content is no copy.
+a	.	layer-about:copies	Of a hundred bytes, how many are in chunks that are copies of another, byte for byte. The first of each content is no copy, and chunks of zeros don't count.
 a	.	layer-low:copies	fewer copies
 a	.	layer-high:copies	more copies
 a	site-list_push	memory	300
@@ -519,7 +519,7 @@ a	.	layer-low:spread	tighter
 a	.	layer-high:spread	looser
 a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
 a	.	layer:copies	tint
-a	.	layer-about:copies	Of a hundred bytes, how many are in chunks that are copies of another, byte for byte. The first of each content is no copy.
+a	.	layer-about:copies	Of a hundred bytes, how many are in chunks that are copies of another, byte for byte. The first of each content is no copy, and chunks of zeros don't count.
 a	.	layer-low:copies	fewer copies
 a	.	layer-high:copies	more copies
 a	site-list_push	memory	300
