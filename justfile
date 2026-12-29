@@ -50,6 +50,7 @@ srcs   := base + " " + archs + " \
            src/heap_shape.c \
            src/heap_whose.c \
            src/heap_order.c \
+           src/heap_copies.c \
            src/heap_held.c \
            src/heap_spread.c \
            src/heap_memory.c \
