@@ -319,6 +319,21 @@ internal int raw_cmp(void const *a, void const *b, void *ctx) {
     return x < y ? -1 : x > y;
 }
 
+/* Where a heap that begins with this mapping may end: it may lie in several, one right behind the other. What a program had when
+ * it forked and what the child's heap grew by after that aren't one to the kernel; to malloc they are, and a chunk may lie across */
+internal u64 heap_end(Mappings maps, u32 i) {
+    Mapping const *m = &maps.maps[i];
+    u64 hi = m->hi;
+    for (u32 k = i + 1; k < maps.count; k++) {
+        Mapping const *next = &maps.maps[k];
+        if (next->lo != hi || !next->readable || !next->writable || !Str8Match(next->path, m->path) ||
+            next->hi - m->lo > WALK_MAX)
+            break;
+        hi = next->hi;
+    }
+    return hi;
+}
+
 Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *stats) {
     MemZero(stats, sizeof(*stats));
     Walk w = { 0 };
@@ -336,22 +351,25 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
             continue;
 
         if (Str8Match(m->path, Str8Lit("[heap]"))) {
-            Region r = read_region(p, m->lo, len, arena);
+            u64 hi = heap_end(maps, i);
+            Region r = read_region(p, m->lo, hi - m->lo, arena);
             w.regions[w.region_count++] = r;
             /* its first chunk: at the start, unless something took a little of it before malloc */
-            for (u64 s = m->lo; s < m->lo + 4096 && s < m->hi; s += 16) {
+            for (u64 s = m->lo; s < m->lo + 4096 && s < hi; s += 16) {
                 u64 top = 0;
                 u32 first = w.raw_count;
-                if (walk_heap(&w, s, m->hi, b_false, b_true, &top) >= 2) {
+                if (walk_heap(&w, s, hi, b_false, b_true, &top) >= 2) {
                     stats->heaps++;
                     main_top = top;
                     main_lo = m->lo;
-                    main_hi = m->hi;
+                    main_hi = hi;
                     if (w.raw_count > first && w.raw[first].csize == TCACHE_CHUNK)
                         tcaches[tcache_count++] = w.raw[first].addr;
                     break;
                 }
             }
+            while (maps.maps[i].hi < hi)
+                i++;
             continue;
         }
         if (!m->anonymous) /* glibc may name its own mappings ([anon: glibc: malloc]) */
@@ -364,7 +382,7 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
             u32 want = sizeof(head), got = 0;
             Proc_ReadMany(p, &m->lo, &dst, &want, &got, 1);
             u64 ar = GetLE(head, 8), size = GetLE(head + 16, 8);
-            if (got == sizeof(head) && ar && size >= 4096 && size <= HEAP_MAX && m->lo + size <= m->hi) {
+            if (got == sizeof(head) && ar && size >= 4096 && size <= HEAP_MAX && m->lo + size <= heap_end(maps, i)) {
                 Region r = read_region(p, m->lo, size, arena);
                 w.regions[w.region_count++] = r;
                 for (u64 s = m->lo + 32; s < m->lo + 8192; s += 16) {
@@ -381,6 +399,8 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
                 /* the arena lives in the first heap of a thread's arena: right after heap_info */
                 if (ar > m->lo && ar < m->lo + 256)
                     arenas[arena_count++] = ar;
+                while (maps.maps[i].hi < m->lo + size)
+                    i++;
                 continue;
             }
         }

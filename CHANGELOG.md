@@ -174,6 +174,8 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
   on Linux 7.2 and 7.3**, with every version up to 0.4.1. A fault of newer
   kernels, set off by how much stack our probes used: they use little now,
   and keep nothing where another thread could write over it.
+- **Attaching to a program that forked, as the workers of many servers do**: most of what it had was missing from the map,
+  without a word, once its heap had grown after the fork.
 - A program whose C library is older than the one heappopotamus was built with
   (nix's, on another Linux) can be opened. It was ended at its start: `version
   GLIBC_2.38 not found`. Now any from 2.17 on (2012) will do.
