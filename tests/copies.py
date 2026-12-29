@@ -52,6 +52,9 @@ index = look()
 pid = int(next(re.search(r"\(pid (\d+)\)", f[7])[1] for f in index if f[0] == "n" and f[1] == "."))
 if [f[3] for f in index if f[0] == "a" and f[2] == "layer-ran:copies"] != ["3"]:
     wrong.append("the layer is not told as one of three call sites")
+cards = [f[1] for f in index if f[0] == "l"]
+if len(cards) != len(set(cards)):
+    wrong.append(f"a box has two cards, and which is shown is chance: {sorted({i for i in cards if cards.count(i) > 1})}")
 # a program that stands still: nothing new to send, however often it is asked
 have = ask("index-delta", "0").split(NL)[0].split()[-1]
 for _ in range(5):
