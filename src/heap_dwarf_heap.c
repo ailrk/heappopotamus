@@ -211,9 +211,10 @@ internal b32 file_has(Proc *p, String8 path) {
         u32 kind = units_of(info, &types);
         kept->has = info.size > 0;
         kept->elsewhere = kind == 4 ? "its debug info is in files of its own (-gsplit-dwarf), and those aren't read"
-                          : types || Elf_Section(t.arena, &file, ".debug_types").size
+                          : types || Elf_HasSection(&file, ".debug_types")
                               ? "its debug info keeps its types apart (-fdebug-types-section), and those aren't read"
                               : 0;
+        Elf_Close(&file);
         ScratchRelease(t);
     }
     return path.size && kept->has;
