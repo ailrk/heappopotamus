@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #define HALT_MS   1000 /* a thread that hasn't stopped by then: none is held */
+#define MANY      1000 /* threads: with more, it may be only that they are so many */
 #define BESIDE_MS 20   /* what takes longer to hold may be stuck (ended_reap_beside) */
 #define WATCH_MS  10   /* so often whether something is to be read (Halt_Watch) */
 #define REAP_MS   50   /* so often it is asked whether one that is held has ended */
@@ -46,6 +47,7 @@ struct Halt {
     } state;
     b32 ours;      /* a child of heappopotamus' own */
     i32 first;     /* the thread to be taken before all others; 0: none, or it was */
+    u32 threads;   /* so many it had, when last counted */
     b32 wanted;    /* until it is to be let go */
     u64 until_ms;  /* let go then, if nobody has said more */
     i32 fd;        /* or when there is something to read here; -1: nowhere */
@@ -113,6 +115,7 @@ internal Round round_ask(Halt *h, String8 *error) {
     h->first = 0;
     ArenaTemp t = ScratchGet(&h->arena, 1);
     OS_DirEntries tasks = OS_DirListKinds(t.arena, Str8F(t.arena, "/proc/%d/task", h->pid));
+    h->threads = tasks.count;
     Round r = Round_All;
     u32 there = 0, said = 0;
     if (!tasks.count) {
@@ -215,7 +218,9 @@ internal void *halt_main(void *of) {
             nanosleep(&ts, 0);
         }
     }
-    if (clean < 2 && !error.size)
+    if (clean < 2 && !error.size && h->threads > MANY)
+        error = Str8F(h->arena, "it has %u threads, and not all of them could be stopped within a second", h->threads);
+    else if (clean < 2 && !error.size)
         error = Str8Lit("one of its threads can't be stopped just now (it waits for a disk, or for a child, or they "
                         "start others all the time)");
     pthread_mutex_lock(&h->lock);
