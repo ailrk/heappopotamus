@@ -2263,7 +2263,9 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     prof("buckets");
     /* the root, the groups, the buckets; a chunk has a node only once its bucket is shown (below) */
     u32 node_count = 1 + group_count + bucket_total;
-    TNode *nodes = PushArray(arena, TNode, node_count + 1);
+    Arena *node_arena =
+        ArenaAlloc(GB(64)); /* (nothing else is in it: they are added to in place, and go with the build done) */
+    TNode *nodes = PushArray(node_arena, TNode, node_count + 1);
     nodes[0].kind = N_Root;
     nodes[0].id = Str8Lit(".");
     nodes[0].key = Str8Hash(nodes[0].id);
@@ -2531,9 +2533,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         for (u32 bi = 0; bi < bucket_total; bi++)
             if (shown[bi])
                 b->promoted += nodes[bucket_first + bi].nmembers;
-        TNode *all = PushArray(arena, TNode, node_count + b->promoted + 1);
-        MemCopy(all, nodes, (usize)node_count * sizeof(TNode));
-        nodes = all;
+        PushArray(node_arena, TNode, b->promoted);
         for (u32 bi = 0; bi < bucket_total; bi++) {
             TNode *bn = &nodes[bucket_first + bi];
             bn->promoted = shown[bi];
@@ -2983,6 +2983,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     b32 changed = !MemMatch(h.b, map->last.b, sizeof(h.b));
     map->last = h;
     prof("hash, rest");
+    ArenaRelease(node_arena);
     ScratchRelease(aside);
     Build_LetGo(prev);
     map->last_ms = Map_Clock() - t0;
