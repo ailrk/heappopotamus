@@ -181,7 +181,7 @@ internal void paths_keep(Asked *a, CallPath const *paths, u32 count) {
     ScratchRelease(t);
 }
 
-void Halts_Arm(Halts *h, Look *look, Proc *p) {
+b32 Halts_Arm(Halts *h, Look *look, Proc *p) {
     u32 on = 0, stacks = 0;
     b32 types = b_false; /* (more is known of them from look to look) */
     for (u32 i = 0; i < WHEN_MOST; i++) {
@@ -189,12 +189,12 @@ void Halts_Arm(Halts *h, Look *look, Proc *p) {
         types = types || (h->asked[i].on && Str8HasPrefix(Str8(h->asked[i].id, h->asked[i].id_len), Str8Lit("type/")));
     }
     if (!on && !h->changed)
-        return;
+        return b_true;
     for (u32 i = 0; on && i < look->count; i++)
         stacks = Max(stacks, look->chunks[i].stack);
     if (!h->changed &&
         ((stacks == h->stacks && !types && !h->blank) || OS_NowMs() - h->at_ms < (h->blank ? BLANK_MS : AGAIN_MS)))
-        return;
+        return b_true;
     ArenaTemp t = ScratchGet(0, 0);
     WhenCond *conds = PushArray(t.arena, WhenCond, WHEN_MOST);
     h->blank = b_false;
@@ -220,11 +220,25 @@ void Halts_Arm(Halts *h, Look *look, Proc *p) {
             h->blank = h->blank || !a->path_count;
         }
     }
-    Model_HaltWhen(look->model, conds, n);
+    b32 can = Model_HaltWhen(look->model, conds, n), twice = b_false;
+    if (!can) {
+        u32 left = 0;
+        for (u32 i = 0; i < n; i++) {
+            if (conds[i].kind != When_FreedTwice) {
+                conds[left++] = conds[i];
+                continue;
+            }
+            h->asked[conds[i].tag].on = b_false;
+            twice = b_true;
+        }
+        if (twice)
+            Model_HaltWhen(look->model, conds, left);
+    }
     ScratchRelease(t);
     h->changed = b_false;
     h->stacks = stacks;
     h->at_ms = OS_NowMs();
+    return !twice;
 }
 
 /* ---- the rows of a box's tab ---- */

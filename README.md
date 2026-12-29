@@ -291,6 +291,8 @@ it go on.
   Attached to, where the two take 7 µs as always, it is 14 µs with one thread and
   38 with four; and 0.8 ms with 24 threads on 4 processors, if they do nothing else
   (3 ms where the kernel runs with `preempt=voluntary`, as servers' often do).
+  `A block is freed twice` takes about a tenth more, and each `free` 0.7 µs more from
+  then on, also when it is no longer asked for, until heappopotamus lets go.
 
 ### Finding a chunk
 

@@ -1615,6 +1615,13 @@ if command -v python3 > /dev/null &&
 else
     skip "halted at what happens in memory (no python3, or no compiler: $(head -1 "$t/cache.err" 2> /dev/null))"
 fi
+# (and what the C library does by entering its own functions again: attached to further down, where the probes see that)
+if ${CC:-cc} -std=c11 -D_GNU_SOURCE -g -O1 -w -fno-omit-frame-pointer -pthread tests/again.c -o "$t/twice" 2> "$t/twice.err" && command -v python3 > /dev/null; then
+    out=$(timeout 120 python3 tests/again.py "$hp" "$t/twice" 2>&1 || echo " it ended with $?")
+    check "what is freed twice is met, at once and long after, and nothing else ($out)" '[ -z "$out" ]'
+else
+    skip "what is freed twice (no python3, or no compiler: $(head -1 "$t/twice.err" 2> /dev/null))"
+fi
 section=walked
 if ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/untouched.c $globals_srcs -rdynamic -ldl -lm \
     -lpthread -lz -lzstd $(pkg-config --cflags --libs libbpf) -o "$t/untouched" 2> "$t/untouched.log"; then
@@ -2310,11 +2317,14 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
     fi
     # halted, as one opened with the tap is. (The program is the part `halt`'s, which may be left out here or run on another machine)
     [ -x "$t/cache" ] || ${CC:-cc} -std=c11 -D_GNU_SOURCE -g -O1 -fno-omit-frame-pointer -fno-optimize-sibling-calls -pthread toys/cache.c -o "$t/cache" 2> "$t/cache.err"
+    [ -x "$t/twice" ] || ${CC:-cc} -std=c11 -D_GNU_SOURCE -g -O1 -w -fno-omit-frame-pointer -pthread tests/again.c -o "$t/twice" 2> "$t/twice.err"
     if [ "$(printf '5.17\n%s\n' "$(uname -r)" | sort -V | head -1)" != 5.17 ]; then
         skip "attach: halted at what happens in memory (needs Linux 5.17)"
-    elif command -v python3 > /dev/null && [ -x "$t/cache" ]; then
+    elif command -v python3 > /dev/null && [ -x "$t/cache" ] && [ -x "$t/twice" ]; then
         out=$(timeout -s INT 400 python3 tests/halts.py "$att" "$t/cache" attached 2>&1 || echo "it ended with $?")
         check "attach: halted at what happens in memory, too ($out)" '[ -z "$out" ]'
+        out=$(timeout -s INT 120 python3 tests/again.py "$att" "$t/twice" attached 2>&1 || echo " it ended with $?")
+        check "attach: what is freed twice is met, and what the C library enters again is one call ($out)" '[ -z "$out" ]'
     else
         skip "attach: halted at what happens in memory (no python3, or no compiler)"
     fi
