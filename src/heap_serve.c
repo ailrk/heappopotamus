@@ -222,6 +222,7 @@ typedef struct {
     SiteLink *site_links; /* and which site's chunks point to which other's */
     u32 site_link_count;
     HeldBy *held_by;            /* and to which chunks */
+    b32 unheld_end;             /* it was asked after the program had ended */
     u64 unheld_at, unheld_cost; /* when it was asked last, and how long it took (ms) */
     u32 execs;                  /* Proc_Execs at the last look */
     u64 another_at;             /* when it was found to be another program (ms), until that is told (another_say) */
@@ -369,12 +370,14 @@ internal ShapeFrom shape_from(Session *s) {
 
 /* What nothing was found to point to, of each call site (heap_held.c), said on the look just taken. It
  * takes the whole heap read (half a second for a million chunks), so it is not asked at every look: only
- * when twenty times what the last asking took has passed since. Between two askings the last one's is
+ * when twenty times what the last asking took has passed since, and once it has ended. Between two askings the last one's is
  * said, with how old it is. The program is not stopped for it */
 internal void unheld_say(Session *s) {
     Look *look = s->look;
     u64 now = OS_NowMs();
-    b32 asked = !s->unheld_at || now - s->unheld_at >= 20 * Max(s->unheld_cost, 1ull);
+    b32 ends = look->held && !s->unheld_end;
+    b32 asked = ends || !s->unheld_at || now - s->unheld_at >= 20 * Max(s->unheld_cost, 1ull);
+    s->unheld_end = look->held;
     if (asked) {
         ArenaTemp t = ScratchGet(0, 0);
         b32 all_read = b_true;
@@ -863,6 +866,7 @@ internal void session_close(Session *s) {
     MemZero(&s->owners, sizeof(s->owners));
     s->version = 0; /* another program: the next index is whole */
     s->lost_told = 0;
+    s->unheld_end = b_false;
     s->ended_told = s->end_read = s->ended_still = b_false;
     s->kinds_told = b_false;
     MemZero(&s->vis, sizeof(s->vis));
