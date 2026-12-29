@@ -190,6 +190,7 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
   Of nix's Python with packages, a wrapper that starts the real one, lists and all that is bigger
   than 512 bytes were missing, by type as well. So it is with a script that ends in `exec`. Not into
   a program that heappopotamus isn't sure to get into unharmed (linked statically, setuid, not glibc's): then it is said.
+- A program you open gets all its arguments. It got the first 62, and nothing said so; an empty one at the end was lost, too.
 - A program you open has no variable of heappopotamus's: a `bash` handed them on to what it ran.
 - A program linked statically, as Go's often are, hung for ever at the first other program it ran (`git`, `uname`): that one
   was taken for the program you opened, and held at its end.

@@ -675,11 +675,11 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
         return b_true;
     }
     /* the program, whole (a path may have spaces), and its arguments as they came, each whole */
-    String8 argv[64];
+    String8 *argv = PushArray(arena, String8, nargs + 1);
     u32 argc = 0;
     if (what.size)
         argv[argc++] = what;
-    for (u32 i = 0; argc && i < nargs && argc < ArrayCount(argv); i++)
+    for (u32 i = 0; argc && i < nargs; i++)
         argv[argc++] = args[i];
     if (!argc) {
         *error = Str8Lit("no program to start");
@@ -1170,11 +1170,14 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
     if (Str8Match(word, Str8Lit("open"))) {
         /* open WHAT GRAIN [ARG...]: ok ROOT NAME FLAGS GRAINS. WHAT is the program (or a pid);
          * each argument for it a field of its own after the grain, whole */
-        String8 rest = body, args[62];
-        u32 nargs = 0;
+        String8 rest = body;
+        u32 tabs = 0, nargs = 0;
+        for (usize i = 0; i < body.size; i++)
+            tabs += body.str[i] == '\t';
+        String8 *args = PushArray(arena, String8, tabs + 1);
         f[0] = Str8Unescape(arena, Str8Eat(&rest, '\t'));
         f[1] = Str8Unescape(arena, Str8Eat(&rest, '\t'));
-        while (rest.size && nargs < ArrayCount(args))
+        while (nargs + 1 < tabs) /* (by the tabs: the last may be empty) */
             args[nargs++] = Str8Unescape(arena, Str8Eat(&rest, '\t'));
         String8 error;
         if (!session_open(s, f[0], f[1], args, nargs, arena, &error)) {

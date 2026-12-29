@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""signals.py HEAPPOPOTAMUS: a program that is opened begins with no signal ignored and none held back, whatever heappopotamus has and
-whoever started that: `serve` here is started with three ignored and one blocked. By what a script's `grep` is given (a shell gives on what it was), and by a script
-whose endless writer has to end with its reader. Prints what is wrong; exits 1 if anything is."""
+"""signals.py HEAPPOPOTAMUS: a program that is opened is given all its arguments, however many, the empty ones too, and begins with
+no signal ignored and none held back, whatever heappopotamus has and whoever started that: `serve` here is started with three
+ignored and one blocked. By what a script's `grep` is given (a shell gives on what it was), and by a script whose endless
+writer has to end with its reader. Prints what is wrong; exits 1 if anything is."""
 import os, signal, subprocess, sys, tempfile, time
 
 hp = sys.argv[1]
@@ -38,5 +39,22 @@ for ours in (False, True):
             wrong.append(f"{name}: ignored {has['SigIgn'].strip()}, blocked {has['SigBlk'].strip()}")
     p.stdin.close()
     p.wait(20)
+
+# its arguments: 200, one with a tab and a line's end in it, the last one empty
+given = [str(n) for n in range(198)] + ["a\tb\nc", ""]
+open(script, "w").write(f'#!/bin/sh\nprintf "%s|" "$#" "$@" > {ended}.1\nmv {ended}.1 {ended}\nexec sleep 100\n')
+os.remove(ended) if os.path.exists(ended) else None
+p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=dict(os.environ, XDG_STATE_HOME=d))
+body = "\t".join([script, "site"] + [a.replace("\t", "\\t").replace("\n", "\\n") for a in given]).encode()
+p.stdin.write(b"hello\t1\n3open\t%d\n" % len(body) + body)
+p.stdin.flush()
+end = time.time() + 5
+while not os.path.exists(ended) and time.time() < end:
+    time.sleep(0.05)
+got = open(ended).read() if os.path.exists(ended) else "nothing"
+if got != "|".join(["200"] + given) + "|":
+    wrong.append(f"given 200 arguments, it has {got.split('|')[0]}: ...{got[-30:]!r}")
+p.stdin.close()
+p.wait(20)
 print("; ".join(wrong), end="")
 sys.exit(1 if wrong else 0)
