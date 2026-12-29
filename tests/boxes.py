@@ -126,15 +126,15 @@ if new < 5 * int(looks) // 2:
 one = max(was, key=lambda i: number(was[i])) # (the oldest are gone soon)
 near[5] = one
 look(near)
-page = unescape(ask("files", f"{one}\t1\tvalue"))
+page = unescape(ask("files", f"{one}\t1\tbytes\tpanel\t"))
 if str(number(was[one])) not in page:
     wrong.append(f"the page of {was[one]}: {page[:200]}")
 # the oldest go first, and their places to others at once: a page is of its box's object, or says that it isn't there
 for i, s in sorted(was.items(), key=lambda x: number(x[1]))[:15]:
-    page = unescape(ask("files", f"{i}\t1\tvalue"))
+    page = unescape(ask("files", f"{i}\t1\tbytes\tpanel\t"))
     if str(number(s)) not in page and "gone" not in page and "can't be told" not in page:
         wrong.append(f"the page of {s} is another's: {page[:200]}")
     time.sleep(0.1)
-if a_gone and "gone" not in ask("files", f"{a_gone}\t1\tvalue"):
+if a_gone and "gone" not in ask("files", f"{a_gone}\t1\tbytes\tpanel\t"):
     wrong.append("the page of one that is gone doesn't say so")
 end()

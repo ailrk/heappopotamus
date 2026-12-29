@@ -1870,12 +1870,15 @@ internal b32 page_made(Session *s, Arena *arena, String8 id, String8 tab, u64 k,
         known = Str8Match(id, Str8Lit(".")) && found_page(s, arena, k, panel, key, text, spans);
     else if (!tab.size)
         known = Map_Page(s->map, s->proc, later, arena, id, k, b_false, text, spans);
+    else if (Map_OfOne(id) && Str8Match(tab, Str8Lit(TAB_BYTES)))
+        known = panel ? Map_ObjectPanel(s->map, s->proc, s->model, later, arena, id, k, key, text, spans)
+                      : Map_ObjectBytes(s->map, s->proc, later, arena, id, k, text, spans);
+    else if (Map_OfOne(id))
+        known = b_false; /* (it has no other) */
     else if ((values || Str8Match(tab, Str8Lit(TAB_BYTES))) && !Map_OfChunks(s->map, arena, id))
-        known = panel     ? Map_Object(s->map, s->proc, later, arena, id, k, key, text, spans)
+        known = panel     ? Map_ObjectPanel(s->map, s->proc, s->model, later, arena, id, k, key, text, spans)
                 : !values ? Map_ObjectsBytes(s->map, s->proc, later, arena, id, k, text, spans)
                           : Map_Objects(s->map, s->proc, later, arena, id, k, text, spans);
-    else if (Str8Match(tab, Str8Lit(TAB_OBJECT)))
-        known = !panel && k == 1 && Map_Object(s->map, s->proc, later, arena, id, k, Str8(0, 0), text, spans);
     else if (Str8Match(tab, Str8Lit(TAB_LINE)))
         known = !panel && Map_LinePage(s->map, arena, id, k, text, spans);
     else if (Str8Match(tab, Str8Lit(TAB_TYPE)))
@@ -1899,8 +1902,7 @@ internal b32 page_held(Session *s, Arena *arena, String8 id, String8 tab, u64 k,
         HOLD_MS = 100
     };
     /* (the texts, what was found and a line of the program's source are read otherwise) */
-    b32 held = !tab.size || Str8Match(tab, Str8Lit(TAB_BYTES)) || Str8Match(tab, Str8Lit(TAB_VALUES)) ||
-               Str8Match(tab, Str8Lit(TAB_OBJECT));
+    b32 held = !tab.size || Str8Match(tab, Str8Lit(TAB_BYTES)) || Str8Match(tab, Str8Lit(TAB_VALUES));
     if (!held || Proc_Held(s->proc) || Proc_Execs(s->proc) != s->execs || Map_PageMoves(s->map, arena, id))
         return page_made(s, arena, id, tab, k, panel, key, text, spans);
     u64 since = OS_NowMs();

@@ -1084,7 +1084,6 @@ b32 Map_TypePage(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *te
 #define TAB_LINE "made" /* the tab of a line of the source, by call site: what it made, and its text */
 b32 Map_LinePage(Map *map, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
 b32 Map_OfObjects(Map *map); /* are its boxes of objects, and not of chunks? */
-#define TAB_OBJECT "value"   /* the tab of a single object that the reader follows */
 /* All texts in the program's memory, those first whose copies take the most: a tab of the program's own box. What was found
  * so far, and read by whoever steps the search. One of them (key) stands beside: itself whole, and its places, by a search for
  * them of its own (places; 0: not begun). *of: the one the key means, for that */
@@ -1134,13 +1133,16 @@ b32 Map_Texts(Map *map, struct HeapSearch *texts, struct Whose *whose, Arena *ar
 b32 Map_TextOf(struct HeapSearch *texts, Arena *arena, u64 k, String8 key, struct SearchText *of);
 b32 Map_TextPanel(Map *map, Proc *p, struct SearchText const *of, struct HeapSearch *places, struct Whose *whose,
                   Arena *arena, String8 *text, String8 *spans);
-/* A type's objects as a table, a page of it; the bytes of the same ones; one of them, whole; and what stands beside a cell of the table. Read as the
+/* A type's objects as a table, a page of it; the bytes of the same ones; and what stands beside a cell of these. Read as the
  * program runs, and only read: its collector may move them (Runtime.values) */
 #define OBJECTS_ROWS 100
 b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
 b32 Map_ObjectsBytes(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
-b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 key, String8 *text,
-               String8 *spans);
+/* One of them alone: its bytes, and what stands beside them, as beside its type's */
+b32 Map_OfOne(String8 id);
+b32 Map_ObjectBytes(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans);
+b32 Map_ObjectPanel(Map *map, Proc *p, Model *model, b32 paused, Arena *arena, String8 id, u64 k, String8 key,
+                    String8 *text, String8 *spans);
 /* what stands beside page K of that tab (`values`: of the other) when the cursor is on the cell of a key (empty: on none): the
  * object it is in, with all its fields, where it is declared and was allocated, what points to it */
 b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 values, u64 k, String8 key, String8 *text,

@@ -574,6 +574,19 @@ done:
     return b_true;
 }
 
+b32 Panel_Part(Map *map, Proc *p, Model *model, Arena *arena, String8 id, i64 chunk, HeapObject const *it, u64 k,
+               String8 key, String8 *text, String8 *spans) {
+    Chunk const *c = &map->builds[map->cur].look->chunks[chunk];
+    u64 first = it->addr - c->addr, at = first + (k - 1) * PAGE_BYTES;
+    if (key.size > 1)
+        at = Str8ToU64(Str8Skip(key, 1), 16);
+    if (!k || at < first || at >= first + Max(it->size, 1u))
+        return b_false;
+    /* (its page begins with it, wherever in the chunk it is) */
+    return panel_of(map, p, model, arena, Str8F(arena, "0x%llx", (unsigned long long)c->addr), b_false,
+                    at / PAGE_BYTES + 1, Str8F(arena, "+%llx", (unsigned long long)at), id, 0 - first, text, spans);
+}
+
 b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 values, u64 k, String8 key, String8 *text,
               String8 *spans) {
     return panel_of(map, p, model, arena, id, values, k, key, id, 0, text, spans);

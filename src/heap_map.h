@@ -247,6 +247,7 @@ typedef struct TNode {
     b32 shut;             /* by type: closed until the reader goes into it */
     i32 type;             /* by type: which (-1: none) */
     b32 opened;           /* by type: its objects are in it, or its thousands */
+    u32 object_size;      /* one object's, in bytes */
     b32 grows_first;      /* a chain's group: its first chunk is younger than its last (it is pushed at its head) */
     f64 least_w, least_h; /* the program's: the least size of a site's box (from the build before, then as it is) */
 } TNode;
@@ -377,4 +378,4 @@ typedef struct {
 u32 Types_Places(Map *map, TypeSource const *from, String8 key, HeapPlace const **out, String8 *told);
 void Types_PageKeep(Map *map, String8 id, u64 k, ObjectRow const *rows, u32 count);
 ObjectRow const *Types_PageRow(Map *map, String8 id, u64 k, u64 mark, u32 twin); /* 0: not on that page */
-void Types_ObjectSays(Map *map, String8 id, String8 says); /* what it is called from the next build on */
+void Types_ObjectSays(Map *map, String8 id, String8 says, u32 size); /* what it is called from the next build on */

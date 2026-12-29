@@ -160,6 +160,10 @@ u32 Block_At(Block const *block, u64 at);
  * runtime's types have none of chunks) */
 b32 None_Left(Map *map, Arena *arena, String8 id, u64 k, u64 page, b32 bytes, String8 *text, String8 *spans);
 
+/* A part of a chunk alone, page k of it: the object that is the chunk or one of many in it. Where its bytes are is said from the chunk's
+ * beginning, as in the panel. False: no such page */
+b32 Page_Part(Pen *pen, Map *map, Proc *p, b32 paused, i64 chunk, u64 off, u64 size, u64 k);
+
 /* what an address is: a link to the chunk it is in, with where in it; else what else is known of it */
 Span *Panel_Pointer(Pen *pen, Map *map, Proc *p, u64 to, String8 edit);
 
@@ -239,6 +243,10 @@ String8 Source_CallPlace(Arena *arena, Proc *p, Mappings maps, u64 pc, String8 *
 void Panel_ReadAs(Pen *pen, Map *map, Proc *p, Paged const *of, u64 at, b32 writable, String8 whose);
 
 /* ---- heap_page_panel.c ---- */
+
+/* what stands beside a page of Page_Part's: what a chunk's own panel says of the cell. id: the box it is the page of */
+b32 Panel_Part(Map *map, Proc *p, Model *model, Arena *arena, String8 id, i64 chunk, HeapObject const *it, u64 k,
+               String8 key, String8 *text, String8 *spans);
 
 /* a field's value, to be changed there if it can be; at most `width` letters of it */
 Span *Pen_Field(Pen *pen, Map *map, Proc *p, Paged const *of, TypedField const *f, b32 writable, String8 whose,
@@ -325,12 +333,9 @@ ObjectColumns Object_Columns(Arena *arena, HeapObject const *rows, u32 count);
 
 /* The places in the source where objects of a type are made: how many each made, and its line, if the file is here. *part: whether the
  * part `source` has begun; it does here, if there is something to say (0: it is no part) */
-void Panel_MadePlaces(Pen *pen, Map *map, TypeSource const *from, String8 key, u32 most, b32 panel, u32 *part);
+void Panel_MadePlaces(Pen *pen, Map *map, TypeSource const *from, String8 key, u32 most, u32 *part);
 
 /* ---- heap_page_object.c ---- */
-
-/* a part of an object's panel, or of its own page */
-void Object_Part(Pen *pen, b32 panel, char const *name);
 
 /* who holds an object: by which field, and on up to the first of the program's own. False: it was gone, or moved, as it was
  * asked */

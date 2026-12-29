@@ -12,15 +12,6 @@
 
 #define HELD_ON_MS 400 /* as long as it takes no longer */
 
-void Object_Part(Pen *pen, b32 panel, char const *name) {
-    if (panel) {
-        Pen_Part(pen, Str8C(name));
-    } else {
-        Pen_Newline(pen);
-        Pen_Topic(pen, Str8C(name), Str8(0, 0));
-    }
-}
-
 /* beside the head of a column: what it is, by the rows of this page. False: there are none */
 internal b32 panel_column(Pen *pen, Map *map, HeapObject const *rows, u32 count, String8 which) {
     enum {
@@ -186,8 +177,7 @@ b32 Panel_HeldByObjects(Pen *pen, Map *map, TypeSource const *from, HeapObject c
 
 /* a value of an object's whole, as far as one reads: its text with its lines, or the first of its items. part: `says`, what
  * its runtime says of it at once, is not all of it */
-internal void panel_whole(Pen *pen, TypeSource const *from, HeapObject const *of, u32 field, String8 says, b32 part,
-                          b32 panel) {
+internal void panel_whole(Pen *pen, TypeSource const *from, HeapObject const *of, u32 field, String8 says, b32 part) {
     enum {
         MOST = 20000
     };
@@ -200,7 +190,7 @@ internal void panel_whole(Pen *pen, TypeSource const *from, HeapObject const *of
         whole = says;
     if (!whole.size)
         return; /* (it can't: the short one is all there is) */
-    Object_Part(pen, panel, "value");
+    Pen_Part(pen, Str8Lit("value"));
     for (usize i = 0; i < whole.size; i++)
         letters += (whole.str[i] & 0xc0) != 0x80;
     Pen_Lines(pen, whole);
@@ -340,32 +330,153 @@ internal void object_fields(Unfolding *u, Arena *arena, HeapObject const *of, St
 #define BOX_GONE                                                                                                       \
     "this one is gone, or it can't be told any more which one it is: nothing in it tells it from others for sure"
 
-b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 key, String8 *text,
-               String8 *spans) {
-    enum {
-        BYTES = 4096 /* of itself, and of its content, on its own page */
-    };
-    /* which: the node's own id; or, beside its type's table, a cell's key (`f2@MARK.TWIN`), of the page as it was written */
+/* an object that has a page of its own, found again by its node's id */
+typedef struct {
     ObjectId of;
-    b32 gone = b_false, closed = b_false, boxed = Types_BoxOf(map, id, &of, &gone, &closed);
+    TypeSource from;
+    HeapObject it;
+    String8 name;    /* its type's */
+    String8 trouble; /* why it can't be shown; empty: here it is */
+    b32 perhaps;     /* it may be another by now */
+} OneObject;
+
+b32 Map_OfOne(String8 id) {
+    return Str8HasPrefix(id, Str8Lit("object/")) || Str8HasPrefix(id, Str8Lit("box/"));
+}
+
+internal String8 one_missing(Look const *look, ObjectId const *of) {
+    if (of->mark)
+        return Str8Lit("this one is gone, can't be read just now, or there are now several that say the same");
+    if (!look->alive)
+        return Str8Lit("the program has ended, and this one wasn't read before");
+    return Str8Lit("where this one is now can't be told: the heap was collected since, and nothing in it tells it from "
+                   "others");
+}
+
+/* false: it is no object's id, or nobody can say what one is */
+internal b32 one_find(Map *map, Proc *p, Arena *arena, String8 id, OneObject *out) {
+    MemZero(out, sizeof(*out));
+    b32 gone = b_false, closed = b_false, boxed = Types_BoxOf(map, id, &out->of, &gone, &closed);
     if (gone || closed) {
-        Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
-        Pen_Line(&pen,
-                 closed ? Str8Lit("its type doesn't show its objects now: move near it, and choose one again")
-                        : Str8Lit(BOX_GONE),
-                 Paint_Comment);
-        *text = Str8Copy(arena, OutString(&pen.out));
-        *spans = Spans_Text(arena, &pen.spans);
-        OutRelease(&pen.out);
+        out->trouble = closed ? Str8Lit("its type doesn't show its objects now: move near it, and choose one again")
+                              : Str8Lit(BOX_GONE);
         return b_true;
     }
-    b32 panel = !boxed && !Types_ObjectOf(id, &of);
-    u32 field = ~0u;
-    TypeSource from;
-    if (!Source_Of(map->builds[map->cur].look, p, arena, &from) || !from.value_at)
+    Look const *look = map->builds[map->cur].look;
+    if ((!boxed && !Types_ObjectOf(id, &out->of)) || !Source_Of(look, p, arena, &out->from) || !out->from.value_at)
         return b_false;
+    ObjectId const *of = &out->of;
+    out->name = Key_Name(map, arena, of->key);
+    if (!Source_ValueAt(&out->from, arena, of->key, of->addr, of->mark, of->when, &out->it)) {
+        out->trouble = one_missing(look, of);
+        return b_true;
+    }
+    SameHow still = boxed ? Types_BoxStill(map, id, &out->from, &out->it) : Same_Known;
+    out->perhaps = still == Same_Perhaps;
+    if (still != Same_Known && !out->perhaps)
+        out->trouble = Str8Lit(BOX_GONE);
+    return b_true;
+}
+
+internal void one_trouble(Pen *pen, OneObject const *one) {
+    if (one->name.size)
+        Pen_Topic(pen, one->name, one->trouble);
+    else
+        Pen_Line(pen, one->trouble, Paint_Comment);
+}
+
+internal void one_perhaps(Pen *pen, OneObject const *one) {
+    if (one->perhaps)
+        Pen_Line(pen,
+                 Str8Lit("this is what stands there now: whether it is still the same one can't be told, as nearly all "
+                         "of them change"),
+                 Paint_Comment);
+}
+
+/* the chunk of malloc's that it is in, or is: that has a page and a panel already, with more in them than is known of a runtime's. -1:
+ * it is a runtime's */
+internal i64 one_chunk(Look const *look, OneObject const *one) {
+    return one->from.rt || one->trouble.size ? -1 : Look_ChunkAt(look->chunks, look->count, one->it.addr);
+}
+
+b32 Map_ObjectBytes(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans) {
+    enum {
+        BYTES = 4096, /* of itself, and of its content */
+        TRIES = 3
+    };
+    OneObject one;
+    if (!k || !one_find(map, p, arena, id, &one))
+        return b_false;
+    Look const *look = map->builds[map->cur].look;
+    HeapObject const *it = &one.it;
     Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
-    if (panel && Str8FindByte(key, '@') == STR8_NOT_FOUND) {
+    b32 known = b_true;
+    i64 chunk = one_chunk(look, &one);
+    if (!one.trouble.size)
+        Types_ObjectSays(map, id, it->says.size ? it->says : one.name, it->size);
+    if (one.trouble.size) {
+        one_trouble(&pen, &one);
+    } else if (chunk >= 0) {
+        one_perhaps(&pen, &one);
+        known = Page_Part(&pen, map, p, paused, chunk, it->addr - look->chunks[chunk].addr, it->size, k);
+    } else if (k > 1) {
+        known = b_false;
+    } else {
+        /* what was read is its own only if it is still where it was after that */
+        ObjectBytes const *read = 0;
+        b32 same = b_false;
+        for (u32 try = 0; try < TRIES && !same; try++) {
+            if (try && (!one_find(map, p, arena, id, &one) || one.trouble.size))
+                break;
+            read = Objects_Bytes(p, arena, it, 1, BYTES);
+            HeapObject still = { 0 };
+            same = read->got && Source_ValueAt(&one.from, arena, it->key, it->addr, it->mark, it->when, &still) &&
+                   still.addr == it->addr && still.when == it->when;
+        }
+        String8 besides = Object_Bytes(it) > it->size ? Str8F(arena, ", %.*s with what belongs to it alone",
+                                                              Str8Expand(Types_Number(arena, Object_Bytes(it))))
+                                                      : Str8(0, 0);
+        Pen_Put(&pen,
+                Str8F(arena, "%.*s, %u bytes%.*s%s%s", Str8Expand(one.name), it->size, Str8Expand(besides),
+                      one.from.moves ? ", only to look at: the collector moves it" : ", only to look at",
+                      paused ? "; read now, not at the pause" : ""),
+                Paint_Comment);
+        Pen_Newline(&pen);
+        one_perhaps(&pen, &one);
+        if (same) {
+            int digits = Offset_Digits(Max((u64)it->size, it->data_len));
+            Page_Ruler(&pen, digits);
+            Object_Rows(&pen, map, &one.from, it, read, Str8(0, 0), digits, b_false);
+        } else {
+            Pen_Line(&pen, Str8Lit("(moved as it was read)"), Paint_Comment);
+        }
+    }
+    *text = Str8Copy(arena, OutString(&pen.out));
+    *spans = Spans_Text(arena, &pen.spans);
+    OutRelease(&pen.out);
+    return known;
+}
+
+b32 Map_ObjectPanel(Map *map, Proc *p, Model *model, b32 paused, Arena *arena, String8 id, u64 k, String8 key,
+                    String8 *text, String8 *spans) {
+    /* which: a page of its own, by the node's id; or beside its type's table a cell's key (`f2@MARK.TWIN`), of the page as it was
+     * written */
+    OneObject one = { 0 };
+    b32 own = Map_OfOne(id);
+    if (own ? !one_find(map, p, arena, id, &one)
+            : !Source_Of(map->builds[map->cur].look, p, arena, &one.from) || !one.from.value_at)
+        return b_false;
+    ObjectId of = one.of;
+    TypeSource from = one.from;
+    u32 field = ~0u;
+    i64 chunk = own ? one_chunk(map->builds[map->cur].look, &one) : -1;
+    if (chunk >= 0)
+        return Panel_Part(map, p, model, arena, id, chunk, &one.it, k, key, text, spans);
+    Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
+    if (own) {
+        if (key.size > 1 && key.str[0] == 'f' && key.str[1] != 'h')
+            field = (u32)Str8ToU64(Str8Skip(key, 1), 10);
+    } else if (Str8FindByte(key, '@') == STR8_NOT_FOUND) {
         /* no cell of a row's: a column's head, or none, and then it is about the first of the page */
         TypePage page;
         if (!from.values || !Types_PageOf(map, arena, id, k, &page))
@@ -380,7 +491,7 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
         }
         of = (ObjectId){ .addr = rows->addr, .mark = rows->mark, .when = rows->when, .key = page.about.type.key };
         key = Str8F(arena, "o@%llx.0", (unsigned long long)rows->mark);
-    } else if (panel) {
+    } else {
         usize at = Str8FindByte(key, '@'), dot = Str8FindByte(key, '.');
         TypePage page;
         b32 of_type = Str8HasPrefix(id, Str8Lit("type/"));
@@ -397,21 +508,14 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
             field = (u32)Str8ToU64(Str8Skip(Str8Prefix(key, at), 1), 10);
     }
     /* its fields have the key of their cells in the table: which are which is seen by it */
-    String8 tail = panel ? Str8Skip(key, Str8FindByte(key, '@')) : Str8(0, 0);
-    HeapObject it = { 0 };
-    String8 name = Key_Name(map, arena, of.key);
-    b32 there = Source_ValueAt(&from, arena, of.key, of.addr, of.mark, of.when, &it);
-    SameHow still = there && boxed ? Types_BoxStill(map, id, &from, &it) : Same_Known;
-    b32 other = still != Same_Known && still != Same_Perhaps;
-    if (!there || other) {
-        Pen_Topic(&pen, name,
-                  other ? Str8Lit(BOX_GONE)
-                  : of.mark
-                      ? Str8Lit("this one is gone, can't be read just now, or there are now several that say the same")
-                  : !map->builds[map->cur].look->alive
-                      ? Str8Lit("the program has ended, and this one wasn't read before")
-                      : Str8Lit("where this one is now can't be told: the heap was collected since, and nothing in it "
-                                "tells it from others"));
+    String8 tail = own ? Str8(0, 0) : Str8Skip(key, Str8FindByte(key, '@'));
+    if (!own && !Source_ValueAt(&from, arena, of.key, of.addr, of.mark, of.when, &one.it))
+        one.trouble = one_missing(map->builds[map->cur].look, &of);
+    HeapObject it = one.it;
+    String8 name = own ? one.name : Key_Name(map, arena, of.key);
+    if (one.trouble.size) {
+        one.name = name;
+        one_trouble(&pen, &one);
     } else {
         String8 besides = Object_Bytes(&it) > it.size ? Str8F(arena, ", %.*s with what belongs to it alone",
                                                               Str8Expand(Types_Number(arena, Object_Bytes(&it))))
@@ -420,22 +524,13 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
                               from.moves ? ", only to look at: the collector moves it" : "",
                               paused ? ", read now and not at the pause" : "");
         Pen_Topic(&pen, it.says.size ? Value_Short(arena, Ends_Shown(arena, it.says), it.full, 60) : name, where);
-        if (panel) {
+        if (!own) {
             Pen_Put(&pen, Str8Lit("its own box: "), Paint_Comment);
             Pen_Put(&pen, name, Paint_Type)->dst = Types_ObjectId(arena, it.addr, it.mark, it.when, it.place, of.key);
             Pen_Newline(&pen);
-        } else {
-            Types_ObjectSays(map, id, it.says.size ? it.says : name);
         }
-
-        if (still == Same_Perhaps)
-            Pen_Line(
-                &pen,
-                Str8Lit(
-                    "this is what stands there now: whether it is still the same one can't be told, as nearly all of "
-                    "them change"),
-                Paint_Comment);
-        Object_Part(&pen, panel, "fields");
+        one_perhaps(&pen, &one);
+        Pen_Part(&pen, Str8Lit("fields"));
         u32 wide = 5, count = 0, header = Object_Header(&from, &it);
         FieldRow *fields = PushArray(arena, FieldRow, it.field_count + 2 + UNFOLDED_ROWS);
         if (header) {
@@ -462,25 +557,24 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
             String8 says = on ? on->says : it.says;
             u64 full = on ? on->full : it.full;
             if (Says_Part(says, full) || Pen_Cells(says) > FIELD_WIDEST)
-                panel_whole(&pen, &from, &it, on ? field : ~0u, says, Says_Part(says, full), panel);
+                panel_whole(&pen, &from, &it, on ? field : ~0u, says, Says_Part(says, full));
         }
 
-        Object_Part(&pen, panel, "held by");
-        ObjectBytes const *read = panel ? 0 : Objects_Bytes(p, arena, &it, 1, BYTES);
-        b32 same = Panel_HeldByObjects(&pen, map, &from, &it);
+        Pen_Part(&pen, Str8Lit("held by"));
+        Panel_HeldByObjects(&pen, map, &from, &it);
 
         /* where what isn't computed yet was made: of the field one is on first, else of all */
         u32 made = 0;
         HeapType itself;
         if (Types_Known(map, of.key, &itself) && itself.made.size) {
             made++;
-            Object_Part(&pen, panel, "source");
+            Pen_Part(&pen, Str8Lit("source"));
             Pen_Put(&pen, Str8F(arena, "it was made by %.*s", Str8Expand(itself.made)), 0);
             Pen_Newline(&pen);
         }
         if (it.made.size) {
             if (!made++)
-                Object_Part(&pen, panel, "source");
+                Pen_Part(&pen, Str8Lit("source"));
             Pen_Put(&pen, Str8F(arena, "it was made by %.*s", Str8Expand(it.made)), 0);
             Pen_Newline(&pen);
         }
@@ -489,25 +583,13 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
             if (!f->made.size || (field < it.field_count && it.fields[field].made.size && i != field))
                 continue;
             if (!made++)
-                Object_Part(&pen, panel, "source");
+                Pen_Part(&pen, Str8Lit("source"));
             Pen_Put(&pen, Field_Name(arena, &it, i), 0);
             Pen_To(&pen, wide + 3);
             Pen_Put(&pen, f->made, 0);
             Pen_Newline(&pen);
         }
-        Panel_MadePlaces(&pen, map, &from, of.key, 8, panel, &made);
-
-        /* (beside its type's bytes and values it has none of its own) */
-        if (!panel) {
-            Object_Part(&pen, panel, "bytes");
-            if (same && read->got) {
-                int digits = Offset_Digits(Max(it.size, it.data_len));
-                Page_Ruler(&pen, digits);
-                Object_Rows(&pen, map, &from, &it, read, tail, digits, b_false);
-            } else {
-                Pen_Line(&pen, Str8Lit("(moved as it was read)"), Paint_Comment);
-            }
-        }
+        Panel_MadePlaces(&pen, map, &from, of.key, 8, &made);
     }
 done:
     *text = Str8Copy(arena, OutString(&pen.out));

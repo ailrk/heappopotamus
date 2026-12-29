@@ -99,7 +99,7 @@ b32 Map_TypePage(Map *map, Proc *p, Arena *arena, String8 id, u64 k, String8 *te
     }
     TypeSource from;
     if (Source_Of(map->builds[map->cur].look, p, arena, &from))
-        Panel_MadePlaces(&pen, map, &from, t->key, 30, b_false, 0);
+        Panel_MadePlaces(&pen, map, &from, t->key, 30, 0);
     if (!unknown) {
         type_ends(&pen, Str8Lit("pointed to by"), Str8Lit("no type: a variable or a stack may hold them"), about.from,
                   about.from_count, about.by_file);
@@ -587,7 +587,7 @@ b32 Map_Objects(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, 
     return b_true;
 }
 
-void Panel_MadePlaces(Pen *pen, Map *map, TypeSource const *from, String8 key, u32 most, b32 panel, u32 *part) {
+void Panel_MadePlaces(Pen *pen, Map *map, TypeSource const *from, String8 key, u32 most, u32 *part) {
     enum {
         WIDEST = 50
     };
@@ -598,7 +598,7 @@ void Panel_MadePlaces(Pen *pen, Map *map, TypeSource const *from, String8 key, u
     if (!count && !told.size)
         return;
     if (part && !(*part)++)
-        Object_Part(pen, panel, "source");
+        Pen_Part(pen, Str8Lit("source"));
     else if (part || count)
         Pen_Newline(pen);
     String8 *where = PushArray(arena, String8, count + 1);
