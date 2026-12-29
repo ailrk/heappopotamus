@@ -307,6 +307,7 @@ typedef struct {
     b32 paused;       /* the window paused (Space): the map as it was then, the view still followed */
     Halt *halt;       /* the program is held for it (0: it runs on) */
     b32 halt_tried;   /* that was tried in this pause: once */
+    b32 halt_told;    /* what is to be told of it is, in the pause */
     u8 halt_not[256]; /* and why it isn't held, or no more */
     Halts *halts;     /* what it is to be halted at by itself; 0: it has no tap that could */
     b32 met_halt;     /* one of these was met: it stands, by the tap, until the window has paused and goes on */
@@ -911,6 +912,19 @@ internal b32 halt_holds(Session *s) {
     return s->halt != 0;
 }
 
+/* every thread of it is held; is there another process in its memory, which isn't? */
+internal void halt_shared(Session *s, Arena *arena) {
+    String8 name;
+    i32 pid = s->halt ? Halt_Sharer(s->halt, arena, &name) : 0;
+    if (pid) {
+        s->halt_told = b_true;
+        say(s, Str8(0, 0),
+            Str8F(arena,
+                  "**%.*s (pid %d) has the same memory and isn't halted**: what it writes there changes while you look",
+                  Str8Expand(name), pid));
+    }
+}
+
 /* The program is held, and all that it did so far is taken. As in stand_still, one that is caught while it tells what it did is let go
  * for a moment, and held again */
 internal void halt_begin(Session *s, Arena *arena) {
@@ -932,6 +946,7 @@ internal void halt_begin(Session *s, Arena *arena) {
             Bpf_Drain(s->bpf);
         if (s->bpf || Model_Settle(s->model)) {
             Halt_Watch(s->halt, OS_STDIN); /* (this answer may be long) */
+            halt_shared(s, arena);
             return;
         }
         halt_end(s);
@@ -1011,6 +1026,7 @@ internal void met_see(Session *s, Arena *arena) {
         s->halt = held;
     if (s->halt)
         Halt_OnLeave(s->halt, met_left, s);
+    halt_shared(s, arena);
     String8 why, place;
     Halts_Met(s->halts, &s->met, arena, &why, &place);
     if (s->look) {
@@ -1973,7 +1989,8 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         if (s->paused) {
             /* paused: built again only for what the view opens or closes, of the map as it was;
              * nothing to tell and no stats until it goes on (what there is waits), but for a moment that is
-             * not the pause's own: that is told, and its stats say so for as long as it is shown */
+             * not the pause's own: that is told, and its stats say so for as long as it is shown. And but for who runs on
+             * while it is held (halt_shared) */
             b32 sight = (s->view_new || Map_Pending(s->map)) && session_refresh(s);
             OutF(o, "%u\t%llu\t%u", sight || stands ? 1 : 0, (unsigned long long)Map_LastMs(s->map),
                  Map_Promoted(s->map));
@@ -1984,11 +2001,14 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
                 OutStr(o, Str8Lit("\t"));
                 OutField(o, halt_holds(s) ? Str8Lit("halted") : Str8C((char const *)s->halt_not));
             }
-            if (s->moved && s->built) {
+            b32 moment = s->moved && s->built;
+            if (moment || s->halt_told) {
                 OutStr(o, Str8Lit("\n"));
                 news_out(s, o);
-                stats_of(s, arena, o);
             }
+            if (moment)
+                stats_of(s, arena, o);
+            s->halt_told = b_false;
             return Str8Lit("ok");
         }
         b32 changed = resumed;
