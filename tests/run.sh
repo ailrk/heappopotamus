@@ -1823,6 +1823,14 @@ else
     skip "c by type: its pages (no python3, or no compiler: $(head -1 "$t/type_pages.err" 2> /dev/null))"
 fi
 
+# a page with thousands of links, where there are many objects
+if command -v python3 > /dev/null && ${CC:-cc} -g -O1 tests/many_links.c -o "$t/many_links" 2> "$t/many_links.err"; then
+    out=$(python3 tests/many_links.py "$hp" "$t/many_links" 2>&1)
+    check "c by type: a page with thousands of links among many objects is answered ($out)" '[ -z "$out" ]'
+else
+    skip "c by type: a page with many links (no python3, or no compiler: $(head -1 "$t/many_links.err" 2> /dev/null))"
+fi
+
 # chunks with the very same content, of a program that knows which it has
 if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer toys/copies.c -o "$t/copies" 2> "$t/copies.err"; then
     out=$(python3 tests/copies.py "$hp" "$t/copies" 2>&1)

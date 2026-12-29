@@ -766,14 +766,19 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32
 }
 
 /* the way to a chunk; by type there are no boxes of chunks, and it leads to the object there, if its type is known */
-internal void chunk_link(Build *b, Proc *p, Arena *arena, Span *span, i64 chunk, u64 at) {
+internal void chunk_link(Pen *pen, Build *b, Proc *p, Span *span, i64 chunk, u64 at) {
+    Arena *arena = pen->arena;
     if (b->bucket_of) {
         span_link(b, arena, span, chunk, at);
         return;
     }
-    TypeSource from;
+    if (!pen->from_asked) {
+        TypeSource *from = PushStruct(arena, TypeSource);
+        pen->from = Source_Of(b->look, p, arena, from) ? from : 0;
+        pen->from_asked = b_true;
+    }
     HeapObject there;
-    if (Source_Of(b->look, p, arena, &from) && Source_ObjectAt(&from, arena, at, &there))
+    if (pen->from && Source_ObjectAt(pen->from, arena, at, &there))
         span->dst = Types_ObjectId(arena, there.addr, there.mark, there.when, there.place, there.key);
 }
 
@@ -786,7 +791,7 @@ Span *Panel_Pointer(Pen *pen, Map *map, Proc *p, u64 to, String8 edit) {
     if (to)
         span->note = Page_WordSays(map, p, pen->arena, to);
     if (chunk >= 0)
-        chunk_link(b, p, pen->arena, span, chunk, to);
+        chunk_link(pen, b, p, span, chunk, to);
     return span;
 }
 
@@ -796,6 +801,6 @@ void Panel_ChunkLink(Pen *pen, Build *b, Proc *p, i64 chunk) {
     u64 addr = b->look->chunks[chunk].addr;
     Pen_Put(pen, Str8Lit("its own box: "), Paint_Comment);
     Span *link = Pen_Put(pen, Str8F(pen->arena, "0x%llx", (unsigned long long)addr), Paint_Type);
-    chunk_link(b, p, pen->arena, link, chunk, addr);
+    chunk_link(pen, b, p, link, chunk, addr);
     Pen_Newline(pen);
 }

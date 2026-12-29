@@ -46,6 +46,9 @@ typedef struct {
     b32 parted;       /* a part has begun: before the next a line stays empty */
     String8 box;      /* a panel's: the box it stands beside, */
     u64 box_at;       /* and where in its bytes the chunk begins that it is about */
+    TypeSource
+        *from; /* who says the heap by type, once a link has asked (chunk_link): it has a list of all chunks with it */
+    b32 from_asked;
 } Pen;
 
 /* how many places a text takes on its line */

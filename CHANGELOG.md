@@ -120,6 +120,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - **Attached to a C or C++ program, a plain buffer is no longer taken for a row of structs**
   because its size happens to fit: 30,000 bytes were 1,250 `Elem`. What its function made
   before you attached isn't known, so it has no type, unless a pointer says one.
+- C, C++ and Rust by type: with very many objects (seen with 1.3 million) heappopotamus
+  ended at a page of a type's `values`, after taking gigabytes of memory. In 0.5.0, too.
+  Such pages also come much faster now.
 - **By type, one object has the editor its type has**: its bytes, and beside them its
   fields and who holds it; in C, C++ and Rust also what its bytes can be read as and
   where it was allocated. What can be changed at its type can be changed there. Before,
