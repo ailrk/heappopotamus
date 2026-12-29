@@ -135,6 +135,16 @@ def values():
     s.end()
 
 
+def gaps():
+    """where nothing is, nothing is told: not as an item, nor as one that couldn't be read"""
+    s = Session("gaps.js")
+    s.until("type/gaps.js:Group")
+    for kind, value in ("List", '1, "three", 5'), ("Table", '"k0": 0, "k3": 3, "k4": 4, "k5": 5'), ("Group", '"x", "z"'):
+        text = s.panel("type/gaps.js:" + kind)[0]
+        expect(f"gaps.js: what is in the {kind}", re.search(r"^value\n" + re.escape(value) + "$", text, re.M), text[:600])
+    s.end()
+
+
 def after_collections():
     """as many as are kept, wherever collections put them: what stood in memory before, and isn't written over yet, is no object"""
     for how, rounds, each in ("minor", 2, 300), ("minor", 3, 300), ("minor", 5, 2000), ("major", 3, 2000), ("none", 1, 50000), ("minor", 20, 3000):
@@ -244,6 +254,7 @@ def at_work():
 
 counts()
 values()
+gaps()
 after_collections()
 held()
 beside_much()
