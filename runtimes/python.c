@@ -445,7 +445,9 @@ internal void py_object_fields(PyCtx *c, PyLayout *l, RtFields *f, Chunk const *
                             Str8F(arena, "list: its items, at 0x%llx", (unsigned long long)WORD(items_at)), 0);
             if (IN(items_at + 8, 8))
                 Rt_FieldAdd(f, arena, at + items_at + 8, 8,
-                            Str8F(arena, "list: room for %llu", (unsigned long long)WORD(items_at + 8)), 0);
+                            Str8F(arena, "list: %llu used of %llu", (unsigned long long)n,
+                                  (unsigned long long)WORD(items_at + 8)),
+                            0);
         }
     } else if (Str8Match(type, Str8Lit("dict"))) {
         if (IN(16, 8))
@@ -549,7 +551,7 @@ internal b32 py_dict_keys(RtFields *f, Arena *arena, Chunk const *ch, PageView c
                           1u << width, kinds[kind]),
                     0);
     if (IN(16, 8))
-        Rt_FieldAdd(f, arena, 16, 8, Str8F(arena, "dict keys: room for %llu more", (unsigned long long)usable), 0);
+        Rt_FieldAdd(f, arena, 16, 8, Str8F(arena, "dict keys: %llu more fit in", (unsigned long long)usable), 0);
     if (IN(24, 8))
         Rt_FieldAdd(f, arena, 24, 8, Str8F(arena, "dict keys: %llu entries used", (unsigned long long)used), 0);
     if (entries_at > from && index_at < to)

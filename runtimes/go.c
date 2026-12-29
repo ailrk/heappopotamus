@@ -688,10 +688,10 @@ internal GoType *go_type_of(Proc *p, Go *g, Chunk const *c, u8 const *bytes, u32
     return 0;
 }
 
-/* "main.Person", or "[]main.Person (room for 12)" for more than one */
+/* "main.Person", or "[]main.Person (12 places)" for more than one */
 internal String8 go_type_text(Arena *arena, GoType *t, u64 room) {
     u64 n = t->size ? room / t->size : 0;
-    return n > 1 ? Str8F(arena, "[]%.*s (room for %llu)", Str8Expand(t->name), (unsigned long long)n) : t->name;
+    return n > 1 ? Str8F(arena, "[]%.*s (%llu places)", Str8Expand(t->name), (unsigned long long)n) : t->name;
 }
 
 internal void go_describe(Proc *p, Chunk const *chunks, u8 *const *bytes, u32 const *got, u32 n, Arena *arena,
@@ -1128,6 +1128,11 @@ typedef struct {
     GoType *by;
 } GoTiny;
 
+/* the slice that uses most of an array, of those that were followed: where it is (0: none), and where what it uses ends */
+typedef struct {
+    u64 at, end;
+} GoSlice;
+
 struct GoCount {
     GoTiny *tiny;
     u32 tinies, tiny_cap;
@@ -1156,13 +1161,14 @@ struct GoCount {
     u8 *data; /* lo..hi as it was read, where there are objects with pointers (or any: `texts`); untouched elsewhere */
     GoRow *rows; /* the spans */
     u32 row_count;
-    u32 *page;    /* by page of 8 KB, from lo: its span, and 1 */
-    u32 *at_slot; /* a span's objects, from its `first` on: their chunks, and 1; 0: none is in use there */
-    u32 later;    /* behind the n chunks: those that came since the heap was walked (go_chunk_to) */
-    u32 *of;      /* by chunk: its type in `types`, and 1; 0: not known yet */
-    u8 *what;     /* GoWhat */
-    GoType **by;  /* the type it was given, for one that contains it */
-    u32 *queue;   /* chunks whose pointers are to be followed */
+    u32 *page;       /* by page of 8 KB, from lo: its span, and 1 */
+    u32 *at_slot;    /* a span's objects, from its `first` on: their chunks, and 1; 0: none is in use there */
+    u32 later;       /* behind the n chunks: those that came since the heap was walked (go_chunk_to) */
+    u32 *of;         /* by chunk: its type in `types`, and 1; 0: not known yet */
+    u8 *what;        /* GoWhat */
+    GoType **by;     /* the type it was given, for one that contains it */
+    GoSlice *slices; /* by chunk */
+    u32 *queue;      /* chunks whose pointers are to be followed */
     u32 queued, queue_cap;
     struct {
         u64 addr, count;
@@ -1632,6 +1638,9 @@ internal void go_point(GoCount *c, u64 addr, GoType *t, u64 count, b32 slice, Go
 }
 
 internal u8 const *go_root_at(struct GoRoot const *roots, u64 addr, u64 len);
+internal struct GoRoot const *go_root_next(struct GoRoot const *r);
+internal u64 go_root_addr(struct GoRoot const *r,
+                          u8 const *at); /* where in the program that byte of it is; 0: it is none of it */
 
 /* what is at an address: from what was read at once, else read for itself */
 internal u8 const *go_at(GoCount *c, Arena *arena, u64 addr, u64 len) {
@@ -1767,6 +1776,20 @@ internal void go_follow_value(GoCount *c, u64 type, u64 value) {
         go_follow(c, word, 8, t, 1);
 }
 
+/* a slice (its three words are at `at`, as they were read) uses so much of the array it leads to */
+internal void go_uses(GoCount *c, u8 const *at, GoType const *t) {
+    u64 end = GetLE(at, 8) + GetLE(at + 8, 8) * t->size, from = 0;
+    u32 k = go_chunk_at(c, GetLE(at, 8));
+    if (k == ~0u || end <= c->slices[k].end)
+        return;
+    if (c->data && at >= c->data && at < c->data + (c->hi - c->lo))
+        from = c->lo + (u64)(at - c->data);
+    for (struct GoRoot const *r = c->roots; r && !from; r = go_root_next(r))
+        from = go_root_addr(r, at);
+    if (from)
+        c->slices[k] = (GoSlice){ from, end };
+}
+
 internal void go_follow(GoCount *c, u8 const *b, u64 len, GoType *t, u64 count) {
     go_slots(c->p, c->g, t);
     if (!t->slot_count || !t->size)
@@ -1784,6 +1807,7 @@ internal void go_follow(GoCount *c, u8 const *b, u64 len, GoType *t, u64 count) 
                 break;
             case SLOT_SLICE:
                 go_point(c, to, slot->type, GetLE(at + 16, 8), b_true, GO_ONE);
+                go_uses(c, at, slot->type);
                 break;
             case SLOT_STRING: {
                 u32 k = go_chunk_to(c, to);
@@ -1909,6 +1933,13 @@ internal u8 const *go_root_at(GoRoot const *roots, u64 addr, u64 len) {
         if (addr >= r->from && len <= r->len && addr - r->from <= r->len - len)
             return r->bytes + (addr - r->from);
     return 0;
+}
+
+internal GoRoot const *go_root_next(GoRoot const *r) {
+    return r->next;
+}
+internal u64 go_root_addr(GoRoot const *r, u8 const *at) {
+    return at >= r->bytes && at < r->bytes + r->len ? r->from + (u64)(at - r->bytes) : 0;
 }
 
 /* The heap takes longer to be copied than there is time between two collections, in a program that allocates all the time. An
@@ -2288,6 +2319,7 @@ internal GoCount *go_read_all(Proc *p, Go *g, u32 allocator, Arena *arena) {
     go_place_all(c);
     /* what says its type itself: a big one's is in its span, and that is of this walk */
     c->by = PushArray(own, GoType *, c->most);
+    c->slices = PushArray(own, GoSlice, c->most);
     for (u32 i = 0; i < n; i++) {
         if (chunks[i].cls != GO_HEADER && chunks[i].cls != GO_LARGE)
             continue;
@@ -2439,6 +2471,7 @@ struct GoKnown {
     u32 *of; /* the type it is counted as, and 1; 0: not known, or dropped by then */
     u8 *what;
     GoType **by;
+    u64 *slices;   /* where the slice is that uses most of it, if one does; 0: none was seen */
     String8 *keys; /* by type */
     Arena *heap;   /* of what was read: 0: it isn't kept, it was too much */
     u8 *data;      /* lo..hi */
@@ -2456,7 +2489,7 @@ internal void go_keep(GoCount *c) {
     if (g->known)
         ArenaRelease(g->known->own);
     u64 most = (u64)c->n + c->tinies;
-    Arena *own = ArenaAlloc(most * 40 + MB(64) + c->row_count * sizeof(GoSpan));
+    Arena *own = ArenaAlloc(most * 48 + MB(64) + c->row_count * sizeof(GoSpan));
     GoKnown *k = g->known = PushStruct(own, GoKnown);
     *k = (GoKnown){ .own = own, .count = c->count, .lo = c->lo, .hi = c->hi, .gen = c->gen, .texts = c->texts };
     k->span_count = c->row_count;
@@ -2472,6 +2505,7 @@ internal void go_keep(GoCount *c) {
     k->of = PushArrayNoZero(own, u32, most);
     k->what = PushArrayNoZero(own, u8, most);
     k->by = PushArrayNoZero(own, GoType *, most);
+    k->slices = PushArrayNoZero(own, u64, most);
     for (u32 i = 0; i < c->n; i++) {
         if (!c->reached[i]) /* what is dropped is somebody else soon */
             continue;
@@ -2489,6 +2523,7 @@ internal void go_keep(GoCount *c) {
                 k->of[one] = first->of;
                 k->what[one] = first->what;
                 k->by[one] = first->by;
+                k->slices[one] = 0;
             }
             continue;
         }
@@ -2497,6 +2532,7 @@ internal void go_keep(GoCount *c) {
         k->of[at] = c->of[i];
         k->what[at] = c->what[i];
         k->by[at] = c->by[i];
+        k->slices[at] = c->slices[i].at;
     }
     k->keys = PushArray(own, String8, c->count + 1);
     for (u32 i = 0; i < c->count; i++)
@@ -2694,6 +2730,12 @@ internal String8 go_entries(GoSaying *y, u64 addr) {
     return b ? Str8F(y->arena, "%llu entr%s", (unsigned long long)used, used == 1 ? "y" : "ies") : Str8(0, 0);
 }
 
+/* how many of an array's places a slice uses */
+internal String8 go_used(Arena *arena, u64 used, u64 all) {
+    return used == all ? Str8F(arena, "%llu of them", (unsigned long long)all)
+                       : Str8F(arena, "%llu used of %llu", (unsigned long long)used, (unsigned long long)all);
+}
+
 /* a value of this type, in a few words; and if it leads to an object, to which (*to). Empty: it is one of many parts */
 internal String8 go_say(GoSaying *y, GoType const *t, u8 const *b, u64 *to) {
     Arena *a = y->arena;
@@ -2723,8 +2765,7 @@ internal String8 go_say(GoSaying *y, GoType const *t, u8 const *b, u64 *to) {
         if (el && el->kind == K_UINT8)
             return go_quoted(y, w, GetLE(b + 8, 8));
         y->full = GetLE(b + 8, 8);
-        return Str8F(a, "%llu of them, room for %llu", (unsigned long long)GetLE(b + 8, 8),
-                     (unsigned long long)GetLE(b + 16, 8));
+        return go_used(a, GetLE(b + 8, 8), GetLE(b + 16, 8));
     case K_INTERFACE: {
         u64 value = GetLE(b + 8, 8), type = w;
         if (!w)
@@ -2750,7 +2791,7 @@ internal String8 go_say(GoSaying *y, GoType const *t, u8 const *b, u64 *to) {
         *to = w;
         u8 *h = w ? go_bytes(y, w, 16) : 0;
         return !w  ? Str8Lit("nil")
-               : h ? Str8F(a, "%llu waiting, room for %llu", (unsigned long long)GetLE(h, 8),
+               : h ? Str8F(a, "%llu waiting, at most %llu", (unsigned long long)GetLE(h, 8),
                            (unsigned long long)GetLE(h + 8, 8))
                    : Str8(0, 0);
     }
@@ -2881,6 +2922,79 @@ internal void go_say_field(GoSaying *y, GoType const *t, u8 const *b, u64 off, S
                                            .full = full };
 }
 
+/* a type's name without its package: `Person` */
+internal String8 go_short(GoType const *t) {
+    usize dot = Str8FindByte(t->name, '.'), bracket = Str8FindByte(t->name, '[');
+    return dot == STR8_NOT_FOUND || bracket < dot ? t->name : Str8Skip(t->name, dot + 1);
+}
+
+/* one of an array's, as short as it is still known by: `Person "person-0"`, also behind a pointer to it */
+internal String8 go_say_item(GoSaying *y, GoType *t, u8 const *b) {
+    u64 to, unused;
+    y->full = 0;
+    String8 says = go_say(y, t, b, &to);
+    if (says.size)
+        return says;
+    if (t->kind == K_POINTER) {
+        t = go_type(y->p, y->g, t->elem);
+        b = t && t->size && t->size <= KB(4) ? go_bytes(y, to, (u32)t->size) : 0;
+        if (!t || !b)
+            return t ? go_short(t) : Str8Lit("?");
+    }
+    /* its first text says best which it is; else its first two numbers */
+    String8 first = Str8(0, 0);
+    for (u32 way = 0, n = 0; way < 2 && !first.size && t->kind == K_STRUCT; way++)
+        for (u32 i = 0; i < t->field_count && n < 2; i++) {
+            GoType *f = go_type(y->p, y->g, t->fields[i].type);
+            if (!f || t->fields[i].off + f->size > t->size || (way ? f->kind > K_FLOAT64 : f->kind != K_STRING))
+                continue;
+            String8 one = go_say(y, f, b + t->fields[i].off, &unused);
+            first = Str8F(y->arena, "%.*s%s%.*s", Str8Expand(first), n++ ? ", " : " ", Str8Expand(one));
+            n += !way;
+            if (!way)
+                break;
+        }
+    if (!first.size)
+        return go_short(t);
+    b32 text = first.str[1] == '"';
+    return Str8F(y->arena, "%.*s %s%.*s%s", Str8Expand(go_short(t)), text ? "" : "{", Str8Expand(Str8Skip(first, 1)),
+                 text ? "" : "}");
+}
+
+/* An array that slices lead to: its first items, of those that are used; and how many are, as a slice that was seen says it now */
+internal String8 go_say_array(GoSaying *y, GoObject const *o, u32 head, GoType *t, u8 const *data, u64 room,
+                              u64 slice) {
+    enum {
+        ITEMS = 3,
+        LETTERS = 36
+    };
+    Arena *a = y->arena;
+    u64 all = (o->size - head) / t->size, begin = o->addr + head;
+    u8 const *b = slice ? go_bytes(y, slice, 24) : 0;
+    u64 ptr = b ? GetLE(b, 8) : 0, used = b ? GetLE(b + 8, 8) : 0, cap = b ? GetLE(b + 16, 8) : 0;
+    b32 known = ptr >= begin && ptr < o->addr + o->size && (ptr - begin) % t->size == 0 && used <= cap &&
+                cap <= all - (ptr - begin) / t->size;
+    /* (what it was made for is less than what it got, by its size) */
+    all = known ? (ptr - begin) / t->size + cap : all;
+    used = known ? (ptr - begin) / t->size + used : all;
+    String8 said = Str8(0, 0);
+    u64 i = 0;
+    for (; i < Min(used, (u64)ITEMS) && (i + 1) * t->size <= room; i++) {
+        String8 one = go_say_item(y, t, data + i * t->size);
+        if (i && said.size + one.size > LETTERS)
+            break;
+        if (one.size > LETTERS)
+            one = Str8F(a, "%.*s...", Str8Expand(Str8PrefixUtf8(one, LETTERS)));
+        said = Str8F(a, "%.*s%s%.*s", Str8Expand(said), i ? ", " : "", Str8Expand(one));
+    }
+    y->full = 0;
+    said = Str8F(a, "[%.*s%s]", Str8Expand(said), i == used ? "" : i ? ", ..." : "...");
+    if (i == all)
+        return said;
+    return known ? Str8F(a, "%.*s: %.*s", Str8Expand(go_used(a, used, all)), Str8Expand(said))
+                 : Str8F(a, "%llu places: %.*s", (unsigned long long)all, Str8Expand(said));
+}
+
 /* a group of a map's entries: 8 bytes that say which of its 8 places are taken (their top bit: free), then those */
 internal void go_say_group(GoSaying *y, GoType *group, u64 addr) {
     GoType *slots = group && group->field_count == 2 ? go_type(y->p, y->g, group->fields[1].type) : 0;
@@ -2979,7 +3093,7 @@ internal b32 go_object_read(Proc *p, Go *g, GoKnown const *k, u32 at, b32 then, 
         out->says = t->kind == K_UINT8
                         ? Str8F(arena, "\"%.*s%s\"", Str8Expand(Rt_Text(arena, data, Min(room, 60ull), 60)),
                                 room > 60 ? "..." : "")
-                        : Str8F(arena, "room for %llu", (unsigned long long)count);
+                        : go_say_array(&y, o, head, t, data, room, k->slices[at]);
         for (u64 i = 0; t->kind != K_UINT8 && i < Min(count, (u64)GO_ITEMS_SHOWN) && (i + 1) * t->size <= room; i++)
             go_say_field(&y, t, data + i * t->size, head + i * t->size, Str8F(arena, "[%llu]", (unsigned long long)i),
                          0);
@@ -2991,7 +3105,7 @@ internal b32 go_object_read(Proc *p, Go *g, GoKnown const *k, u32 at, b32 then, 
         go_say_map(&y, t, b);
         break;
     case GO_CHANNEL:
-        out->says = Str8F(arena, "%llu waiting, room for %llu", (unsigned long long)GetLE(data, 8),
+        out->says = Str8F(arena, "%llu waiting, at most %llu", (unsigned long long)GetLE(data, 8),
                           (unsigned long long)GetLE(data + 8, 8));
         break;
     }

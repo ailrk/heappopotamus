@@ -654,7 +654,11 @@ internal u32 php_fields(Proc *p, Chunk const *c, PageView const *page, Arena *ar
             Rt_FieldAdd(&f, arena, 24, 8,
                         Str8F(arena, "%u used, %u elements", (u32)GetLE(head + 24, 4), (u32)GetLE(head + 28, 4)), 0);
         if (PHP_IN(32, 8))
-            Rt_FieldAdd(&f, arena, 32, 4, Str8F(arena, "room for %u", (u32)GetLE(head + 32, 4)), 0);
+            Rt_FieldAdd(&f, arena, 32, 4,
+                        PHP_IN(24, 8)
+                            ? Str8F(arena, "%u used of %u", (u32)GetLE(head + 24, 4), (u32)GetLE(head + 32, 4))
+                            : Str8F(arena, "%u places", (u32)GetLE(head + 32, 4)),
+                        0);
         if (PHP_IN(40, 8))
             Rt_FieldAdd(&f, arena, 40, 8, Str8F(arena, "next index %lld", (long long)GetLE(head + 40, 8)), 0);
         if (PHP_IN(48, 8))

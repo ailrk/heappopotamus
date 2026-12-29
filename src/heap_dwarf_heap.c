@@ -393,7 +393,10 @@ internal b32 object_said(Census *c, DwState *s, DwHeap const *heap, u32 chunk, u
                          .size = (u32)Min(size, (u64)0xffffffff),
                          .key = Str8Copy(arena, kind->key) };
     if (kind->is_vacant) {
-        out->says = Str8F(arena, "room for %llu", (unsigned long long)(k->size / kind->size));
+        u64 places = k->size / kind->size;
+        out->says = places == 1
+                        ? Str8Lit("1 place, and nobody knows whether it is used")
+                        : Str8F(arena, "%llu places, and nobody knows how many are used", (unsigned long long)places);
         return b_true;
     }
     if (kind->kind == Type_Bytes) {
