@@ -769,7 +769,14 @@ b32 Dwarf_FrameBase(Proc *p, Mappings maps, u64 pc, u64 fp, u64 *base);
  * frame pointer; `stack`: the `len` bytes there are at sp. Adds them to `out`. True: to the outermost one. Else it ends where the
  * tables say nothing, or want a register that only the thread itself has, or after `most` */
 struct RtFrames;
-b32 Dwarf_Frames(Proc *p, Mappings maps, u64 pc, u64 sp, u8 const *stack, u64 len, u32 most, struct RtFrames *out);
+/* how far: to the outermost; not, as something there isn't known; or not, as there is more than `len` or `most` or `out` has room for */
+typedef enum {
+    Frames_Some,
+    Frames_All,
+    Frames_Past
+} FramesRead;
+FramesRead Dwarf_Frames(Proc *p, Mappings maps, u64 pc, u64 sp, u8 const *stack, u64 len, u32 most,
+                        struct RtFrames *out);
 
 /* the variables of a function's frame on a thread's stack, by its debug info: pc an address in the
  * function (where it is, in that frame), fp its frame pointer (the address of its saved one), frame the

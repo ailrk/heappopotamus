@@ -415,6 +415,11 @@ u64 Rt_LeftOutTaken(Proc *p) {
     return bytes;
 }
 
+RtStacksCut *Rt_StacksCut(Proc *p) {
+    b32 fresh;
+    return Rt_Kept(p, "stacks cut", sizeof(RtStacksCut), &fresh);
+}
+
 u32 Rt_LowerBound(u64 const *keys, u32 n, u64 key) {
     u32 lo = SortedFromKeys(keys, n, key);
     return lo;
