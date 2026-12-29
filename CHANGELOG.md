@@ -26,6 +26,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - **What is said of an object is of one moment**, in every language. A program that wrote
   over an object while its page was read could have one's number beside another's name.
   What changes all the time says so at the end of its line: `changes while it is read`.
+- **Debug info in a file beside the program is read**, as debug packages of Debian, Ubuntu or Fedora have it: types, lines and
+  the names of functions of a stripped program. It is looked for where gdb looks, by the build id and `.gnu_debuglink`, and
+  read only if it is of the very same build. Nothing is fetched.
 - The tab of all texts says from whom each is: the function that got the memory,
   a stack, a library's data. What is freed and still there is told as that.
 - By type the map says how old it is, when that is five seconds or more: `as it was

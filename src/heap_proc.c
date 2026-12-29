@@ -1140,8 +1140,15 @@ int Proc_OpenFile(Proc *p, Mapping const *m) {
     return fd;
 }
 
-/* the functions of an ELF file, from .symtab, else .dynsym; its PT_LOAD segments */
-internal void module_read(Arena *a, Module *mod, ElfFile const *file) {
+/* what was taken out of one of its files and stands beside it, as the program sees that, and as we do (when it has ended) */
+ElfFile Proc_FileBeside(Proc *p, Arena *arena, ElfFile const *file, String8 path) {
+    ElfFile beside = Elf_Beside(arena, file, Str8F(arena, "/proc/%d/root", p->pid), path);
+    return beside.there ? beside : Elf_Beside(arena, file, Str8Lit(""), path);
+}
+
+/* the functions of an ELF file, from .symtab, else .dynsym; its PT_LOAD segments. names: the file that has its symbols, itself or one
+ * beside it */
+internal void module_read(Arena *a, Module *mod, ElfFile const *file, ElfFile const *names) {
     mod->fixed = Elf_Fixed(file);
     u32 segments;
     Elf64_Phdr const *ph = Elf_Segments(file->arena, file, &segments);
@@ -1151,7 +1158,7 @@ internal void module_read(Arena *a, Module *mod, ElfFile const *file) {
             mod->loads[mod->load_count++] = (Load){ ph[i].p_vaddr, ph[i].p_offset, ph[i].p_filesz, ph[i].p_memsz };
 
     /* counted, then kept: the same bytes twice, whatever becomes of the file */
-    ElfSymbols first = Elf_Symbols(file, b_true);
+    ElfSymbols first = Elf_Symbols(names, b_true);
     u32 funcs = 0, objs = 0;
     for (ElfSymbols it = first; Elf_NextSymbol(&it);) {
         funcs += it.type == STT_FUNC;
@@ -1180,8 +1187,13 @@ internal Module *module_load(Proc *p, Mapping const *m) {
     p->modules = mod;
     ArenaTemp t = ScratchGet(&a, 1);
     ElfFile file = Elf_Open(t.arena, Proc_OpenFile(p, m));
-    if (file.there)
-        module_read(a, mod, &file);
+    if (file.there) {
+        ElfFile beside = { .fd = -1 };
+        if (!Elf_HasSection(&file, ".symtab"))
+            beside = Proc_FileBeside(p, t.arena, &file, mod->path);
+        module_read(a, mod, &file, Elf_HasSection(&beside, ".symtab") ? &beside : &file);
+        Elf_Close(&beside);
+    }
     Elf_Close(&file);
     ScratchRelease(t);
     return mod;
