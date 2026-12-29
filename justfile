@@ -59,9 +59,23 @@ srcs   := base + " " + archs + " \
            src/heap_spread.c \
            src/heap_memory.c \
            src/heap_search.c \
+           src/heap_groups.c \
+           src/heap_text.c \
+           src/heap_flow.c \
+           src/heap_shown.c \
+           src/heap_layers.c \
            src/heap_map.c \
            src/heap_types.c \
+           src/heap_pen.c \
            src/heap_page.c \
+           src/heap_page_write.c \
+           src/heap_page_source.c \
+           src/heap_page_read.c \
+           src/heap_page_panel.c \
+           src/heap_page_values.c \
+           src/heap_page_types.c \
+           src/heap_page_object.c \
+           src/heap_page_search.c \
            src/heap_serve.c \
            src/main.c"
 libs   := "-lm -lpthread -lz $(pkg-config --libs libbpf)"
