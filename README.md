@@ -353,19 +353,21 @@ the map is in it.
 - **copies**: of a hundred bytes, how many are in chunks that are copies
   of another: as big, and the same byte for byte. The first of each
   content is no copy, so the boxes' numbers add up. A call site's card
-  says it in words: `127,994 of its 200,911 chunks are copies of another:
-  10222 KB of 27 MB, 36 %.` Chunks of zeros alone are no copies; they are
-  said beside: not filled yet, or never. A pointer counts as its bytes,
-  so two structures alike aren't copies if they point to different
-  chunks. It is there by call site and by address, and counted when
-  the heap is read for what nothing points to, so it may be some seconds
-  old, and says so. In a program you attached to, chunks that were there
-  before are known only as big as malloc made them, and what stands
-  behind a text differs: there may be more copies, and the card says
-  that, too. What a runtime keeps in a heap of its own (GHC, Go, the
-  JVM, Python's small objects) isn't counted. In a call site of more than
-  a thousand blocks, a block is coloured once you zoom into it. Which
-  texts are there often, and what their copies take, the tab `texts` says.
+  says it in words: `127,994 of its 200,911 chunks are copies of
+  another: 10222 KB of 27 MB, 36 %.` Chunks of zeros alone are no
+  copies; they are said beside: not filled yet, or never. A pointer
+  counts as its bytes, so two structures alike aren't copies if they
+  point to different chunks. It is there by call site and by address,
+  and counted when the heap is read for what nothing points to, so it
+  may be some seconds old, and says so; one the program writes to just
+  then may be told as what it was for a moment. In a program you
+  attached to, chunks that were there before are known only as big as
+  malloc made them, and what stands behind a text differs: there may be
+  more copies, and the card says that, too. What a runtime keeps in a
+  heap of its own (GHC, Go, the JVM, Python's small objects) isn't
+  counted. In a call site of more than a thousand blocks, a block is
+  coloured once you zoom into it. Which texts are there often, and what
+  their copies take, the tab `texts` says.
 
 ### What a running program had before
 
