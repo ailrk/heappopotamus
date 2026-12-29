@@ -57,7 +57,7 @@
 #define HEAPS_MS 700
 #endif
 #define OLDER_MOST 1024 /* and so many older ones */
-/* What a chunk takes of our memory by the time it is on the map. All of them together get half of what the machine has left */
+/* What a chunk takes of our memory by the time it is on a window's map (300 to 450, of a million). All of them together get half of what the machine has left */
 #ifndef CHUNK_COST
 #define CHUNK_COST 400
 #endif
@@ -695,7 +695,7 @@ internal void big_chunks(Walk *w, Proc *p, u64 lo, u64 hi, b32 chained, WalkStat
         stats->left_out += hi - page;
 }
 
-Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *stats) {
+Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u64 each, u32 *count, WalkStats *stats) {
     MemZero(stats, sizeof(*stats));
     Walk w = { 0 };
     w.p = p;
@@ -706,7 +706,7 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
     w.piece = PushArrayNoZero(arena, u8, PIECE_MOST + Arch_PageSize());
     w.away = PushArray(arena, u8, PIECE_MOST / PIECE_LEAST + 1);
     u64 free = Rt_MemoryFree(); /* (0: not known) */
-    w.raw_most = free ? (u32)Min(free / 2 / CHUNK_COST, (u64)CHUNKS_MOST) : CHUNKS_MOST;
+    w.raw_most = free ? (u32)Min(free / 2 / (each ? each : CHUNK_COST), (u64)CHUNKS_MOST) : CHUNKS_MOST;
     w.pages.fd = -1;
     if (Proc_Attached(p))
         w.pages = Proc_Pages(p, arena);
