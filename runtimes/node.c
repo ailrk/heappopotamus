@@ -1051,14 +1051,14 @@ internal V8Object *v8_read(Proc *p, V8 *v, Mappings maps, Arena *arena, u32 *cou
     /* the space that owns a page: a word of the metadata that points, in most pages, to one of a few
      * things that are alike: each says its heap 8 bytes in, the same in all of them, and a small number 16
      * bytes in, its own (its id). Most and not all: one page that does not fit (none's yet, or no more) had
-     * every page told as the read-only space's */
+     * every page told as the read-only space's. Each worker thread has a heap of its own: all of them together */
     if (v->md_owner < 0) {
         u32 best = 0;
         for (u32 o = 0; o + 8 <= MD; o += 8) {
             struct {
                 u64 at, heap;
                 u32 id, pages;
-            } seen[16];
+            } seen[256];
             u32 distinct = 0, owned = 0;
             for (u32 i = 0; i < nmd; i++) {
                 u8 const *md = dst[i];
@@ -1088,18 +1088,23 @@ internal V8Object *v8_read(Proc *p, V8 *v, Mappings maps, Arena *arena, u32 *cou
                 seen[k].pages++;
             }
             /* those of one heap, no number twice: the most pages that have such an owner */
+            u32 fit = 0;
             for (u32 h = 0; h < distinct; h++) {
                 u32 pages = 0, spaces = 0, ids = 0;
-                for (u32 k = 0; k < distinct && seen[h].heap; k++)
+                b32 first = seen[h].heap != 0;
+                for (u32 k = 0; k < h && first; k++)
+                    first = seen[k].heap != seen[h].heap;
+                for (u32 k = h; k < distinct && first; k++)
                     if (seen[k].heap == seen[h].heap && seen[k].id < 32 && !(ids >> seen[k].id & 1)) {
                         ids |= 1u << seen[k].id;
                         pages += seen[k].pages;
                         spaces++;
                     }
-                if (spaces >= 2 && pages * 2 > owned && pages > best) {
-                    best = pages;
-                    v->md_owner = (i32)o;
-                }
+                fit += spaces >= 2 ? pages : 0;
+            }
+            if (fit * 2 > owned && fit > best) {
+                best = fit;
+                v->md_owner = (i32)o;
             }
         }
     }
