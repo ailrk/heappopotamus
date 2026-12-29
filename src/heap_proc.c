@@ -780,7 +780,17 @@ internal u32 proc_execs(Proc *p) {
     if (p->dead || p->report_fd >= 0)
         return p->execs;
     u8 byte;
-    if (p->mem_fd > 0 && pread(p->mem_fd, &byte, 1, (off_t)p->mem_probe) == 0) {
+    /* (asked before its memory is: what is there after that is the memory of the one that counted) */
+    u32 others = p->ring ? __atomic_load_n(&p->ring->others, __ATOMIC_ACQUIRE) : 0;
+    b32 there = p->mem_fd > 0 && pread(p->mem_fd, &byte, 1, (off_t)p->mem_probe) != 0;
+    if (there && others && !p->execs) {
+        /* Its memory never went, and yet the tap says that it is in another program: that one was there already as its memory was
+         * noted for the first time (a wrapper starts it within milliseconds) */
+        p->execs++;
+        p->modules = 0;
+        p->sym_count = 0;
+    }
+    if (p->mem_fd > 0 && !there) {
         /* (its memory is gone: by an exec if it has another now. One that was killed or crashed has
          * none, and is no other program: it is gone, and told as that) */
         ArenaTemp t = ScratchGet(0, 0);
@@ -813,9 +823,9 @@ internal u32 proc_execs(Proc *p) {
             maps = proc_file(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid));
             another = Str8FindSubstr(maps, ring) == STR8_NOT_FOUND;
         }
-        b32 mapped = maps.size > 0, there = fd >= 0 && mapped && pread(fd, &byte, 1, (off_t)probe) != 0;
+        b32 mapped = maps.size > 0, stays = fd >= 0 && mapped && pread(fd, &byte, 1, (off_t)probe) != 0;
         ScratchRelease(t);
-        if (!there) {
+        if (!stays) {
             /* (in the middle of an exec, or gone: asked again the next time) */
             if (fd >= 0)
                 close(fd);
