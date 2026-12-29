@@ -119,6 +119,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   fields and who holds it; in C, C++ and Rust also what its bytes can be read as and
   where it was allocated. What can be changed at its type can be changed there. Before,
   it had one page, with its bytes at the very end.
+- Python by type: pages, and looks with an object chosen, come faster (0.05 s of 0.25 with
+  300,000 objects): the program's code is only read where it is asked who made what.
 - By type, an object you follow lies in its own place among the others of its type. Of a
   type with more than 5,000 it lay across the boxes of its thousands.
 - Go by type: an array says what is in it and how much of it its slice uses,
