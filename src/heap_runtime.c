@@ -377,13 +377,25 @@ String8 Rt_Text(Arena *arena, u8 const *bytes, u64 len, u64 max) {
     return Str8(out, shown + (shown < len ? 3 : 0));
 }
 
+/* In place as long as nothing else was put into the arena behind it: a list copied at each doubling left all its smaller copies
+ * there, as big together as the list. No more than CHUNKS_MOST, though what is read of a program says otherwise */
 void Rt_ChunkAdd(RtChunks *chunks, Arena *arena, Chunk chunk) {
+    enum {
+        CHUNKS_FIRST = 4096,
+        CHUNKS_STEP = 1 << 16,
+        CHUNKS_MOST = 1 << 26
+    };
+    if (chunks->count >= CHUNKS_MOST)
+        return;
     if (chunks->count == chunks->cap) {
-        u32 cap = chunks->cap ? chunks->cap * 2 : 4096;
-        Chunk *more = PushArrayNoZero(arena, Chunk, cap);
-        MemCopy(more, chunks->items, (usize)chunks->count * sizeof(Chunk));
-        chunks->items = more;
-        chunks->cap = cap;
+        b32 last = chunks->cap && (u8 *)(chunks->items + chunks->cap) == arena->base + ArenaPos(arena);
+        u32 more = !chunks->cap ? CHUNKS_FIRST : last ? Min(chunks->cap, (u32)CHUNKS_STEP) : chunks->cap;
+        Chunk *grown = PushArrayNoZero(arena, Chunk, last ? more : chunks->cap + more);
+        if (!last) {
+            MemCopy(grown, chunks->items, (usize)chunks->count * sizeof(Chunk));
+            chunks->items = grown;
+        }
+        chunks->cap += more;
     }
     chunks->items[chunks->count++] = chunk;
 }
