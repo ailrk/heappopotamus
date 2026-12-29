@@ -75,6 +75,23 @@ field() { # the records of type $1
     grep "^$1$tab" "$t/idx" || true
 }
 
+# of a heap too big to be held while it is counted by type the map says that it doesn't tell what leads to what: the runtime's
+# plugin built once more, to hold 64 KB at the most; and as it is it says nothing of it
+#   unlinked RUNTIME PROGRAM ARG...
+unlinked() {
+    runtime=$1
+    shift
+    mkdir -p "$t/held-$runtime/heappopotamus/runtimes"
+    out="it does not build"
+    if ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc '-DHELD_MOST=(64u << 10)' "runtimes/$runtime.c" \
+        -o "$t/held-$runtime/heappopotamus/runtimes/$runtime.so" 2> "$t/cut.err"; then
+        out="$(XDG_CONFIG_HOME="$t/held-$runtime" "$hp" index --after 3000 --by-type "$@" 2>/dev/null | grep -o "What leads to what isn't told: this heap has more than 64 KB" | sort -u)"
+        out="$out|$("$hp" index --after 3000 --by-type "$@" 2>/dev/null | grep -c "What leads to what isn't told")"
+    fi
+    check "$runtime: by type: of a heap too big to be held it is said that what leads to what isn't told ($out)" \
+        '[ "$out" = "What leads to what isn'"'"'t told: this heap has more than 64 KB|0" ]'
+}
+
 # of a heap too big to be read whole the map says at its top how much is left out, and shows the rest: the runtime's plugin
 # built once more, to read 2 MB at the most
 #   left_out RUNTIME LANGUAGE REGION PROGRAM ARG...
@@ -303,6 +320,7 @@ if [ -x dist/toy-hs ]; then
         check "ghc: with the info table map, each closure's type, the binding that made it, where ($out)" '[ -z "$out" ]'
     fi
     # one that collects all the time, with much more that is new than what stays: what stays is read between two collections
+    unlinked ghc dist/toy-hs
     if command -v ghc > /dev/null && ghc -O -threaded -rtsopts -outputdir "$t/hs-threads" -o "$t/toy-hs-threads" toys/hs/Threads.hs > "$t/hs-threads.log" 2>&1; then
         # (a look may still fall into a collection; the map looks again each second: here, too, till it came twice)
         for nursery in 32 4; do # (4 MB is what a program has by itself: hundreds of collections a second)
@@ -481,6 +499,15 @@ if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x 
         out=$(python3 tests/jvm_shift.py "$hp" "$t/badgrain.so" "$jbin/java" -XX:+UseG1GC -cp "$t/java" Toy 2>&1)
         check "jvm: a size of its regions that can't be is asked for again; if it stays so, the map says why its heap isn't read ($out)" '[ -z "$out" ]'
     fi
+    # what leads to what: not told of a heap too big to be held, nor beyond so many pairs of types, and both are said
+    unlinked jvm "$jbin/java" -cp "$t/java" Toy
+    awk 'BEGIN { n = 260; print "import java.util.*; class Many { static Object[] all = new Object[" n "];"
+        for (i = 0; i < n; i++) { printf "static class K%d {", i; for (j = 0; j < n; j++) printf " K%d f%d;", j, j; print " }" }
+        print "public static void main(String[] a) throws Exception { for (int i = 0; i < " n "; i++) all[i] = Class.forName(\"Many$K\" + i).getDeclaredConstructor().newInstance();"
+        print "for (Object o : all) for (var f : o.getClass().getDeclaredFields()) f.set(o, all[Integer.parseInt(f.getName().substring(1))]);"
+        print "Thread.sleep(100000); } }" }' > "$t/Many.java"
+    out=$("$jbin/javac" -d "$t/many" "$t/Many.java" 2>&1 && "$hp" index --after 9000 --by-type "$jbin/java" -cp "$t/many" Many 2>/dev/null | grep -c "is told only of the first 65,536 pairs of types that were met\.") || true
+    check "jvm: by type: of more than 65,536 pairs of types it is said that not all are told (got: $out)" '[ "$out" = 1 ]'
     out=$(python3 tests/moves.py "$hp" "Java heap" "$jbin/java" -cp "$t/java" Toy 2>&1)
     check "jvm: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
 else

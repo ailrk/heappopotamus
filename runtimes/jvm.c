@@ -1892,8 +1892,10 @@ internal void type_count(JvmCensus *c, u32 of, u64 size, b32 young) {
     *(young ? &type->young_bytes : &type->bytes) += size;
 }
 
-#define JVM_HELD MB(512)                /* a heap up to this is held whole while it is looked at */
-#define JVM_ROOM (JVM_HELD * 4 + GB(4)) /* reserved for that, not used */
+#ifndef HELD_MOST         /* (tests/run.sh builds it with less) */
+#define HELD_MOST MB(512) /* a heap up to this is held whole while it is looked at */
+#endif
+#define JVM_ROOM ((u64)HELD_MOST * 4 + GB(4)) /* reserved for that, not used */
 
 /* The end of each thread's buffer that isn't used yet. A buffer isn't cleared when it is handed out: what stood there before
  * the last collection still does, and looks like objects */
@@ -2027,9 +2029,9 @@ internal b32 heap_held(Proc *p, Jvm *j, u64 ms, b32 wait_small, Arena *data, Jvm
     u64 last = spaces_size(jvm_spaces(p, j, about.arena));
     ScratchRelease(about);
     /* (what is read right after a collection is little; and a try that comes too late has touched the rest) */
-    JvmRoom room = { .size = Min(last * 2, (u64)JVM_HELD) + MB(1) };
+    JvmRoom room = { .size = Min(last * 2, (u64)HELD_MOST) + MB(1) };
     room.bytes = PushArrayNoZero(data, u8, room.size);
-    for (u64 k = 0; k < Min(last, (u64)MB(32)); k += 4096)
+    for (u64 k = 0; k < Min(Min(last, room.size), (u64)MB(32)); k += 4096)
         room.bytes[k] = 0;
     *much = b_false;
     for (u32 times = 0; times < 4 || OS_NowMs() < until; times++) {
@@ -2037,11 +2039,11 @@ internal b32 heap_held(Proc *p, Jvm *j, u64 ms, b32 wait_small, Arena *data, Jvm
         u32 collections = jvm_collections(p, j); /* (before the spaces: they are of this moment, too) */
         JvmSpaceList spaces = jvm_spaces(p, j, data);
         last = spaces_size(spaces);
-        *much = last > JVM_HELD;
+        *much = last > HELD_MOST;
         u64 kept = 0;
         for (u32 i = 0; i < spaces.count; i++)
             kept += spaces.items[i].young ? 0 : spaces.items[i].top - spaces.items[i].lo;
-        if (!last || (*much && !(wait_small && j->often && kept <= JVM_HELD / 2)))
+        if (!last || (*much && !(wait_small && j->often && kept <= HELD_MOST / 2)))
             return b_false; /* (nothing there: it only begins or ends, or its heap isn't where we think) */
         if (!*much && heap_read(p, j, spaces, collections, room, data, r))
             return b_true;
@@ -2114,7 +2116,7 @@ internal void held_by_own(Proc *p, Jvm *j, JvmCensus *c, JvmRead const *r, HeapT
 /* the types of a heap that is held */
 internal void count_held(Proc *p, Jvm *j, JvmCensus *c, JvmRead const *r, Arena *arena, HeapTypes *out) {
     enum {
-        LINKS = 1 << 16
+        LINKS = HEAP_LINKS_MOST
     };
     ArenaTemp t = ScratchGet(&arena, 1);
     JvmLinks links = { .cap = LINKS, .by_pair = Rt_CacheMake(t.arena, 2 * LINKS) };
@@ -2194,7 +2196,9 @@ internal b32 jvm_count(Proc *p, Jvm *j, Arena *arena, HeapTypes *out) {
     out->types = PushArrayNoZero(arena, HeapType, c->count + 1);
     MemCopy(out->types, c->types, c->count * sizeof(HeapType));
     out->count = c->count;
-    out->told = Str8Lit(JVM_TOLD);
+    out->told = !much ? Str8Lit(JVM_TOLD)
+                      : Str8F(arena, "%s What leads to what isn't told: this heap has more than %.*s.", JVM_TOLD,
+                              Str8Expand(Rt_SizeText(arena, HELD_MOST)));
     return b_true;
 }
 

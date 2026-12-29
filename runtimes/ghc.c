@@ -24,7 +24,10 @@
  * name is at a 32-bit offset from the info pointer, kept 24 bytes before it.
  */
 
-#define GHC_MBLOCK      (1ull << 20)
+#define GHC_MBLOCK (1ull << 20)
+#ifndef HELD_MOST         /* (tests/run.sh builds it with less) */
+#define HELD_MOST MB(512) /* a heap up to this is held whole while it is counted, for what leads to what */
+#endif
 #define GHC_BLOCK       4096ull
 #define GHC_FIRST_BLOCK 4
 #define GHC_BDESCR      64
@@ -1612,7 +1615,7 @@ internal void reading_index(GhcReading *r, Arena *arena) {
  * they were walked (ghc_collections), 0 if that isn't known */
 internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, b32 strict, u64 walked, Arena *arena, HeapTypes *out) {
     enum {
-        LINKS = 1 << 16
+        LINKS = HEAP_LINKS_MOST
     };
     MemZero(out, sizeof(*out));
     b32 fresh;
@@ -1633,7 +1636,7 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, b32 strict, u64 walk
         return b_false;
     }
     /* held whole while it is counted, for what points to what; a heap past that is counted without its links */
-    b32 linked = reading.total <= MB(512) && read->blocks <= (1u << 24);
+    b32 linked = reading.total <= HELD_MOST && read->blocks <= (1u << 24);
 
     u64 room_young = 0, room_old = 0, room_slots = 0, sizes = 0;
     Arena *data = ArenaAlloc((linked ? reading.total + (u64)n * 24 : (u64)MB(64)) + GB(5));
@@ -1724,7 +1727,9 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, b32 strict, u64 walk
     out->count = c->count;
     out->links = links.items;
     out->link_count = links.count;
-    out->told = Str8Lit(GHC_TOLD);
+    out->told = linked ? Str8Lit(GHC_TOLD)
+                       : Str8F(arena, "%s. What leads to what isn't told: this heap has more than %.*s", GHC_TOLD,
+                               Str8Expand(Rt_SizeText(arena, HELD_MOST)));
     out->values_told = Str8Lit(
         "GHC doesn't keep what a number is that an object has in itself (a strict field), and here not every one is "
         "told by "
@@ -1855,7 +1860,7 @@ internal b32 moment_begin(GhcMoment *m, Proc *p, Chunk const *chunks, u32 n, Are
             GhcHeap const *walk = walk_of(p, chunks, n);
             b32 listed = !m->when || (walk && walk->walked == m->when),
                 kept = !m->when || (walk && walk->big == m->reading.big);
-            if (kept && m->reading.total <= MB(512) && m->reading.read.blocks <= (1u << 24)) {
+            if (kept && m->reading.total <= HELD_MOST && m->reading.read.blocks <= (1u << 24)) {
                 m->data = ArenaAlloc(m->reading.total + (u64)n * 24 + GB(1));
                 reading_old(&m->reading, m->data);
                 u64 big, now = ghc_collections_of(p, &big);
