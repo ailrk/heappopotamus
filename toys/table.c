@@ -11,8 +11,8 @@ struct table {
     struct item *slots[70000];
 };
 
-static struct item *all[70000];
-static struct table *table;
+struct item *all[70000];
+struct table *table; /* (no `static` ones: nobody reads them, and gcc would leave them out) */
 
 /* (its lines say no type: only the pointers do) */
 static void *bytes(size_t size) {

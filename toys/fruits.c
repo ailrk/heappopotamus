@@ -1,4 +1,5 @@
-/* fruits: four types, and nothing ever changes. tests/ids.py goes from one to the next: whose box has which id */
+/* fruits: four types, and nothing ever changes. tests/ids.py goes from one to the next: whose box has which id. (The arrays are no `static`
+ * ones: nobody reads them, and gcc would leave them out) */
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -18,10 +19,10 @@ struct drum {
     short d[70];
 };
 
-static struct apple *apples[300];
-static struct brick *bricks[10];
-static struct coin *coins[300];
-static struct drum *drums[300];
+struct apple *apples[300];
+struct brick *bricks[10];
+struct coin *coins[300];
+struct drum *drums[300];
 
 #define MAKE(all, count, from)                                                                                         \
     for (int i = 0; i < (count); i++) {                                                                                \
