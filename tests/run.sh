@@ -2079,6 +2079,20 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
             kill "$big" 2> /dev/null
         done
     fi
+    # what it says of a program with no malloc to tap, whose heap each look reads: not that there was nothing
+    for prog in "$toy" "$t/toy-go"; do
+        [ -x "$prog" ] || continue
+        "$prog" > /dev/null 2>&1 &
+        going=$!
+        sleep 0.5
+        out=$({ msg open "$going"; msg refresh ""; } | "$att" serve 2> /dev/null | tr -d '\0' | grep -ao "attached to .*" | head -1 | cut -c1-120)
+        case $prog in
+            "$toy") said="malloc's heap had \*\*[1-9]" ;;
+            *) said=", a Go program: it has no malloc to tap" ;;
+        esac
+        check "attach: it says whose heap was walked, of $(basename "$prog") ($out)" 'echo "$out" | grep -q "$said"'
+        kill "$going" 2> /dev/null
+    done
     # what the program maps itself: of a program that does so after it is attached to
     printf '#include <sys/mman.h>\n#include <unistd.h>\nvolatile char *last;\n__attribute__((noinline)) void pool_new(void) { char *p = mmap(0, 768 << 10, 3, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); *p = 1; last = p; }\nint main(void) { sleep(1); for (int i = 0; i < 300; i++) { usleep(200000); if (i < 3) pool_new(); } }\n' > "$t/maps.c"
     if ${CC:-cc} -O1 -g -fno-omit-frame-pointer -D_GNU_SOURCE -o "$t/maps" "$t/maps.c" 2> /dev/null; then
