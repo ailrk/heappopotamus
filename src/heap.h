@@ -322,6 +322,8 @@ void Model_CatchUp(Model *m);
 void Model_FedBy(Model *m, void (*up_to_now)(void *ctx), void *ctx);
 /* is a chunk of a look still the one it was, and not freed, or another in its place? */
 b32 Model_Lives(Model *m, Chunk const *c);
+/* the same of many: gone[i], by chunk */
+void Model_Gone(Model *m, Chunk const *chunks, u32 count, u8 *gone);
 /* every chunk known dropped: the program became another (exec), and they were the first one's */
 void Model_Forget(Model *m);
 /* Is the tap in the program that is there now, and has the ring's word been read that it is another? Then what the first one had
