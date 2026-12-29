@@ -1338,10 +1338,6 @@ internal void stats_of(Session *s, Arena *arena, Out *o) {
     if (s->bpf)
         stat_row(o, heap, Str8Lit("lost"), Str8F(arena, "%llu", (unsigned long long)Bpf_Lost(s->bpf)), -1, Str8(0, 0),
                  Str8Lit("events the probes' ring had no room for"));
-    String8 old = Map_TypesOld(s->map);
-    if (old.size)
-        stat_row(o, heap, Str8Lit("as it was"), old, -1, Str8Lit("."),
-                 Str8Lit("by type a big heap is read only now and then: so old is what the map shows"));
     /* by type: what all of its memory is made of */
     u32 part_count = 0;
     u64 resident = 0;
@@ -1357,6 +1353,10 @@ internal void stats_of(Session *s, Arena *arena, Out *o) {
     String8 by = s->view == View_Type   ? Str8Lit("by type")
                  : s->view == View_Site ? Str8Lit("by call site")
                                         : Str8Lit("by region");
+    String8 old = Map_TypesOld(s->map);
+    if (old.size)
+        stat_row(o, by, Str8Lit("as it was"), old, -1, Str8Lit("."),
+                 Str8Lit("by type a big heap is read only now and then: so old is what the map shows"));
     /* (objects are weighed against all on the map: `live` is malloc's, and a runtime's heap may be no part of it) */
     b32 objects = Map_OfObjects(s->map);
     u64 whole = objects ? 0 : live;
