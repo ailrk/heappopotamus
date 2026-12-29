@@ -8,6 +8,7 @@
 #   ubuntu      without nix, as the release binaries are built (`just package`),
 #               then the tests against it (Python and Go there are used too)
 # The suite takes an hour on one machine: the last three jobs run it on three each, a third of its parts on each (tests/parts.py).
+# So each has seen only a part of it: `ci` is green when every job is, and no single one stands for the suite.
 # Attaching for real needs `just caps` (root), so those tests are skipped here.
 name: ci
 
