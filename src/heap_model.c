@@ -19,11 +19,19 @@
 #include <pthread.h>
 #include <time.h>
 
-/* open addressing, linear probing; addr 0 is a free slot */
+/* The chunks one after another, in no order, and where each is by its address: open addressing, linear probing. (A slot is of
+ * 8 bytes, not a chunk's 40: three to seven in ten are free) */
 typedef struct {
-    Arena *arena;
-    Chunk *slots;
-    u64 cap, count; /* cap: a power of two */
+    u32 hash; /* of its address */
+    u32 at;   /* the chunk's place + 1; 0: free */
+} ChunkSlot;
+typedef struct {
+    Arena *arena;  /* the chunks, nothing else */
+    Chunk *chunks; /* = the arena's start */
+    u32 count;
+    Arena *slot_arena;
+    ChunkSlot *slots;
+    u64 cap; /* a power of two */
 } ChunkTable;
 
 typedef struct {
@@ -67,53 +75,81 @@ internal u64 hash_u64(u64 x) {
 
 /* ---- chunks by address ---- */
 
+internal void chunks_slots(ChunkTable *t, u64 cap) {
+    t->slot_arena = ArenaAlloc(GB(64));
+    t->cap = cap;
+    t->slots = PushArray(t->slot_arena, ChunkSlot, cap);
+}
+
 internal void chunks_init(ChunkTable *t, u64 cap) {
     t->arena = ArenaAlloc(GB(64));
-    t->cap = cap;
+    t->chunks = (Chunk *)(void *)t->arena->base;
     t->count = 0;
-    t->slots = PushArray(t->arena, Chunk, cap);
+    chunks_slots(t, cap);
 }
 
-internal Chunk *chunks_slot(ChunkTable *t, u64 addr) {
-    u64 mask = t->cap - 1;
-    for (u64 i = hash_u64(addr) & mask;; i = (i + 1) & mask)
-        if (t->slots[i].addr == addr || t->slots[i].addr == 0)
-            return &t->slots[i];
+internal void chunks_release(ChunkTable *t) {
+    ArenaRelease(t->arena);
+    ArenaRelease(t->slot_arena);
 }
 
-internal void chunks_put(ChunkTable *t, Chunk c);
+/* its slot, or the free one where it would be */
+internal u64 chunks_slot(ChunkTable const *t, u64 addr) {
+    u32 hash = (u32)hash_u64(addr);
+    u64 mask = t->cap - 1, i = hash & mask;
+    while (t->slots[i].at && (t->slots[i].hash != hash || t->chunks[t->slots[i].at - 1].addr != addr))
+        i = (i + 1) & mask;
+    return i;
+}
+
+/* 0: there is none at that address */
+internal Chunk *chunks_at(ChunkTable const *t, u64 addr) {
+    u32 at = t->slots[chunks_slot(t, addr)].at;
+    return at ? &t->chunks[at - 1] : 0;
+}
 
 internal void chunks_grow(ChunkTable *t) {
     ChunkTable old = *t;
-    chunks_init(t, old.cap * 2);
-    for (u64 i = 0; i < old.cap; i++)
-        if (old.slots[i].addr)
-            chunks_put(t, old.slots[i]);
-    ArenaRelease(old.arena);
+    chunks_slots(t, old.cap * 2);
+    u64 mask = t->cap - 1;
+    for (u64 k = 0; k < old.cap; k++) {
+        if (!old.slots[k].at)
+            continue;
+        u64 i = old.slots[k].hash & mask;
+        while (t->slots[i].at)
+            i = (i + 1) & mask;
+        t->slots[i] = old.slots[k];
+    }
+    ArenaRelease(old.slot_arena);
 }
 
 /* in, or in place of the one at its address */
 internal void chunks_put(ChunkTable *t, Chunk c) {
-    /* seven slots in ten filled before it is doubled: at half, a table for a million chunks was of four
-     * million slots, 200 MB, where two million do (a look-up passes two or three slots at most times) */
-    if ((t->count + 1) * 10 > t->cap * 7)
+    /* (seven slots in ten filled before it is doubled: a look-up passes two or three at most times) */
+    if ((t->count + 1ull) * 10 > t->cap * 7)
         chunks_grow(t);
-    Chunk *s = chunks_slot(t, c.addr);
-    if (!s->addr)
-        t->count++;
-    *s = c;
+    u64 i = chunks_slot(t, c.addr);
+    if (!t->slots[i].at) {
+        PushArrayNoZero(t->arena, Chunk, 1);
+        t->slots[i] = (ChunkSlot){ (u32)hash_u64(c.addr), ++t->count };
+    }
+    t->chunks[t->slots[i].at - 1] = c;
 }
 
-/* the chunk taken out (size 0 if it was not there); later slots of its run shift back */
+/* the chunk taken out (size 0 if it was not there); later slots of its run shift back, and the last chunk comes in its place */
 internal Chunk chunks_take(ChunkTable *t, u64 addr) {
-    Chunk *s = chunks_slot(t, addr);
-    Chunk was = *s;
-    if (!s->addr)
-        return was;
+    u64 hole = chunks_slot(t, addr);
+    u32 at = t->slots[hole].at;
+    if (!at)
+        return (Chunk){ 0 };
+    Chunk was = t->chunks[at - 1];
+    if (at != t->count) {
+        t->slots[chunks_slot(t, t->chunks[t->count - 1].addr)].at = at;
+        t->chunks[at - 1] = t->chunks[t->count - 1];
+    }
     u64 mask = t->cap - 1;
-    u64 hole = (u64)(s - t->slots);
-    for (u64 i = (hole + 1) & mask; t->slots[i].addr; i = (i + 1) & mask) {
-        u64 home = hash_u64(t->slots[i].addr) & mask;
+    for (u64 i = (hole + 1) & mask; t->slots[i].at; i = (i + 1) & mask) {
+        u64 home = t->slots[i].hash & mask;
         /* it may move back to the hole if its home is not between the hole and it */
         b32 stays = hole <= i ? (hole < home && home <= i) : (hole < home || home <= i);
         if (!stays) {
@@ -121,9 +157,15 @@ internal Chunk chunks_take(ChunkTable *t, u64 addr) {
             hole = i;
         }
     }
-    MemZero(&t->slots[hole], sizeof(Chunk));
-    t->count--;
+    t->slots[hole] = (ChunkSlot){ 0 };
+    ArenaPopTo(t->arena, (usize)--t->count * sizeof(Chunk));
     return was;
+}
+
+internal void chunks_forget(ChunkTable *t) {
+    MemZero(t->slots, t->cap * sizeof(ChunkSlot));
+    t->count = 0;
+    ArenaClear(t->arena);
 }
 
 /* ---- stacks, each kept once ---- */
@@ -211,8 +253,7 @@ internal void mapped_cut(Model *m, u64 addr, u64 len) {
 
 /* (the lock is held) */
 internal void model_forget(Model *m) {
-    MemZero(m->chunks.slots, m->chunks.cap * sizeof(Chunk));
-    m->chunks.count = 0;
+    chunks_forget(&m->chunks);
     ArenaPopTo(m->mapped_arena, ArenaPos(m->mapped_arena) - m->mapped_count * sizeof(Chunk));
     m->mapped_count = 0;
     m->stats.live = 0;
@@ -265,8 +306,8 @@ internal void model_take(Model *m, TapEvent *e) {
      * That one's word is taken, as for a program whose upper one isn't watched */
     u32 by = TAP_ALLOCATOR(e->kind);
     if ((kind == Tap_Alloc || kind == Tap_Free) && by < 64 && m->over >> by & 1) {
-        Chunk const *there = chunks_slot(&m->chunks, e->addr);
-        if (there->addr == e->addr && there->allocator != by && (kind == Tap_Free || there->size >= e->size))
+        Chunk const *there = chunks_at(&m->chunks, e->addr);
+        if (there && there->allocator != by && (kind == Tap_Free || there->size >= e->size))
             return;
     }
     if (kind == Tap_Alloc) {
@@ -385,7 +426,7 @@ u32 Model_Seed(Model *m, Chunk const *chunks, u32 count, u64 left_out) {
     u32 stack = stacks_id(&m->stacks, &none);
     u32 added = 0;
     for (u32 i = 0; i < count; i++) {
-        if (chunks_slot(&m->chunks, chunks[i].addr)->addr)
+        if (chunks_at(&m->chunks, chunks[i].addr))
             continue; /* seen allocated since the events started: what the event says is better */
         Chunk c = chunks[i];
         c.born_ns = BORN_BEFORE;
@@ -407,7 +448,7 @@ void Model_Stop(Model *m) {
     __atomic_store_n(&m->stop, b_true, __ATOMIC_RELEASE);
     if (m->threaded)
         pthread_join(m->thread, 0);
-    ArenaRelease(m->chunks.arena);
+    chunks_release(&m->chunks);
     ArenaRelease(m->stacks.arena);
     ArenaRelease(m->mapped_arena);
     if (m->stacks.slot_arena)
@@ -503,10 +544,9 @@ void Model_CatchUp(Model *m) {
 
 Chunk Model_At(Model *m, u64 addr) {
     pthread_mutex_lock(&m->lock);
-    Chunk c = addr ? *chunks_slot(&m->chunks, addr) : (Chunk){ 0 };
+    Chunk const *there = chunks_at(&m->chunks, addr);
+    Chunk c = there ? *there : (Chunk){ 0 };
     pthread_mutex_unlock(&m->lock);
-    if (c.addr != addr)
-        MemZero(&c, sizeof(c));
     return c;
 }
 
@@ -518,11 +558,9 @@ b32 Model_Lives(Model *m, Chunk const *c) {
 
 Chunk *Model_Snapshot(Model *m, Arena *arena, u32 *count, ModelStats *stats) {
     pthread_mutex_lock(&m->lock);
-    Chunk *out = PushArrayNoZero(arena, Chunk, m->chunks.count + 1);
-    u32 n = 0;
-    for (u64 i = 0; i < m->chunks.cap; i++)
-        if (m->chunks.slots[i].addr)
-            out[n++] = m->chunks.slots[i];
+    u32 n = m->chunks.count;
+    Chunk *out = PushArrayNoZero(arena, Chunk, n + 1);
+    MemCopy(out, m->chunks.chunks, (usize)n * sizeof(Chunk));
     if (stats)
         *stats = m->stats;
     pthread_mutex_unlock(&m->lock);
