@@ -265,7 +265,8 @@ internal int cmd_index(int argc, char **argv) {
             clock_gettime(CLOCK_MONOTONIC, &now);
             m = Model_Make((u64)now.tv_sec * 1000000000ull + (u64)now.tv_nsec);
             WalkStats ws;
-            bpf = Bpf_Begin(p, m, arena, &ws, &error);
+            b32 whole = view != View_Type && !types && !values.size;
+            bpf = Bpf_Begin(p, m, arena, whole ? WALK_FOR_INDEX : 0, &ws, &error);
             if (bpf)
                 OS_EPrintF("heappopotamus: attached to %d; its heap had %u chunks (%u heaps, %u cached taken out, %u "
                            "mmapped)\n",
@@ -401,7 +402,7 @@ internal int cmd_walkcheck(int argc, char **argv) {
     u32 n_tap = 0, n_walk = 0;
     Chunk *tap = Model_Snapshot(m, arena, &n_tap, 0);
     WalkStats ws;
-    Chunk *walk = Heap_Walk(p, Proc_Maps(p, arena), arena, &n_walk, &ws);
+    Chunk *walk = Heap_Walk(p, Proc_Maps(p, arena), arena, 0, &n_walk, &ws);
     Proc_Resume(p);
     Sort(walk, n_walk, sizeof(Chunk), addr_cmp, 0);
 

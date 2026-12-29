@@ -80,7 +80,7 @@ int main(void) {
         u64 before = status_kb(pid, "VmPTE"), in_swap = 0;
         Look look = { .maps = Proc_Maps(p, arena) };
         WalkStats walked;
-        look.chunks = Heap_Walk(p, look.maps, arena, &look.count, &walked);
+        look.chunks = Heap_Walk(p, look.maps, arena, 0, &look.count, &walked);
         look.site = PushArray(arena, u32, look.count + 1);
         look.sites = PushArray(arena, Site, 1);
         look.site_count = 1;

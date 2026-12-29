@@ -87,7 +87,7 @@ internal b32 one_wrong(b32 thread) {
     if (p) {
         u32 count, big = 0, small = 0;
         WalkStats stats;
-        Chunk *chunks = Heap_Walk(p, Proc_Maps(p, arena), arena, &count, &stats);
+        Chunk *chunks = Heap_Walk(p, Proc_Maps(p, arena), arena, 0, &count, &stats);
         for (u32 c = 0; c < count; c++) {
             for (u32 i = 0; i < BIG; i++)
                 big += chunks[c].addr == (u64)(usize)made.big[i] && chunks[c].size >= 200000 + i * 70001;
