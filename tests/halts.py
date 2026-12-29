@@ -215,10 +215,12 @@ def a_chunk():
                 if mem.read(4) == bytes(4):
                     return i
     return ""
-# (each lives for some milliseconds. As the program runs, the one on the map is gone when it is asked for, and its address another's)
+# (each lives for some milliseconds, on a slow machine for some hundred. The map is of the last look: a while after it the one on it is
+# gone as it is asked for, and its address another's. If it is there still, the program is halted at it, rightly: then a longer while)
 gone = False
-for _ in range(10):
+for n in range(10):
     chunk = a_chunk()
+    time.sleep(min(0.05 * 2**n, 3))
     if chunk and s.tab(chunk)[1] and s.set(chunk, 0, "yes")[0] == "1":
         end = time.time() + 2
         while time.time() < end and not gone and len(s.look()) == 3:
@@ -228,6 +230,7 @@ for _ in range(10):
         break
     if chunk:
         s.set(chunk, 0, "no")
+    s.look("paused halt") # (halted, it stands until the window has paused)
     s.look()
 expect("a block that is gone is said to be, and its address's next one isn't taken for it", gone, s.told)
 # in a pause it is there still. (Its thread may be in free already, and be through before it is judged: then another one)
