@@ -479,7 +479,9 @@ typedef struct {
     b32 counted;     /* what nobody uses any more is let go at once (Python): there are no dead ones among them */
     u64 malloc_bytes,
         malloc_count; /* of chunks of malloc's that are counted among the types, not to be counted twice */
-    String8 hint;     /* where what is not computed yet is made isn't known: how it can be; empty: it is known */
+    /* where what is not computed yet is made isn't known: how it can be; empty: it is known. If by_file: why more isn't known of those
+     * of no known type */
+    String8 hint;
     /* With `false`: it is at it, and so many of a hundred parts are done (1 to 99). It is asked again at the next look, and
      * goes on */
     u32 working;

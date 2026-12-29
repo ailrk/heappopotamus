@@ -145,6 +145,10 @@ internal void census_told(Census *c, DwState *s, Proc *p, Arena *arena, HeapType
     out->by_file = b_true;
     out->counted = b_true; /* (what was not freed is there, whether anybody uses it or not) */
     out->told = Census_WhoseTold(c, arena);
+    if (c->cut)
+        out->hint =
+            Str8Lit("Of an array with very many pointers only the first 131,072 are followed: what the others lead to "
+                    "may be here.");
 }
 
 internal HeapKept *heap_kept(Proc *p) {

@@ -173,6 +173,7 @@ typedef struct {
     RtCache inside; /* places inside chunks gone on from */
     RtCache rings;  /* the places that lists' last nodes lead back to */
     WalkStage stage;
+    b32 cut; /* an object has more pointers than are followed (PTRS_MOST), or is bigger than is read of one (ONE_MOST) */
     b32 frames_in, weak_too;
     u32 rounds, linked, linked_at; /* so many chunks, and of the next so many objects */
 } Census;

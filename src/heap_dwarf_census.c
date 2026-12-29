@@ -289,6 +289,7 @@ Kind *Kind_WithPtrs(Census *c, DwState *s, u32 kind) {
         if (count)
             MemCopy(k->ptrs, found, count * sizeof(KindPtr));
         k->ptr_count = count;
+        c->cut = c->cut || count >= PTRS_MOST || (count && k->size > ONE_MOST);
         k->looked = b_true;
         ScratchRelease(t);
     }

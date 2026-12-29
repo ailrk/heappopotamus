@@ -1112,6 +1112,9 @@ internal void tree_make(Map *map, Tree *t, TypesKept *k, u32 *item_of_row, Look 
                             Str8Lit("Nothing in the program says for sure what these are, so they are here by the "
                                     "function that made them."));
                 t->items[unknown].order = UNKNOWN;
+                if (k->said.by_file && k->said.hint.size)
+                    t->items[unknown].label =
+                        Str8F(arena, "%.*s %.*s", Str8Expand(t->items[unknown].label), Str8Expand(k->said.hint));
             }
             parent = unknown;
         } else if (is->whose != Whose_Runtime && is->kind == Type_Thunk && !sites) {
