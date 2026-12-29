@@ -21,9 +21,12 @@ def escape(s):
     return s.replace("\\", "\\\\").replace(T, "\\t").replace(NL, "\\n")
 
 class Source:
+    made = 0
+
     def __init__(self, *args, what=moving):
         self.view = ["0", "0", "30000", "30000", "0.05", "", "150"]
-        self.file = os.path.join(folder, "counts")
+        Source.made += 1 # (each its own: one that runs beside would move the other's)
+        self.file = os.path.join(folder, f"counts{Source.made}")
         with open(self.file, "wb") as f:
             f.write(bytes(4096))
         self.p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -150,6 +153,34 @@ s.look("paused halt")
 got = s.look("paused")
 expect("`halt` taken away: it goes on", len(got) == 3 and s.goes_on(), got)
 s.look()
+
+# told to go on while a long answer is made: it does at once, and not after it
+big = Source("big")
+big.look("paused halt")
+big.ask("grain", "type")
+def send(word, body):
+    big.p.stdin.write(f"{word}\t{len(body)}\n{body}".encode())
+    big.p.stdin.flush()
+def answer():
+    size = int(big.p.stdout.readline().decode().rstrip(NL).split(T)[1])
+    return big.p.stdout.read(size).decode(errors="replace").split(NL)[0].split(T)
+was = big.count(0)
+since = time.time()
+send("refresh", "paused halt" + NL + T.join(big.view))
+time.sleep(0.3)
+expect("it stands while the answer is made", big.count(0) == was)
+told = time.time()
+send("refresh", "")
+while big.count(0) == was and time.time() < since + 20:
+    time.sleep(0.001)
+went = time.time() - told
+first, then = answer(), answer()
+took = time.time() - since
+print(f"a long answer: {took * 1000:.0f} ms with the next, and the program went on after {went * 1000:.0f}", file=sys.stderr)
+expect("told to go on in the middle of an answer, it does", went < 0.2 and took > 0.6, (round(went, 3), round(took, 3)))
+expect("both are answered", len(first) == 4 and len(then) == 3 and big.goes_on(), (first, then))
+expect("and it can be halted again", big.look("paused halt")[3:] == ["halted"] and not any(big.moves()))
+big.end()
 
 # another grain keeps it, `quit` lets go (and ends what was opened)
 s.look("paused halt")
