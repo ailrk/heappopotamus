@@ -284,7 +284,8 @@ internal u64 vm_flag_of(Proc *p, VmTables *t, char const *name, u32 bytes, u64 d
     u64 addr_off = vm_struct(t, (char const *[]){ "JVMFlag::_addr", 0 }, &found);
     u64 size = vm_type_size(t, "JVMFlag");
     u64 flags = Rt_ReadWord(p, flags_at, &ok), count = Rt_ReadWord(p, count_at, &ok);
-    if (!flags || !size || count > 4096)
+    /* (each part within its entry, as in vm_read_table) */
+    if (!flags || size < 8 || size > 256 || name_off > size - 8 || addr_off > size - 8 || count > 4096)
         return dflt;
     Arena *a = Rt_KeptArena(p);
     u8 *all = Rt_ReadBytes(p, a, flags, (u32)(count * size));

@@ -54,6 +54,11 @@ void *ArenaPushAligned(Arena *arena, usize size, usize align) {
     return arena->base + start;
 }
 
+b32 ArenaFits(Arena const *arena, usize size) {
+    usize at = AlignUpPow2(arena->pos, (usize)8);
+    return at <= arena->cap && size <= arena->cap - at;
+}
+
 void *ArenaPush(Arena *arena, usize size) {
     return ArenaPushAligned(arena, size, 8);
 }

@@ -178,9 +178,13 @@ u64 Rt_WordAt(u8 const *bytes, u32 got, u32 off) {
     return off + 8 <= got ? GetLE(bytes + off, 8) : 0;
 }
 
-/* n bytes at addr, into the arena; 0 if not all there */
+/* n bytes at addr, into the arena; 0 if not all there, or if they are too many for it: n is often the program's word, which may
+ * be nonsense */
 u8 *Rt_ReadBytes(Proc *p, Arena *arena, u64 addr, u32 n) {
-    u8 *dst = PushArrayNoZero(arena, u8, n + 8);
+    usize room = (usize)n + 8;
+    if (!ArenaFits(arena, room))
+        return 0;
+    u8 *dst = PushArrayNoZero(arena, u8, room);
     u32 got = 0;
     Proc_ReadMany(p, &addr, &dst, &n, &got, 1);
     return got == n ? dst : 0;

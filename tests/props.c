@@ -13,6 +13,7 @@
 #include "heap_elf.h"
 #include "heap_look.h"
 #include "heap_memory.h"
+#include "heap_rt.h"
 #include "heap_same.h"
 
 #include <elf.h>
@@ -1332,6 +1333,41 @@ internal b32 machines_answer(void) {
     return ok;
 }
 
+/* ---- a size that the program says, and that is nonsense ---- */
+
+/* So many bytes as an arena has no room for: none, and what was in it stays as it was. Of numbers near 4 GB, too, where so
+ * much and a little more is next to nothing in 32 bits. (Its child's memory, which is ours as it was) */
+internal b32 sizes_are_bounded(void) {
+    static u8 theirs[4096];
+    memset(theirs, 0xab, sizeof(theirs));
+    pid_t target = fork();
+    if (target == 0)
+        for (;;)
+            pause();
+    Arena *arena = ArenaAlloc(GB(1)), *small = ArenaAlloc(KB(64));
+    String8 error;
+    Proc *p = target > 0 ? Proc_Attach(target, arena, &error) : 0;
+    u8 *before = PushArray(small, u8, 64), *right = p ? Rt_ReadBytes(p, small, (u64)(usize)theirs, 4096) : 0;
+    b32 ok = right && right[0] == 0xab && right[4095] == 0xab;
+    usize pos = ArenaPos(small);
+    u32 const sizes[] = { ~0u, ~0u - 6, ~0u - 7, ~0u - 8, 1u << 31, (u32)KB(64) };
+    for (u32 i = 0; p && i < ArrayCount(sizes); i++)
+        ok = ok && !Rt_ReadBytes(p, small, (u64)(usize)theirs, sizes[i]) && ArenaPos(small) == pos;
+    for (u32 i = 0; i < 64; i++)
+        ok = ok && !before[i];
+    ok = ok && ArenaFits(small, KB(64) - pos) && !ArenaFits(small, KB(64) - pos + 1) && !ArenaFits(small, ~(usize)0);
+    Proc_Stop(p);
+    if (target > 0) {
+        kill(target, SIGKILL);
+        waitpid(target, 0, 0);
+    }
+    ArenaRelease(small);
+    ArenaRelease(arena);
+    printf(ok ? "ok    sizes: as many bytes as nobody has are not read\n"
+              : "FAIL  sizes: a size that is nonsense is not refused, or a good one is\n");
+    return ok;
+}
+
 /* ---- which object is which (heap_same.c) ---- */
 
 enum {
@@ -1443,6 +1479,8 @@ int main(int argc, char **argv) {
     if ((!getenv("PROP_ONLY") || strstr("linear", getenv("PROP_ONLY"))) && !shape_is_linear())
         g_props_failed = 1;
     if ((!getenv("PROP_ONLY") || strstr("machines", getenv("PROP_ONLY"))) && !machines_answer())
+        g_props_failed = 1;
+    if ((!getenv("PROP_ONLY") || strstr("sizes", getenv("PROP_ONLY"))) && !sizes_are_bounded())
         g_props_failed = 1;
     if ((!getenv("PROP_ONLY") || strstr("same", getenv("PROP_ONLY"))) && !same_is_same())
         g_props_failed = 1;

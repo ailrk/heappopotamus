@@ -37,6 +37,7 @@ void *ArenaPushZero(Arena *arena, usize size);                 /* 8-aligned, zer
 void ArenaPopTo(Arena *arena, usize pos);
 void ArenaClear(Arena *arena);
 usize ArenaPos(Arena *arena);
+b32 ArenaFits(Arena const *arena, usize size); /* may so much be pushed? What doesn't fit ends us */
 
 ArenaTemp ArenaTempBegin(Arena *arena);
 void ArenaTempEnd(ArenaTemp temp);
