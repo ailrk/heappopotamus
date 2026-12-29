@@ -138,45 +138,67 @@ internal String8 record_owner(String8 line) {
 /* nodes by id, each with a hash of its records, and one of them less its box (`b`): a node
  * whose records changed in its box alone was moved, not changed. Open addressing */
 typedef struct {
+    Arena *arena;
     String8 *keys;
     u64 *vals, *content;
-    u32 cap;
+    u32 cap, count;
 } Owners;
 
 #define FNV_START 1469598103934665603ull
 
+/* where a key is, or is to be */
+internal u32 owners_slot(Owners const *t, String8 key) {
+    u32 mask = t->cap - 1, at = (u32)Str8Hash(key) & mask;
+    while (t->keys[at].str && !Str8Match(t->keys[at], key))
+        at = (at + 1) & mask;
+    return at;
+}
+
+internal void owners_room(Owners *t, u32 cap) {
+    Owners old = *t;
+    t->cap = cap;
+    t->keys = PushArray(t->arena, String8, cap);
+    t->vals = PushArrayNoZero(t->arena, u64, cap);
+    t->content = PushArrayNoZero(t->arena, u64, cap);
+    for (u32 i = 0; i < old.cap; i++)
+        if (old.keys[i].str) {
+            u32 at = owners_slot(t, old.keys[i]);
+            t->keys[at] = old.keys[i];
+            t->vals[at] = old.vals[i];
+            t->content[at] = old.content[i];
+        }
+}
+
 internal u64 *owners_at(Owners *t, String8 key, b32 make) {
     if (!t->cap)
         return 0;
-    u32 mask = t->cap - 1;
-    for (u32 at = (u32)Str8Hash(key) & mask;; at = (at + 1) & mask) {
-        if (!t->keys[at].str) {
-            if (!make)
-                return 0;
-            t->keys[at] = key; /* points into the index it was made from, kept as long as the table */
-            t->vals[at] = FNV_START;
-            t->content[at] = FNV_START;
-            return &t->vals[at];
-        }
-        if (Str8Match(t->keys[at], key))
-            return &t->vals[at];
+    u32 at = owners_slot(t, key);
+    if (t->keys[at].str)
+        return &t->vals[at];
+    if (!make)
+        return 0;
+    if ((t->count + 1) * 10ull > t->cap * 7ull) {
+        owners_room(t, t->cap * 2);
+        at = owners_slot(t, key);
     }
+    t->keys[at] = Str8Copy(t->arena, key); /* (the index they are from is gone before they are) */
+    t->vals[at] = FNV_START;
+    t->content[at] = FNV_START;
+    t->count++;
+    return &t->vals[at];
 }
 
-/* the owners of an index (its text copied into `arena`, which the table's keys point into) */
+/* the owners of an index */
 internal Owners owners_of(Arena *arena, String8 index) {
-    Owners t = { 0 };
-    u32 lines = 0;
-    for (usize i = 0; i < index.size; i++)
-        lines += index.str[i] == '\n';
-    t.cap = 64;
-    while (t.cap < lines * 2 + 16)
-        t.cap *= 2;
-    t.keys = PushArray(arena, String8, t.cap);
-    t.vals = PushArrayNoZero(arena, u64, t.cap);
-    t.content = PushArrayNoZero(arena, u64, t.cap);
-    String8 text = Str8Copy(arena, index);
-    for (String8 rest = text; rest.size;) {
+    Owners t = { .arena = arena };
+    u32 nodes = 0;
+    for (String8 rest = index; rest.size;)
+        nodes += Str8HasPrefix(Str8Eat(&rest, '\n'), Str8Lit("n\t"));
+    u32 cap = 64;
+    while (cap * 7ull < (nodes + 1) * 10ull)
+        cap *= 2;
+    owners_room(&t, cap);
+    for (String8 rest = index; rest.size;) {
         String8 line = Str8Eat(&rest, '\n');
         String8 owner = record_owner(line);
         if (!owner.size)
