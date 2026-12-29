@@ -112,7 +112,7 @@ name = s.names().get(entry, "")
 # (by type a few more or fewer: the new one is known once a pointer leads to it, and an old pointer on a stack may lead to a block
 # that is another's by now)
 shown = int(re.search(r"x([\d,]+) ", name + "x0 ")[1].replace(",", ""))
-expect("the map is of that moment", live <= shown <= live + 30, (live, got, name))
+expect("the map is of that moment", live - 30 <= shown <= live + 30, (live, got, name))
 text = s.tab(entry)[0]
 expect("the calls that led there, the guilty one among them", re.search(r"cache\.c:\d+, in entry_new", text) and "in replace" in text and "request_timed_out" in text and "the program stands still" in text, text)
 goes_on(s)
