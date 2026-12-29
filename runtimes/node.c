@@ -2493,9 +2493,13 @@ internal b32 v8_hole(V8Heap const *h, u64 word) {
     u32 kind = (word & 1) ? v8_kind_at(h, word) : ~0u;
     if (v8_kind_is(v, kind, "Hole"))
         return b_true;
+    /* (Node 26 doesn't name its kind. Then it is what has none and lies, as its map does, where V8 keeps what never changes, apart
+     * from the pages that are read: of the program's own only a large number has no name either) */
+    b32 ok;
+    if (kind < V8_TYPES && !v->type_name[kind].size && kind != (u32)v->t_symbol + 1 && v8_page_of(v, word - 1) == ~0u)
+        return v8_page_of(v, v8_word(h->p, v, word - 1, &ok) - 1) == ~0u;
     if (kind != (u32)v->t_oddball)
         return b_false;
-    b32 ok;
     i64 is = v8_smi(v, v8_word(h->p, v, word - 1 + v->odd_kind, &ok), &ok);
     return is != v->odd_true && is != v->odd_false && is != v->odd_null && is != v->odd_undefined;
 }
