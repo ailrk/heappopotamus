@@ -669,6 +669,8 @@ if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null
     check "node: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
     out=$(python3 tests/node_types.py "$hp" "$(command -v "$node")" 2>&1)
     check "node: by type: each class's number, as V8 counts it, whose it is, every kind of value, what holds what, a leak ($out)" '[ -z "$out" ]'
+    out=$(python3 tests/node_torn.py "$hp" "$(command -v "$node")" 2>&1)
+    check "node: by type: values written while they are read, a text that leads to itself, an item that leads nowhere ($out)" '[ -z "$out" ]'
 else
     skip "node: no node (NODE=path/to/node)"
 fi

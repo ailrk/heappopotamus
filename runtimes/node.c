@@ -2982,9 +2982,13 @@ internal String8 v8_value_whole(Proc *p, Chunk const *chunks, u32 n, Arena *aren
             for (u32 i = 0; i < items.count && OutString(&o).size < most; i++) {
                 ObjectField f = v8_tell_field(&h, &items.items[i]);
                 b32 named = f.name.size && f.name.str[0] != '[';
+                u32 is = v8_object_of(&h, items.items[i].word);
+                /* (of none that is known: it was written while it was read) */
+                String8 says = f.says.size     ? f.says
+                               : is != V8_NONE ? h.c->types[h.type[is]].name
+                                               : Str8Lit("(not read)");
                 OutF(&o, "%s%.*s%s%.*s", i ? ", " : "", named ? (int)f.name.size : 0, (char const *)f.name.str,
-                     named ? ": " : "",
-                     Str8Expand(f.says.size ? f.says : h.c->types[h.type[v8_object_of(&h, items.items[i].word)]].name));
+                     named ? ": " : "", Str8Expand(says));
             }
             text = Str8Copy(arena, OutString(&o));
             OutRelease(&o);
