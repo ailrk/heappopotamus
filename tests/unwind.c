@@ -6,6 +6,7 @@
 #include "heap_unwind.h"
 #include "os.h"
 
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -35,6 +36,33 @@ static u64 words(UnwindTables const *t, u64 pc, u32 sp_reg, u32 fp_reg) {
     return sum;
 }
 
+/* where it is with the broken ones: said if its clock ends it */
+static struct {
+    int volatile turn;
+    char const *volatile step;
+    u32 volatile at, of;
+    u64 volatile size, begun_ms, turn_ms, longest_ms;
+} g_is;
+
+static void says(char const *step, u32 of) {
+    g_is.at = 0;
+    g_is.of = of;
+    g_is.step = step;
+}
+
+static void on_clock(int sig) {
+    char line[256];
+    u64 now = OS_NowMs();
+    int n = snprintf(line, sizeof(line),
+                     "the clock: broken %d (%llu bytes), %s, %u of %u, since %llu ms; all before %llu ms, longest %llu",
+                     g_is.turn, (unsigned long long)g_is.size, g_is.step, g_is.at, g_is.of,
+                     (unsigned long long)(now - g_is.turn_ms), (unsigned long long)(g_is.turn_ms - g_is.begun_ms),
+                     (unsigned long long)g_is.longest_ms);
+    if (write(2, line, (size_t)n) < 0)
+        _exit(1);
+    _exit(128 + sig);
+}
+
 int main(int argc, char **argv) {
     if (argc < 4)
         return 2;
@@ -47,27 +75,41 @@ int main(int argc, char **argv) {
     i64 offset;
 
     u64 seed = 1;
+    says("begins", 0);
+    g_is.begun_ms = g_is.turn_ms = OS_NowMs();
+    signal(SIGALRM, on_clock);
     alarm(60);
     for (int turn = 0; argc > 4 && turn < atoi(argv[4]); turn++) {
+        u64 now = OS_NowMs();
+        g_is.longest_ms = Max(g_is.longest_ms, now - g_is.turn_ms);
+        g_is.turn_ms = now;
+        g_is.turn = turn;
+        says("copied", 0);
         ArenaTemp temp = ScratchGet(&arena, 1);
         usize size = section.size;
         seed = seed * 6364136223846793005ull + 1442695040888963407ull;
         if (turn % 3 == 0)
             size = (seed >> 33) % (size + 1);
         /* a copy with nothing after it, so that a read past its end is seen by the sanitizer */
+        g_is.size = size;
         u8 *bytes = malloc(size ? size : 1);
         MemCopy(bytes, section.str, size);
         for (u32 i = 0; i < 1 + turn % 20 && size; i++) {
             seed = seed * 6364136223846793005ull + 1442695040888963407ull;
             bytes[(seed >> 33) % size] = (u8)(seed >> 20);
         }
+        says("read", 0);
         UnwindTables broken = Unwind_Read(temp.arena, Str8(bytes, size), address);
-        for (u32 i = 0; i < broken.count; i++)
+        says("saved", broken.count);
+        for (u32 i = 0; i < broken.count; g_is.at = ++i)
             Unwind_Saved(&broken, broken.ranges[i].to - 1, reg, &offset);
-        for (u32 i = 0; i < broken.count; i++)
+        says("canonical", broken.count);
+        for (u32 i = 0; i < broken.count; g_is.at = ++i)
             Unwind_Canonical(&broken, broken.ranges[i].to - 1, &from, &offset);
-        for (u32 i = 0; !canonical && i < broken.count; i++)
+        says("words", broken.count);
+        for (u32 i = 0; !canonical && i < broken.count; g_is.at = ++i)
             words(&broken, broken.ranges[i].to - 1, sp_reg, reg);
+        says("let go", 0);
         free(bytes);
         ScratchRelease(temp);
     }
