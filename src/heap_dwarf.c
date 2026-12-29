@@ -207,6 +207,14 @@ internal b32 object_whole(Emit *e, Chunk const *c, i64 type, TypedObject *out, u
     return b_true;
 }
 
+/* of the object a page is of (Proc_ReadOwn); 0 if they aren't there */
+internal u8 *own_bytes(Proc *p, Arena *arena, u64 addr, u32 n) {
+    u8 *b = PushArray(arena, u8, n + 8);
+    u32 got = 0;
+    Proc_ReadOwn(p, &addr, &b, &n, &got, 1);
+    return got == n ? b : 0;
+}
+
 internal b32 object_of(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks, u64 at,
                        u32 most, b32 follow, b32 whole, OpenParts const *open, Arena *arena, TypedObject *out) {
     enum {
@@ -225,7 +233,7 @@ internal b32 object_of(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chun
     if (letter >= 0 && df->dies[letter].tag == T_base &&
         (df->dies[letter].encoding == 0x06 || df->dies[letter].encoding == 0x08)) {
         u32 len = (u32)Min(count, (u64)OBJECT_MAX);
-        u8 *bytes = Rt_ReadBytes(p, arena, c->addr, len);
+        u8 *bytes = own_bytes(p, arena, c->addr, len);
         PageView view = { bytes, len, 0, 0, len };
         Emit e = { .p = p, .df = df, .arena = arena, .pg = &view, .typed = b_true };
         if (bytes)
@@ -260,7 +268,7 @@ internal b32 object_of(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chun
     u64 in = at > out->off ? Min(at - out->off, size - 1) : 0;
     u64 from = size > OBJECT_MAX && in > OBJECT_MAX / 2 ? (in - OBJECT_MAX / 2) & ~15ull : 0;
     u32 len = (u32)Min(size - from, (u64)OBJECT_MAX);
-    u8 *bytes = Rt_ReadBytes(p, arena, c->addr + out->off + from, len);
+    u8 *bytes = own_bytes(p, arena, c->addr + out->off + from, len);
     if (bytes && !whole) {
         PageView view = { bytes, len, from, from, from + len };
         /* which field the place is in, then those around it */

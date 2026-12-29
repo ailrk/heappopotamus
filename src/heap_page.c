@@ -1090,7 +1090,7 @@ internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id,
         src[i] = c->addr + offs[i];
         bytes[i] = PushArray(arena, u8, lens[i] + 8);
     }
-    Proc_ReadMany(p, src, bytes, lens, got, shown);
+    Proc_ReadOwn(p, src, bytes, lens, got, shown);
 
     int digits = 4;
     for (u32 i = 0; i < shown; i++)
@@ -1166,6 +1166,26 @@ b32 Map_OfChunks(Map *map, Arena *arena, String8 id) {
     return !Str8HasPrefix(id, Str8Lit("type/")) || (Types_About(map, arena, id, &about) && about.type.chunks);
 }
 
+b32 Map_PageMoves(Map *map, Arena *arena, String8 id) {
+    Build *b = &map->builds[map->cur];
+    Paged of;
+    if (!b->look)
+        return b_false;
+    if (Str8HasPrefix(id, Str8Lit("0x")) && paged_find(b, id, &of) && of.chunk >= 0) {
+        u32 allocator = b->look->chunks[of.chunk].allocator;
+        Runtime const *rt = allocator ? Look_RuntimeOf(b->look, allocator) : 0;
+        return rt && rt->moves;
+    }
+    if (Str8HasPrefix(id, Str8Lit("type/")) && Map_OfChunks(map, arena, id))
+        return b_false; /* (by debug info: malloc's) */
+    for (u32 i = 1; i < Alloc_Count() && i < 64; i++) {
+        Runtime const *rt = b->look->runtimes >> i & 1 ? Runtime_Of(i) : 0;
+        if (rt && rt->moves)
+            return b_true;
+    }
+    return b_false;
+}
+
 b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32 tab, String8 *text, String8 *spans) {
     Build *b = &map->builds[map->cur];
     Paged of;
@@ -1182,7 +1202,7 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32
     u8 *bytes = PushArray(arena, u8, len + 8);
     u64 src = addr + off0;
     u32 got = 0;
-    Proc_ReadMany(p, &src, &bytes, &len, &got, 1);
+    Proc_ReadOwn(p, &src, &bytes, &len, &got, 1);
     /* what its bytes are, field by field: its runtime's say, then pointers and code anyone's are */
     PageFields said =
         page_fields(map, p, arena, ci >= 0 ? &b->look->chunks[ci] : 0,
@@ -2401,7 +2421,7 @@ internal b32 panel_of(Map *map, Proc *p, Model *model, Arena *arena, String8 id,
     u32 page_len = (u32)Min((u64)PAGE_BYTES, of.size - page_at), got = 0;
     u8 *bytes = PushArray(arena, u8, page_len + 8);
     u64 from = of.addr + page_at;
-    Proc_ReadMany(p, &from, &bytes, &page_len, &got, 1);
+    Proc_ReadOwn(p, &from, &bytes, &page_len, &got, 1);
     /* (the program runs on: what was read may be another's by now, at the same address) */
     if (c && !Look_Lives(look, (u32)of.chunk)) {
         pen_line(&pen, Str8Lit("this one is gone: the program freed it since the last look"), Paint_Comment);
@@ -3754,6 +3774,45 @@ done:
 b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 values, u64 k, String8 key, String8 *text,
               String8 *spans) {
     return panel_of(map, p, model, arena, id, values, k, key, id, 0, text, spans);
+}
+
+/* ---- what changes while a page is made ---- */
+
+void Map_ChangesMark(Arena *arena, String8 was, b32 beyond, String8 *text, String8 *spans) {
+    String8 const mark = Str8Lit("changes while it is read");
+    Out lines = OutMake(), paint = OutMake();
+    String8 now = *text, its = *spans;
+    u32 line = 1, count = 0, before = 0;
+    for (usize i = 0; i < was.size; i++)
+        before += was.str[i] == '\n';
+    for (usize i = 0; i < now.size; i++)
+        count += now.str[i] == '\n';
+    String8 all = was;
+    for (; now.size; line++) {
+        String8 l = Str8Eat(&now, '\n'), old = Str8Eat(&was, '\n');
+        /* (lines came or went: then those that are nowhere in the other) */
+        b32 same = before == count ? Str8Match(l, old) : !l.size || Str8FindSubstr(all, l) != STR8_NOT_FOUND;
+        OutStr(&lines, l);
+        while (its.size && Str8ToU64(its, 10) == line) {
+            OutStr(&paint, Str8Eat(&its, '\n'));
+            OutStr(&paint, Str8Lit("\n"));
+        }
+        if (!same) {
+            OutF(&lines, "  %.*s", Str8Expand(mark));
+            OutF(&paint, "%u\t%llu\t%llu\t%u\n", line, (unsigned long long)l.size + 3, (unsigned long long)mark.size,
+                 (u32)Paint_Comment);
+        }
+        OutStr(&lines, Str8Lit("\n"));
+    }
+    if (beyond) {
+        String8 say = Str8Lit("Where this leads to changed each time it was read: it is not all of one moment.");
+        OutF(&paint, "%u\t1\t%llu\t%u\n", line, (unsigned long long)say.size, (u32)Paint_Comment);
+        OutF(&lines, "%.*s\n", Str8Expand(say));
+    }
+    *text = Str8Copy(arena, OutString(&lines));
+    *spans = Str8Copy(arena, OutString(&paint));
+    OutRelease(&lines);
+    OutRelease(&paint);
 }
 
 /* ---- all texts of the program ---- */

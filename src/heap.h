@@ -177,6 +177,29 @@ Mapping *Maps_Find(Mappings m, u64 addr); /* 0 if none holds it */
  * got[i] says how many arrived (0: not there any more) */
 void Proc_ReadMany(Proc *p, u64 const *src, u8 **dst, u32 const *len, u32 *got, u32 n);
 
+/* A page made of many readings that shows one moment (heap_hold.c). Between begin and end what this thread reads is remembered;
+ * `Proc_HoldRound` says of the page just made whether it was all so at one moment, and `Proc_HoldNext` reads it anew in one go,
+ * for the page to be made again: `for (Proc_HoldBegin(p);; Proc_HoldNext()) { make it; if (Proc_HoldRound() == Hold_Still) break; }`
+ * with an end to it, and Proc_HoldEnd */
+typedef enum {
+    Hold_Not, /* too much was read to be remembered: not known */
+    Hold_Still,
+    Hold_Moved,  /* some of it changed. The page may be right all the same: what changed needn't be shown */
+    Hold_Beyond, /* and it led to places that were not in the one reading */
+} HoldIs;
+void Proc_HoldBegin(Proc *p);
+HoldIs Proc_HoldRound(void);
+void Proc_HoldNext(void);
+void Proc_HoldEnd(void);
+/* what is read from here on is no page's, until it is said to be over (one may lie in another): a runtime reads its whole heap, to answer from it for a while */
+void Proc_HoldAside(b32 aside);
+/* The page is made once more: a runtime answers it from the same moment as before, however old that is by now */
+b32 Proc_HoldAgain(void);
+/* what the page is of, and not what that leads to: it may change at any time, and is shown as it was at the moment */
+void Proc_ReadOwn(Proc *p, u64 const *src, u8 **dst, u32 const *len, u32 *got, u32 n);
+/* the program itself, whatever is remembered */
+void Proc_ReadNow(Proc *p, u64 const *src, u8 **dst, u32 const *len, u32 *got, u32 n);
+
 /* Which of its pages are there (/proc/PID/pagemap), without touching them: to read one that was never touched makes a page
  * table in the program, and one in swap comes back into its memory. A program we started may bear that; one we attached to is
  * somebody else's. Asked a stretch at a time, so go through them by address */
@@ -970,6 +993,11 @@ String8 Map_Hunks(Map *map, String8 id); /* LINE0 LINE1 ONLY_REMOVED OLD, a line
  * cells and its pointers' links among them: lines from 1 at the page's top); false if no such. tab: for the
  * editor's tab of bytes, which has a panel beside it: without what that says */
 b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32 tab, String8 *text, String8 *spans);
+/* The lines of a page that are not as in the one made just before, each with a word at its end that says so; and a line under
+ * them if it led to places that were not read with the rest */
+void Map_ChangesMark(Arena *arena, String8 was, b32 beyond, String8 *text, String8 *spans);
+/* Is this page answered by a runtime whose objects move? It holds a moment of its whole heap itself, then */
+b32 Map_PageMoves(Map *map, Arena *arena, String8 id);
 b32 Map_OfChunks(Map *map, Arena *arena,
                  String8 id); /* is the box one of chunks? A type of a runtime's isn't (Map_Objects) */
 #define TAB_VALUES  "values"  /* a second tab, of a box of several chunks: a row for each, a column for each field */

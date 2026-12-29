@@ -969,6 +969,7 @@ src/
   heap_proc.c          the program: starting it, its mappings, its memory, its symbols
   heap_model.c         the live chunks
   heap_look.c          a look at the program: what was there, as plain values (the only place that asks it)
+  heap_hold.c          a page made of many readings that shows one moment of the program
   heap_memory.c        the program's bytes, from wherever they come: as it runs, or kept for a pause
   heap_types.c         the map by type (the grain `type`), as a runtime says it
                        (docs/by-type.md: what one has to answer)
