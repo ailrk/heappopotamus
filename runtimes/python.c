@@ -2988,16 +2988,9 @@ internal PySite py_trace_site(PyCensus *c, RtCache *own, u8 const *frames, u32 g
     return first;
 }
 
-/* Where the blocks that are objects were made: into sites, by block. false: tracemalloc is off. own: by a file's name (its
- * address) whether it is the program's, 2, or not, 1 */
-internal b32 py_traced(PyCensus *c, RtCache *own, PySite *sites) {
-    enum {
-        BATCH = 1024,
-        FRAMES = 16,
-        ENTRY = 32,
-        FRAME_BYTES = 12 + FRAMES * 12
-    };
-    u64 runtime = Proc_SymbolAddress(c->p, Str8Lit("_PyRuntime")), lists = 0, first = 0, count = 0;
+/* where the lists of tracemalloc's table begin, and how many they are; 0: it is off */
+internal u64 py_traces_at(PyCensus *c, u64 *lists) {
+    u64 runtime = Proc_SymbolAddress(c->p, Str8Lit("_PyRuntime")), first = 0, count = 0;
     u8 *r = 0;
     u32 have = KB(1024);
     while (runtime && !r && have >= KB(16)) {
@@ -3007,12 +3000,22 @@ internal b32 py_traced(PyCensus *c, RtCache *own, PySite *sites) {
     }
     /* it has a table of its own among the interpreter's: the one whose entries lead to frames */
     for (u32 at = 0; r && at + 8 <= have && !first; at += 8) {
-        u64 begins = py_table_at(c, GetLE(r + at, 8), &lists, &count);
-        if (begins && count && py_table_is_traces(c, begins, lists))
+        u64 begins = py_table_at(c, GetLE(r + at, 8), lists, &count);
+        if (begins && count && py_table_is_traces(c, begins, *lists))
             first = begins;
     }
-    if (!first || !count)
-        return b_false;
+    return first;
+}
+
+/* Where the blocks that are objects were made: into sites, by block, from the table's lists. own: by a file's name (its
+ * address) whether it is the program's, 2, or not, 1 */
+internal void py_traced(PyCensus *c, u64 first, u64 lists, RtCache *own, PySite *sites) {
+    enum {
+        BATCH = 1024,
+        FRAMES = 16,
+        ENTRY = 32,
+        FRAME_BYTES = 12 + FRAMES * 12
+    };
     /* the first of each list, all at once; then each one's next, till there are none */
     u64 *next = PushArrayNoZero(c->arena, u64, lists + 1);
     u32 left = 0;
@@ -3099,7 +3102,6 @@ internal b32 py_traced(PyCensus *c, RtCache *own, PySite *sites) {
                 sites[at] = *(PySite *)*slot;
         }
     }
-    return b_true;
 }
 
 /* of the files whose modules are known, whether they are the program's: an installed program's lie with the others */
@@ -3134,22 +3136,33 @@ internal u64 py_place_id(String8 file, u32 line) {
 
 /* which line made each object, for all that is asked of one reading */
 typedef struct PyMade {
-    PyCodes codes;
+    PyCodes codes; /* all of the program's code takes a while to read: py_made_codes */
+    b32 has_codes;
     RtCache own;
     b32 traced;    /* tracemalloc is on */
     PySite *sites; /* by block */
     RtCache ids;   /* a file's name (its address) and a line -> py_place_id */
 } PyMade;
 
+internal PyCodes *py_made_codes(PyCensus *c, PyMade *made) {
+    if (!made->has_codes)
+        made->codes = py_codes(c);
+    made->has_codes = b_true;
+    return &made->codes;
+}
+
 internal PyMade *py_made(PyCensus *c) {
     if (c->made)
         return c->made;
     PyMade *made = PushStruct(c->arena, PyMade);
-    made->codes = py_codes(c);
-    made->own = py_files_own(&made->codes);
     made->sites = PushArray(c->arena, PySite, c->block_count + 1);
     made->ids = Rt_CacheMake(c->arena, 1 << 16);
-    made->traced = py_traced(c, &made->own, made->sites);
+    u64 lists = 0, first = py_traces_at(c, &lists);
+    made->traced = first != 0;
+    if (first) {
+        made->own = py_files_own(py_made_codes(c, made));
+        py_traced(c, first, lists, &made->own, made->sites);
+    }
     return c->made = made;
 }
 
@@ -3310,7 +3323,7 @@ internal u32 py_places(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String
     u64 before = 0;
     *told = Str8(0, 0);
     if (c) {
-        PyCodes *codes = &py_made(c)->codes;
+        PyCodes *codes = py_made_codes(c, py_made(c));
         l.codes = codes;
         if (py_places_traced(&l, key, &before)) {
             *told =
