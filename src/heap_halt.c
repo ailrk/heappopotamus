@@ -30,6 +30,7 @@
 #define MANY      1000 /* threads: with more, it may be only that they are so many */
 #define BESIDE_MS 20   /* what takes longer to hold may be stuck (ended_reap_beside) */
 #define WATCH_MS  10   /* so often whether something is to be read (Halt_Watch) */
+#define GIVE_MS   1000 /* so long the one thread may take to let the next one in */
 #define REAP_MS   50   /* so often it is asked whether one that is held has ended */
 
 struct Halt {
@@ -54,6 +55,8 @@ struct Halt {
     b32 was_asked; /* that was why */
     void (*on_leave)(void *ctx);
     void *leave_ctx;
+    HaltNext next;
+    b32 was_given;
     String8 error; /* why it couldn't be held */
 };
 
@@ -200,6 +203,36 @@ internal void at_in(struct timespec *at, u64 ms) {
     at->tv_nsec = (long)(ns % 1000000000ull);
 }
 
+/* is this thread of the program stopped, for us? */
+internal b32 stands_here(Halt *h, i32 tid) {
+    ArenaTemp t = ScratchGet(&h->arena, 1);
+    ThreadIs is = thread_is(t.arena, h->pid, tid);
+    ScratchRelease(t);
+    return is.state == 't' && is.tracer == h->tracer;
+}
+
+/* Over to the next one (Halt_GiveTo). Its thread goes on with the signal that it was stopped with, if there was one, as it would when
+ * let go. The SIGSTOP waits in the kernel for as long as every thread is held, and is met before any of them does anything */
+internal void give(Halt *h, HaltNext next) {
+    u64 until = OS_NowMs() + GIVE_MS;
+    struct timespec ts = { 0, 200000 };
+    b32 seen = b_false;
+    if (next.tid && stands_here(h, next.tid)) {
+        siginfo_t of = { 0 };
+        b32 by_signal = ptrace(PTRACE_GETSIGINFO, next.tid, 0, &of) == 0 && of.si_code >> 8 != PTRACE_EVENT_STOP;
+        ptrace(PTRACE_CONT, next.tid, 0, (void *)(uintptr_t)(by_signal ? of.si_signo : 0));
+        while (!(seen = next.let_in(next.ctx)) && OS_NowMs() < until)
+            nanosleep(&ts, 0);
+        ptrace(PTRACE_INTERRUPT, next.tid, 0, 0);
+        while (!stands_here(h, next.tid) && OS_NowMs() < until)
+            nanosleep(&ts, 0);
+    }
+    if (seen) {
+        kill(h->pid, SIGSTOP);
+        next.left(next.ctx);
+    }
+}
+
 internal void *halt_main(void *of) {
     Halt *h = of;
     h->tracer = (i32)syscall(SYS_gettid);
@@ -232,6 +265,16 @@ internal void *halt_main(void *of) {
         struct pollfd input = { .fd = h->fd, .events = POLLIN };
         h->was_asked = h->fd >= 0 && poll(&input, 1, 0) > 0; /* (its end, too: the window is gone) */
         if (now >= h->until_ms || h->was_asked) {
+            if (h->on_leave)
+                h->on_leave(h->leave_ctx);
+            break;
+        }
+        if (h->next.wanted && h->next.wanted(h->next.ctx)) {
+            HaltNext next = h->next;
+            pthread_mutex_unlock(&h->lock);
+            give(h, next);
+            pthread_mutex_lock(&h->lock);
+            h->was_given = b_true;
             if (h->on_leave)
                 h->on_leave(h->leave_ctx);
             break;
@@ -379,4 +422,18 @@ void Halt_OnLeave(Halt *h, void (*told)(void *ctx), void *ctx) {
     h->on_leave = told;
     h->leave_ctx = ctx;
     pthread_mutex_unlock(&h->lock);
+}
+
+void Halt_GiveTo(Halt *h, HaltNext next) {
+    pthread_mutex_lock(&h->lock);
+    h->next = next;
+    pthread_cond_broadcast(&h->moved);
+    pthread_mutex_unlock(&h->lock);
+}
+
+b32 Halt_WasGiven(Halt *h) {
+    pthread_mutex_lock(&h->lock);
+    b32 given = h->was_given;
+    pthread_mutex_unlock(&h->lock);
+    return given;
 }

@@ -28,6 +28,7 @@ srcs   := base + " " + archs + " \
            src/heap_runtime.c \
            src/heap_helper.c \
            src/heap_halt.c \
+           src/heap_gdb.c \
            src/heap_bpf.c \
            src/heap_lines.c \
            src/heap_unwind.c \
@@ -107,7 +108,7 @@ language folder flags="-O2 -g":
     {{cc}} {{warn}} {{flags}} -fPIC -shared -fvisibility=hidden -I{{justfile_directory()}}/src {{folder}}/*.c -o {{out}}/lang/$(basename {{folder}}).so
 
 # the probes for attaching to a running program (src/heap_bpf.bpf.c), as a C array -> dist/heap_bpf_o.h;
-# and the built-in allocator specs (allocators/*.spec), one after another -> dist/allocators_txt.h
+# and the built-in allocator specs (allocators/*.spec), one after another -> dist/allocators_txt.h; and what gdb is given -> dist/heap_gdb_gdb.h
 bpf:
     mkdir -p dist
     {{bpfcc}} -target bpf -D__TARGET_ARCH_{{bpfarch}} -DARCH_HEAD='"{{bpfhead}}"' -I. -O2 -g -Wall -Werror=frame-larger-than -Wframe-larger-than=56 {{bpfflags}} -c src/heap_bpf.bpf.c -o dist/heap_bpf.o
@@ -117,6 +118,7 @@ bpf:
     ./dist/embed dist/heap_bpf_waits.o heap_bpf_waits_o > dist/heap_bpf_waits_o.h
     cat allocators/*.spec > dist/allocators.txt
     ./dist/embed dist/allocators.txt allocators_txt > dist/allocators_txt.h
+    ./dist/embed src/heap_gdb.gdb heap_gdb_gdb > dist/heap_gdb_gdb.h
 
 # let heappopotamus attach to running programs: eBPF and reading another process's memory need these
 # (asks for your password; again after every build, which writes a new binary)

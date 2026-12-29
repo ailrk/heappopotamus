@@ -36,6 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -84,7 +85,26 @@ internal b32 is_asked(TapRing const *r, u32 kind, u64 addr, u64 size) {
     return !count;
 }
 
-/* Until the reader has taken the event before number `until`, and as long as the program is halted. `mine`: it is this thread's,
+/* A debugger that wants in is named to the kernel, once. b_true: it is to be waited for. (errno is the caller's to keep) */
+internal b32 guest_waits(TapRing *r) {
+    if (!Tap_Wanted(r))
+        return b_false;
+    u32 who = __atomic_load_n(&r->wants_in, __ATOMIC_ACQUIRE);
+    if (!who)
+        return b_false;
+    if (syscall(SYS_kill, (pid_t)who, 0) != 0 && errno == ESRCH) { /* (killed before it could say that it goes) */
+        Tap_Gone(r, who);
+        return b_false;
+    }
+    u32 said = __atomic_load_n(&r->let_in, __ATOMIC_ACQUIRE);
+    if (said != who && said != TAP_REFUSED) {
+        b32 named = syscall(SYS_prctl, PR_SET_PTRACER, (unsigned long)who, 0ul, 0ul, 0ul) == 0;
+        __atomic_store_n(&r->let_in, named ? who : TAP_REFUSED, __ATOMIC_RELEASE);
+    }
+    return b_true;
+}
+
+/* Until the reader has taken the event before number `until`, and as long as the program is halted or a debugger waits. `mine`: it is this thread's,
  * and waits for the answer. false: nobody reads any more */
 __attribute__((noinline)) internal b32 stand(TapRing *r, u64 until, b32 mine) {
     int kept = errno; /* (free is to leave it alone, and so are we) */
@@ -93,7 +113,8 @@ __attribute__((noinline)) internal b32 stand(TapRing *r, u64 until, b32 mine) {
         /* (in this order: what is halted at an event is said before it is taken) */
         b32 taken = __atomic_load_n(&r->tail, __ATOMIC_ACQUIRE) >= until;
         b32 halt = __atomic_load_n(&r->halt, __ATOMIC_ACQUIRE);
-        if (taken && !halt)
+        b32 guest = guest_waits(r);
+        if (taken && !halt && !guest)
             break;
         if (halt && mine && __atomic_load_n(&r->halt_at, __ATOMIC_RELAXED) == until)
             __atomic_store_n(&r->halt_tid, (u32)syscall(SYS_gettid), __ATOMIC_RELEASE);
@@ -103,10 +124,10 @@ __attribute__((noinline)) internal b32 stand(TapRing *r, u64 until, b32 mine) {
         }
         if (!halt && __atomic_exchange_n(&r->asleep, 0, __ATOMIC_ACQ_REL))
             syscall(SYS_futex, &r->asleep, FUTEX_WAKE, 1, 0, 0, 0);
-        if (n < 256 && !halt) {
+        if (n < 256 && !halt && !guest) {
             sched_yield();
         } else {
-            struct timespec ts = { 0, halt ? 1000000 : 50000 };
+            struct timespec ts = { 0, halt || guest ? 1000000 : 50000 };
             /* (not the C library's: a thread may be cancelled in that, and malloc and free are no such places) */
             syscall(SYS_nanosleep, &ts, 0);
         }
@@ -122,7 +143,7 @@ __attribute__((noinline)) internal void tap_record(u32 kind, void *addr, u64 siz
     if (!r || t_busy || !addr)
         return;
     t_busy = b_true;
-    if (__atomic_load_n(&r->halt, __ATOMIC_ACQUIRE) && !stand(r, 0, b_false)) {
+    if ((__atomic_load_n(&r->halt, __ATOMIC_ACQUIRE) || Tap_Wanted(r)) && !stand(r, 0, b_false)) {
         g_ring = 0;
         t_busy = b_false;
         return;

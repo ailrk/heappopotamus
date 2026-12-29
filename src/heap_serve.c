@@ -30,6 +30,7 @@
  */
 
 #define _GNU_SOURCE
+#include "heap_gdb.h"
 #include "heap_halts.h"
 #include "heap_look.h"
 #include "heap_memory.h"
@@ -334,6 +335,7 @@ typedef struct {
     b32 met_tried;                /* that was done, and what came of it is: */
     u8 met_not[256];              /* why its threads couldn't be held, if so */
     Halt *met_held;               /* all its threads, taken by the model's thread as soon as it stood (met_hold) */
+    i32 gdb;                      /* the user's gdb has the program (heap_gdb.h), as last told; 0: none has */
     b32 moved;                    /* and as it was later than that: only pages were kept of then (look_whole) */
     u8 moved_to[16];              /* the grain chosen at that moment, in the menu's words */
     b32 moved_late;               /* it had ended by then: nothing to be read of it */
@@ -920,10 +922,11 @@ internal void halt_why(Session *s, String8 why) {
 /* Is it held? Not any more if nobody asked for so long: said from there on, until the pause is over */
 internal b32 halt_holds(Session *s) {
     if (s->halt && !Halt_Holding(s->halt)) {
-        b32 asked = Halt_WasAsked(s->halt);
+        b32 asked = Halt_WasAsked(s->halt), given = Halt_WasGiven(s->halt);
         halt_end(s);
-        halt_why(s, asked ? Str8Lit("the program goes on, as it was asked to")
-                          : Str8Lit("the program went on by itself: it wasn't asked about for 30 s"));
+        halt_why(s, given   ? Str8Lit("the program was handed to gdb")
+                    : asked ? Str8Lit("the program goes on, as it was asked to")
+                            : Str8Lit("the program went on by itself: it wasn't asked about for 30 s"));
     }
     return s->halt != 0;
 }
@@ -961,6 +964,7 @@ internal void halt_begin(Session *s, Arena *arena) {
         if (s->bpf)
             Bpf_Drain(s->bpf);
         if (s->bpf || Model_Settle(s->model)) {
+            Halt_GiveTo(s->halt, Gdb_Next(s->proc, 0));
             Halt_Watch(s->halt, OS_STDIN); /* (this answer may be long) */
             halt_shared(s, arena);
             return;
@@ -982,7 +986,11 @@ internal void met_hold(void *of) {
     Halt *held = 0;
     /* (attached to, its call waits for 20 ms at most, and with thousands of threads it takes longer to have them all) */
     u32 first = 0;
-    Model_Halted(s->model, 0, &first);
+    /* (in the tap its thread says who it is as soon as it runs again; held before that it never could. It is needed for gdb, too) */
+    for (u32 i = 0; Model_Halted(s->model, 0, &first) && !first && i < 50; i++) {
+        struct timespec ts = { 0, 100000 };
+        nanosleep(&ts, 0);
+    }
     String8 error = Str8(0, 0);
     /* (It may have been let go a moment ago, and not every thread yet. A thread that can't be stopped takes a second at each try, and
      * meanwhile nobody reads what the program tells: that once) */
@@ -1035,6 +1043,28 @@ internal void met_end(Session *s) {
     halt_end(s);
 }
 
+/* a block that the user may go to with gdb: what type it is of. box: the one it is shown in or was met by, a type's says it */
+internal void block_speaks(Session *s, Arena *arena, u64 addr, String8 box) {
+    String8 type =
+        Str8HasPrefix(box, Str8Lit("type/")) ? Str8Skip(box, 5) : Map_ChunkType(s->map, s->proc, arena, addr);
+    /* (behind it: where it is declared) */
+    Gdb_Speaks(s->proc, addr, Str8Prefix(type, Min(type.size, Str8FindByte(type, '/'))));
+}
+
+/* the user's gdb has come, or gone */
+internal void gdb_see(Session *s) {
+    i32 has = s->proc ? Gdb_Inside(s->proc) : 0;
+    if (has && !s->gdb)
+        say(s, Str8Lit("."),
+            Str8Lit("**gdb has the program.** The map goes on beside it (Space, if it is paused), and so does the "
+                    "program when "
+                    "gdb ends"));
+    else if (!has && s->gdb && Proc_Alive(s->proc))
+        say(s, Str8Lit("."), Str8Lit("gdb has gone, and the program goes on"));
+    s->halt_told = s->halt_told || has != s->gdb; /* (in a pause, too) */
+    s->gdb = has;
+}
+
 /* has it been halted since the last question? *of a sentence and a place, and it is for us to let it go on */
 internal void met_see(Session *s, Arena *arena) {
     WhenMet now;
@@ -1053,8 +1083,12 @@ internal void met_see(Session *s, Arena *arena) {
         Halt_End(held);
     else
         s->halt = held;
-    if (s->halt)
+    if (s->halt) {
+        u32 tid = 0;
+        Model_Halted(s->model, 0, &tid);
         Halt_OnLeave(s->halt, met_left, s);
+        Halt_GiveTo(s->halt, Gdb_Next(s->proc, (i32)tid));
+    }
     /* (nobody asked for so long that it went on by itself, before we were told of its end) */
     if (s->bpf && s->halt && !Halt_Holding(s->halt)) {
         met_end(s);
@@ -1083,6 +1117,7 @@ internal void met_see(Session *s, Arena *arena) {
         s->met.stack = Halts_Calls(s->look, s->proc, &s->met.stack);
         s->met.before = Halts_Calls(s->look, s->proc, &s->met.before);
     }
+    block_speaks(s, arena, s->met.addr, place);
     snprintf((char *)s->met_why, sizeof(s->met_why), "%.*s", Str8Expand(why));
     snprintf((char *)s->met_at, sizeof(s->met_at), "%.*s", Str8Expand(place));
     s->built_ms = 0; /* (the map is to be of this moment) */
@@ -1118,8 +1153,17 @@ internal b32 met_page(Session *s, Arena *arena, String8 id, u64 k, String8 *text
     u32 count;
     HaltRow *rows = Halts_Rows(s->halts, s->look, s->proc, arena, id, &count);
     b32 here = s->met_halt && (Str8Match(id, Str8Lit(".")) || Str8Match(id, Str8C((char const *)s->met_at)));
+    String8 gdb = Str8(0, 0);
+    if (here) {
+        block_speaks(s, arena, s->met.addr, Str8C((char const *)s->met_at)); /* (it is on the map by now) */
+        gdb = Gdb_Command(arena, s->proc, 0);
+    } else if (Str8HasPrefix(id, Str8Lit("0x")) && !s->met_halt) {
+        u64 addr = Str8ToU64(Str8Skip(id, 2), 16);
+        block_speaks(s, arena, addr, id);
+        gdb = Gdb_Command(arena, s->proc, addr);
+    }
     Map_HaltPage(s->map, s->proc, arena, rows, count, here ? Str8C((char const *)s->met_why) : Str8(0, 0),
-                 &s->met.stack, s->met.freed_before ? &s->met.before : 0, text, spans);
+                 &s->met.stack, s->met.freed_before ? &s->met.before : 0, gdb, text, spans);
     return b_true;
 }
 
@@ -1990,6 +2034,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
     }
     met_see(s, arena);
     met_missed(s, arena);
+    gdb_see(s);
     if (Str8Match(word, Str8Lit("refresh"))) {
         /* refresh [FLAGS \n VIEW]: CHANGED MS PARSED [HALT] (PARSED: the chunks whose memory was read, those shown), then
          * what there is to tell, a line each. Asked every look, the view with it when that changed: built

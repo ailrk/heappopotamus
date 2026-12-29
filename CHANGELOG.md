@@ -33,6 +33,11 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - Less empty room on the map. A call site with few chunks has a smaller box, just big enough
   for its name. By shape, a table that is almost empty has room only for what hangs from it, and
   small trees stand under each other beside a deep one.
+- **From a halt, or from any chunk, into gdb**: the tab `halt when` shows a command,
+  `heappopotamus gdb PID`, to type in a terminal. gdb stands in the call that did it, at
+  your line, with the block as `$block` and its type; the map goes on beside it, and the
+  program when you leave gdb. No sudo: the program lets this one gdb in, only when asked.
+  For C, C++ and Rust programs opened with heappopotamus.
 - Halted in the very call, also right after you set it: a block that was made a moment
   before could be taken for the one waited for, and the program stood somewhere else.
 - **A pause can halt the program itself**, opened or attached to, where lopan has

@@ -107,7 +107,7 @@ String8 Source_CallPlace(Arena *arena, Proc *p, Mappings maps, u64 pc, String8 *
 }
 
 void Map_HaltPage(Map *map, Proc *p, Arena *arena, HaltRow const *rows, u32 count, String8 why, Stack const *stack,
-                  Stack const *before, String8 *text, String8 *spans) {
+                  Stack const *before, String8 gdb, String8 *text, String8 *spans) {
     enum {
         CALLS = 6
     };
@@ -130,6 +130,19 @@ void Map_HaltPage(Map *map, Proc *p, Arena *arena, HaltRow const *rows, u32 coun
                 Pen_Newline(&pen);
             }
         }
+        Pen_Newline(&pen);
+    }
+    if (gdb.size) {
+        Pen_Line(&pen,
+                 why.size ? Str8Lit("from there on in gdb: type in a terminal")
+                          : Str8Lit("this block in gdb: type in a terminal"),
+                 Paint_Heading);
+        Pen_To(&pen, 0);
+        Span *command = Pen_Put(&pen, gdb, Paint_String);
+        command->key = gdb;
+        command->note = Str8Lit(
+            "gdb gets the program, with the block as $block; the map goes on beside it, and the program when gdb ends");
+        Pen_Newline(&pen);
         Pen_Newline(&pen);
     }
     Pen_Columns(&pen, Str8Lit("halt the program when"));
