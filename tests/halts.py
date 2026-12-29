@@ -129,6 +129,7 @@ shown = int(re.search(r"x([\d,]+) ", name + "x0 ")[1].replace(",", ""))
 expect("the map is of that moment", live - 30 <= shown <= live + 30, (live, got, name))
 text = s.tab(entry)[0]
 expect("the calls that led there", re.search(r"cache\.c:\d+, in entry_new", text) and "in replace" in text and "the program stands still" in text, text)
+expect("each of them once", not re.search(r"^( *cache\.c:\d+, in \w+)\n\1$", text, re.M), text)
 guilty = "request_timed_out" in text
 goes_on(s)
 stands(s, s.until_halt(), rf"{more(4)} live: Entry, more than {live + 2:,}", entry) # (at the next new high, not each time it is over the limit)

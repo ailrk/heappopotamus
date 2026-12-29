@@ -25,6 +25,7 @@
  * (the caller), then the kernel walks the frame pointers for the rest
  * (bpf_get_stack). Its first frame is the function's own address and the
  * second its caller's caller, as the caller has not pushed a frame yet.
+ * (Newer kernels know that, and the caller is there twice: heap_bpf.c.)
  *
  * NO PROBE MAY USE 64 BYTES OF STACK OR MORE, and none keeps anything by
  * processor. A probe in a program can be put aside halfway, for another
