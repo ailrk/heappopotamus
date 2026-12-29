@@ -160,9 +160,10 @@ Attaching uses uprobe multi links, which came with Linux 6.6 and need
 perf-event uprobes; from Linux 6.16 those need `CAP_SYS_ADMIN` too.
 It was tried by hand on 6.6, 7.2 and 7.3, x86-64, in a virtual machine with
 many threads (December 2026); on arm64 in an emulated one, Linux 6.18: C,
-C++, Rust, Go, Python, Java, .NET, Haskell, PHP, Erlang and Node.js. If a
-kernel refuses the probes though the rights are there, its own words are
-shown.
+C++, Rust, Go, Python, Java, .NET, Haskell, PHP, Erlang and Node.js. That
+kernel has memory pages of 4 KB; arm64 kernels with pages of 16 or 64 KB
+are not tried. If a kernel refuses the probes though the rights are there,
+its own words are shown.
 
 `just caps` gives heappopotamus `CAP_BPF` and `CAP_PERFMON` (for the
 probes) and `CAP_SYS_PTRACE` (to read a process that isn't its child).
