@@ -1378,10 +1378,10 @@ heaps_built() {
 if heaps_built; then
     out=$("$t/heaps" all 2>&1)
     check "attach: heaps in several pieces, threads' too: all their blocks are found, and none that was freed ($out)" '[ -z "$out" ]'
-    out=$(heaps_built '-DWALK_MAX=MB(32)' -DOLDER_READ=0 && "$t/heaps" some 1 2>&1)
-    check "attach: and heaps over the limit ($out)" '[ -z "$out" ]'
-    out=$(heaps_built -DCHUNKS_MOST=500 && "$t/heaps" some 1 2>&1)
-    check "attach: and heaps of more blocks than there is memory for ($out)" '[ -z "$out" ]'
+    for limit in 'HEAPS_MS=0' 'CHUNK_COST=MB(256)' 'CHUNKS_MOST=500'; do # (the time it stands still; the memory there is; how many)
+        out=$(heaps_built "-D$limit" && "$t/heaps" some 1 2>&1)
+        check "attach: and heaps over the limit ($limit: $out)" '[ -z "$out" ]'
+    done
 else
     skip "attach: heaps in several pieces: the test did not build ($(grep error "$t/heaps.log" | head -1))"
 fi
@@ -1848,7 +1848,7 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
     else
         skip "attach: many threads (toys/threads.c could not be built: $(head -1 "$t/threads.log"))"
     fi
-    # a heap over 1 GB, of which next to nothing is touched, isn't read, and that is said for as long as the map is open
+    # a heap over 1 GB, of which next to nothing is touched, is read whole
     printf '#include <stdlib.h>\n#include <sys/prctl.h>\n#include <unistd.h>\nstruct Block { struct Block *next; char rest[99992]; } *all;\nint main(void) { prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0); for (int i = 0; i < 11300; i++) { if (i == 11000) sleep(2); struct Block *b = malloc(sizeof(*b)); b->next = all; all = b; if (i > 11000) usleep(10000); } sleep(60); }\n' > "$t/big_heap.c"
     if ${CC:-cc} -O1 -g -o "$t/big_heap" "$t/big_heap.c" 2> /dev/null; then
         for grain in address type; do
@@ -1863,8 +1863,8 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
                 done
                 msg index-delta 0
             } | "$att" serve 2> /dev/null | tr -d '\0' | grep -a "^n$tab\.$tab" | cut -f8 > "$t/big_top"
-            check "attach: of a heap over 1 GB the map says at its top how much is left out (by $grain: $(cat "$t/big_top"))" \
-                'grep -qE "; [0-9]+ MB of its heap from before are left out: too big to be read whole, or malloc was at work in it just then; what it allocates from now on is seen$" "$t/big_top"'
+            check "attach: a heap over 1 GB is on the map, and none of it left out (by $grain: $(cat "$t/big_top"))" \
+                'grep -qE "  1[01][0-9][0-9] MB, 11[0-9]{3} chunks$|  1[01][0-9][0-9] MB( |$)" "$t/big_top" && ! grep -q "left out" "$t/big_top"'
             kill "$big" 2> /dev/null
         done
     fi
