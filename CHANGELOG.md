@@ -9,23 +9,6 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
 
 ### New
 
-- **By type, near a type, each of its objects has a box of its own**, up to
-  5,000; a type with more opens into groups of 1,000. A box stays with its
-  object, in its place, also where a collector moves that in memory; what is new
-  lights up, and what is gone leaves its place empty for a look. Where it can't
-  be told whether an object is new or was changed, the type's box says of how
-  many, and the page of one that may be another says so. For C, C++, Rust,
-  Python, Haskell, Java, .NET, Go and Erlang; not for OCaml, PHP and Node.js,
-  which have no map by type yet.
-- **How tight things lie**: the layer `spread` colours a box by how many cache lines its
-  chunks are on, for those that would do side by side; in `shape`, by how many steps
-  along a structure lead to another page. By type for C, C++ and Rust; for
-  Haskell, Python, Java and the others not yet.
-  A box's card says it in words: `On 38 cache lines, 16 would do side by side: 2.4 times
-  as many.`, `24 steps, 21 of them to another page.`, and in `shape` the links to the same
-  page and to another one can be turned off apart. Over a box's bytes it is said in
-  numbers: `on 41 cache lines, 16 would do side by side`; in them the `+` of a row
-  stands out where a cache line begins. It says where things lie, not whether it hurts.
 - **A C program's map by type**, if it is built with debug info (`cc -g`): so
   many of each struct, in the file that declares it, what points to what, and
   each one's fields and who holds it. It is read from the program as it is:
@@ -99,6 +82,23 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
   click in the bytes or the table only chooses, in C's as well. A long text or
   list is cut, with its length beside it; stand on it, and `value` has it whole.
   Read only.
+- **By type, near a type, each of its objects has a box of its own**, up to
+  5,000; a type with more opens into groups of 1,000. A box stays with its
+  object, in its place, also where a collector moves that in memory; what is new
+  lights up, and what is gone leaves its place empty for a look. Where it can't
+  be told whether an object is new or was changed, the type's box says of how
+  many, and the page of one that may be another says so. For C, C++, Rust,
+  Python, Haskell, Java, .NET, Go and Erlang; not for OCaml, PHP and Node.js,
+  which have no map by type yet.
+- **How tight things lie**: the layer `spread` colours a box by how many cache lines its
+  chunks are on, for those that would do side by side; in `shape`, by how many steps
+  along a structure lead to another page. By type for C, C++ and Rust; for
+  Haskell, Python, Java and the others not yet.
+  A box's card says it in words: `On 38 cache lines, 16 would do side by side: 2.4 times
+  as many.`, `24 steps, 21 of them to another page.`, and in `shape` the links to the same
+  page and to another one can be turned off apart. Over a box's bytes it is said in
+  numbers: `on 41 cache lines, 16 would do side by side`; in them the `+` of a row
+  stands out where a cache line begins. It says where things lie, not whether it hurts.
 - **In lopan's editor a panel says what a chunk is**, in parts: the fields
   of its struct in a table, with the structs in it and what its pointers
   lead to; what the bytes may be read as, the likeliest first; the source,
@@ -179,6 +179,10 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
 
 ### Fixed
 
+- **Attaching to a program with several threads could bring the kernel down,
+  on Linux 7.2 and 7.3**, with every version up to 0.4.1. A fault of newer
+  kernels, set off by how much stack our probes used: they use little now,
+  and keep nothing where another thread could write over it.
 - **Of a Node.js heap over 1 GB only the first GB is read, of a PHP heap over
   512 MB the first 512 MB, and the map didn't say so.** Its top now says how much
   is left out.
@@ -200,10 +204,6 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
   when it was freed.
 - What `posix_memalign` gives out is seen with jemalloc, mimalloc, tcmalloc,
   TBB's and musl's allocators, too: its answer 0 was taken for a failure.
-- **Attaching to a program with several threads could bring the kernel down,
-  on Linux 7.2 and 7.3**, with every version up to 0.4.1. A fault of newer
-  kernels, set off by how much stack our probes used: they use little now,
-  and keep nothing where another thread could write over it.
 - **Attaching to a program that forked, as the workers of many servers do**: most of what it had was missing from the map,
   without a word, once its heap had grown after the fork.
 - A program whose C library is older than the one heappopotamus was built with
@@ -310,6 +310,13 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
 
 ### Known limits
 
+- On arm64, a program with a function that has more than 256 KB of local variables can end as it
+  is started with heappopotamus, if it was built with certain GCC versions (seen with 13.3): the
+  compiler's unwind tables are wrong there. To be mended after 0.5.0.
+- Attaching to a program in the foreground of a terminal can put it in the background: its shell
+  takes it for stopped, and Ctrl-C no longer reaches it (`fg` brings it back). If heappopotamus is
+  killed while it reads the heap, the program stays stopped (`kill -CONT PID` starts it). To be
+  mended after 0.5.0.
 - Opened by address or by call site, a page can once in a while mix two objects, if the program replaces them all the time.
   The next look is right.
 - Attaching brings the program's memory back from swap. Don't attach to a program that is near its memory limit.

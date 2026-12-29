@@ -31,11 +31,12 @@
 
 <section class="danger" role="alert">
   <p><strong>Do not attach heappopotamus 0.4.1 or older to a running program on a Linux newer than 6.6. It can
-    crash the whole machine, and what isn't saved is lost.</strong> 0.4.1 is the download. It happens when several
+    crash the whole machine, and what isn't saved is lost.</strong> It happens when several
     threads of the program allocate at once: a fault in the kernel, which our probes set off. Seen on Linux 7.2
     and 7.3, x86-64; 6.6 held.</p>
-  <p>The newest source is mended. With many threads it was tried on Linux 6.6, 7.2 and 7.3, x86-64. The versions
-    between and arm64 are not tried: save your work before you attach there.</p>
+  <p>0.5.0 and newer are mended. With many threads it was tried on Linux 6.6, 7.2 and 7.3, x86-64, and more
+    shortly on 6.18, arm64, in an emulated machine. Other versions are not tried: save your work before you
+    attach there.</p>
   <p>Starting a program with 0.4.1 is safe if you never gave it rights with <code>just caps</code> or
     <code>setcap</code>. If you did, take them away first, as some programs, Python among them, are then
     started with the same probes: <code>sudo setcap -r path/to/heappopotamus</code></p>
@@ -43,10 +44,9 @@
 
 <section>
   <h2>What you see</h2>
-  <p>A C program built with debug info (<code>cc -g</code>), and a Haskell, Python, Java, .NET, Go or Erlang
+  <p>A C, C++ or Rust program built with debug info, and a Haskell, Python, Java, .NET, Go or Erlang
     program, open by type: so many of each struct or class, how much they take, and what points to what. Press
-    <code>g</code> to see which functions allocated instead, and in Haskell and Python which lines. Not in the
-    download yet.</p>
+    <code>g</code> to see which functions allocated instead, and in Haskell and Python which lines.</p>
   <figure class="shot">
     <video src="img/live.mp4" poster="img/live-poster.png" width="1120" height="688" autoplay muted loop playsinline
       aria-label="lopan's window on a running program's heap: a box for each function that allocated, named with how many chunks it has, the new chunks outlined green as they come and fading, with the legend, the stats panel and the minimap around them"></video>
@@ -54,7 +54,7 @@
   </figure>
   <figure class="shot">
     <img src="img/editor.png" width="1400" height="860" alt="The heap of a small bank program. Beside the map, the bytes of its accounts, each field in a colour; under them the fields of one account with their values, its last payment opened" loading="lazy">
-    <figcaption>What's in the memory: a bank's accounts as bytes, each field in its colour, and one account's values. A pointer opens to show what it leads to. Press e to change a value. This needs the program's debug info, lopan 0.10.0 or newer, and the newest source of heappopotamus, which is not in a download yet.</figcaption>
+    <figcaption>What's in the memory: a bank's accounts as bytes, each field in its colour, and one account's values. A pointer opens to show what it leads to. Press e to change a value. This needs the program's debug info, lopan 0.10.0 or newer, and heappopotamus 0.5.0 or newer.</figcaption>
   </figure>
   <figure class="shot">
     <img src="img/c-chunk.png" width="1400" height="860" alt="Chunks of a linked list, each with its call site, size, first bytes, and a pointer line that links to the next chunk" loading="lazy">
@@ -73,7 +73,7 @@
   <div class="pair">
     <figure class="shot">
       <img src="img/hs-types.png" width="650" height="400" alt="A Haskell program by type: its module Main with Node, Account and Lazy, how many of each and how big; beside it what is not computed yet, the libraries' own, Haskell's own" loading="lazy">
-      <figcaption>A Haskell program, by type: how many of each and how big. Your own modules come first, then the libraries' types and GHC's. What isn't computed yet has a box of its own. Not in the download yet.</figcaption>
+      <figcaption>A Haskell program, by type: how many of each and how big. Your own modules come first, then the libraries' types and GHC's. What isn't computed yet has a box of its own.</figcaption>
     </figure>
     <figure class="shot">
       <img src="img/py-objects.png" width="650" height="400" alt="Python objects on the map, each named by its type: a Person selected, with its bytes and a line to what it points to" loading="lazy">
@@ -103,9 +103,10 @@ just build           # dist/heappopotamus, its tap, a toy program</code></pre>
   <p>Then open a program:</p>
 <pre><code>lopan ./dist/toy --with dist/heappopotamus
 lopan ./dist/toy --with dist/heappopotamus -- its arguments</code></pre>
-  <p>Built from the newest source it can also attach to a program that runs already, by its process number.
-    It needs rights for that: <code>just caps</code>. <strong>Don't with 0.4.1</strong>: see the warning at the
-    top.</p>
+  <p>It can also attach to a program that runs already, by its process number. It needs rights for that:
+    <code>just caps</code> after a build; for the download see the
+    <a href="https://github.com/ailrk/heappopotamus#a-program-already-running">README</a>. <strong>Don't with 0.4.1
+    or older</strong>: see the warning at the top.</p>
 <pre><code>lopan 1234 --with dist/heappopotamus</code></pre>
 </section>
 
@@ -132,7 +133,7 @@ lopan ./dist/toy --with dist/heappopotamus -- its arguments</code></pre>
   <p>Only the chunks on screen are read, so big heaps stay quick to look at: with 100,000 chunks, a
     refresh takes about 33 ms.</p>
   <p>You can change what <code>malloc</code> gave out, and the program's variables. The heaps of
-    Haskell, Java, .NET, Node.js, OCaml, Erlang, Go and PHP are for reading only in the newest source: an
+    Haskell, Java, .NET, Node.js, OCaml, Erlang, Go and PHP are for reading only in 0.5.0 and newer: an
     object there may have moved, or be gone, by the time you press Enter. 0.4.1 doesn't refuse it: see
     <a href="#try">above</a>.</p>
 </section>

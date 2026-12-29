@@ -11,11 +11,11 @@ draws the map, heappopotamus tells it what to draw.
 
 > **Do not attach heappopotamus 0.4.1 or older to a running program on a
 > Linux newer than 6.6. It can crash the whole machine, and what isn't saved
-> is lost.** 0.4.1 is the download. It happens when several threads of the
-> program allocate at once: a fault in the kernel, which our probes set off.
-> Seen on Linux 7.2 and 7.3, x86-64; 6.6 held.
+> is lost.** It happens when several threads of the program allocate at
+> once: a fault in the kernel, which our probes set off. Seen on Linux 7.2
+> and 7.3, x86-64; 6.6 held.
 >
-> The newest source is mended. With many threads it was tried on Linux 6.6,
+> 0.5.0 and newer are mended. With many threads it was tried on Linux 6.6,
 > 7.2 and 7.3, x86-64, and more shortly on 6.18, arm64, in an emulated
 > machine. Other versions are not tried: save your work before you attach
 > there.
@@ -46,25 +46,21 @@ and unpack it, or build it. The download needs glibc 2.39 or newer
 program is `bin/heappopotamus`, where the commands below say
 `dist/heappopotamus`.
 
-**Start your program with it; don't attach the download, 0.4.1, to a
-running one on a Linux newer than 6.6: that can crash the machine** (the
-warning at the top).
-
 > **In 0.4.1 and older, change a value only in what `malloc` gave out in a
 > C, C++ or Rust program, or in a global variable.** Anywhere else (the
 > heap of Haskell, Java, Python or another runtime, a variable on a
 > thread's stack) what you see may have moved or gone by the time you press
-> Enter, and the value can end up in another object. The newest source
-> refuses such a change; so will the next release.
+> Enter, and the value can end up in another object. 0.5.0 and newer
+> refuse such a change.
 >
-> And open the program itself, not a script that starts it: 0.4.1 can take
-> it for the shell, and what it then says of the memory is wrong.
+> With those versions open the program itself, too, not a script that
+> starts it: they can take it for the shell, and what they then say of the
+> memory is wrong.
 >
 > Looking at a program you started changes nothing in it.
 
-This page describes the newest source. Not in the download yet: the map
-by type, the line of the source that made something, all texts, and the
-panel in the editor. [CHANGELOG.md](CHANGELOG.md) has the rest.
+This page describes the newest source. [CHANGELOG.md](CHANGELOG.md) says
+what came with each release.
 
 ```sh
 nix develop            # with flakes turned on; or: direnv allow
@@ -77,7 +73,7 @@ Open a program in lopan:
 ```sh
 lopan /path/to/program --with dist/heappopotamus                      # start it and show its heap
 lopan /path/to/program --with dist/heappopotamus -- arg1 "arg two"    # with arguments, after --
-lopan 1234 --with dist/heappopotamus                                  # attach to process 1234 (just caps, below); not with 0.4.1, see the top
+lopan 1234 --with dist/heappopotamus                                  # attach to process 1234 (just caps, below)
 lopan host:/path/to/program --with heappopotamus                      # a program on another machine (on its PATH there)
 just run                                                              # the toy, in a lopan window
 ```
@@ -85,8 +81,8 @@ just run                                                              # the toy,
 `--with` takes a path, or just the name once heappopotamus is on your
 `PATH`.
 
-A C program built with debug info (`cc -g`), and a Haskell, Python, Java,
-.NET, Go or Erlang program, open [by type](#by-type). Others open by call
+A C, C++ or Rust program built with debug info, and a Haskell, Python,
+Java, .NET, Go or Erlang program, open [by type](#by-type). Others open by call
 site: each box is a function, with the chunks it allocated (`list_push  62
 KB, 2000 chunks`). Some chunks have no known call site, such as those
 allocated before you attached. When most are so, the map starts by address,
@@ -384,6 +380,11 @@ chunks, to be changed there. What nobody says the type of stands under
 `type not known`, by the function that made it. Without debug info, or with
 `g` and `site`, the map is by call site.
 
+So does a **C++ or a Rust program** with debug info (for Rust a release build
+with `debug = true`): its types, those in its containers too, and their
+values, which are only to look at. [CHANGELOG.md](CHANGELOG.md) says which
+compilers were tried and what isn't read.
+
 In a language with a runtime, who allocated says little: it is always the
 runtime. Where the runtime can say what its heap is made of (Haskell,
 Python 3.12 to 3.14, Java, .NET 8 to 10, Go from 1.22, and Erlang and
@@ -531,8 +532,7 @@ registered under or the function it was started with, and beside them the ETS
 tables. In each are its terms (`%User{}`, `{person,_,_,_}`), and the messages
 waiting for it. Large binaries stand with the process that keeps them.
 
-An object has no box of its own: there are millions, and Haskell's collector
-moves them. `g` goes to the other grains and back.
+`g` goes to the other grains and back.
 
 ### The editor
 
@@ -582,7 +582,7 @@ stack, where another may take the place unseen: the value would go to
 where the object was, or into another. Nor what Python's own allocator gave
 out, unless it is probed (`just caps`), what malloc gave out unseen (behind
 a wrapper script), or memory a program maps for itself. The page says so.
-0.4.1 and older don't refuse it: don't change values there.
+0.4.1 and older don't refuse it: don't change values there with them.
 
 The source lines are read from the path the program's debug info names, only if
 that is a plain file whose name ends as a source's does (`.c`, `.rs`,
@@ -990,6 +990,10 @@ tools/embed.c          a file as a C array (the probes, into the binary)
 
 ## Known limitations
 
+- On arm64, a program with a function that has more than 256 KB of local
+  variables can end as it is started with heappopotamus, if it was built
+  with certain GCC versions (seen with 13.3): the compiler's unwind tables
+  are wrong there. To be mended after 0.5.0.
 - The map shows what points to a chunk only when the chunk that points
   is shown too (its bucket open, and near enough to be read): a
   pointer is found by reading the chunk it is in, and only chunks in
