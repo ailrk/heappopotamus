@@ -376,6 +376,7 @@ enum {
 u32 Lang_Count(void);
 Language const *Lang_At(u32 lang);
 u32 Lang_OfUnit(u64 said);
+/* C, or an assembler: that has no library either, nor types of its own */
 b32 Lang_IsC(u64 said);
 /* the numbers that units had and no plugin claimed, in a sentence; empty: none */
 String8 Lang_Missing(Arena *arena);
