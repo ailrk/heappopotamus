@@ -81,7 +81,8 @@ typedef struct {
 } V8Const;
 
 typedef struct {
-    b32 ok, settled; /* settled: it is known whether it can be read */
+    b32 ok, settled;   /* settled: it is known whether it can be read */
+    char const *lacks; /* the first constant that it needs and hasn't: not read then */
     /* the constants */
     V8Const *consts;
     u32 const_count;
@@ -138,18 +139,44 @@ typedef struct {
     u64 seen_heads, when; /* the heads of the last look, and how often they were others */
 } V8;
 
-/* a constant's value (v8dbg_NAME: an int), or def if the program has none */
-internal i64 v8k(V8 *v, char const *name, i64 def) {
+/* A constant's value (v8dbg_NAME: an int). None is guessed at: a version of V8 that has not one of them, by another name maybe,
+ * isn't read at all, as what is counted without it would be wrong and nothing would say so */
+internal i64 v8k(V8 *v, char const *name) {
     String8 want = Str8C(name);
     for (u32 i = 0; i < v->const_count; i++)
         if (v->consts[i].name.size == want.size + 6 && Str8Match(Str8Skip(v->consts[i].name, 6), want))
             return (i64)(i32)v->consts[i].value;
-    return def;
+    v->lacks = v->lacks ? v->lacks : name;
+    return 0;
 }
 /* one that says how far to shift, or where in the bytes of a map: it has to be from lo to hi */
-internal i64 v8k_in(V8 *v, char const *name, i64 def, i64 lo, i64 hi) {
-    i64 k = v8k(v, name, def);
-    return lo <= k && k <= hi ? k : def;
+internal i64 v8k_in(V8 *v, char const *name, i64 lo, i64 hi) {
+    i64 k = v8k(v, name);
+    if (lo <= k && k <= hi)
+        return k;
+    v->lacks = v->lacks ? v->lacks : name;
+    return lo;
+}
+/* Where a class keeps a reference: v8dbg_class_CLASS__FIELD__TYPE. The type is C++'s name for what it leads to, another one in
+ * nearly each version (.._Map_Hole_, .._Map_TheHole_), so it isn't asked for. One field may be there twice, by two types: both
+ * have to say the same */
+internal i64 v8k_ref(V8 *v, char const *field) {
+    String8 want = Str8C(field);
+    i64 at = -1;
+    b32 one = b_true;
+    for (u32 i = 0; i < v->const_count; i++) {
+        String8 name = v->consts[i].name;
+        if (!Str8HasPrefix(name, Str8Lit("v8dbg_class_")) || !Str8HasPrefix(Str8Skip(name, 12), want) ||
+            !Str8HasPrefix(Str8Skip(name, 12 + want.size), Str8Lit("__")))
+            continue;
+        i64 k = (i64)(i32)v->consts[i].value;
+        one = one && (at < 0 || at == k) && k >= 8 && k < 4096 && !(k & 7);
+        at = k;
+    }
+    if (at >= 0 && one)
+        return at;
+    v->lacks = v->lacks ? v->lacks : field;
+    return 8;
 }
 
 internal V8 *v8_ctx(Proc *p) {
@@ -178,87 +205,125 @@ internal V8 *v8_ctx(Proc *p) {
             return 0;
     v->const_count = n;
     v->settled = b_true;
-    v->tagged = v8k(v, "TaggedSize", 8);
+    v->tagged = v8k(v, "TaggedSize");
     if (v->tagged != 8)
         return 0; /* pointer compression: not read */
-    v->smi_shift = v8k_in(v, "SmiShiftSize", 31, 0, 62) + 1;
-    v->first_nonstring = v8k(v, "FirstNonstringType", 128);
-    v->rep_mask = v8k(v, "StringRepresentationMask", 7);
-    v->enc_mask = v8k(v, "StringEncodingMask", 8);
-    v->seq_tag = v8k(v, "SeqStringTag", 0);
-    v->cons_tag = v8k(v, "ConsStringTag", 1);
-    v->ext_tag = v8k(v, "ExternalStringTag", 2);
-    v->sliced_tag = v8k(v, "SlicedStringTag", 3);
-    v->thin_tag = v8k(v, "ThinStringTag", 5);
-    v->one_byte_tag = v8k(v, "OneByteStringTag", 8);
-    v->m_type = v8k_in(v, "class_Map__instance_type__uint16_t", 12, 0, 22);
-    v->m_words = v8k_in(v, "class_Map__instance_size_in_words__char", 8, 0, 23);
-    v->m_inobj_start = v8k_in(v, "class_Map__inobject_properties_start_or_constructor_function_index__char", 9, 0, 63);
-    v->m_bf3 = v8k_in(v, "class_Map__bit_field3__int", 16, 0, 60);
-    v->m_descs = v8k_in(v, "class_Map__instance_descriptors_offset", 40, 0, 56);
-    v->m_ctor = v8k(v, "class_Map__constructor_or_back_pointer__Tagged_Object_", 32);
-    v->s_len = v8k_in(v, "class_String__length__int32_t", 12, 8, 12);
+    v->smi_shift = v8k_in(v, "SmiShiftSize", 0, 62) + 1;
+    v->first_nonstring = v8k(v, "FirstNonstringType");
+    v->rep_mask = v8k(v, "StringRepresentationMask");
+    v->enc_mask = v8k(v, "StringEncodingMask");
+    v->seq_tag = v8k(v, "SeqStringTag");
+    v->cons_tag = v8k(v, "ConsStringTag");
+    v->ext_tag = v8k(v, "ExternalStringTag");
+    v->sliced_tag = v8k(v, "SlicedStringTag");
+    v->thin_tag = v8k(v, "ThinStringTag");
+    v->one_byte_tag = v8k(v, "OneByteStringTag");
+    v->m_type = v8k_in(v, "class_Map__instance_type__uint16_t", 0, 22);
+    v->m_words = v8k_in(v, "class_Map__instance_size_in_words__char", 0, 23);
+    v->m_inobj_start = v8k_in(v, "class_Map__inobject_properties_start_or_constructor_function_index__char", 0, 63);
+    v->m_bf3 = v8k_in(v, "class_Map__bit_field3__int", 0, 60);
+    v->m_descs = v8k_in(v, "class_Map__instance_descriptors_offset", 0, 56);
+    v->m_ctor = v8k_ref(v, "Map__constructor_or_back_pointer");
+    v->s_len = v8k_in(v, "class_String__length__int32_t", 8, 12);
     v->s_hash = 8;
-    v->seq1_chars = v8k_in(v, "class_SeqOneByteString__chars__char", 16, 0, 64);
-    v->seq2_chars = v8k_in(v, "class_SeqTwoByteString__chars__char", 16, 0, 64);
-    v->cons_first = v8k(v, "class_ConsString__first__String", 16);
-    v->cons_second = v8k(v, "class_ConsString__second__String", 24);
-    v->sliced_parent = v8k(v, "class_SlicedString__parent__String", 16);
-    v->sliced_offset = v8k(v, "class_SlicedString__offset__SMI", 24);
-    v->thin_actual = v8k(v, "class_ThinString__actual__String", 16);
-    v->fa_len = v8k(v, "class_FixedArrayBase__length__SMI", 8);
-    v->bytecode_data = v8k(v, "class_BytecodeArray__data__uintptr_t", -1);
-    v->hn_value = v8k(v, "class_HeapNumber__value__double", 8);
-    v->odd_kind = v8k(v, "class_Oddball__kind__int", 40);
-    v->o_props = v8k(v, "class_JSReceiver__raw_properties_or_hash__Tagged_Object_", 8);
-    v->o_elements = v8k(v, "class_JSObject__elements__Object", 16);
-    v->f_shared = v8k(v, "class_JSFunction__shared__SharedFunctionInfo", 24);
-    v->sfi_name = v8k(v, "class_SharedFunctionInfo__name_or_scope_info__Tagged_NameOrScopeInfoT_", 16);
-    v->d_header = v8k(v, "class_DescriptorArray__header_size__uintptr_t", 24);
-    v->d_size = v8k(v, "prop_desc_size", 3);
-    v->d_key = v8k(v, "prop_desc_key", 0);
-    v->d_details = v8k(v, "prop_desc_details", 1);
-    v->d_value = v8k(v, "prop_desc_value", 2);
-    v->p_index_mask = v8k(v, "prop_index_mask", 0);
-    v->p_index_shift = v8k_in(v, "prop_index_shift", 0, 0, 63);
-    v->p_loc_mask = v8k(v, "prop_location_mask", 0);
-    v->p_loc_shift = v8k_in(v, "prop_location_shift", 0, 0, 63);
-    v->p_loc_field = v8k(v, "prop_location_Field", 0);
-    v->bf3_own_mask = v8k(v, "bit_field3_number_of_own_descriptors_mask", 0);
-    v->bf3_own_shift = v8k_in(v, "bit_field3_number_of_own_descriptors_shift", 0, 0, 31);
-    v->bf3_dict_shift = v8k_in(v, "bit_field3_is_dictionary_map_shift", -1, -1, 31);
-    v->odd_true = v8k(v, "OddballTrue", 3);
-    v->odd_false = v8k(v, "OddballFalse", 0);
-    v->odd_null = v8k(v, "OddballNull", 3);
-    v->odd_undefined = v8k(v, "OddballUndefined", 4);
-    v->f_context = v8k(v, "class_JSFunction__context__Context", 32);
-    v->f_initial = v8k(v, "class_JSFunction__prototype_or_initial_map__Tagged_UnionOf_JSPrototype_Map_TheHole_",
-                       v8k(v, "class_JSFunction__prototype_or_initial_map__Tagged_UnionOf_JSPrototype_Map_Hole_",
-                           v8k(v, "class_JSFunction__prototype_or_initial_map__Tagged_HeapObject_", -1)));
-    v->sfi_script = v8k(v, "class_SharedFunctionInfo__script__Tagged_HeapObject_",
-                        v8k(v, "class_SharedFunctionInfo__script__Tagged_Object_", -1));
-    v->script_name = v8k(v, "class_Script__name__Object", 16);
-    v->m_proto = v8k(v, "class_Map__prototype__Object", 24);
-    v->date_value = v8k(v, "class_JSDate__value__Object", -1);
-    v->regexp_source = v8k(v, "class_JSRegExp__source__Object", -1);
-    v->symbol_name = v8k(v, "class_Symbol__name__Object", 16);
-    v->typed_external = v8k(v, "class_JSTypedArray__external_pointer__uintptr_t", -1);
-    v->typed_base = v8k(v, "class_JSTypedArray__base_pointer__Tagged_Object_", -1);
-    v->view_bytes = v8k(v, "class_JSArrayBufferView__byte_length__size_t", -1);
-    v->buffer_store = v8k(v, "class_JSArrayBuffer__backing_store__uintptr_t", -1);
-    v->buffer_bytes = v8k(v, "class_JSArrayBuffer__byte_length__size_t", -1);
+    v->seq1_chars = v8k_in(v, "class_SeqOneByteString__chars__char", 0, 64);
+    v->seq2_chars = v8k_in(v, "class_SeqTwoByteString__chars__char", 0, 64);
+    v->cons_first = v8k_ref(v, "ConsString__first");
+    v->cons_second = v8k_ref(v, "ConsString__second");
+    v->sliced_parent = v8k_ref(v, "SlicedString__parent");
+    v->sliced_offset = v8k(v, "class_SlicedString__offset__SMI");
+    v->thin_actual = v8k_ref(v, "ThinString__actual");
+    v->fa_len = v8k(v, "class_FixedArrayBase__length__SMI");
+    v->bytecode_data = v8k(v, "class_BytecodeArray__data__uintptr_t");
+    v->hn_value = v8k(v, "class_HeapNumber__value__double");
+    v->odd_kind = v8k(v, "class_Oddball__kind__int");
+    v->o_props = v8k_ref(v, "JSReceiver__raw_properties_or_hash");
+    v->o_elements = v8k_ref(v, "JSObject__elements");
+    v->f_shared = v8k_ref(v, "JSFunction__shared");
+    v->sfi_name = v8k_ref(v, "SharedFunctionInfo__name_or_scope_info");
+    v->d_header = v8k(v, "class_DescriptorArray__header_size__uintptr_t");
+    v->d_size = v8k(v, "prop_desc_size");
+    v->d_key = v8k(v, "prop_desc_key");
+    v->d_details = v8k(v, "prop_desc_details");
+    v->d_value = v8k(v, "prop_desc_value");
+    v->p_index_mask = v8k(v, "prop_index_mask");
+    v->p_index_shift = v8k_in(v, "prop_index_shift", 0, 63);
+    v->p_loc_mask = v8k(v, "prop_location_mask");
+    v->p_loc_shift = v8k_in(v, "prop_location_shift", 0, 63);
+    v->p_loc_field = v8k(v, "prop_location_Field");
+    v->bf3_own_mask = v8k(v, "bit_field3_number_of_own_descriptors_mask");
+    v->bf3_own_shift = v8k_in(v, "bit_field3_number_of_own_descriptors_shift", 0, 31);
+    v->bf3_dict_shift = v8k_in(v, "bit_field3_is_dictionary_map_shift", 0, 31);
+    v->odd_true = v8k(v, "OddballTrue");
+    v->odd_false = v8k(v, "OddballFalse");
+    v->odd_null = v8k(v, "OddballNull");
+    v->odd_undefined = v8k(v, "OddballUndefined");
+    v->f_context = v8k_ref(v, "JSFunction__context");
+    v->f_initial = v8k_ref(v, "JSFunction__prototype_or_initial_map");
+    v->sfi_script = v8k_ref(v, "SharedFunctionInfo__script");
+    v->script_name = v8k_ref(v, "Script__name");
+    v->m_proto = v8k_ref(v, "Map__prototype");
+    v->date_value = v8k_ref(v, "JSDate__value");
+    v->regexp_source = v8k_ref(v, "JSRegExp__source");
+    v->symbol_name = v8k_ref(v, "Symbol__name");
+    v->typed_external = v8k(v, "class_JSTypedArray__external_pointer__uintptr_t");
+    v->typed_base = v8k_ref(v, "JSTypedArray__base_pointer");
+    v->view_bytes = v8k(v, "class_JSArrayBufferView__byte_length__size_t");
+    v->buffer_store = v8k(v, "class_JSArrayBuffer__backing_store__uintptr_t");
+    v->buffer_bytes = v8k(v, "class_JSArrayBuffer__byte_length__size_t");
     /* tables of names and of numbers: words before the first entry, and in each */
-    v->nd_start = v8k(v, "namedictionary_prefix_start_index", 3) + v8k(v, "namedictionaryshape_prefix_size", 3);
-    v->nd_entry = v8k(v, "namedictionaryshape_entry_size", 3);
-    v->num_start = v8k(v, "namedictionary_prefix_start_index", 3) + v8k(v, "numberdictionaryshape_prefix_size", 1);
-    v->num_entry = v8k(v, "numberdictionaryshape_entry_size", 3);
-    v->scope_locals = v8k(v, "scopeinfo_idx_ncontextlocals", 2);
-    v->scope_first = v8k(v, "scopeinfo_idx_first_vars", 3);
-    v->t_first_context = v8k(v, "FirstContextType", -1);
-    v->t_last_context = v8k(v, "LastContextType", -1);
-    v->t_first_fn = v8k(v, "FirstJSFunctionType", -1);
-    v->t_last_fn = v8k(v, "LastJSFunctionType", -1);
-    /* the instance types by name: v8dbg_type_CLASS__TYPE */
+    v->nd_start = v8k(v, "namedictionary_prefix_start_index") + v8k(v, "namedictionaryshape_prefix_size");
+    v->nd_entry = v8k(v, "namedictionaryshape_entry_size");
+    v->num_start = v8k(v, "namedictionary_prefix_start_index") + v8k(v, "numberdictionaryshape_prefix_size");
+    v->num_entry = v8k(v, "numberdictionaryshape_entry_size");
+    v->scope_locals = v8k(v, "scopeinfo_idx_ncontextlocals");
+    v->scope_first = v8k(v, "scopeinfo_idx_first_vars");
+    v->t_first_context = v8k(v, "FirstContextType");
+    v->t_last_context = v8k(v, "LastContextType");
+    v->t_first_fn = v8k(v, "FirstJSFunctionType");
+    v->t_last_fn = v8k(v, "LastJSFunctionType");
+    /* the instance types by name: v8dbg_type_CLASS__TYPE. What the classes are that something is done about */
+    static struct {
+        char const *name;
+        u8 has;
+    } const kinds[] = {
+        { "JSWeakMap", K_CLOSED | K_WEAK_TABLE },
+        { "JSWeakSet", K_CLOSED | K_WEAK_TABLE },
+        { "JSWeakRef", K_CLOSED },
+        { "WeakCell", K_CLOSED },
+        { "JSGlobalObject", K_CLOSED },
+        { "JSGlobalProxy", K_CLOSED },
+        { "Map", K_CLOSED },
+        { "Script", K_CLOSED },
+        { "SharedFunctionInfo", K_CLOSED },
+        { "JSMap", K_TABLE },
+        { "JSSet", K_TABLE },
+        { "AllocationSite", K_SITE },
+        { "ObjectBoilerplateDescription", K_LITERAL | K_OF_FUNCTION },
+        { "ArrayBoilerplateDescription", K_OF_FUNCTION },
+        { "ClassBoilerplate", K_OF_FUNCTION },
+        { "BytecodeArray", K_OF_FUNCTION },
+        { "BytecodeWrapper", K_OF_FUNCTION },
+        { "InterpreterData", K_OF_FUNCTION },
+        { "Code", K_OF_FUNCTION },
+        { "CodeWrapper", K_OF_FUNCTION },
+        { "FixedArray", K_OF_FUNCTION },
+        { "TrustedFixedArray", K_OF_FUNCTION },
+        { "TrustedByteArray", K_RAW },
+        { "ByteArray", K_RAW },
+        { "FixedDoubleArray", K_RAW },
+        { "HeapNumber", K_RAW },
+        /* (asked for by their names further on) */
+        { "JSObject", 0 },
+        { "JSArray", 0 },
+        { "JSDate", 0 },
+        { "JSRegExp", 0 },
+        { "JSTypedArray", 0 },
+        { "JSArrayBuffer", 0 },
+        { "Tuple2", 0 },
+        { "InternalizedString", 0 },
+    };
+    b32 met[ArrayCount(kinds)] = { 0 };
     for (u32 i = 0; i < n; i++) {
         String8 nm = v->consts[i].name;
         if (!Str8HasPrefix(nm, Str8Lit("v8dbg_type_")))
@@ -275,37 +340,6 @@ internal V8 *v8_ctx(Proc *p) {
                          : Str8Match(cls, Str8Lit("HeapNumber"))                   ? C_NUMBER
                          : Str8FindSubstr(cls, Str8Lit("Array")) != STR8_NOT_FOUND ? C_ARRAY
                                                                                    : C_OTHER;
-        static struct {
-            char const *name;
-            u8 has;
-        } const kinds[] = {
-            { "JSWeakMap", K_CLOSED | K_WEAK_TABLE },
-            { "JSWeakSet", K_CLOSED | K_WEAK_TABLE },
-            { "JSWeakRef", K_CLOSED },
-            { "WeakCell", K_CLOSED },
-            { "JSGlobalObject", K_CLOSED },
-            { "JSGlobalProxy", K_CLOSED },
-            { "Map", K_CLOSED },
-            { "Script", K_CLOSED },
-            { "SharedFunctionInfo", K_CLOSED },
-            { "JSMap", K_TABLE },
-            { "JSSet", K_TABLE },
-            { "AllocationSite", K_SITE },
-            { "ObjectBoilerplateDescription", K_LITERAL | K_OF_FUNCTION },
-            { "ArrayBoilerplateDescription", K_OF_FUNCTION },
-            { "ClassBoilerplate", K_OF_FUNCTION },
-            { "BytecodeArray", K_OF_FUNCTION },
-            { "BytecodeWrapper", K_OF_FUNCTION },
-            { "InterpreterData", K_OF_FUNCTION },
-            { "Code", K_OF_FUNCTION },
-            { "CodeWrapper", K_OF_FUNCTION },
-            { "FixedArray", K_OF_FUNCTION },
-            { "TrustedFixedArray", K_OF_FUNCTION },
-            { "TrustedByteArray", K_RAW },
-            { "ByteArray", K_RAW },
-            { "FixedDoubleArray", K_RAW },
-            { "HeapNumber", K_RAW },
-        };
         /* (what is known isn't guessed at) */
         static char const *const tagged[] = { "TrustedFixedArray", "WeakFixedArray", "ProtectedFixedArray" };
         for (u32 k = 0; k < ArrayCount(tagged); k++)
@@ -315,11 +349,11 @@ internal V8 *v8_ctx(Proc *p) {
             v->rule[t] = R_BYTE;
         if (Str8Match(cls, Str8Lit("FreeSpace"))) /* (where it has a name it is in bytes) */
             v->rule[t] = R_BYTES;
-        if (Str8Match(cls, Str8Lit("BytecodeArray")) && v->bytecode_data >= 0)
+        if (Str8Match(cls, Str8Lit("BytecodeArray")))
             v->rule[t] = R_CODE;
         for (u32 k = 0; k < ArrayCount(kinds); k++)
             if (Str8Match(cls, Str8C(kinds[k].name)))
-                v->type_has[t] = kinds[k].has;
+                v->type_has[t] = kinds[k].has, met[k] = b_true;
 #define V8_TYPE(field, want)                                                                                           \
     if (Str8Match(tname, Str8Lit(want)))                                                                               \
         v->field = (i64)t;
@@ -337,7 +371,26 @@ internal V8 *v8_ctx(Proc *p) {
         V8_TYPE(t_script, "SCRIPT_TYPE")
 #undef V8_TYPE
     }
-    if (!v->t_map)
+    for (u32 k = 0; k < ArrayCount(kinds); k++)
+        if (!met[k] && !v->lacks)
+            v->lacks = kinds[k].name;
+#define V8_TYPE(field, want)                                                                                           \
+    if (!v->field && !v->lacks)                                                                                        \
+        v->lacks = want;
+    V8_TYPE(t_map, "MAP_TYPE")
+    V8_TYPE(t_fixed, "FIXED_ARRAY_TYPE")
+    V8_TYPE(t_fixed_double, "FIXED_DOUBLE_ARRAY_TYPE")
+    V8_TYPE(t_byte_array, "BYTE_ARRAY_TYPE")
+    V8_TYPE(t_heap_number, "HEAP_NUMBER_TYPE")
+    V8_TYPE(t_oddball, "ODDBALL_TYPE")
+    V8_TYPE(t_js_array, "JS_ARRAY_TYPE")
+    V8_TYPE(t_scope_info, "SCOPE_INFO_TYPE")
+    V8_TYPE(t_property_array, "PROPERTY_ARRAY_TYPE")
+    V8_TYPE(t_symbol, "SYMBOL_TYPE")
+    V8_TYPE(t_sfi, "SHARED_FUNCTION_INFO_TYPE")
+    V8_TYPE(t_script, "SCRIPT_TYPE")
+#undef V8_TYPE
+    if (v->lacks)
         return 0;
     v->md_page = v->md_size = v->md_start = v->md_end = v->md_owner = -1;
     v->walk_arena = ArenaAlloc(GB(4));
@@ -3099,9 +3152,12 @@ internal b32 v8_never(Proc *p, HeapTypes *out) {
     V8 *v = Rt_Kept(p, "node", sizeof(V8), &(b32){ 0 });
     if (!v->settled && v->consts)
         return b_false; /* not now */
-    out->never = v->const_count && v->tagged != 8
+    out->never = v->const_count && !v->lacks && v->tagged != 8
                      ? Str8Lit("this V8 keeps its pointers in 4 bytes (as Electron does), and that is not read")
-                     : Str8Lit("this Node says nothing of how V8 lays out its heap; Node 22 and 24 do");
+                 : v->lacks
+                     ? Str8F(Rt_KeptArena(p),
+                             "this version of Node isn't read: its V8 doesn't say %s; Node 22, 24 and 26 are", v->lacks)
+                     : Str8Lit("this Node says nothing of how V8 lays out its heap; Node 22, 24 and 26 do");
     return b_false;
 }
 
