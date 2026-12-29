@@ -120,6 +120,22 @@ with tempfile.TemporaryDirectory() as at:
     if many != {"Tick": 100, "Stone": 200000, "Beat": beats}:
         wrong.append(f"ended while it was read: {root} {many}, Beats made: {beats}")
     w.end()
+# one that ends in a pause: another map in the pause says nothing of threads that nobody has tried to stop yet; the end is told after
+with tempfile.TemporaryDirectory() as at:
+    w = Watched(at, 1000)
+    while "Tick" not in w.look()[1] and clock() < end + 60:
+        time.sleep(0.2)
+    w.look("paused")
+    os.kill(w.pid, signal.SIGUSR1)
+    time.sleep(1)
+    w.ask("grain", "site")
+    w.look("paused")
+    early, w.told = w.told, ""
+    for _ in range(3):
+        w.look()
+    if "has ended" in early or w.told.count("has ended and waits, its memory as it left it") != 1 or "could not be stopped" in w.told or w.threads() != {"T"}:
+        wrong.append(f"ended in a pause: in it {early[-300:]!r}, then {w.told[-600:]!r}, {w.threads()}")
+    w.end()
 # by call site: what nothing points to is asked at the first look, not at each after it, and again at the end
 with tempfile.TemporaryDirectory() as at:
     w = Watched(at, 1000, "site")
