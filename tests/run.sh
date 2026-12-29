@@ -458,6 +458,25 @@ if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x 
         out=$(python3 tests/java_types.py "$hp" "$jbin/java" "$t/shop" "$t/tills.jar" $flags 2>&1)
         check "jvm${flags:+ ($flags)}: by type: each class's number, whose it is, its fields, what holds what, a leak ($out)" '[ -z "$out" ]'
     done
+    # one that allocates without a pause: found at a first look, and no row of two objects. (The runtime without the sanitizers:
+    # with them it is too slow for the time between two collections)
+    mkdir -p "$t/quick"
+    if "$jbin/javac" -d "$t/churn-java" toys/java/churn/Churn.java 2> "$t/churn.log" &&
+        ${CC:-cc} -std=c11 -O2 -fPIC -shared -fvisibility=hidden -Isrc runtimes/jvm.c -o "$t/quick/jvm.so" 2>> "$t/churn.log"; then
+        for gc in Serial Parallel; do
+            churn="$jbin/java -Xmx400m -XX:+Use${gc}GC -cp $t/churn-java churn.Churn"
+            out=$(for look in 1 2 3 4 5 6; do
+                HEAPPOPOTAMUS_RUNTIMES="$t/quick" "$hp" index --after 1200 --types $churn 2> /dev/null |
+                    awk -F"$tab" '$1 == "type" && $9 == "Slotted" && $4 >= 20000 { print $4 }'
+            done | grep -c .)
+            check "jvm ($gc): by type, a program that allocates without a pause ($out of 6 looks)" '[ "$out" -ge 5 ]'
+            out=$(HEAPPOPOTAMUS_RUNTIMES="$t/quick" python3 tests/moment.py "$hp" 10 $churn 2>&1)
+            code=$?
+            check "jvm ($gc): no row is of two objects, or of another type, in such a program ($(echo "$out" | tr '\n' ' '))" '[ $code = 0 ]'
+        done
+    else
+        skip "jvm: a program that allocates without a pause ($(head -1 "$t/churn.log"))"
+    fi
     if ${CC:-cc} -std=c11 -O1 -fPIC -shared tests/badreads.c -ldl -o "$t/badgrain.so" 2> "$t/badgrain.err"; then
         out=$(python3 tests/jvm_shift.py "$hp" "$t/badgrain.so" "$jbin/java" -XX:+UseG1GC -cp "$t/java" Toy 2>&1)
         check "jvm: a size of its regions that can't be is asked for again; if it stays so, the map says why its heap isn't read ($out)" '[ -z "$out" ]'
@@ -714,6 +733,22 @@ if command -v dotnet > /dev/null && reads dotnet "$(dotnet --list-runtimes 2>/de
         check "dotnet: its heap by type, each counted, and the fields of single objects ($out)" '[ -z "$out" ]'
     else
         skip "dotnet: by type (the toy or the test did not build)"
+    fi
+    # one that allocates without a pause, as Java's above
+    mkdir -p "$t/quick"
+    if cp -r toys/dotnet-churn "$t/dotnet-churn" &&
+        DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 dotnet build -c Release -o "$t/dotnet-churn/out" "$t/dotnet-churn" > "$t/churn.log" 2>&1 &&
+        ${CC:-cc} -std=c11 -O2 -fPIC -shared -fvisibility=hidden -Isrc runtimes/dotnet.c -o "$t/quick/dotnet.so" 2>> "$t/churn.log"; then
+        out=$(for look in 1 2 3 4 5 6; do
+            HEAPPOPOTAMUS_RUNTIMES="$t/quick" "$hp" index --after 1200 --types "$(command -v dotnet)" "$t/dotnet-churn/out/Churn.dll" 2> /dev/null |
+                awk -F"$tab" '$1 == "type" && $9 == "Slotted" && $4 >= 20000 { print $4 }'
+        done | grep -c .)
+        check "dotnet: by type, a program that allocates without a pause ($out of 6 looks)" '[ "$out" -ge 5 ]'
+        out=$(HEAPPOPOTAMUS_RUNTIMES="$t/quick" python3 tests/moment.py "$hp" 10 "$(command -v dotnet)" "$t/dotnet-churn/out/Churn.dll" 2>&1)
+        code=$?
+        check "dotnet: no row is of two objects, or of another type, in such a program ($(echo "$out" | tr '\n' ' '))" '[ $code = 0 ]'
+    else
+        skip "dotnet: a program that allocates without a pause (it did not build)"
     fi
 else
     skip "dotnet: no .NET SDK (or the toy did not build)"

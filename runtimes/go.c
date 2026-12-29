@@ -1,7 +1,7 @@
 #define _GNU_SOURCE
-#include <pthread.h>
 #include "arch.h"
 #include "heap_rt.h"
+#include "read_threads.h"
 
 #include <stdio.h>
 #include <time.h>
@@ -378,53 +378,6 @@ enum {
     GO_BATCH = 4096
 };
 
-/* Proc_ReadMany by several threads, if it is much: a big heap has to be copied, and looked through again, in the time between
- * two collections */
-typedef struct {
-    Proc *p;
-    u64 const *src;
-    u8 **dst;
-    u32 const *want;
-    u32 *got, n;
-} GoRead;
-
-internal void *go_read_some(void *arg) {
-    GoRead const *r = arg;
-    Proc_ReadMany(r->p, r->src, r->dst, r->want, r->got, r->n);
-    return 0;
-}
-
-internal void go_read_many(Proc *p, u64 const *src, u8 **dst, u32 const *want, u32 *got, u32 n) {
-    enum {
-        THREADS = 6,
-        PIECES = 1500, /* so many, or so many bytes, are worth a thread */
-        BYTES = KB(512)
-    };
-    u64 bytes = 0;
-    for (u32 i = 0; i < n; i++)
-        bytes += want[i];
-    u32 parts = (u32)Min(Max((u64)n / PIECES, bytes / BYTES), (u64)THREADS);
-    pthread_t threads[THREADS];
-    GoRead each[THREADS];
-    b32 begun[THREADS];
-    for (u32 k = 0, at = 0; k < parts; k++) {
-        /* (as many bytes for each, and as many pieces, half and half) */
-        u32 from = at;
-        for (u64 some = 0; at < n && (k + 1 == parts || some * 2 * parts < bytes + bytes / Max(n, 1u) * n); at++)
-            some += want[at] + bytes / Max(n, 1u);
-        each[k] = (GoRead){ p, src + from, dst + from, want + from, got + from, at - from };
-        begun[k] = k && !pthread_create(&threads[k], 0, go_read_some, &each[k]);
-    }
-    if (!parts)
-        Proc_ReadMany(p, src, dst, want, got, n);
-    for (u32 k = 0; k < parts; k++)
-        if (!begun[k])
-            (void)go_read_some(&each[k]);
-    for (u32 k = 0; k < parts; k++)
-        if (begun[k])
-            pthread_join(threads[k], 0);
-}
-
 /* many small pieces, of which most lie close to one another: read by what they lie in, as each piece by itself takes the
  * system as long as a page. A program that collects hundreds of times a second leaves no time for that */
 typedef struct {
@@ -467,7 +420,7 @@ internal void go_read_near(Proc *p, u64 const *src, u8 *const *dst, u32 const *w
     }
     for (u32 i = 0; i < runs; i++)
         to[i] = PushArrayNoZero(t.arena, u8, len[i]);
-    go_read_many(p, from, to, len, came, runs);
+    read_threads(p, from, to, len, came, runs);
     for (u32 i = 0; i < count; i++) {
         u32 w = by[i].which, off = (u32)(by[i].src - from[in[i]]);
         got[w] = off < came[in[i]] ? Min(want[w], came[in[i]] - off) : 0;
@@ -528,7 +481,7 @@ internal void go_bits_read(Proc *p, GoSpan const *spans, u32 n, u8 *const *out) 
         want[j] = sp->unswept && sp->npages == 1 && sp->elemsize >= 16 && sp->elemsize <= GO_HEADER_MIN ? GO_MARKS : 0;
         got[j] = 0;
     }
-    go_read_many(p, src, dst, want, got, n);
+    read_threads(p, src, dst, want, got, n);
     for (u32 j = 0; j < n; j++) /* (its last byte is the span's class, where there are such) */
         if (got[j] != GO_MARKS || marks[(u64)j * GO_MARKS + GO_MARKS - 1] != spans[j].spanclass)
             MemZero(marks + (u64)j * GO_MARKS, GO_MARKS);
@@ -2167,7 +2120,7 @@ internal b32 go_read_heap(GoCount *c, GoWatch *w, b32 noscan) {
         u64 from = last ? 0 : w->spans[i].start, to = last ? 0 : from + w->spans[i].npages * GO_PAGE;
         while (from < to || (last && n)) {
             if (n == BATCH || room >= RUN || last) {
-                go_read_many(c->p, src, dst, len, got, n);
+                read_threads(c->p, src, dst, len, got, n);
                 for (u32 k = 0; k < n; k++)
                     if (got[k] != len[k])
                         return b_false;
