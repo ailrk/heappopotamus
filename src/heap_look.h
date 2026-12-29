@@ -62,6 +62,7 @@ struct Look {
     Look *of;           /* the other, kept for as long as this is: its sites, mappings and the rest are shared */
     b32 all;            /* a shape of every chunk of the other's */
     String8 note;       /* of the whole: after the program's name on the map */
+    String8 left_out;   /* what of a runtime's heap was not read, if any: said there, too */
     String8 *site_note; /* of each site: after its name; 0 if nothing is said of any */
     /* a shape's: how its walk came to each chunk (heap_shape.c), by chunk; 0: no shape, and the map goes
      * by address. Where each is drawn is the map's to say (heap_order.c) */

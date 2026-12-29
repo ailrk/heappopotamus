@@ -102,6 +102,9 @@ typedef struct {
     u32 count, cap;
 } RtChunks;
 void Rt_ChunkAdd(RtChunks *chunks, Arena *arena, Chunk chunk);
+/* what a walk didn't read, as its heap is too big: so many bytes more. The map says it at its top. Taken: by the look, once */
+void Rt_LeftOut(Proc *p, u64 bytes);
+u64 Rt_LeftOutTaken(Proc *p);
 
 /* a place's id (HeapPlace.id, HeapObject.place), of what `places` says of it: whoever says it of an object has to say the
  * very same, and where a function or a module isn't known, leave it empty in both. Never 0 */

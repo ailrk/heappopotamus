@@ -2232,6 +2232,8 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
         if (walked && types && types->part)
             nodes[0].name =
                 Str8F(arena, "%.*s; of what %s made only %s", Str8Expand(nodes[0].name), types->language, types->part);
+        if (whole->left_out.size)
+            nodes[0].name = Str8F(arena, "%.*s; %.*s", Str8Expand(nodes[0].name), Str8Expand(whole->left_out));
         if (look->note.size)
             nodes[0].name = Str8F(arena, "%.*s  %.*s", Str8Expand(nodes[0].name), Str8Expand(look->note));
     }

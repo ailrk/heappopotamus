@@ -179,6 +179,8 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
 
 ### Fixed
 
+- **Of a Node.js heap over 1 GB only the first GB is read, and the map didn't say
+  so.** Its top now says how much is left out.
 - What `posix_memalign` gives out is seen with jemalloc, mimalloc, tcmalloc,
   TBB's and musl's allocators, too: its answer 0 was taken for a failure.
 - **Attaching to a program with several threads could bring the kernel down,

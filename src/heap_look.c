@@ -3,6 +3,7 @@
  * there, and makes a Look of the answers.
  */
 #include "heap_look.h"
+#include "heap_rt.h"
 
 struct Watch {
     Arena *keep; /* the sites' names */
@@ -235,7 +236,7 @@ internal int chunk_addr_cmp(void const *a, void const *b, void *ctx) {
 
 /* the chunks of runtimes that walk their own (GHC's), as they are now, in place of what events
  * said of them (a chunk the events knew keeps its stack and its birth). Sorted by address */
-internal Chunk *walked_in(Watch *map, Mappings maps, Chunk *chunks, u32 *n, u64 *live_bytes, Arena *arena) {
+internal Chunk *walked_in(Watch *map, Look *look, Mappings maps, Chunk *chunks, u32 *n, u64 *live_bytes, Arena *arena) {
     Proc *p = map->proc;
     Model *m = map->model;
     u32 none = Model_NoStack(m);
@@ -247,6 +248,10 @@ internal Chunk *walked_in(Watch *map, Mappings maps, Chunk *chunks, u32 *n, u64 
             continue;
         u32 got = 0;
         Chunk *walked = rt->walk(p, maps, id, arena, &got);
+        u64 left_out = Rt_LeftOutTaken(p);
+        if (left_out)
+            look->left_out = Str8F(look->arena, "%.*s of its %s heap are left out: it is too big to be read whole",
+                                   Str8Expand(Rt_SizeText(arena, left_out)), rt->language);
         Chunk *all = PushArrayNoZero(arena, Chunk, *n + got + 1);
         /* the walk's with what the events knew of each (its stack, its birth); by address, as the rest
          * are: sorted only if its runtime did not give them so, then the two merged */
@@ -456,7 +461,7 @@ Look *Look_Take(Watch *w) {
             }
         }
     }
-    chunks = walked_in(w, maps, chunks, &n, &stats.live_bytes, aside.arena);
+    chunks = walked_in(w, look, maps, chunks, &n, &stats.live_bytes, aside.arena);
     look->chunks = PushArrayNoZero(arena, Chunk, n + 1);
     MemCopy(look->chunks, chunks, (usize)n * sizeof(Chunk));
     chunks = look->chunks;

@@ -29,8 +29,11 @@ enum {
     V8_PAGE = 256 << 10,
     V8_TYPES = 4096,
     V8_PAGES_MAX = 1 << 14,
-    V8_READ_MAX = 1u << 30, /* pages read at most each look */
 };
+
+#ifndef V8_READ_MAX              /* (tests/run.sh builds it with less) */
+#define V8_READ_MAX (1ull << 30) /* bytes of pages read at most each look */
+#endif
 
 /* how an object whose map says no size is sized, learnt for its kind */
 enum {
@@ -478,7 +481,7 @@ internal Chunk *v8_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
         }
     }
     u64 read = 0, skip_to = 0;
-    for (u32 i = 0; i < nmd && v->page_count < V8_PAGES_MAX; i++) {
+    for (u32 i = 0; i < nmd; i++) {
         u8 const *md = dst[i];
         if (got[i] != MD || cand[i] < skip_to)
             continue;
@@ -486,8 +489,13 @@ internal Chunk *v8_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
             continue;
         u64 size = GetLE(md + v->md_size, 8), start = GetLE(md + v->md_start, 8), end = GetLE(md + v->md_end, 8);
         if (GetLE(md + v->md_page, 8) != cand[i] || size < (64 << 10) || size > (1ull << 32) || start <= cand[i] ||
-            start >= cand[i] + 16384 || end > cand[i] + size || end <= start || read + (end - cand[i]) > V8_READ_MAX)
+            start >= cand[i] + 16384 || end > cand[i] + size || end <= start)
             continue;
+        if (v->page_count == V8_PAGES_MAX || read + (end - cand[i]) > V8_READ_MAX) {
+            Rt_LeftOut(p, end - start);
+            skip_to = cand[i] + size;
+            continue;
+        }
         u8 *bytes = Rt_ReadBytes(p, v->walk_arena, cand[i], (u32)(end - cand[i]));
         if (!bytes)
             continue;

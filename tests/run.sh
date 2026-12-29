@@ -624,6 +624,17 @@ if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null
     "$hp" index --after $after "$(command -v "$node")" -e 'globalThis.keep = Array.from({ length: 3000 }, (_, a) => ({ a, t: new BigInt64Array(2).fill(-3n) })); setTimeout(() => {}, 9000)' > "$t/node-minus" 2>&1
     check "node: a number in the heap that would be a pointer to the end of all memory (-3n) is none" \
         'grep -q "V8 heap: old space" "$t/node-minus"'
+    # (the plugin built once more, with a limit that a small heap is over)
+    check "node: a heap that is read whole says nothing of a part left out" '! grep -q "left out" "$t/node"'
+    mkdir -p "$t/node-cut/heappopotamus/runtimes"
+    if ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc '-DV8_READ_MAX=(2u << 20)' runtimes/node.c -o "$t/node-cut/heappopotamus/runtimes/node.so" 2> "$t/node-cut.err"; then
+        XDG_CONFIG_HOME="$t/node-cut" "$hp" index --after $after "$(command -v "$node")" toys/node/toy.js > "$t/node-cut/map" 2>/dev/null
+        out=$(awk -F"$tab" '$1 == "n" && $2 == "." { print $8 }' "$t/node-cut/map")
+        check "node: of a heap too big to be read whole the map says at its top how much is left out ($out)" \
+            'echo "$out" | grep -q "; [0-9]* [KM]B of its JavaScript heap are left out: it is too big to be read whole" && grep -q "V8 heap: " "$t/node-cut/map"'
+    else
+        check "node: its plugin is built with a small limit ($(grep -m1 error "$t/node-cut.err"))" false
+    fi
     out=$(python3 tests/moves.py "$hp" "^V8 heap: " "$(command -v "$node")" toys/node/toy.js 2>&1)
     check "node: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
 else

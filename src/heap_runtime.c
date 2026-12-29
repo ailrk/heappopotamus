@@ -388,6 +388,21 @@ void Rt_ChunkAdd(RtChunks *chunks, Arena *arena, Chunk chunk) {
     chunks->items[chunks->count++] = chunk;
 }
 
+internal u64 *left_out(Proc *p) {
+    b32 fresh;
+    return Rt_Kept(p, "left out", sizeof(u64), &fresh);
+}
+
+void Rt_LeftOut(Proc *p, u64 bytes) {
+    *left_out(p) += bytes;
+}
+
+u64 Rt_LeftOutTaken(Proc *p) {
+    u64 *left = left_out(p), bytes = *left;
+    *left = 0;
+    return bytes;
+}
+
 u32 Rt_LowerBound(u64 const *keys, u32 n, u64 key) {
     u32 lo = SortedFromKeys(keys, n, key);
     return lo;
