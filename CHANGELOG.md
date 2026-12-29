@@ -51,10 +51,17 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ### Fixed
 
+- **Attached to a C or C++ program with a heap over 1 GB, its chunks from before are on the map**; it said only that they
+  are left out. They are read for 0.7 s at most, some ten million chunks, and as many as half of the memory that is left
+  has room for. The heap isn't copied any more, so that takes less memory, and at most a third of the time it took, in
+  which the program stands still.
+- Attached to a C program with a heap too big to be read whole, with glibc 2.42 or older: some freed chunks of a thread's
+  newest heap stayed on the map.
 - In an optimized Rust program two lists or two channels whose items look the same in memory could be told as one type,
   as the compiler makes one function of several that are the same to the byte: which type it was called for is read from who
   called it now. Where that can't be told, it stands under `type not known`; only of two functions written out for two types
   of the same size, `fn a() -> Box<A>` and `fn b() -> Box<B>`, one may still be told as the other.
+- A Rust list that was moved out of a `Box` that stands there yet says `room for Job`, and not how many were in it before.
 - In a Rust program whose library has no debug info, paths that are put together and names that a folder is read for are
   texts, no longer `type not known`.
 - By type, a .NET or a Java program that allocates without a pause was missed at about every second look, and its types'
@@ -93,8 +100,7 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
   them: `Some("nick-4")`, `{"one": 1}`, and behind a `Box<dyn Animal>` the type
   it is, `Dog {"rex", 30}`. How many are in a list isn't known if nothing that
   is found holds it, as one in use by a function that is at work, if two
-  variables contradict each other (`let w = v` leaves the old bytes in `v`; so
-  does moving it out of a `Box` that stands there yet), or
+  variables contradict each other (`let w = v` leaves the old bytes in `v`), or
   if it is a queue of plain numbers that goes round the end of its memory: then
   it says `room for Job`. Not read either: what a union or a `MaybeUninit`
   holds, and numbers of 16 bytes. The values are only to look at. In an

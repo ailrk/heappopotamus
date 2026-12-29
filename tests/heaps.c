@@ -1,10 +1,11 @@
-/* heaps [all | some] [THREADS]: heaps too big to be read whole, or in several pieces, of a program that runs already
+/* heaps [all | some] [THREADS]: big heaps, some too big to be read whole, or in several pieces, of a program that runs already
  * (src/heap_walk.c). Each block that lives is found, or lies in what is said to be left out; none that was freed is found.
  * `all`: every one is found, but for a heap that can't be read; `some`: something is left out in each. Prints what is wrong;
  * exits 1 if anything is. Next to nothing of the blocks is touched. (Built with all of heappopotamus but main.c, with small
  * limits for `some`) */
 #define _GNU_SOURCE
 #include "heap.h"
+#include "heap_look.h"
 
 #include <pthread.h>
 #include <signal.h>
@@ -111,13 +112,27 @@ internal void *mixed_blocks(void *none) {
     return none;
 }
 
+/* freed at the end of its second heap, more than the first list takes: the second's beginning stands in the first heap (before
+ * glibc 2.44) */
+internal void *newest_freed(void *none) {
+    for (u32 i = 0; i < 1000; i++)
+        lives(BLOCK);
+    frees_some();
+    is_ready();
+    for (;;)
+        pause();
+    return none;
+}
+
 typedef enum {
     One_Heap,
+    Over_A_GB,
     Forked,
     Threads,
     Small_Blocks,
     Mixed_Blocks,
     Come_And_Go,
+    Newest_Freed,
     Big_Blocks,
     Areas,
     End_Given_Back,
@@ -126,11 +141,13 @@ typedef enum {
     KINDS
 } Kind;
 global char const *const g_kinds[] = { "the main heap",
+                                       "the main heap, over 1 GB",
                                        "the main heap after a fork",
                                        "threads' heaps",
                                        "a thread's small blocks",
                                        "a thread's blocks of many sizes",
                                        "threads' heaps that come and go",
+                                       "a thread's newest heap, some freed in it",
                                        "big blocks",
                                        "big areas of the program's own",
                                        "the main heap, its top longer than it is",
@@ -150,10 +167,24 @@ internal void program(Kind kind) {
             lives(BLOCK);
         frees_some();
         break;
+    case Over_A_GB: /* (what was freed last is kept first: these lists lead from its end to its beginning) */
+        for (u32 i = 0; i < 12000; i++) {
+            lives(BLOCK);
+            if (i % 4000 == 100)
+                frees_some();
+        }
+        break;
     case Small_Blocks:
-    case Mixed_Blocks: {
+    case Mixed_Blocks:
+    case Newest_Freed: {
         pthread_t t;
-        pthread_create(&t, 0, kind == Small_Blocks ? small_blocks : mixed_blocks, 0);
+        for (u32 i = 0; kind == Newest_Freed && i < 500; i++)
+            lives(BLOCK); /* (with a small limit nothing older of the thread's is read behind these) */
+        pthread_create(&t, 0,
+                       kind == Small_Blocks   ? small_blocks
+                       : kind == Mixed_Blocks ? mixed_blocks
+                                              : newest_freed,
+                       0);
         while (!__atomic_load_n(&g_made->ready, __ATOMIC_ACQUIRE))
             usleep(1000);
     } break;
@@ -228,6 +259,22 @@ internal b32 has(u64 const *sorted, u32 n, u64 addr) {
     return bsearch(&addr, sorted, n, sizeof(u64), u64_cmp) != 0;
 }
 
+/* what the map says at its top of what was left out */
+internal b32 is_said(Proc *p, Chunk const *chunks, u32 count, WalkStats const *stats) {
+    Model *m = Model_Make(0);
+    Model_Seed(m, chunks, count, stats->left_out);
+    Watch *watch = Watch_Make(p, m);
+    Look *look = Look_Take(watch, b_false);
+    b32 says = Str8FindSubstr(look->left_out, Str8Lit("of its heap from before are left out")) != STR8_NOT_FOUND;
+    b32 right = says == (stats->left_out != 0) && look->count == count;
+    if (!right)
+        printf("the map says \"%.*s\" and has %u of %u chunks; ", Str8Expand(look->left_out), look->count, count);
+    Look_Release(look);
+    Watch_Release(watch);
+    Model_Stop(m);
+    return right;
+}
+
 internal b32 looked_at(Kind kind, char const *want) {
     MemZero(g_made, sizeof(*g_made));
     int ends[2];
@@ -260,6 +307,7 @@ internal b32 looked_at(Kind kind, char const *want) {
         Chunk *chunks = Heap_Walk(p, Proc_Maps(p, arena), arena, &count, &stats);
         u64 took = OS_NowMs() - start;
         Proc_Resume(p);
+        wrong = wrong || (kind == Over_A_GB && !is_said(p, chunks, count, &stats));
         u64 *all = PushArrayNoZero(arena, u64, count + 1);
         for (u32 i = 0; i < count; i++)
             all[i] = chunks[i].addr;
