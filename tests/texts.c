@@ -1,5 +1,5 @@
 /* a program whose texts are known (tests/texts.py): forty copies of one of 60 letters, seven of one in UTF-16, one of two lines
- * once, one that is longer than is shown at once, and one of letters of two and three bytes; after a line on its input it makes ten more of the first */
+ * once, one that is longer than is shown at once, and one of letters of two and three bytes; and what is none: arm64's filler; after a line on its input it makes ten more of the first */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,7 +28,11 @@ __attribute__((noinline)) static char *long_new(void) {
     return s;
 }
 
+static unsigned volatile nops[60]; /* as the end of a library's code has them */
+
 int main(void) {
+    for (int i = 0; i < 60; i++)
+        nops[i] = 0xd503201f;
     static void *volatile kept[10];
     for (int i = 0; i < 40; i++)
         copy_new(i);

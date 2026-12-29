@@ -339,7 +339,7 @@ internal void text8_found(HeapSearch *s, u32 at, u32 len, u32 letters) {
  * - Its letters go together (letter_kind).
  * - Not half of them are rare: a byte twice (01 01 01...), a 0 and a letter of ASCII (UTF-16 that begins at an odd place, or the
  *   other byte first), or the Latin letters with rarer marks (00 01 is one), which in a text
- *   stand between others.
+ *   stand between others; or an instruction of arm64's.
  * - Some letters of ASCII, two and two, look Chinese (pair_at). PAIRS of them one behind the other are a text of ASCII, unless
  *   there are enough Chinese ones round them that aren't such pairs; and PAIRS_MOST are it in any case */
 internal void texts16(HeapSearch *s, b32 last) {
@@ -372,6 +372,8 @@ internal void texts16(HeapSearch *s, b32 last) {
             pairs += pair;
             rare += !pair &&
                     ((c >= 0x100 && c < 0x250) || (n == 2 && ((c & 0xff) == c >> 8 || (c >= 0x250 && !(c & 0xff)))));
+            /* arm64's nop, 1f 20 03 d5, that fills the end of code: where a page is 64 KB, a library's writable one has some, too */
+            rare += c == 0xd503 && i > from && unit_at(buf + i - 2) == 0x201f ? 2 : 0;
             if (!pair)
                 cjk_add(&is, kind, c);
             i += n, letters++;
