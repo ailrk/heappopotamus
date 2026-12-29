@@ -1466,6 +1466,80 @@ internal b32 prop_copies(Rng *r, u32 size, Why *why) {
     return ok;
 }
 
+/* a made-up program of small chunks and of some bigger than is read at once, each with its bytes; of some not all can be read */
+typedef struct {
+    Memory memory;
+    Chunk const *chunks;
+    u32 count;
+    u8 *const *bytes;
+    u8 const *gone;
+} Bytes;
+
+internal void bytes_read(Memory *mem, u64 const *addr, u8 *const *dst, u32 const *len, u32 *got, b32 *late, u32 count) {
+    Bytes const *b = (Bytes const *)mem;
+    for (u32 i = 0; i < count; i++) {
+        i64 at = Look_ChunkAt(b->chunks, b->count, addr[i]);
+        got[i] = 0;
+        late[i] = b_false;
+        if (at < 0)
+            continue;
+        u64 off = addr[i] - b->chunks[at].addr;
+        /* (it goes at its end, which of a big one is another piece than its beginning) */
+        got[i] = b->gone[at] && off + len[i] == b->chunks[at].size ? len[i] / 2 : len[i];
+        MemCopy(dst[i], b->bytes[at] + off, got[i]);
+    }
+}
+
+/* the same of a heap as it is gone through for who points to whom */
+internal b32 prop_copies_read(Rng *r, u32 size, Why *why) {
+    ArenaTemp t = ScratchGet(0, 0);
+    Look *look = PushStruct(t.arena, Look);
+    u32 n = 1 + rng_below(r, 4 + size * 60);
+    look->count = n;
+    look->chunks = PushArray(t.arena, Chunk, n + 1);
+    look->site = PushArray(t.arena, u32, n + 1);
+    look->site_count = 1;
+    look->sites = PushArray(t.arena, Site, 1);
+    u8 **bytes = PushArray(t.arena, u8 *, n + 1), *gone = PushArray(t.arena, u8, n + 1);
+    u64 at = HEAP_LO;
+    for (u32 i = 0; i < n; i++) {
+        u64 is = i < 5              ? rng_between(r, 1, 3) * KB(700) + rng_below(r, 2)
+                 : rng_chance(r, 5) ? KB(5)
+                                    : rng_between(r, 1, 40);
+        look->chunks[i] = (Chunk){ .addr = at, .size = is, .born_ns = i };
+        at += AlignUpPow2(is, 16) + 16;
+        bytes[i] = PushArray(t.arena, u8, is);
+        if (rng_chance(r, 70))
+            bytes[i][rng_below(r, 3) * (is - 1) / 2] = (u8)rng_below(r, 3);
+        gone[i] = rng_chance(r, 10);
+    }
+    Bytes b = { .memory = { .read = bytes_read }, .chunks = look->chunks, .count = n, .bytes = bytes, .gone = gone };
+    b32 all_read, ok = b_true;
+    u64 in_swap;
+    SiteLink *links;
+    u32 link_count;
+    HeldBy *by;
+    Copies *copies;
+    Look_Held(t.arena, look, &b.memory, &all_read, &in_swap, &links, &link_count, &by, &copies);
+    u8 *is = Copies_Of(t.arena, copies, look->chunks, n, 0);
+    for (u32 i = 0; i < n && ok; i++) {
+        u64 of = look->chunks[i].size;
+        u32 want = gone[i] ? COPY_NOT : COPY_ZERO;
+        for (u64 k = 0; k < of && want == COPY_ZERO; k++)
+            want = bytes[i][k] ? COPY_NO : COPY_ZERO;
+        for (u32 k = 0; k < i && want == COPY_NO; k++)
+            want = !gone[k] && look->chunks[k].size == of && !memcmp(bytes[k], bytes[i], of) ? COPY_YES : COPY_NO;
+        if (is[i] != want) {
+            WHY(why, "chunk %u of %llu bytes is told as %u, not %u", i, (unsigned long long)of, is[i], want);
+            ok = b_false;
+        }
+    }
+    Copies_Release(copies);
+    HeldBy_Release(by);
+    ScratchRelease(t);
+    return ok;
+}
+
 /* ---- a size that the program says, and that is nonsense ---- */
 
 /* So many bytes as an arena has no room for: none, and what was in it stays as it was. Of numbers near 4 GB, too, where so
@@ -1619,6 +1693,7 @@ int main(int argc, char **argv) {
     prop_run("names: a structure of a known shape, from any chunk of it, is named for what it is", 400, 12, prop_names);
     prop_run("copies: chunks with the very same content, and those of zeros, as every two compared", 2000, 12,
              prop_copies);
+    prop_run("copies: the same, counted as the heap is gone through for who points to whom", 60, 12, prop_copies_read);
     prop_run("elf: a file's sections as they are, and of a broken one nothing that is not in it", 2000, 12, prop_elf);
     if ((!getenv("PROP_ONLY") || strstr("linear", getenv("PROP_ONLY"))) && !shape_is_linear())
         g_props_failed = 1;
