@@ -20,10 +20,9 @@
 #define PAGE_BYTES  4096 /* a page of a chunk unfolded (lopan's pager): 256 rows of 16 */
 #define GAP         2
 #define TREE_PITCH  (CHUNK_COLS + 4 + 3 * GAP) /* from a chunk to the next beside it, where a tree's are placed */
-#define SITE_LEAST  4     /* a site's box is at the least this part of the biggest one's width and height */
-#define TREE_LEVEL  36    /* from a level of a tree to the next, at the least */
-#define LINKS_MAX   16    /* buckets shown because the selected chunk points into them, at most */
-#define CHANGE_KEEP 10000 /* ms a change is shown as one (lopan's change marks) */
+#define TREE_LEVEL  36                         /* from a level of a tree to the next, at the least */
+#define LINKS_MAX   16                         /* buckets shown because the selected chunk points into them, at most */
+#define CHANGE_KEEP 10000                      /* ms a change is shown as one (lopan's change marks) */
 
 /* lopan's paint classes */
 enum {
@@ -97,6 +96,22 @@ typedef struct {
     b32 late; /* its bytes read during a pause, not kept from before it: not to be compared with */
 } Memo;
 
+/* What the order of a shape's chunks keeps from one build to the next, so that little moves (heap_order.c) */
+typedef struct {
+    u64 word;  /* a word of a table, by its address (so a table that is moved to a bigger block begins anew) */
+    u64 site;  /* whose tree hangs from it (its name's hash): each site's stand for themselves */
+    u32 cell;  /* where that stands, */
+    u32 cells; /* of so many */
+} TableCell;
+typedef struct {
+    /* the pieces of trees that have all under them and are more than a small piece: their first chunk's address, sorted. They stay
+     * whole a while longer */
+    u64 *whole;
+    u32 whole_count;
+    TableCell *cells; /* of tables that are almost empty, by word */
+    u32 cell_count;
+} OrderKept;
+
 /* where a node was laid out, to lay it out the same way next time */
 typedef struct {
     u64 key; /* its id's hash */
@@ -124,16 +139,15 @@ typedef struct {
     u32 *bucket_of;       /* each chunk's bucket */
     u64 latest_born;      /* the youngest chunk's birth: younger ones next time are new */
     f64 least_w, least_h; /* the least size of a site's box, kept for the next build (it goes in steps) */
-    u64 *tree_whole;      /* Order's `whole`, kept for the next build */
-    u32 tree_whole_count;
-    b32 pending;    /* buckets the view would show are still to come (a few a build) */
-    u64 sel_addr;   /* the chunk selected when it was built (0: none, or no chunk) */
-    u64 sel_bucket; /* the bucket selected then, its key (0: none) */
-    u8 *linked;     /* by bucket: shown because the selected chunk points into it */
-    b32 texts;      /* chunks shown have their text (the view is close enough to read it) */
-    u64 *sight;     /* ids (Str8Hash) of nodes that only came into or went out of sight, sorted */
-    Mark *marks;    /* each node's bytes, and what kind of change it had since the build before */
-    u64 *read_addr; /* the chunks whose bytes were read, by address, and what was read */
+    OrderKept order;      /* for the next build */
+    b32 pending;          /* buckets the view would show are still to come (a few a build) */
+    u64 sel_addr;         /* the chunk selected when it was built (0: none, or no chunk) */
+    u64 sel_bucket;       /* the bucket selected then, its key (0: none) */
+    u8 *linked;           /* by bucket: shown because the selected chunk points into it */
+    b32 texts;            /* chunks shown have their text (the view is close enough to read it) */
+    u64 *sight;           /* ids (Str8Hash) of nodes that only came into or went out of sight, sorted */
+    Mark *marks;          /* each node's bytes, and what kind of change it had since the build before */
+    u64 *read_addr;       /* the chunks whose bytes were read, by address, and what was read */
     u8 **read_bytes;
     u32 *read_got, read_count;
     u32 mark_count;
@@ -254,17 +268,16 @@ typedef struct TNode {
 
 /* Where the chunks of a look with a shape (look->reach) are drawn (heap_order.c), by chunk */
 typedef struct {
-    u32 *rank;  /* where it comes among the chunks */
-    u32 *row;   /* in its site: chunks of one row are together, each row under the one before */
-    u8 *beside; /* it is placed as a tree's is: in its row at its slot, and a row for each level */
-    f32 *slot;  /* of those: where along its row, in chunks' widths (over the middle of what is under it) */
-    u32 *piece; /* of those: the piece of the tree it is in (a chunk and what is under it, or the top of
+    u32 *rank;      /* where it comes among the chunks */
+    u32 *row;       /* in its site: chunks of one row are together, each row under the one before */
+    u8 *beside;     /* it is placed as a tree's is: in its row at its slot, and a row for each level */
+    f32 *slot;      /* of those: where along its row, in chunks' widths (over the middle of what is under it) */
+    u32 *piece;     /* of those: the piece of the tree it is in (a chunk and what is under it, or the top of
                  * that): the chunks of a piece are next to each other in rank, and are one box of the map */
-    u64 *whole; /* the pieces that have all under them and are more than a small piece: their first chunk's
-                 * address, sorted. Given to the next Order_Make, which keeps them so a while longer */
-    u32 whole_count;
+    OrderKept kept; /* for the next Order_Make */
 } Order;
-Order Order_Make(Arena *arena, Look const *look, u64 const *was_whole, u32 was_whole_count);
+Order Order_Make(Arena *arena, Look const *look, OrderKept const *was);
+OrderKept Order_Keep(Arena *arena, OrderKept const *kept); /* a copy */
 
 /* "12 KB", "3 MB": a size as people read it */
 

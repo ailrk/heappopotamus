@@ -1287,6 +1287,10 @@ if command -v python3 > /dev/null; then
     if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer -o "$t/toy-shape" toys/shape.c 2> /dev/null; then
         out=$(python3 tests/shape.py "$hp" "$t/toy-shape" 2>&1)
         check "shape: from a chunk, all it reaches and no other, each site named for what its chunks make ($out)" '[ -z "$out" ]'
+        if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer -o "$t/toy-sparse" toys/sparse.c 2> /dev/null; then
+            out=$(timeout 60 python3 tests/sparse.py "$hp" "$t/toy-sparse" 2>&1)
+            check "shape: a table that is almost empty takes no more room than what hangs from it, and that stays put ($out)" '[ -z "$out" ]'
+        fi
     fi
     # a big chunk's bytes a page at a time (lopan's pager: `a ID pages N`, each asked through `files`, `ID K`)
     # lopan's find: a chunk by its address, one inside it, its end; a site or a region by name; brought when selected
