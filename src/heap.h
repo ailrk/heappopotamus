@@ -155,6 +155,18 @@ b32 Halt_WasAsked(Halt *h); /* it went on by itself for that, and not as its tim
 /* told as it goes on by itself, by its own thread and before it does; not at Halt_End */
 void Halt_OnLeave(Halt *h, void (*told)(void *ctx), void *ctx);
 void Halt_Longer(Halt *h, u64 for_ms);
+/* Somebody else is to have it, a debugger, which can't attach while it is held here. As soon as `wanted` says so it is let go, by the
+ * thread that holds it. With tid it doesn't move meanwhile: that thread alone goes on until `let_in` says that it has seen to it, and
+ * then all are left with a SIGSTOP, for whoever comes to take away. Without, or if that takes over a second, it runs */
+typedef struct {
+    b32 (*wanted)(void *ctx);
+    b32 (*let_in)(void *ctx);
+    void (*left)(void *ctx); /* told once the SIGSTOP is sent, and before any thread is let go */
+    void *ctx;
+    i32 tid;
+} HaltNext;
+void Halt_GiveTo(Halt *h, HaltNext next);
+b32 Halt_WasGiven(Halt *h);
 /* Another process that has the very same memory (clone with CLONE_VM and no thread): it isn't held, and writes on. Its pid, and what
  * it is called; 0: there is none, or the kernel doesn't say */
 i32 Halt_Sharer(Halt *h, Arena *arena, String8 *name);

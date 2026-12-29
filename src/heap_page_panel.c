@@ -591,3 +591,21 @@ b32 Map_Panel(Map *map, Proc *p, Model *model, Arena *arena, String8 id, b32 val
               String8 *spans) {
     return panel_of(map, p, model, arena, id, values, k, key, id, 0, text, spans);
 }
+
+String8 Map_ChunkType(Map *map, Proc *p, Arena *arena, u64 addr) {
+    Look *look = map->builds[map->cur].look;
+    i64 at = look ? Look_ChunkAt(look->chunks, look->count, addr) : -1;
+    if (at < 0 || look->chunks[at].addr != addr)
+        return Str8(0, 0);
+    TypeSource from;
+    HeapObject there;
+    if (Source_Of(look, p, arena, &from) && Source_ObjectAt(&from, arena, addr, &there))
+        return there.key;
+    Chunk const *c = &look->chunks[at];
+    Runtime const *rt = Look_RuntimeOf(look, c->allocator);
+    TypedObject object;
+    if (!(rt && rt->fields) && Dwarf_Object(p, look->maps, c, look->sites[look->site[at]].pc, look->chunks, look->count,
+                                            0, 1, b_false, arena, &object))
+        return object.type;
+    return Str8(0, 0);
+}

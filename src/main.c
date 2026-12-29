@@ -23,10 +23,14 @@
  *   heappopotamus name SYMBOL
  *                  a function's name as the map shows it: C++ and Rust demangled to the name
  *                  alone, the compiler's clones' suffixes dropped
+ *   heappopotamus gdb PID [0xADDRESS]
+ *                  gdb, on a program that is open on the map: at the call it was halted in, with the block as
+ *                  $block (heap_gdb.h)
  *   heappopotamus version
  */
 
 #define _GNU_SOURCE
+#include "heap_gdb.h"
 #include "heap_lang.h"
 #include "heap_look.h"
 #include "heap_memory.h"
@@ -43,6 +47,7 @@ internal void usage(void) {
                "       heappopotamus walkcheck [--after MS] PROG [ARGS...]\n"
                "       heappopotamus allocators [PROG]\n"
                "       heappopotamus runtimes\n"
+               "       heappopotamus gdb PID [0xADDRESS]\n"
                "       heappopotamus version\n");
 }
 
@@ -536,6 +541,8 @@ int main(int argc, char **argv) {
         return cmd_runtimes();
     if (Str8Match(cmd, Str8Lit("walkcheck")))
         return cmd_walkcheck(argc - 2, argv + 2);
+    if (Str8Match(cmd, Str8Lit("gdb")) && (argc == 3 || argc == 4))
+        return Gdb_Run(Str8C(argv[2]), argc == 4 ? Str8C(argv[3]) : Str8(0, 0));
     if (Str8Match(cmd, Str8Lit("version"))) {
         OS_WriteAll(OS_STDOUT,
                     Str8F(ArenaAlloc(KB(64)), "heappopotamus " HEAP_VERSION " (lopan protocol %u)\n", LOPAN_PROTOCOL));

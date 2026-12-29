@@ -38,8 +38,11 @@ u32 Halts_Another(Halts *h);
 /* the program's own calls of a stack: without the tap's, which come first */
 Stack Halts_Calls(Look const *look, Proc *p, Stack const *stack);
 /* that tab, written (heap_page_source.c). why: it stands, and `stack` is the call; before: where the block was freed the first time; 0:
- * not known */
+ * not known. gdb: the command that goes on from here in gdb; empty: there is none */
 void Map_HaltPage(Map *map, Proc *p, Arena *arena, HaltRow const *rows, u32 count, String8 why, Stack const *stack,
-                  Stack const *before, String8 *text, String8 *spans);
+                  Stack const *before, String8 gdb, String8 *text, String8 *spans);
+
+/* what a chunk is of, as the program calls it (heap_page_panel.c); empty: nobody knows */
+String8 Map_ChunkType(Map *map, Proc *p, Arena *arena, u64 addr);
 
 #endif /* HEAP_HALTS_H */

@@ -28,11 +28,18 @@
  * every other thread at its next call, before it writes anything. So no block comes or goes from there on. A free waits
  * before the memory goes back, an allocation before the program has the address.
  *
+ * A debugger that the user wants beside the map comes in by the ring, too: Linux lets only a program's parent attach to it
+ * (yama), and whom the program itself names. It writes its process into `wants_in`; the next call names it to the kernel, says so
+ * in `let_in`, and stands, as all others do, until that one is `inside`. Nobody is named unasked, and the kernel forgets the one
+ * that was when it ends.
+ *
  * $HEAPPOPOTAMUS_FD is the ring's descriptor, and what else the tap is told
  * (tap.c); it takes the variable out before the program begins.
  */
 
 #include "base_types.h"
+
+#include <stddef.h>
 
 #define TAP_MAGIC   0x74707068u /* "hppt" */
 #define TAP_VERSION 6
@@ -53,8 +60,9 @@ enum {
 
 /* an event's kind is in its low 8 bits; the allocator it came from above them (0: glibc's malloc,
  * the tap's and the C library's own; others: heap_alloc.c's, from eBPF) */
-#define TAP_KIND(k)      ((k) & 0x7f)
-#define TAP_WAITS        0x80u /* beside the kind: its call waits for the reader's word (TapAsk). Without it that is over by now */
+#define TAP_KIND(k) ((k) & 0x7f)
+#define TAP_WAITS                                                                                                      \
+    0x80u /* beside the kind: its call waits for the reader's word (TapAsk). Without it that is over by now */
 #define TAP_ALLOCATOR(k) ((k) >> 8)
 
 typedef struct {
@@ -75,6 +83,12 @@ typedef struct {
     u64 addr; /* the free of this one; 0: of any */
 } TapAsk;
 
+/* the block that was spoken of last on the map, for a debugger: so that it is there with its type */
+typedef struct {
+    u64 addr; /* 0: none, or it is just being written */
+    char type[248];
+} TapBlock;
+
 typedef struct {
     u32 magic, version;
     u64 cap;      /* events in the ring: a power of two */
@@ -90,14 +104,39 @@ typedef struct {
     u32 halt_tid; /* the thread whose call it was; 0: it hasn't said so yet */
     u64 halt_at;  /* that event's number + 1 */
     u32 asleep;   /* the reader sleeps: whoever waits for it wakes it (a futex) */
-    u8 pad0[60];
+    u32 wants_in; /* a debugger's process (heap_gdb.c), or the one that starts it: written by itself, and 0 when it has gone */
+    u32 let_in; /* the tap has named that one to the kernel; TAP_REFUSED: the kernel didn't take it */
+    u32 inside; /* that one has the program: nobody stands for it any more */
+    u32 left;   /* 1: the program was left with a SIGSTOP for that one. Whoever makes it 0 sends the SIGCONT */
+    u8 pad0[52];
     u64 head; /* the next slot to take (writers) */
     u8 pad1[56];
     u64 tail; /* the next slot to read (the reader) */
     u8 pad2[56];
+    TapBlock block;
     TapEvent ev[];
 } TapRing;
 
+#define TAP_REFUSED         (~0u)
 #define TAP_RING_BYTES(cap) (sizeof(TapRing) + (u64)(cap) * sizeof(TapEvent))
+_Static_assert(offsetof(TapRing, left) == 232, "tests/gdb.py writes it");
+
+/* somebody wants in, and isn't yet (next to `halt`: the tap asks this in every call) */
+static inline b32 Tap_Wanted(TapRing const *r) {
+    u32 who = __atomic_load_n(&r->wants_in, __ATOMIC_ACQUIRE);
+    return who && who != __atomic_load_n(&r->inside, __ATOMIC_ACQUIRE);
+}
+
+/* This one has gone: what is said of it is taken back, and nothing that another has said since. wants_in goes last, as the next one
+ * begins by taking it */
+static inline void Tap_Gone(TapRing *r, u32 who) {
+    u32 is = who, refused = TAP_REFUSED;
+    __atomic_compare_exchange_n(&r->inside, &is, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    is = who;
+    __atomic_compare_exchange_n(&r->let_in, &is, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    __atomic_compare_exchange_n(&r->let_in, &refused, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    is = who;
+    __atomic_compare_exchange_n(&r->wants_in, &is, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
 
 #endif /* TAP_H */

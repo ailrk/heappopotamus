@@ -732,6 +732,10 @@ b32 Proc_Pause(Proc *p) {
     if (p->dead || p->paused)
         return p->paused;
     p->not_paused = Str8(0, 0);
+    if (p->ring && Tap_Wanted(p->ring)) { /* (it couldn't attach if we held it just then) */
+        p->not_paused = Str8Lit("gdb is about to take it");
+        return b_false;
+    }
     /* It stands still already: stopped by its user (Ctrl-Z, a debugger's stop), or held by a longer pause (Halt_Begin). It stays
      * so when this is over */
     if (!all_stopped(p)) {

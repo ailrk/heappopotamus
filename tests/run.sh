@@ -1645,6 +1645,14 @@ if command -v python3 > /dev/null &&
 else
     skip "halted at what happens in memory (no python3, or no compiler: $(head -1 "$t/cache.err" 2> /dev/null))"
 fi
+# from the map into gdb: at the very call, with the block and its type; and the program goes on when gdb ends
+if [ -x "$t/cache" ] && command -v python3 > /dev/null && command -v gdb > /dev/null &&
+    ${CXX:-c++} -std=c++17 -g -O1 -fno-omit-frame-pointer tests/gdb.cc -o "$t/orders" 2> "$t/orders.err"; then
+    out=$(timeout 300 python3 tests/gdb.py "$hp" "$t/cache" "$t/orders" 2>&1 || echo "it ended with $?")
+    check "into gdb from a halt, from a block and out of a pause; when gdb ends the program goes on ($out)" '[ -z "$out" ]'
+else
+    skip "into gdb from the map (no gdb, no python3, or no compiler)"
+fi
 # (and what the C library does by entering its own functions again: attached to further down, where the probes see that)
 if ${CC:-cc} -std=c11 -D_GNU_SOURCE -g -O1 -w -fno-omit-frame-pointer -pthread tests/again.c -o "$t/twice" 2> "$t/twice.err" && command -v python3 > /dev/null; then
     out=$(timeout 120 python3 tests/again.py "$hp" "$t/twice" 2>&1 || echo " it ended with $?")

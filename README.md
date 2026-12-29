@@ -328,6 +328,31 @@ it go on.
   `A block is freed twice` takes about a tenth more, and each `free` 0.7 µs more from
   then on, also when it is no longer asked for, until heappopotamus lets go.
 
+### From there into gdb
+
+heappopotamus finds the moment or the block, and gdb goes on from it: its
+lines, its steps, its variables. For a program that you opened with
+heappopotamus (not one you attached to; for that there is `gdb -p`), in C,
+C++ or Rust. In Python or Java gdb shows the interpreter.
+
+- **From a halt**: the tab `halt when` shows a command, `heappopotamus gdb
+  3829831`. Type it into a terminal on the machine where the program runs. gdb stands in the
+  call that did it, at your line, and the block is `$block`, with its type.
+- **From a chunk**, at any time: its tab `halt when` has the command with its
+  address. gdb stops the program wherever it is.
+  `watch -l $block->key`, then `continue`, tells who changes that field next.
+- The map goes on beside it: press Space if it is paused. Leave gdb and the
+  program goes on, also if gdb was killed.
+- **Who may attach**: most systems let gdb attach only to a program that it
+  started. So the program itself lets this one gdb in, at its next `malloc`
+  or `free`, and the kernel forgets that when gdb has gone. Nobody is let in
+  unless asked for; but any program of yours could ask as this command does.
+  A program that allocates nothing for 5 s can't let it in, and that is said;
+  `sudo heappopotamus gdb PID` goes without. Where
+  `/proc/sys/kernel/yama/ptrace_scope` is 2 or 3, only that or nothing does.
+- While gdb has the program, a pause can't halt it, and values can be changed
+  on the map only as long as gdb has it stopped.
+
 ### Finding a chunk
 
 lopan's search (`/`) also finds what is not on the map yet. Type an
@@ -1088,6 +1113,7 @@ src/
   heap_look.c          a look at the program: what was there, as plain values (the only place that asks it)
   heap_hold.c          a page made of many readings that shows one moment of the program
   heap_halt.c          the program held, every thread of it, until it is let go
+  heap_gdb.c           from the map into gdb: the command, and who is let in (heap_gdb.gdb: what gdb does first)
   heap_memory.c        the program's bytes, from wherever they come: as it runs, or kept for a pause
   heap_types.c         the map by type (the grain `type`), as a runtime says it
                        (docs/by-type.md: what one has to answer)
