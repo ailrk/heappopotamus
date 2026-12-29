@@ -70,6 +70,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   are left out. They are read for 0.7 s at most, 10 to 20 million chunks, and as many as half of the memory that is left
   has room for. The heap isn't copied any more, so that takes less memory, and at most a third of the time it took, in
   which the program stands still.
+- Attached to a Go program, the first message said that its heap had 0 chunks from before, with all its objects on the map.
+  It says now that Go's heap is read at each look, and of any other program that the chunks it counts are malloc's.
 - Attached to a C program with a heap too big to be read whole, with glibc 2.42 or older: some freed chunks of a thread's
   newest heap stayed on the map.
 - In an optimized Rust program two lists or two channels whose items look the same in memory could be told as one type,
