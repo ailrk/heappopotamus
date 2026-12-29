@@ -421,9 +421,11 @@ left it: each chunk starts with a header giving its size, so a heap can
 be walked header to header, and a chunk is in use when the next one's
 header says so. Chunks malloc keeps aside to give out again (its tcache)
 still look in use; glibc marks each with the same random key, which
-gives them away. glibc 2.43 and later has no fastbins; for older ones
-the main arena is found by its pointer to the heap's top, and its
-fastbins are taken out too. Big chunks are found by their own mappings.
+gives them away. If the program runs with a glibc older than 2.32, they
+can't be told apart and are shown as in use. glibc 2.43 and later has no
+fastbins; for older ones the main arena is found by its pointer to the
+heap's top, and its fastbins are taken out too. Big chunks are found by
+their own mappings.
 
 `heappopotamus walkcheck PROG` tests this: it starts PROG with the tap,
 walks its heap, and compares. On the toy, every one of the tap's 11,477
