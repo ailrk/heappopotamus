@@ -147,7 +147,7 @@ internal void census_told(Census *c, DwState *s, Proc *p, Arena *arena, HeapType
     /* which points to which: by pairs */
     ArenaTemp t = ScratchGet(&arena, 1);
     enum {
-        LINKS = 1 << 16
+        LINKS = HEAP_LINKS_MOST
     };
     RtCache pairs = Rt_CacheMake(t.arena, LINKS * 2);
     out->links = PushArrayNoZero(arena, HeapTypeLink, LINKS);

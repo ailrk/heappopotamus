@@ -1848,9 +1848,15 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
             tree.items[0].name = Str8F(arena, "%.*s; %.*s", Str8Expand(tree.items[0].name), Str8Expand(look->left_out));
         /* (how the boxes are to be read, once for all of them) */
         String8 parts = parts_text(aside.arena, b);
+        String8 told = by_site ? k->all_made.told : k->said.told;
+        if (k->said.link_count == HEAP_LINKS_MOST)
+            told =
+                Str8F(aside.arena,
+                      "%.*s%s Which type leads to which is told only of the first 65,536 pairs of types that were met.",
+                      Str8Expand(told), told.size && told.str[told.size - 1] == '.' ? "" : ".");
         if (parts.size)
             tree.items[0].label = Str8F(aside.arena, "%.*s. The number after an x is how many of it there are. %.*s",
-                                        Str8Expand(parts), Str8Expand(by_site ? k->all_made.told : k->said.told));
+                                        Str8Expand(parts), Str8Expand(told));
         Runtime const *untyped = k->of_malloc ? Source_Untyped(look) : 0;
         if (untyped)
             tree.items[0].label = Str8F(aside.arena,
