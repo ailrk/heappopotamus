@@ -5,6 +5,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+## 0.5.1
+
 ### Mended
 
 - C by type: with very many objects (seen with 1.3 million) heappopotamus ended
