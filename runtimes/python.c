@@ -2544,13 +2544,13 @@ internal b32 py_is_anew(PyCensus *c, u32 block) {
 }
 
 /* The object in a block as it is now, all of one moment (PyNow); what of it changes too fast for that is `?`. false: there is
- * none by now, or one of another type than `key` */
+ * none by now, or one of another type than `key` (empty: of any) */
 internal b32 py_object(PyCensus *c, Arena *arena, u32 block, String8 key, u64 only, u32 max, HeapObject *out) {
     u8 *bad = PushArray(c->arena, u8, max + 1);
     (void)py_counted(c); /* (of all, as they were read) */
     b32 sure = b_false;
     for (u32 k = 0; !sure && py_now_try(c, k); k++) {
-        if (!py_judged(c, block) || !Str8Match(c->types[c->blocks[block].type].is.key, key)) {
+        if (!py_judged(c, block) || (key.size && !Str8Match(c->types[c->blocks[block].type].is.key, key))) {
             py_now_end(c);
             return b_false;
         }
@@ -3408,6 +3408,25 @@ internal b32 py_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, Stri
     return there;
 }
 
+/* Whose the addresses are: a block has one object at most. A list's table or a dict's keys are blocks of their own, and whose
+ * they are only a search would tell: no object */
+internal b32 py_objects_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 const *addrs, u32 count, Object *out,
+                           Field *field_of, ObjectLife *life) {
+    PyCensus *c = py_moment(p, chunks, n);
+    for (u32 i = 0; c && i < count; i++) {
+        u64 start, addr = addrs[i];
+        u32 at = addr < 0x10000 || addr >> PY_ADDR_BITS ? PY_NONE : py_block_at(c, addr, &start);
+        Object of;
+        if (at == PY_NONE || !py_object(c, arena, at, Str8(0, 0), 0, PY_ROW, &of) ||
+            (addr >= of.addr && addr - of.addr >= of.size))
+            continue;
+        Rt_ObjectOf(&of, addr, &out[i], &field_of[i]);
+        life[i] = Life_Living; /* (its count isn't 0) */
+    }
+    py_moment_done();
+    return c != 0;
+}
+
 /* bytes that are text, UTF-8 all of them, at most so many letters; empty: they are none */
 internal String8 py_utf8(Arena *arena, u8 const *b, u64 n, b32 whole, u64 most) {
     u64 at = 0, letters = 0;
@@ -3883,6 +3902,7 @@ internal Runtime const Runtime_Python = {
     .types = py_types,
     .values = py_values,
     .value_at = py_value_at,
+    .objects_at = py_objects_at,
     .held_by = py_held_by,
     .places = py_places,
     .values_made = py_values_made,

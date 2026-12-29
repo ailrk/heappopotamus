@@ -3054,6 +3054,41 @@ internal b32 v8_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, Stri
     return at != V8_NONE;
 }
 
+/* the object an address is in, wherever in it: the last one of its page that begins before */
+internal u32 v8_object_in(V8Heap const *h, u64 addr) {
+    u32 page = v8_page_of(h->v, addr);
+    if (page == V8_NONE)
+        return V8_NONE;
+    u64 at = (addr - h->v->page_lo[page]) / 8, word = at / 64;
+    u64 bits = h->starts[page][word] & (~0ull >> (63 - at % 64));
+    while (!bits && word)
+        bits = h->starts[page][--word];
+    if (!bits)
+        return V8_NONE;
+    u32 bit = 63 - (u32)__builtin_clzll(bits);
+    u32 object = h->before[page][word] + (u32)__builtin_popcountll(h->starts[page][word] & ((1ull << bit) - 1));
+    return addr - h->objects[object].addr < h->objects[object].size ? object : V8_NONE;
+}
+
+/* Whose the addresses are. An array's elements, a Map's table are blocks that belong to one object (V8Heap.of): that is the one
+ * meant, and the address isn't in it */
+internal b32 v8_objects_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 const *addrs, u32 count, Object *out,
+                           Field *field_of, ObjectLife *life) {
+    Unused(chunks), Unused(n), Unused(life);
+    V8Heap h;
+    Arena *aside = v8_open(p, arena, &h);
+    for (u32 i = 0; aside && i < count; i++) {
+        u32 at = v8_object_in(&h, addrs[i]);
+        at = at != V8_NONE ? h.of[at] : V8_NONE;
+        if (at == V8_NONE || !h.used[at])
+            continue;
+        Object of = v8_tell(&h, at, b_true);
+        Rt_ObjectOf(&of, addrs[i], &out[i], &field_of[i]);
+    }
+    v8_close(&h, aside);
+    return aside != 0;
+}
+
 internal String8 v8_value_whole(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u64 addr, u64 mark,
                                 u64 when, u32 field, u64 most, u64 *all) {
     Unused(chunks), Unused(n);
@@ -3263,6 +3298,7 @@ internal Runtime const Runtime_Node = {
     .types = v8_types,
     .values = v8_values,
     .value_at = v8_value_at,
+    .objects_at = v8_objects_at,
     .held_by = v8_held_by,
     .value_whole = v8_value_whole,
 };
