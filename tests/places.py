@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""places.py HEAPPOPOTAMUS PLACES [SESSIONS.PY]: the elements of an array in C are known by their places for as long as its block is there, whatever
-stands in them, and are others once that was freed (toys/places.c); in Python, of what changes nearly everything about itself nobody can
+"""places.py HEAPPOPOTAMUS PLACES [SESSIONS.PY]: the elements of an array in C or Rust are known by their places for as long as its block is there, whatever
+stands in them, and are others once that was freed (toys/places.c, toys/places.rs); in Python, of what changes nearly everything about itself nobody can
 tell, and its page says so and shows what is there. Prints what isn't so."""
 import os, re, subprocess, sys, tempfile, time
 
@@ -59,7 +59,7 @@ class Near:
 
 UNSURE, GONE = "whether it is still the same one can't be told", "this one is gone"
 for mode in ("moves", "again", "gap"):
-    near = Near("particle", toy, mode)
+    near = Near("article", toy, mode)
     first = near.boxes()
     one = sorted(first)[len(first) // 2]
     pages = []
@@ -76,7 +76,7 @@ for mode in ("moves", "again", "gap"):
         if GONE not in pages[-1]:
             wrong.append(f"{mode}: the page of one that is gone: {pages[-1][:200]}")
     else:
-        if stay < 290:
+        if stay < len(first) - 20: # (a Vec gets shorter by those that are taken out)
             wrong.append(f"{mode}: of {len(first)} boxes {stay} are still there, though the array is")
         if any(GONE in p or UNSURE in p or "number" not in p for p in pages):
             wrong.append(f"{mode}: the page of one that is there: {pages[-1][:200]}")

@@ -731,6 +731,10 @@ EOF
             again=$("$hp" index --after 1500 --values '(u32, shop::Tool)' "$t/shop-rs" 2>/dev/null | grep -c "^again${tab}1")
             [ "$again" = 20 ] || echo "of 20 of a map's items $again are there when asked for again;")
         check "rust: what is in lists, trees, enums and boxes, and how many (-O$o: $out)" '[ -z "$out" ]'
+        # an element of a Vec is its place while the Vec has that memory
+        rustc -g --edition 2021 -C opt-level=$o -o "$t/places-rs" toys/places.rs 2>/dev/null
+        out=$(python3 tests/places.py "$hp" "$t/places-rs" 2>&1)
+        check "rust: a Vec's elements keep their boxes while its block is there, and only then (-O$o: $out)" '[ -z "$out" ]'
         # each kind of value in one line, as Rust writes it: the variant an enum is (its number may be below 0, or lie in the
         # field itself), texts, lists (a queue round its end), maps, what is only wrapped
         rustc -g --edition 2021 -C opt-level=$o -o "$t/values-rs" toys/values.rs 2>/dev/null
