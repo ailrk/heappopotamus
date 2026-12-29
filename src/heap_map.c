@@ -1747,7 +1747,8 @@ internal void layers_say(Map *map, Build *b, Out *o, TNode const *nodes, u32 nod
     if (look->copies)
         OutStr(o, Str8Lit("a\t.\tlayer:copies\ttint\n"
                           "a\t.\tlayer-about:copies\tOf a hundred bytes, how many are in chunks that are copies of "
-                          "another, byte for byte. The first of each content is no copy.\n"
+                          "another, byte for byte. The first of each content is no copy, "
+                          "and chunks of zeros don't count.\n"
                           "a\t.\tlayer-low:copies\tfewer copies\n"
                           "a\t.\tlayer-high:copies\tmore copies\n"));
 
