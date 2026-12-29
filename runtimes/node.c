@@ -2570,6 +2570,8 @@ internal void v8_entries(V8Heap *h, u32 object, u32 most, V8Props *to) {
     u64 from, all;
     if (v8_table(h, object, &table, &from, &entry, &all) < 0)
         return;
+    u64 size = h->objects[table].size; /* (the numbers in it may be any, written while they are read) */
+    all = size > from ? Min(all, (size - from) / (entry * 8)) : 0;
     for (u64 i = 0, k = 0; i < all && k < most; i++) {
         u64 key = v8_own_word(h, table, from + i * entry * 8);
         if (!key || v8_hole(h, key))
