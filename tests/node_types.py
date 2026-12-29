@@ -274,6 +274,27 @@ def at_work():
     s.end()
 
 
+def crowd():
+    """36,000 classes, more than are told apart: those left over are told as such, and nobody's else"""
+    code = os.path.join(state, "crowd.js")
+    with open(code, "w") as f:
+        f.write("globalThis.keep = [];\n" + "".join(f"class K{i} {{ constructor() {{ this.i = {i}; }} }} keep.push(new K{i}(), new K{i}());\n"
+                                                    for i in range(36000)) + "gc(); gc(); setInterval(() => {}, 1e6);\n")
+    s = Session("--expose-gc", code)
+    others = "type/others, of too many types to tell apart"
+    kept = left = 0
+    for _ in range(40):  # (it makes them for a while)
+        s.look()
+        n = {i: int(m[1].replace(",", "")) for i, name in s.nodes.items() for m in [re.search(r"  x([\d,]+)", name)] if m}
+        kept, left = sum(k for i, k in n.items() if re.search(r"crowd\.js:K\d+$", i)), n.get(others, 0)
+        if 20000 < kept < 72000 <= kept + left < 73500:
+            break
+        time.sleep(0.5)
+    else:
+        expect("of too many classes each object is counted, and those left over under a name of their own", False, (kept, left))
+    s.end()
+
+
 counts()
 values()
 gaps()
@@ -286,6 +307,7 @@ for_long()
 of_a_cache(0)
 of_a_cache(20)
 at_work()
+crowd()
 shutil.rmtree(state, ignore_errors=True)
 print("; ".join(wrong), end="")
 sys.exit(1 if wrong else 0)
