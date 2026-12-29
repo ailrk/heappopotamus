@@ -49,9 +49,18 @@
     <code>g</code> to see which functions allocated instead, and in Haskell and Python which lines.</p>
   <figure class="shot">
     <video src="img/live.mp4" poster="img/live-poster.png" width="1120" height="688" autoplay muted loop playsinline
-      aria-label="lopan's window on a running program's heap: a box for each function that allocated, named with how many chunks it has, the new chunks outlined green as they come and fading, with the legend, the stats panel and the minimap around them"></video>
-    <figcaption>By call site: each box is a function, with the memory it allocated inside. New chunks are green; freed ones disappear.</figcaption>
+      aria-label="lopan's window on a bank's program in C: a box for each struct, Customer, Account, Payment and Branch, with how many there are; then, nearer, a box for each object with its values, new payments outlined green and changed accounts orange"></video>
+    <figcaption>A C program, by type: a box for each struct. Go into one and each object has a box of its own, with its values. New ones are green, changed ones orange.</figcaption>
   </figure>
+  <figure class="shot">
+    <img src="img/objects.png" width="1040" height="640" alt="The bank's customers, accounts and payments, each object a box that says its values; the accounts that have just changed are outlined orange" loading="lazy">
+    <figcaption>A box for each object, which says what is in it. It stays in its place for as long as the object is there.</figcaption>
+  </figure>
+  <figure class="shot">
+    <img src="img/spread.png" width="1040" height="640" alt="The map by call site with the layer spread on: the box between_new is dark, other_new and small_new lighter, the rest grey" loading="lazy">
+    <figcaption>How tight things lie, in cache lines. The nodes of between_new's list are on 3,000 where 1,250 would do, those of packed_new's on 1,500.</figcaption>
+  </figure>
+
   <figure class="shot">
     <img src="img/editor.png" width="1400" height="860" alt="The heap of a small bank program. Beside the map, the bytes of its accounts, each field in a colour; under them the fields of one account with their values, its last payment opened" loading="lazy">
     <figcaption>What's in the memory: a bank's accounts as bytes, each field in its colour, and one account's values. A pointer opens to show what it leads to. Press e to change a value. This needs the program's debug info, lopan 0.10.0 or newer, and heappopotamus 0.5.0 or newer.</figcaption>

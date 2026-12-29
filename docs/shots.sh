@@ -1,6 +1,6 @@
 #!/bin/sh
 # docs/shots.sh: the page's film and pictures, taken again (docs/img/live.mp4, live-poster.png,
-# editor.png, c-chunk.png, shape.png, growing.png, py-objects.png, hs-types.png). From the repository's top, after `just build`:
+# editor.png, objects.png, spread.png, c-chunk.png, shape.png, growing.png, py-objects.png, hs-types.png). From the repository's top, after `just build`:
 #   LOPAN_APP=/path/to/lopan-app docs/shots.sh
 # Needs ffmpeg and ImageMagick, python3, and for hs-types.png `just toy-hs` (a ghc). It takes about two
 # minutes, most of it the layer `growing` waiting to see growth.
@@ -18,29 +18,43 @@ shoot() { # PROGRAM, then lopan's arguments: a window of its own state and setti
 png() { magick "$1" ${3:+-resize "$3"} -strip -define png:compression-level=9 "$2"; }
 settle="set stats open; refresh; sh sleep 1; refresh; fit; refresh; sh sleep 1; refresh"
 
-# the film: the map as it is met first, by call site; twelve looks half a second apart. The window is
-# taken bigger than the page shows it: at 1120x688 the sites are closed boxes
-script="$settle; fit; refresh; sh sleep 2; refresh"
-for i in 01 02 03 04 05 06 07 08 09 10 11 12; do script="$script; sh sleep 0.5; refresh; shot $t/f$i.png"; done
-shoot dist/toy --with "$hp" --size 1500x920 --script "$script"
-ffmpeg -y -loglevel error -framerate 2 -i "$t/f%02d.png" -vf "scale=1120:688:flags=lanczos" -c:v libx264 \
-    -pix_fmt yuv420p -crf 26 -movflags +faststart docs/img/live.mp4
-png "$t/f08.png" docs/img/live-poster.png '1120x688!'
-
-# the editor beside the map: an account's bytes and fields, its last payment folded open (needs a lopan after 0.9.0)
+# the film: a C program as it opens, by type, then into its types, where each object has a box of its own and what
+# changes lights up. `look` asks twice; `wait 4` after it lets the line that says so go, and keeps the marks
 cc -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer -o "$t/bank" toys/bank.c
 look="refresh; sh sleep 1; refresh; wait 1"
-shoot "$t/bank" --with "$hp" --size 1400x860 --script "$look; sh sleep 3; $look; fit; $look; goto site-account_new; $look; type o; wait 2; $look; key escape; type \\; click 1327 516; wait 2; $look; fit; wait 2; $look; click 834 582; $look; wait 12; shot $t/editor.png"
+i=0
+film="set minimap off; $look; sh sleep 3; $look; fit; $look; dclick 200 270; wait 3; $look; key escape; wait 3; drag 900 640 640 640; wait 12"
+frames() { # TIMES
+    for _ in $(seq "$1"); do i=$((i + 1)); film="$film; sh sleep 0.5; refresh; wait 4; shot $t/$(printf 'f%02d' $i).png"; done
+}
+frames 6
+film="$film; dclick 612 292; wait 3; key escape; $look; wait 12"
+frames 9
+shoot "$t/bank" --with "$hp" --size 1120x688 --script "$film"
+ffmpeg -y -loglevel error -framerate 2 -i "$t/f%02d.png" -c:v libx264 -pix_fmt yuv420p -crf 26 -movflags +faststart docs/img/live.mp4
+png "$t/f12.png" docs/img/live-poster.png
+
+# a box for each object: the bank's customers and accounts, the accounts that a payment changed lit
+shoot "$t/bank" --with "$hp" --size 1040x640 --script "set minimap off; $look; sh sleep 3; $look; fit; $look; dclick 190 250; wait 3; $look; key escape; wait 3; dclick 566 274; wait 3; $look; key escape; drag 700 600 320 505; $look; wheel 310 330 1; wait 2; $look; sh sleep 1; refresh; wait 4; sh sleep 1; refresh; wait 4; shot $t/o0.png; $look; sh sleep 1; refresh; wait 4; shot $t/objects.png"
+png "$t/objects.png" docs/img/objects.png
+
+# the layer `spread`, by call site: lists laid out on purpose (toys/spread.c)
+cc -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer -o "$t/spread" toys/spread.c
+shoot "$t/spread" --with "$hp" --grain site --size 1040x640 --script "set minimap off; $look; sh sleep 3; $look; fit; $look; wait 2; layer spread; $look; sh sleep 1; refresh; wheel 300 320 1; wait 2; $look; drag 30 560 130 575; wait 2; $look; wait 12; shot $t/spread.png"
+png "$t/spread.png" docs/img/spread.png
+
+# the editor beside the map: an account's bytes and fields, its last payment folded open (needs a lopan after 0.9.0)
+shoot "$t/bank" --with "$hp" --grain site --size 1400x860 --script "$look; sh sleep 3; $look; fit; $look; goto site-account_new; $look; type o; wait 2; $look; key escape; type \\; click 1327 516; wait 2; $look; fit; wait 2; $look; click 834 582; $look; wait 12; shot $t/editor.png"
 png "$t/editor.png" docs/img/editor.png
 
 # a shape: a tree of 127, nothing selected
-shoot "$t/toy-shape" --with "$hp" --size 1040x640 --script "$settle; pick site-up_first_new; type g; type 3; $settle; type \\; fit; refresh; key escape; refresh; sh sleep 1; refresh; fit; refresh; wait 12; shot $t/shape.png"
+shoot "$t/toy-shape" --with "$hp" --grain site --size 1040x640 --script "$settle; pick site-up_first_new; type g; type 4; $settle; type \\; fit; refresh; key escape; refresh; sh sleep 1; refresh; fit; refresh; wait 12; shot $t/shape.png"
 png "$t/shape.png" docs/img/shape.png 650x400
 
 # the layer `growing`, after 45 seconds of the toy
 script="$settle"
 for i in 1 2 3 4 5 6 7 8 9; do script="$script; sh sleep 5; refresh"; done
-shoot dist/toy --with "$hp" --size 1300x800 --script "$script; fit; refresh; layer growing; refresh; sh sleep 1; refresh; wait 12; shot $t/growing.png"
+shoot dist/toy --with "$hp" --grain site --size 1300x800 --script "$script; fit; refresh; layer growing; refresh; sh sleep 1; refresh; wait 12; shot $t/growing.png"
 png "$t/growing.png" docs/img/growing.png 650x400
 
 # chunks of the toy's list, near: one selected, its pointers' lines (the toy's addresses are the same each run)
@@ -110,4 +124,4 @@ if [ -x dist/toy-hs-types ]; then
 else
     echo "shots: no dist/toy-hs-types (just toy-hs): docs/img/hs-types.png is left as it was" >&2
 fi
-ls -la docs/img/editor.png docs/img/hs-types.png docs/img/py-objects.png docs/img/live.mp4 docs/img/live-poster.png docs/img/shape.png docs/img/growing.png docs/img/c-chunk.png
+ls -la docs/img/objects.png docs/img/spread.png docs/img/editor.png docs/img/hs-types.png docs/img/py-objects.png docs/img/live.mp4 docs/img/live-poster.png docs/img/shape.png docs/img/growing.png docs/img/c-chunk.png
