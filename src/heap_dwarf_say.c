@@ -625,7 +625,8 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
         if (emit_one_of(e, core, off, path, depth))
             break;
         u32 variants = d->tag == T_union && (!e->typed || e->alone) ? Lang_VariantsOf(df, core, 0, 0) : 0;
-        String8 own = variants ? Str8C(Lang_Of(d)->variants) : Str8(0, 0); /* (what its union is made for) */
+        String8 own = variants && Lang_Of(d)->variants ? Str8C(Lang_Of(d)->variants)
+                                                       : Str8(0, 0); /* (what its union is made for) */
         if (!variants && e->typed && e->alone && !d->c && d->tag == T_union)
             variants = one_of_members(df, core);
         if (variants) { /* (its first is all that would be shown, whatever is there) */
