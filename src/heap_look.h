@@ -13,6 +13,7 @@
  */
 #pragma once
 #include "heap.h"
+#include "heap_copies.h"
 
 /* what is known of a mapping beyond what /proc says, where the map asks for it: of the first mapping of
  * each run (Look_MappingRun) that holds no chunk; nothing of the others */
@@ -104,6 +105,7 @@ struct Look {
     SiteLink *site_links;
     u32 site_link_count;
     HeldBy *held_by; /* 0: not known */
+    Copies *copies;  /* which have the very same content, of the same asking; 0: not known */
     u8 *head;        /* where a structure begins: its head, or a tree's root */
     /* the links that make its structures (a chain's to the next, a tree's to its children), chunk to chunk:
      * the map says them all, for a window that draws all of a map's links */
@@ -149,9 +151,9 @@ Look *Shape_Look(Look *of, Memory *memory, ShapeFrom from);
 /* By chunk: something was found to point to it (heap_held.c): another chunk, or the program's memory that
  * may be written and is no chunk's (its variables, its stacks). The whole heap is read for it. *links: how many pointers
  * there are from each call site's chunks to each other's, in no order. *held_by: and to which chunk; the caller's, to
- * release */
+ * release. *copies (copies 0: not asked, and nothing is done for it): which have the very same content; the caller's, too */
 u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, u64 *in_swap, SiteLink **links,
-              u32 *link_count, HeldBy **held_by);
+              u32 *link_count, HeldBy **held_by, Copies **copies);
 HeldBy *HeldBy_Keep(HeldBy *by); /* (0: none, as in the next) */
 void HeldBy_Release(HeldBy *by);
 
@@ -163,6 +165,8 @@ i64 Look_ChunkAt(Chunk const *chunks, u32 n, u64 addr);
 /* is a chunk of a look still the one it was? The program runs on: asked after something of it was read, as another may be
  * in its place by now. (Of malloc's; of a runtime's its collector knows, HeapObject.when) */
 b32 Look_Lives(Look const *look, u32 chunk);
+/* the same of all of them, at once: by chunk, whether it is another by now, or none */
+u8 *Look_Gone(Arena *arena, Look const *look);
 /* a chunk in [lo, hi)? (chunks by address) */
 b32 Look_HoldsChunk(Chunk const *chunks, u32 n, u64 lo, u64 hi);
 /* the runtime that describes a chunk: its allocator's, or for one of malloc's, a runtime of the

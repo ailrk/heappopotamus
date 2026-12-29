@@ -218,6 +218,17 @@ b32 Look_Lives(Look const *look, u32 chunk) {
     return Model_Lives(look->model, c);
 }
 
+u8 *Look_Gone(Arena *arena, Look const *look) {
+    u8 *gone = PushArray(arena, u8, look->count + 1);
+    if (!look->model)
+        return gone;
+    Model_CatchUp(look->model);
+    Model_Gone(look->model, look->chunks, look->count, gone);
+    for (u32 i = 0; i < look->count; i++)
+        gone[i] = gone[i] && !look->chunks[i].allocator;
+    return gone;
+}
+
 i64 Look_ChunkAt(Chunk const *chunks, u32 n, u64 addr) {
     u32 lo = SortedAfter(chunks, n, addr, addr);
     if (lo == 0)
@@ -529,6 +540,7 @@ void Look_Release(Look *look) {
     if (look && !--look->refs) {
         Look *of = look->of;
         HeldBy_Release(look->held_by);
+        Copies_Release(look->copies);
         if (look->chunk_arena)
             ArenaRelease(look->chunk_arena);
         ArenaRelease(look->arena);
