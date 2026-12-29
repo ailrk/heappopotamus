@@ -49,7 +49,7 @@ typedef struct {
     u16 tag;
     u8 depth;
     u8 decl; /* a declaration only (an incomplete struct) */
-    u8 rust; /* in a Rust unit */
+    u8 lang; /* what its unit is written in (heap_lang.h) */
     u8 c;    /* in a C unit: its structs are "struct X" (C++'s, Rust's are "X") */
     String8 name;
     u32 type;   /* its type's offset; 0 none */
@@ -171,10 +171,16 @@ u64 Dw_Count(DwFile *df, i64 i);
 /* The number that says that a Rust enum is this variant; which: the member that has it. Rust writes it as short as it goes: a
  * -5 is a byte, 0xfb, and only a sign in that member's type says that it isn't 251 */
 u64 Dw_VariantValue(DwFile *df, i64 which, i64 variant);
+enum {
+    Variant_NoEnum = -1,
+    Variant_NotSaid = -2, /* it is one, and which variant can't be told */
+};
+/* the variant an enum is: its member's entry. *off, *len: where that is said, of a length 0 if it has but one */
+i64 Dw_VariantOf(DwFile *df, i64 core, u8 const *b, u64 size, u64 *off, u32 *len);
 /* a member of a struct by name: its entry; -1: none */
 i64 Dw_Member(DwFile *df, i64 t, char const *name);
-/* One of several types is in a struct, and a number in it says which, as C++'s library declares what may be this or that, or
- * nothing (heap_dwarf_cpp_short.c) */
+/* One of several types is in a struct, and a number in it says which, as a library declares what may be this or that, or
+ * nothing (Lang_OneOf) */
 typedef struct {
     i64 type[64];
     u32 count;
@@ -182,18 +188,8 @@ typedef struct {
     u64 at, first; /* where the number is, and which means the first; any that means none: nothing is there */
     u32 at_size;
 } OneOf;
-b32 Dw_OneOf(DwFile *df, i64 i, OneOf *out);
-/* how many a std::variant may hold, by the union it has for them: their types, the first `most`; 0: it is another union */
-u32 Dw_VariantsOf(DwFile *df, i64 i, i64 *types, u32 most);
 /* the type an entry has for one of its parameters: `T` of RawVec<Shape>; -1: none */
 i64 Dw_TypeFor(DwFile *df, i64 i, String8 param);
-/* what lies in a struct that is only room for it, as C++'s library declares one: letters, as many as a T is big; -1: it is
- * another struct */
-i64 Dw_RoomFor(DwFile *df, i64 i);
-/* the same for what is only a part of a struct: clang's library has it so (heap_dwarf_libcxx.c) */
-i64 Libcxx_RoomFor(DwFile *df, i64 i);
-/* a member's type that is declared as letters, and room for something; -1: it is as it is declared */
-i64 Libcxx_MemberType(DwFile *df, i64 of, Die const *m);
 /* a type's size in bytes; 0 if not known */
 u64 Dw_Size(DwFile *df, i64 i);
 /* does another type have its name, which is not the same? */
@@ -390,38 +386,5 @@ String8 Short_Members(ShortIn const *in, i64 core, u8 const *b, u64 len, u32 dee
 u8 *Short_Read(ShortIn const *in, u64 at, u64 room, u64 len);
 /* at most so many bytes, then "..." */
 String8 Short_Cut(Arena *arena, String8 said, usize most);
-
-/* ---- C++'s library, as one reads it (heap_dwarf_cpp_short.c) ---- */
-
-/* a type's name without what goes without saying: `std::vector<std::string>`, whatever makes its room and its letters */
-String8 Cpp_ShortName(Arena *arena, String8 name);
-/* a map's entry, `long -> Person`; empty: it is no pair of a key and a value */
-String8 Cpp_Entry(Arena *arena, DwFile *df, i64 pair);
-/* false: it is none of the library's, or can't be said */
-b32 Cpp_Short(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, Short *out);
-/* is it one of the library's that reads as one value? */
-b32 Cpp_IsWhole(DwFile *df, i64 core);
-
-/* ---- Rust's own (heap_dwarf_rust.c, heap_dwarf_rust_short.c) ---- */
-
-/* is a type or a function of Rust's own library? */
-b32 Rust_IsLibrary(DwFile const *df, i64 i);
-/* What Rc and Arc lead to: is nobody left who has it, but somebody who may ask (Weak)? Then what was in it is dropped, and its
- * bytes say nothing. *off: where its counts end, before that */
-b32 Rust_IsDropped(DwFile *df, i64 core, u8 const *b, u64 size, u64 *off);
-/* false: it is no enum, nor of the library, or can't be said */
-b32 Rust_Short(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 deep, Short *out);
-enum {
-    Rust_NoEnum = -1,
-    Rust_NotSaid = -2, /* it is one, and which variant can't be told */
-};
-/* the variant an enum is: its member's entry. *off, *len: where that is said, of a length 0 if it has but one */
-i64 Rust_VariantOf(DwFile *df, i64 core, u8 const *b, u64 size, u64 *off, u32 *len);
-/* what a type of the library only wraps, Cell<T>, Mutex<T>, and where in it that is; -1: it is another */
-i64 Rust_Around(DwFile *df, i64 core, u64 *off);
-/* where in a Vec or a VecDeque is for how many it has room; false: it has no such member */
-b32 Rust_CapAt(DwFile *df, i64 core, u64 *off);
-/* has a struct no names for its fields? *count: how many it has */
-b32 Rust_IsTuple(DwFile *df, i64 t, u32 *count);
 
 #endif

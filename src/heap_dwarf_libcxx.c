@@ -5,7 +5,7 @@
  * looked for is no container of this library's, and is told as any struct is.
  */
 
-#include "heap_dwarf_heap.h"
+#include "heap_lang_cpp.h"
 
 /* a member by its name, in a struct, in what it inherits from and in its members without a name: its type, and where it is from
  * there; -1: none */
@@ -111,7 +111,7 @@ i64 Libcxx_RoomFor(DwFile *df, i64 i) {
 }
 
 i64 Libcxx_MemberType(DwFile *df, i64 of, Die const *m) {
-    if (df->dies[of].c || df->dies[of].rust || !Libcxx_IsNode(df->dies[of].name))
+    if (!Cpp_Is(&df->dies[of]) || !Libcxx_IsNode(df->dies[of].name))
         return -1;
     if (is_called(df, of, "__shared_ptr_emplace<"))
         return Str8Match(m->name, Str8Lit("__buffer_")) ? Dw_TypeFor(df, of, Str8Lit("_Tp")) : -1;
@@ -305,7 +305,7 @@ u32 Libcxx_Pointers(Census *c, DwState *s, u32 file, i64 die, u64 off, KindPtr *
         break;
     case Line_Queue:
         is.blocks = Kind_OfDie(c, s, file, line.of) + 1;
-        is.split = b_true;
+        is.queue = LIBCXX_QUEUE_BYTES;
         is.len_at = is.off + 8 + 1;
         if (!is.blocks)
             return count;

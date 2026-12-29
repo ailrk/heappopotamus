@@ -4,7 +4,7 @@
  */
 
 #define _GNU_SOURCE
-#include "heap_dwarf.h"
+#include "heap_lang.h"
 #include "arch.h"
 
 #include <string.h>
@@ -488,9 +488,9 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                         cu.rng_base = v.u;
                 }
             }
-            /* its DIEs; its language (C's 0x01 0x02 0x0c 0x1d 0x2c) */
+            /* its DIEs; its language, C if it says none */
             u32 depth = 0;
-            b32 in_c = b_true, in_rust = b_false;
+            u32 lang = 0;
             for (u64 q = at; q < end;) {
                 u64 die_at = q;
                 u32 code = (u32)uleb(sec.info.str, end, &q);
@@ -656,8 +656,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                             unit->dir = Str8Copy(a, v.s);
                         break;
                     case 0x13: /* language, a unit's */
-                        in_c = v.u == 0x01 || v.u == 0x02 || v.u == 0x0c || v.u == 0x1d || v.u == 0x2c;
-                        in_rust = v.u == 0x1c;
+                        lang = Lang_OfUnit(v.u);
                         break;
                     }
                 }
@@ -675,9 +674,9 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                     d.high = df->pieces[pieces_at].high;
                     df->piece_count = pieces_at;
                 }
-                d.c = (u8)in_c;
-                d.rust = (u8)in_rust;
-                if (in_rust && ab->tag == T_struct && holder)
+                d.c = !lang;
+                d.lang = (u8)lang;
+                if (Lang_At(lang)->tables && ab->tag == T_struct && holder)
                     d.origin = holder;
                 if (ab->children)
                     depth++;

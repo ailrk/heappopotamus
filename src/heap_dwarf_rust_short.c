@@ -4,7 +4,7 @@
  * are looked for by name and kind, and what isn't found is left to be told by its members.
  */
 
-#include "heap_dwarf.h"
+#include "heap_lang_rust.h"
 
 /* a struct's member by name, or (name 0) the first that has a size: its type, and *off more by where it is; -1: none */
 internal i64 member(DwFile *df, i64 t, char const *name, u64 *off) {
@@ -86,47 +86,9 @@ internal b32 number(DwFile *df, i64 t, char const *name, u8 const *b, u64 size, 
 b32 Rust_IsDropped(DwFile *df, i64 core, u8 const *b, u64 size, u64 *off) {
     u64 strong, weak;
     *off = 16;
-    return df->dies[core].rust && df->dies[core].tag == T_struct && number(df, core, "strong", b, size, &strong) &&
-           number(df, core, "weak", b, size, &weak) && !strong && Rust_IsLibrary(df, core);
-}
-
-i64 Rust_VariantOf(DwFile *df, i64 core, u8 const *b, u64 size, u64 *off, u32 *len) {
-    Die const *d = &df->dies[core];
-    i64 part = -1;
-    *off = *len = 0;
-    for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth && part < 0; k++)
-        if (df->dies[k].tag == T_variant_part && df->dies[k].depth == d->depth + 1)
-            part = k;
-    if (part < 0)
-        return Rust_NoEnum;
-    i64 which = df->dies[part].origin ? Dw_At(df, df->dies[part].origin) : -1;
-    u64 value = 0, bits = ~0ull;
-    if (which >= 0) {
-        i64 place = df->dies[which].value;
-        u64 wide = df->dies[which].type ? Dw_Size(df, Dw_At(df, df->dies[which].type)) : 0;
-        if (place < 0 || !wide || wide > 8 || (u64)place + wide > size)
-            return Rust_NotSaid;
-        bits = wide < 8 ? (1ull << (wide * 8)) - 1 : ~0ull;
-        value = GetLE(b + place, (u32)wide);
-        *off = (u64)place;
-        *len = (u32)wide;
-    }
-    /* the one of that number; else the one that has none, if it is one */
-    i64 other = -1;
-    u32 others = 0;
-    for (u32 k = (u32)part + 1; k + 1 < df->count && df->dies[k].depth > df->dies[part].depth; k++) {
-        Die const *v = &df->dies[k];
-        if (v->tag != T_variant || v->depth != df->dies[part].depth + 1 || df->dies[k + 1].tag != T_member ||
-            df->dies[k + 1].depth != v->depth + 1)
-            continue;
-        if (v->decl && which >= 0 && ((Dw_VariantValue(df, which, k) ^ value) & bits) == 0)
-            return k + 1;
-        if (!v->decl) {
-            other = k + 1;
-            others++;
-        }
-    }
-    return others == 1 ? other : Rust_NotSaid;
+    return Lang_Of(&df->dies[core]) == &Language_Rust && df->dies[core].tag == T_struct &&
+           number(df, core, "strong", b, size, &strong) && number(df, core, "weak", b, size, &weak) && !strong &&
+           Rust_IsLibrary(df, core);
 }
 
 b32 Rust_IsTuple(DwFile *df, i64 t, u32 *count) {
@@ -216,7 +178,7 @@ internal String8 tree_first(ShortIn const *in, i64 tree, u8 const *b, u64 size, 
     u64 room = root >= 0 ? Dw_Size(df, root) : 0;
     if (!room || key < 0 || at + room > size)
         return unread;
-    i64 some = Rust_VariantOf(df, Dw_Strip(df, root), b + at, room, &which, &which_len);
+    i64 some = Dw_VariantOf(df, Dw_Strip(df, root), b + at, room, &which, &which_len);
     if (some < 0 || !df->dies[some].type || df->dies[some].value < 0)
         return unread;
     at += (u64)df->dies[some].value;
@@ -322,7 +284,7 @@ internal i64 behind(ShortIn const *in, u64 vtable) {
         return -1;
     for (u32 i = 0; i < df->global_count; i++) {
         Die const *v = &df->dies[df->globals[i]];
-        if (v->addr != vaddr || !v->rust || !v->type)
+        if (v->addr != vaddr || Lang_Of(v) != &Language_Rust || !v->type)
             continue;
         i64 table = Dw_At(df, v->type);
         if (table >= 0 && df->dies[table].tag == T_struct && df->dies[table].origin)
@@ -453,9 +415,9 @@ internal b32 enum_said(ShortIn const *in, i64 core, u8 const *b, u64 size, u32 d
     DwFile *df = in->df;
     u64 off;
     u32 len, count;
-    i64 v = Rust_VariantOf(df, core, b, size, &off, &len);
-    *is_enum = v != Rust_NoEnum;
-    if (v == Rust_NoEnum)
+    i64 v = Dw_VariantOf(df, core, b, size, &off, &len);
+    *is_enum = v != Variant_NoEnum;
+    if (v == Variant_NoEnum)
         return b_false;
     if (v < 0) {
         out->says = Str8Lit("not read");
