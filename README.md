@@ -429,7 +429,10 @@ the file that declares each, how many there are, what points to what and who
 holds one. `o` on a type has the bytes, the values and the fields of all its
 chunks, to be changed there. What nobody says the type of stands under
 `type not known`, by the function that made it. Without debug info, or with
-`g` and `site`, the map is by call site.
+`g` and `site`, the map is by call site. Debug info in a file of its own, as a
+distribution's debug packages have it, is read as gdb finds it: by the
+program's build id in `/usr/lib/debug`, or beside the program by the name it
+gives (`.gnu_debuglink`), if it is of the very same build. Nothing is fetched.
 
 So does a **C++ or a Rust program** with debug info (for Rust a release build
 with `debug = true`): its types, those in its containers too, and their

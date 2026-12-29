@@ -13,6 +13,9 @@
 #include <zlib.h>
 
 #define INFLATED_MAX (1ull << 31)
+#ifndef DEBUG_ROOT /* (tests/run.sh builds it with another) */
+#define DEBUG_ROOT "/usr/lib/debug"
+#endif
 
 /* is [at, at + size) in the file? */
 internal b32 elf_has(ElfFile const *file, u64 at, u64 size) {
@@ -192,4 +195,84 @@ String8 Elf_Section(Arena *arena, ElfFile const *file, char const *name) {
     String8 out = elf_inflated(arena, elf_raw(t.arena, file, section));
     ScratchRelease(t);
     return out;
+}
+
+/* what its linker called it by, a hash of all it has; empty if it didn't */
+internal String8 elf_build_id(Arena *arena, ElfFile const *file) {
+    enum {
+        HEAD = 16 /* the sizes of the name and of the id, the kind (3), "GNU" */
+    };
+    String8 note = Elf_Section(arena, file, ".note.gnu.build-id");
+    if (note.size < HEAD || GetLE(note.str, 4) != 4 || GetLE(note.str + 8, 4) != 3 ||
+        !MemMatch(note.str + 12, "GNU", 4))
+        return Str8(0, 0);
+    u64 size = GetLE(note.str + 4, 4);
+    return size && size <= note.size - HEAD ? Str8(note.str + HEAD, size) : Str8(0, 0);
+}
+
+/* the checksum that .gnu_debuglink has of the other file */
+internal u32 elf_checksum(Arena *arena, ElfFile const *file) {
+    ArenaTemp t = ScratchGet(&arena, 1);
+    usize piece = MB(1);
+    u8 *bytes = PushArrayNoZero(t.arena, u8, piece);
+    uLong sum = crc32(0, 0, 0);
+    ssize_t n;
+    for (u64 at = 0; (n = pread(file->fd, bytes, piece, (off_t)at)) > 0; at += (u64)n)
+        sum = crc32(sum, bytes, (uInt)n);
+    ScratchRelease(t);
+    return (u32)sum;
+}
+
+/* the file at `path`, if it is the one that belongs to an id, or has the checksum where there is no id to go by */
+internal ElfFile elf_if_its(Arena *arena, String8 path, String8 id, u32 const *sum) {
+    ElfFile file = Elf_OpenPath(arena, path);
+    String8 its = elf_build_id(arena, &file);
+    b32 right = id.size && its.size ? Str8Match(id, its) : sum && elf_checksum(arena, &file) == *sum;
+    if (file.there && !right)
+        Elf_Close(&file);
+    return file;
+}
+
+ElfFile Elf_Beside(Arena *arena, ElfFile const *file, String8 root, String8 path) {
+    ElfFile found = { .fd = -1 };
+    String8 id = elf_build_id(arena, file);
+    if (id.size > 1) {
+        String8 rest = Str8(PushArrayNoZero(arena, u8, id.size * 2), id.size * 2 - 2);
+        for (usize i = 2; i < id.size * 2; i++)
+            rest.str[i - 2] = (u8) "0123456789abcdef"[id.str[i / 2] >> (i & 1 ? 0 : 4) & 15];
+        String8 its =
+            Str8F(arena, "%.*s%s/.build-id/%02x/%.*s.debug", Str8Expand(root), DEBUG_ROOT, id.str[0], Str8Expand(rest));
+        found = elf_if_its(arena, its, id, 0);
+    }
+    /* its name, a 0, up to a multiple of 4, and the checksum */
+    String8 link = Elf_Section(arena, file, ".gnu_debuglink"), name = elf_name(link, 0);
+    u64 sum_at = AlignUpPow2(name.size + 1, 4);
+    if (found.there || !name.size || sum_at + 4 > link.size || Str8FindByte(name, '/') != STR8_NOT_FOUND)
+        return found;
+    u32 sum = (u32)GetLE(link.str + sum_at, 4);
+    String8 dir = Str8Prefix(path, path.size - Str8PathBase(path).size); /* with its slash */
+    String8 const tries[] = {
+        Str8F(arena, "%.*s%.*s%.*s", Str8Expand(root), Str8Expand(dir), Str8Expand(name)),
+        Str8F(arena, "%.*s%.*s.debug/%.*s", Str8Expand(root), Str8Expand(dir), Str8Expand(name)),
+        Str8F(arena, "%.*s%s%.*s%.*s", Str8Expand(root), DEBUG_ROOT, Str8Expand(dir), Str8Expand(name)),
+    };
+    for (u32 i = 0; i < ArrayCount(tries) && !found.there; i++)
+        found = elf_if_its(arena, tries[i], id, &sum);
+    return found;
+}
+
+ElfFile Elf_Common(Arena *arena, ElfFile const *file) {
+    /* its path, a 0, its build id. The path may be from where the file itself is, behind all links to it */
+    String8 link = Elf_Section(arena, file, ".gnu_debugaltlink"), path = elf_name(link, 0);
+    if (!path.size)
+        return (ElfFile){ .fd = -1 };
+    if (path.str[0] != '/') {
+        usize room = KB(4);
+        u8 *is = PushArrayNoZero(arena, u8, room);
+        ssize_t n = readlink(Str8CStr(arena, Str8F(arena, "/proc/self/fd/%d", file->fd)), (char *)is, room);
+        String8 its = Str8(is, n > 0 ? (usize)n : 0);
+        path =
+            Str8F(arena, "%.*s%.*s", Str8Expand(Str8Prefix(its, its.size - Str8PathBase(its).size)), Str8Expand(path));
+    }
+    return elf_if_its(arena, path, Str8Skip(link, elf_name(link, 0).size + 1), 0);
 }

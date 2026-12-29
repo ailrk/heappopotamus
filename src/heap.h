@@ -36,6 +36,7 @@
 #include "base_string.h"
 #include "base_hash.h"
 #include "base_sort.h"
+#include "heap_elf.h"
 #include "os.h"
 #include "tap.h"
 
@@ -239,6 +240,8 @@ Symbol Proc_SymbolAfter(Proc *p, Mappings maps, u64 addr, Arena *arena);
  * none (it runs in a container), or was deleted (the program itself only). -1: it can't be had. Not by path instead:
  * that may be another file */
 int Proc_OpenFile(Proc *p, Mapping const *m);
+/* the debug info and symbols that were taken out of it, if they are on this machine (Elf_Beside) */
+ElfFile Proc_FileBeside(Proc *p, Arena *arena, ElfFile const *file, String8 path);
 /* where an address of the program's is in its file: the file's path and the address the file gives it
  * (its symbols', its debug info's); false if in no file */
 b32 Proc_FileAddress(Proc *p, Mappings maps, u64 addr, String8 *path, u64 *vaddr);

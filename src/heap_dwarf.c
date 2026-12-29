@@ -90,6 +90,15 @@ ElfFile Dw_Open(Arena *arena, Proc *p, String8 path) {
             its = &maps.maps[i];
     /* (none of its mappings are left once it has ended: then by its path, which is all there is) */
     ElfFile file = its ? Elf_Open(arena, Proc_OpenFile(p, its)) : Elf_OpenPath(arena, path);
+    if (file.there && !Elf_HasSection(&file, ".debug_info")) {
+        ElfFile beside = Proc_FileBeside(p, arena, &file, path);
+        if (Elf_HasSection(&beside, ".debug_info")) {
+            Elf_Close(&file);
+            file = beside;
+        } else {
+            Elf_Close(&beside);
+        }
+    }
     ScratchRelease(t);
     return file;
 }
@@ -117,8 +126,8 @@ internal Unit const *dw_unit(DwFile *df, u32 die_off) {
     return after ? &df->units[after - 1] : 0;
 }
 
-/* a file's line tables, read once */
-internal LineSections const *dw_lines(Proc *p, DwFile *df) {
+/* a file's line tables, read once: those that this unit's is among */
+internal LineSections const *dw_lines(Proc *p, DwFile *df, Unit const *unit) {
     if (!df->lines_read) {
         df->lines_read = b_true;
         Arena *kept = Rt_KeptArena(p);
@@ -126,10 +135,14 @@ internal LineSections const *dw_lines(Proc *p, DwFile *df) {
         ElfFile f = Dw_Open(t.arena, p, df->path);
         df->lines.line = Elf_Section(kept, &f, ".debug_line");
         df->lines.line_str = Elf_Section(kept, &f, ".debug_line_str");
+        ElfFile common = Elf_Common(t.arena, &f);
+        df->lines_common.line = Elf_Section(kept, &common, ".debug_line");
+        df->lines_common.line_str = Elf_Section(kept, &common, ".debug_line_str");
+        Elf_Close(&common);
         Elf_Close(&f);
         ScratchRelease(t);
     }
-    return &df->lines;
+    return unit->common ? &df->lines_common : &df->lines;
 }
 
 u32 Dwarf_ChunkFields(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk const *chunks, u32 nchunks,
@@ -179,7 +192,7 @@ String8 Dw_DeclaredIn(Proc *p, DwFile *df, i64 i, Arena *arena) {
     Unit const *unit = d && d->decl_line ? dw_unit(df, d->off) : 0;
     if (!unit || unit->lines == ~0ull)
         return Str8(0, 0);
-    return Lines_File(dw_lines(p, df), unit->lines, unit->dir, d->decl_file, arena);
+    return Lines_File(dw_lines(p, df, unit), unit->lines, unit->dir, d->decl_file, arena);
 }
 
 /* all fields of an object in a chunk, long arrays in parts. False: there are more than `most` even so */
@@ -320,7 +333,8 @@ b32 Dwarf_Line(Proc *p, Mappings maps, u64 pc, Arena *arena, String8 *file, u32 
     DwFile *df = Proc_FileAddress(p, maps, pc, &path, &vaddr) ? Dw_File(p, Dw_State(p), path) : 0;
     i64 fn = df ? Dw_Function(df, vaddr) : -1;
     Unit const *unit = fn >= 0 ? dw_unit(df, df->dies[fn].off) : 0;
-    return unit && unit->lines != ~0ull && Lines_At(dw_lines(p, df), unit->lines, unit->dir, vaddr, arena, file, line);
+    return unit && unit->lines != ~0ull &&
+           Lines_At(dw_lines(p, df, unit), unit->lines, unit->dir, vaddr, arena, file, line);
 }
 
 /* ---- a frame's variables ---- */

@@ -38,7 +38,27 @@ internal i64 sleb(u8 const *b, u64 n, u64 *at) {
 
 typedef struct {
     String8 info, abbrev, str, line_str, str_offsets, addr, ranges, rnglists;
+    /* Several programs of a package may have the types that are the same in a file in common (Elf_Common): its sections stand
+     * behind the file's own here, and these are how much is its own. What leads there is told so by its form */
+    u64 own_info, own_abbrev, own_str, own_line_str;
 } Sections;
+
+/* a section, and the same one of the file in common behind it */
+internal String8 both_of(Arena *arena, ElfFile const *own, ElfFile const *common, char const *name, u64 *its) {
+    String8 a = Elf_Section(arena, own, name);
+    *its = a.size;
+    ArenaTemp t = ScratchGet(&arena, 1);
+    String8 b = Elf_Section(t.arena, common, name);
+    if (b.size) {
+        u8 *all = PushArrayNoZero(arena, u8, a.size + b.size + 1);
+        MemCopy(all, a.str, a.size);
+        MemCopy(all + a.size, b.str, b.size);
+        all[a.size + b.size] = 0;
+        a = Str8(all, a.size + b.size);
+    }
+    ScratchRelease(t);
+    return a;
+}
 
 typedef struct {
     u32 code, tag;
@@ -87,6 +107,7 @@ internal u64 addrx(Cu *cu, u64 i) {
 internal b32 form_read(Cu *cu, u32 form, i64 implicit, u64 *at, FormValue *v) {
     u8 const *b = cu->sec->info.str;
     u64 n = cu->sec->info.size;
+    b32 common = cu->cu >= cu->sec->own_info;
     MemZero(v, sizeof(*v));
 #define NEED(k)                                                                                                        \
     if (*at + (k) > n)                                                                                                 \
@@ -126,6 +147,8 @@ internal b32 form_read(Cu *cu, u32 form, i64 implicit, u64 *at, FormValue *v) {
     case 0x1d:
     case 0x28:
     case 0x2c:
+    case 0x1f20: /* GNU_ref_alt */
+    case 0x1f21: /* GNU_strp_alt */
         NEED(4);
         v->u = GetLE(b + *at, 4), *at += 4;
         break;
@@ -195,13 +218,22 @@ internal b32 form_read(Cu *cu, u32 form, i64 implicit, u64 *at, FormValue *v) {
         v->u += cu->cu, v->kind = 4;
         break;
     case 0x10:
-        v->kind = 4;
+        v->u += common ? cu->sec->own_info : 0, v->kind = 4;
         break;
     case 0x0e:
-        v->s = str_at(cu->sec->str, v->u), v->kind = 2;
+        v->s = str_at(cu->sec->str, v->u + (common ? cu->sec->own_str : 0)), v->kind = 2;
         break;
     case 0x1f:
-        v->s = str_at(cu->sec->line_str, v->u), v->kind = 2;
+        v->s = str_at(cu->sec->line_str, v->u + (common ? cu->sec->own_line_str : 0)), v->kind = 2;
+        break;
+    case 0x1c: /* ref_sup4, ref_sup8, and what they were before DWARF 5: into the file in common */
+    case 0x24:
+    case 0x1f20:
+        v->u += cu->sec->own_info, v->kind = 4;
+        break;
+    case 0x1d: /* strp_sup */
+    case 0x1f21:
+        v->s = str_at(cu->sec->str, v->u + cu->sec->own_str), v->kind = 2;
         break;
     case 0x1a:
     case 0x25:
@@ -361,11 +393,17 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
     ElfFile f = Dw_Open(t.arena, p, path);
     b32 ok = b_false;
     if (f.there) {
-        Sections sec = { Elf_Section(t.arena, &f, ".debug_info"),        Elf_Section(t.arena, &f, ".debug_abbrev"),
-                         Elf_Section(t.arena, &f, ".debug_str"),         Elf_Section(t.arena, &f, ".debug_line_str"),
-                         Elf_Section(t.arena, &f, ".debug_str_offsets"), Elf_Section(t.arena, &f, ".debug_addr"),
-                         Elf_Section(t.arena, &f, ".debug_ranges"),      Elf_Section(t.arena, &f, ".debug_rnglists") };
-        ok = sec.info.size && sec.abbrev.size;
+        Sections sec = { .str_offsets = Elf_Section(t.arena, &f, ".debug_str_offsets"),
+                         .addr = Elf_Section(t.arena, &f, ".debug_addr"),
+                         .ranges = Elf_Section(t.arena, &f, ".debug_ranges"),
+                         .rnglists = Elf_Section(t.arena, &f, ".debug_rnglists") };
+        ElfFile common = Elf_Common(t.arena, &f);
+        sec.info = both_of(t.arena, &f, &common, ".debug_info", &sec.own_info);
+        sec.abbrev = both_of(t.arena, &f, &common, ".debug_abbrev", &sec.own_abbrev);
+        sec.str = both_of(t.arena, &f, &common, ".debug_str", &sec.own_str);
+        sec.line_str = both_of(t.arena, &f, &common, ".debug_line_str", &sec.own_line_str);
+        Elf_Close(&common);
+        ok = sec.own_info && sec.abbrev.size && sec.info.size <= ~0u; /* (its entries are known by 32 bits) */
         u32 cap = 1 << 14, n = 0;
         Die *dies = ok ? PushArrayNoZero(a, Die, cap) : 0;
         Abbrev *abbrevs = PushArrayNoZero(t.arena, Abbrev, 1 << 16);
@@ -389,6 +427,8 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                 addr_size = sec.info.str[at + 10];
                 at += 11;
             }
+            b32 in_common = cu_at >= sec.own_info;
+            abbrev_off += in_common ? sec.own_abbrev : 0;
             if (end > sec.info.size || (unit_type != 1 && unit_type != 3) || abbrev_off >= sec.abbrev.size) {
                 at = end;
                 continue;
@@ -424,7 +464,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                 df->units = more;
             }
             Unit *unit = &df->units[df->unit_count++];
-            *unit = (Unit){ (u32)cu_at, ~0ull, { 0 } };
+            *unit = (Unit){ (u32)cu_at, in_common, ~0ull, { 0 } };
             /* its unit's DIE first, for where its strings' and addresses' indexes start */
             for (u32 pass = 0; pass < 2; pass++) {
                 u64 q = at;
@@ -608,11 +648,11 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                         d.decl_line = (u32)v.u;
                         break;
                     case 0x10: /* stmt_list, a unit's */
-                        if (ab->tag == T_compile_unit)
+                        if (ab->tag == T_compile_unit || ab->tag == T_partial_unit)
                             unit->lines = v.u;
                         break;
                     case 0x1b: /* comp_dir, a unit's */
-                        if (ab->tag == T_compile_unit)
+                        if (ab->tag == T_compile_unit || ab->tag == T_partial_unit)
                             unit->dir = Str8Copy(a, v.s);
                         break;
                     case 0x13: /* language, a unit's */
