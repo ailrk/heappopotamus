@@ -568,6 +568,12 @@ if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x 
         out=$(python3 tests/java_types.py "$hp" "$jbin/java" "$t/shop" "$t/tills.jar" $flags 2>&1)
         check "jvm${flags:+ ($flags)}: by type: each class's number, whose it is, its fields, what holds what, a leak ($out)" '[ -z "$out" ]'
     done
+    # the lines of one object that is chosen
+    "$jbin/javac" -d "$t/chosen-java" tests/ChosenHub.java
+    for flags in "" -XX:+UseSerialGC -XX:+UseParallelGC -XX:-UseCompressedOops; do
+        out=$(python3 tests/chosen.py "$hp" "$jbin/java" $flags -cp "$t/chosen-java" ChosenHub 2>&1)
+        check "jvm${flags:+ ($flags)}: by type: a chosen object's lines, to what it leads to and from who holds it, as they are now ($out)" '[ -z "$out" ]'
+    done
     whose_address jvm Runtime_Jvm 'customer-299=byte\[\], 32 B, \+16 ' "$jbin/java" -Xmx256m -cp "$t/shop:$t/tills.jar" com.example.shop.Shop
     # one that allocates without a pause: found at a first look, and no row of two objects. (The runtime without the sanitizers:
     # with them it is too slow for the time between two collections)
