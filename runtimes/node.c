@@ -2046,6 +2046,30 @@ internal b32 v8_may_be_dead(V8Heap const *h, u8 const *kept, u32 object) {
     return b_false;
 }
 
+/* what led to nothing is remembered: is this one met for the first time? Full, it goes on in one of twice the room, and at the
+ * most (a program that ran for days) from the beginning */
+internal b32 v8_lost_new(V8Census *c, u64 key) {
+    enum {
+        MOST = 1 << 20
+    };
+    b32 found;
+    u64 *met = Rt_CacheSlot(&c->lost, key, &found);
+    if (!met) {
+        RtCache old = c->lost;
+        if (old.cap < MOST) {
+            c->lost = Rt_CacheMake(c->arena, old.cap * 2);
+            for (u32 i = 0; i < old.cap; i++)
+                if (old.keys[i])
+                    Rt_CacheSlot(&c->lost, old.keys[i], &found);
+        } else {
+            MemZero(c->lost.keys, (usize)old.cap * sizeof(u64));
+            c->lost.count = 0;
+        }
+        Rt_CacheSlot(&c->lost, key, &found);
+    }
+    return !found;
+}
+
 /* Has something in use lost its own table, or its list of items? Then the program changed it while it was read, and all that is
  * held by it would look dead. What is so in one reading as in one before isn't being changed: it is dead itself, and others are
  * in its table's place; or it is what all empty ones share, in a page that isn't read */
@@ -2061,10 +2085,8 @@ internal b32 v8_lost_one(V8Heap *h) {
         for (u32 k = 0; k < ArrayCount(its); k++) {
             if ((its[k] & 7) != 1 || v8_object_of(h, its[k]) != V8_NONE)
                 continue;
-            b32 found, in_page = v8_page_of(v, its[k] - 1) != V8_NONE;
-            u64 *met = Rt_CacheSlot(&h->c->lost, in_page ? its[k] ^ h->objects[i].addr << 20 : its[k], &found);
-            if (met && !found)
-                *met = 1, lost = b_true;
+            b32 in_page = v8_page_of(v, its[k] - 1) != V8_NONE;
+            lost |= v8_lost_new(h->c, in_page ? its[k] ^ h->objects[i].addr << 20 : its[k]);
         }
     }
     return lost;
