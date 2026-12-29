@@ -1080,11 +1080,24 @@ EOF
     # C++ in the same program: each library knows its own
     if command -v c++ > /dev/null; then
         for o in 0 2; do
+            # where libstdc++ is, it is told: c++ knows, but a rustc with a linker of its own (lld) doesn't ask it
+            c++ -shared -fPIC -w -o "$t/hens.so" toys/hens.cpp 2>> "$t/cpp.log"
+            lib=$(ldd "$t/hens.so" 2>/dev/null | awk '$1 ~ /^libstdc/ && $3 ~ /^\// { sub(/\/[^\/]*$/, "", $3); print $3 }')
             out="it does not build"
             c++ -g -O$o -w -c toys/hens.cpp -o "$t/hens.o" 2>> "$t/cpp.log" && ar rcs "$t/libhens.a" "$t/hens.o" &&
-                rustc -g --edition 2021 -C opt-level=$o -L "$t" -l static=hens -l dylib=stdc++ -o "$t/hens-rs" toys/hens.rs 2>/dev/null &&
-                out=$("$hp" index --after 1000 --types "$t/hens-rs" 2>/dev/null | awk -F"$tab" '$1 == "type" { print $4 " " $9 }' > "$t/hens.types"
-                    for want in '40 Hen' '40 Hen in a list' '31 Egg'; do grep -qxF "$want" "$t/hens.types" || echo "no $want;"; done)
+                rustc -g --edition 2021 -C opt-level=$o -L "$t" -l static=hens -l dylib=stdc++ ${lib:+-C "link-arg=-Wl,-rpath,$lib"} \
+                    -o "$t/hens-rs" toys/hens.rs 2>/dev/null && out=""
+            if [ -z "$out" ]; then
+                ran=0
+                timeout 1 "$t/hens-rs" > /dev/null 2> "$t/hens.err" || ran=$?
+                if [ "$ran" != 124 ]; then # (124: it was still running)
+                    skip "rust: a program that calls C++ (-O$o: it does not run by itself, exit $ran: $(tail -1 "$t/hens.err"))"
+                    continue
+                fi
+                "$hp" index --after 1000 --types "$t/hens-rs" 2> "$t/hens.err" | awk -F"$tab" '$1 == "type" { print $4 " " $9 }' > "$t/hens.types"
+                out=$(for want in '40 Hen' '40 Hen in a list' '31 Egg'; do grep -qxF "$want" "$t/hens.types" || echo "no $want;"; done)
+                [ -z "$out" ] || out="$out it said: $(cat "$t/hens.err")"
+            fi
             check "rust: a program that calls C++ has the types of both (-O$o: $out)" '[ -z "$out" ]'
         done
     else
