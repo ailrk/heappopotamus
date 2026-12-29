@@ -3,7 +3,7 @@
 The version is in `VERSION`; `heappopotamus version` prints it. What is
 under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
-## After 0.5.0
+## Unreleased
 
 - **Look for a word, a number or bytes in all of the program's memory**: type it
   in the search (`/`), take the last row, `"word" in all of its memory`, and
@@ -115,8 +115,6 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - **Attached to a C or C++ program, a plain buffer is no longer taken for a row of structs**
   because its size happens to fit: 30,000 bytes were 1,250 `Elem`. What its function made
   before you attached isn't known, so it has no type, unless a pointer says one.
-
-## Unreleased
 
 ## 0.5.1
 
