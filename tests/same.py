@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """same.py OLD NEW PROGRAM [ARG...]: two builds of heappopotamus asked the same things of the same
 program say the same, byte for byte (the pid, the nodes' hashes and when
-chunks were born aside). For a change that should change nothing: code moved,
+chunks were born aside, and the hashes made of that). For a change that should change nothing: code moved,
 not behaviour. The program is started without ASLR and must come to rest (toys/still.c), or two runs of
 ONE build differ: each is run twice, and what differs between those is left out (past one line in
 ten, no verdict is given: a toy that never rests).
@@ -43,6 +43,8 @@ def settled(said):
     text = NL.join(said).replace("\\n", NL)
     text = re.sub(r"\(pid \d+", "(pid N", text)
     text = re.sub(r"born \d+\.\d+s", "born Ts", text)
+    text = re.sub(r"@[0-9a-f]{12,16}(?=\.\d)", "@H", text)  # an object's place on a page, by its chunk's birth
+    text = re.sub(r"(?m)^(l\t[^\t]*\t)[0-9a-f]{32}", r"\1H", text)  # and a text's own hash
     return re.sub(r"(@[0-9a-f]+:)[0-9a-f]+~", r"\1T~", text).split(NL)
 
 def talk(hp, grain):
@@ -144,7 +146,15 @@ def talk_with(hp, grain):
             del said[1:]
         ix = whole("far, answered")
         view(0, 0, 60000, 60000, 2.0)  # what is closed is gone into
-        ix = whole("near")
+        ix, same = whole("near"), 0
+        for _ in range(60):  # until three looks in a row say the same
+            time.sleep(0.3)
+            del said[1:]
+            view(0, 0, 60000, 60000, 2.0)
+            was, ix = settled(ix[2:]), whole("near")
+            same = same + 1 if was == settled(ix[2:]) else 0
+            if same == 3:
+                break
         of = tabbed(ix)
         led = []
         for node in some(sorted(i for i in of if i.startswith("type/")), 60):

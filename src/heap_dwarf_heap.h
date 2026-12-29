@@ -7,7 +7,7 @@
  * made a chunk, and what that says of it).
  */
 
-#include "heap_dwarf.h"
+#include "heap_lang.h"
 
 #define NO_KIND   (~0u)
 #define READ_MOST KB(64) /* of a chunk */
@@ -19,7 +19,7 @@
 #define ROUNDED_BY 16
 
 /* a pointer in an object: where, and to what */
-typedef struct {
+struct KindPtr {
     u32 off, to; /* `to` a kind; NO_KIND: a pointer to anything */
     b32 maybe;   /* in a union: it may be another of its members that is there */
     b32 left; /* and what was moved out of there leaves its bytes: how many are in a list, an old owner may say there */
@@ -29,12 +29,12 @@ typedef struct {
     u32 cap_at;    /* and for how many it has room, + 1: a queue may go round its end; 0: not said */
     b32 by_end;    /* and it isn't how many that is said at len_at, but where the last one ends */
     b32 by_places; /* and at head_at where the first is that is left, not which */
-    b32 split; /* clang's library: its queue has the blocks' beginning, and which is the first, elsewhere (Libcxx_QueueMet) */
+    u32 queue;  /* a queue's: so many bytes of its owner, from here on, say where its items are (Language.queue_met) */
     u32 blocks; /* a queue's: it leads to a list of blocks, each with some of that kind, + 1; 0: it is none */
     b32 ring;   /* it stands where a list's last node leads back to, and that is no node */
     b32 table;  /* that list is a hash table, the pointer to its middle; head_at: its places less one */
     u32 same; /* in a union: the next of the pointers at this place, and after the last the first; its own: there is no other */
-} KindPtr;
+};
 
 /* something else in the object that has to be so for a pointer in it to be one */
 typedef struct PtrIf {
@@ -46,7 +46,7 @@ typedef struct PtrIf {
 } PtrIf;
 
 /* A type as people know it: the same struct in each unit that declares it is one; two that share only their name are two */
-typedef struct {
+struct Kind {
     String8 key, name;
     /* where the language says it by a type's path, not by a file: that, and whose it is (TypeWhose); empty: by the file */
     String8 module;
@@ -62,16 +62,16 @@ typedef struct {
     u32 tail;         /* that kind of this one, + 1; 0: not made yet */
     u32 vacant;       /* and that of room for some, + 1 */
     b32 node;         /* what one of a library's containers has for each that is in it: always a chunk of its own */
-    b32 rust;         /* in Rust a pointer to one says nothing of more behind it: a list's owner does */
-    b32 is_vacant;    /* it is that: a list's room, and nobody knows how many are in it */
-    u32 whole, part;  /* chunks that begin with it, by pointers: a whole number of it; and others */
+    Language const *lang;
+    b32 is_vacant;   /* it is that: a list's room, and nobody knows how many are in it */
+    u32 whole, part; /* chunks that begin with it, by pointers: a whole number of it; and others */
     b32 header; /* chunks were met that begin with it and are no whole number of it: it is what others begin with */
     b32 looked; /* its pointers are known */
     KindPtr *ptrs;
     u32 ptr_count;
     u64 reach; /* they, and what says whether they are some, are before that */
     u64 count, bytes, chunks;
-} Kind;
+};
 
 /* so much is read at once of so many of a kind, one after the other: of a big one as far as its pointers go */
 static inline u32 Read_Most(Kind const *k, u64 many) {
@@ -140,7 +140,7 @@ typedef struct {
     RtCache all, each, most; /* by question: how often, and which most often; by question and answer: how often */
 } Tally;
 
-typedef struct {
+struct Census {
     Proc *p;
     Model *model; /* what the program's chunks are at this moment; 0: not known */
     Arena *data, *queue, *edges,
@@ -184,7 +184,7 @@ typedef struct {
     u64 big_read[2]; /* bytes read of big objects: to learn who holds what, and to learn what is there */
     b32 frames_in, weak_too;
     u32 rounds, linked, linked_at; /* so many chunks, and of the next so many objects */
-} Census;
+};
 
 /* a key's value in a cache, if it is there: nothing is put in */
 internal inline u64 *Kept_Has(RtCache const *c, u64 key, b32 *found) {
@@ -242,87 +242,5 @@ b32 Kind_BeginsWith(Census *c, DwState *s, u32 whole, u32 part);
 void Makers_Ask(Census *c, DwState *s, DwHeap const *heap);
 /* The functions around a return address, the innermost first: those the compiler put into others are among them */
 u32 Makers_FunctionsAt(DwState *s, DwHeap const *heap, u64 pc, DwFile **df, i64 *out, u32 most);
-
-/* ---- what Rust's library made (heap_dwarf_rust.c) ---- */
-
-typedef enum {
-    Rust_One,
-    Rust_List,
-    Rust_Table,   /* a hash table's: some of its places are empty, and marks stand behind them */
-    Rust_Several, /* it is Rust's, and for which of several types nobody knows */
-} RustRoom;
-/* the kind a chunk is one of, or has room for (*room); NO_KIND: it isn't Rust's, or nobody knows */
-u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, RustRoom *room);
-/* the program's own or a library's, and the module it is written in, `shop::stock`, into the kind */
-void Rust_Whose(Census *c, DwState *s, u32 file, i64 die, Kind *kind);
-/* by what that is said, in a sentence, and of which crates there are types of it isn't known */
-String8 Rust_Told(Census *c, Arena *arena);
-/* The pointers out[before..count) are those of a struct (a type of a file's): what they lead to, and where it says how many, if it
- * is one of the library's own. It has a list's items as a pointer to letters, whatever they are, and its owner says how many */
-void Rust_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *out, u32 before, u32 count);
-
-/* ---- what C++ and its library put into a chunk (heap_dwarf_cpp.c) ---- */
-
-/* the class of each object that has virtual functions (itself, itself_many) */
-void Cpp_SayThemselves(Census *c, DwState *s, DwHeap const *heap);
-/* the kind that C++'s library asked for memory for, one or (*list) as many as there is room for; NO_KIND: it didn't, or nobody
- * knows. Letters are a text, however many */
-u32 Cpp_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, b32 *list);
-/* A queue's owner was read, from its pointer to the list of its blocks on (`queue`, QUEUE_BYTES): how many are in each */
-#define QUEUE_BYTES 80
-void Cpp_QueueMet(Census *c, Proc *p, u8 const *queue, u32 list, u32 kind, b32 maybe);
-/* how a node reads by what is in it, `long in a list`; empty: it is none */
-String8 Cpp_NodeName(Arena *arena, DwFile *df, i64 i);
-/* is a struct of that name a container's node (Kind.node)? */
-b32 Cpp_IsNode(String8 name);
-/* is a member called as the library calls its own? */
-b32 Cpp_IsOwn(String8 name);
-/* is it what the library's nodes begin with, and no more? A pointer to one says nothing: any small struct is as big */
-b32 Cpp_IsNodeBase(Kind const *is);
-/* The pointers out[before..count) are those of a struct (an entry of a file's): what they lead to if it is one of the library's
- * containers, whose own types say less. How many there are then */
-u32 Cpp_Pointers(Census *c, DwState *s, u32 file, i64 die, u64 off, KindPtr *out, u32 before, u32 count);
-
-/* how a struct of the library's reads: where in it are the pointer to what it has, and how many that is */
-typedef enum {
-    Line_Text,
-    Line_Row, /* one behind the other */
-    Line_Queue,
-    Line_List,
-    Line_Tree,
-    Line_Hash,
-    Line_Pointer, /* one that owns what it leads to */
-} LineKind;
-typedef struct {
-    LineKind kind;
-    b32 keys;         /* a set or a map: in braces */
-    u64 at, count_at; /* of a row: where the pointer behind its last is */
-    i64 of;           /* of what (a map: of pairs); a pointer's: to what, -1 if that isn't said */
-    u64 each;
-    /* clang's library: a node of it, -1 if it has none; what that has before the thing in it, and where the next one is */
-    b32 clang;
-    i64 node;
-    u64 before, next;
-} Line;
-
-/* ---- clang's library of C++ (heap_dwarf_libcxx.c) ---- */
-
-/* the same questions as above, for the types of this library */
-b32 Libcxx_IsNode(String8 name);
-b32 Libcxx_IsNodeBase(String8 name);
-u32 Libcxx_Pointers(Census *c, DwState *s, u32 file, i64 die, u64 off, KindPtr *out, u32 before, u32 count);
-/* a queue's owner, LIBCXX_QUEUE_BYTES from its beginning */
-#define LIBCXX_QUEUE_BYTES 48
-void Libcxx_QueueMet(Census *c, Proc *p, u8 const *queue, u32 list, u32 kind, b32 maybe);
-/* what is in a node, and where; -1: it is none */
-i64 Libcxx_InNode(DwFile *df, i64 node, u64 *off);
-/* what is in an optional (its struct with the flag), and where; -1: it is none */
-i64 Libcxx_OptionalOf(DwFile *df, i64 i, u64 *off);
-/* one of its containers, texts and pointers; false: it is none */
-b32 Libcxx_Line(DwFile *df, i64 i, Line *out);
-/* a text's letters: where, and how many. True: *at is an address; false: they are in the text itself, from there on */
-b32 Libcxx_Text(Line const *line, u8 const *b, u64 *at, u64 *count);
-/* a queue's first ones; empty: they can't be had */
-String8 Libcxx_QueueSaid(ShortIn const *in, Line const *line, u8 const *b, u32 deep);
 
 #endif

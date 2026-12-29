@@ -38,6 +38,7 @@ srcs   := base + " " + archs + " \
            src/heap_dwarf_find.c \
            src/heap_dwarf_pick.c \
            src/heap_dwarf_say.c \
+           src/heap_lang.c \
            src/heap_dwarf_heap.c \
            src/heap_dwarf_census.c \
            src/heap_dwarf_makers.c \

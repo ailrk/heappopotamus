@@ -180,39 +180,38 @@ void Makers_Ask(Census *c, DwState *s, DwHeap const *heap) {
                       .makes = Rt_CacheMake(t.arena, 1 << 17) };
     RtCache sizes = Rt_CacheMake(t.arena, 1 << 18);
 
-    /* what Rust's library made, and C++'s, it says for certain */
-    RtCache rust =
+    /* what a language's library made it says for certain */
+    RtCache library =
         Rt_CacheMake(t.arena, 1 << 18); /* a stack (or a site) -> its kind + 1, and in the lowest bits its room */
     for (u32 i = 0; i < heap->count; i++) {
         b32 found;
-        RustRoom room = Rust_One;
+        Room room = Room_One;
         u64 key = heap->model ? ((u64)heap->site[i] + 1) << 32 | heap->chunks[i].stack : heap->site[i] + 1;
-        u64 unkept, *slot = Rt_CacheSlot(&rust, key, &found);
+        u64 unkept, *slot = Rt_CacheSlot(&library, key, &found);
         slot = slot ? slot : &unkept;
         if (!found) {
-            u32 kind = Rust_MadeAt(c, s, heap, i, &room);
-            if (kind == NO_KIND && room != Rust_Several) {
-                b32 list = b_false;
-                kind = Cpp_MadeAt(c, s, heap, i, &list);
-                room = list ? Rust_List : Rust_One;
+            u32 kind = NO_KIND;
+            for (u32 k = 1; k <= Lang_Count() && kind == NO_KIND && room != Room_Several; k++) {
+                room = Room_One;
+                kind = Lang_At(k)->made_at ? Lang_At(k)->made_at(c, s, heap, i, &room) : NO_KIND;
             }
-            *slot = room == Rust_Several ? Rust_Several : kind == NO_KIND ? 0 : ((u64)kind + 1) << 2 | room;
+            *slot = room == Room_Several ? Room_Several : kind == NO_KIND ? 0 : ((u64)kind + 1) << 2 | room;
         }
-        c->said[i].several = *slot == Rust_Several;
+        c->said[i].several = *slot == Room_Several;
         if (!*slot || c->said[i].several)
             continue;
         Chunk const *of = &heap->chunks[i];
         u32 kind = (u32)(*slot >> 2) - 1;
-        room = (RustRoom)(*slot & 3);
-        b32 text = room == Rust_One && c->kinds[kind].kind == Type_Bytes;
-        u64 each = c->kinds[kind].size, rest = room == Rust_Table || text ? 0
-                                               : room == Rust_List        ? of->size % each
+        room = (Room)(*slot & 3);
+        b32 text = room == Room_One && c->kinds[kind].kind == Type_Bytes;
+        u64 each = c->kinds[kind].size, rest = room == Room_Table || text ? 0
+                                               : room == Room_List        ? of->size % each
                                                                           : of->size - each;
         if (of->size < each || rest >= (of->born_ns == BORN_BEFORE ? ROUNDED_BY : 1))
             continue;
         c->said[i].made = kind;
         c->said[i].chosen = 1;
-        c->said[i].list = room != Rust_One;
+        c->said[i].list = room != Room_One;
     }
 
     /* first what each of them makes at all */

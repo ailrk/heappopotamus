@@ -3,7 +3,7 @@
  * called; a struct's layout by its name; and all types that a file's variables lead to, as a tree (DwType).
  */
 
-#include "heap_dwarf.h"
+#include "heap_lang.h"
 
 i64 Dw_At(DwFile *df, u32 off) {
     u32 lo = SortedFrom(df->dies, df->count, off, off);
@@ -449,6 +449,45 @@ u64 Dw_VariantValue(DwFile *df, i64 which, i64 variant) {
     return (u64)((i64)((u64)v->value << (64 - bits)) >> (64 - bits));
 }
 
+i64 Dw_VariantOf(DwFile *df, i64 core, u8 const *b, u64 size, u64 *off, u32 *len) {
+    Die const *d = &df->dies[core];
+    i64 part = -1;
+    *off = *len = 0;
+    for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > d->depth && part < 0; k++)
+        if (df->dies[k].tag == T_variant_part && df->dies[k].depth == d->depth + 1)
+            part = k;
+    if (part < 0)
+        return Variant_NoEnum;
+    i64 which = df->dies[part].origin ? Dw_At(df, df->dies[part].origin) : -1;
+    u64 value = 0, bits = ~0ull;
+    if (which >= 0) {
+        i64 place = df->dies[which].value;
+        u64 wide = df->dies[which].type ? Dw_Size(df, Dw_At(df, df->dies[which].type)) : 0;
+        if (place < 0 || !wide || wide > 8 || (u64)place + wide > size)
+            return Variant_NotSaid;
+        bits = wide < 8 ? (1ull << (wide * 8)) - 1 : ~0ull;
+        value = GetLE(b + place, (u32)wide);
+        *off = (u64)place;
+        *len = (u32)wide;
+    }
+    /* the one of that number; else the one that has none, if it is one */
+    i64 other = -1;
+    u32 others = 0;
+    for (u32 k = (u32)part + 1; k + 1 < df->count && df->dies[k].depth > df->dies[part].depth; k++) {
+        Die const *v = &df->dies[k];
+        if (v->tag != T_variant || v->depth != df->dies[part].depth + 1 || df->dies[k + 1].tag != T_member ||
+            df->dies[k + 1].depth != v->depth + 1)
+            continue;
+        if (v->decl && which >= 0 && ((Dw_VariantValue(df, which, k) ^ value) & bits) == 0)
+            return k + 1;
+        if (!v->decl) {
+            other = k + 1;
+            others++;
+        }
+    }
+    return others == 1 ? other : Variant_NotSaid;
+}
+
 /* a Rust enum's variants, each a member that is there or not */
 internal void tree_variants(DwTree *t, u32 part, DwType *is) {
     DwFile *df = t->df;
@@ -552,7 +591,7 @@ internal void tree_grow(DwTree *t, u32 from) {
             case T_class:
             case T_union: {
                 is.kind = d->tag == T_union ? DwType_Union : DwType_Struct;
-                i64 room_for = Dw_RoomFor(df, core);
+                i64 room_for = Lang_RoomFor(df, core);
                 if (room_for >= 0) {
                     is.fields = PushArray(t->arena, DwField, 1);
                     is.field_count = 1;
@@ -567,7 +606,7 @@ internal void tree_grow(DwTree *t, u32 from) {
                     count += df->dies[k].depth == d->depth + 1 &&
                              (df->dies[k].tag == T_member || df->dies[k].tag == T_inheritance);
                 OneOf of;
-                if (d->tag != T_union && Dw_OneOf(df, core, &of)) {
+                if (d->tag != T_union && Lang_OneOf(df, core, &of)) {
                     tree_one_of(t, &of, &is);
                     break;
                 }
@@ -576,7 +615,7 @@ internal void tree_grow(DwTree *t, u32 from) {
                     Die *m = &df->dies[k];
                     if (m->depth != d->depth + 1 || (m->tag != T_member && m->tag != T_inheritance))
                         continue;
-                    i64 of_member = Libcxx_MemberType(df, core, m);
+                    i64 of_member = Lang_MemberType(df, core, m);
                     /* (a union's members may have no place said: they begin where it does) */
                     is.fields[is.field_count++] =
                         (DwField){ .name = m->name,
