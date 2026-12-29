@@ -23,6 +23,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   own and show the variables they keep. Old objects that nothing leads to any more
   are told apart. A Node that isn't read by type says why, and so does a heap over
   1 GB.
+- **What is said of an object is of one moment**, in every language. A program that wrote
+  over an object while its page was read could have one's number beside another's name.
+  What changes all the time says so at the end of its line: `changes while it is read`.
 - The tab of all texts says from whom each is: the function that got the memory,
   a stack, a library's data. What is freed and still there is told as that.
 - By type the map says how old it is, when that is five seconds or more: `as it was

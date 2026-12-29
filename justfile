@@ -16,6 +16,7 @@ archs  := "src/arch.c src/arch_x86_64.c src/arch_arm64.c"
 # a file a line: two who add one each don't meet
 srcs   := base + " " + archs + " \
            src/heap_proc.c \
+           src/heap_hold.c \
            src/heap_model.c \
            src/heap_walk.c \
            src/heap_alloc.c \
