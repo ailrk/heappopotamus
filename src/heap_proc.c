@@ -1108,9 +1108,6 @@ internal int sym_cmp(void const *a, void const *b, void *ctx) {
     return x < y ? -1 : x > y;
 }
 
-/* the functions of an ELF file, from .symtab, else .dynsym; its PT_LOAD segments */
-internal void module_read(Arena *a, Module *mod, String8 file);
-
 int Proc_OpenFile(Proc *p, Mapping const *m) {
     if (!m->path.size || m->path.str[0] != '/' || !m->inode)
         return -1;
@@ -1133,6 +1130,37 @@ int Proc_OpenFile(Proc *p, Mapping const *m) {
     return fd;
 }
 
+/* the functions of an ELF file, from .symtab, else .dynsym; its PT_LOAD segments */
+internal void module_read(Arena *a, Module *mod, ElfFile const *file) {
+    mod->fixed = Elf_Fixed(file);
+    u32 segments;
+    Elf64_Phdr const *ph = Elf_Segments(file->arena, file, &segments);
+    mod->loads = PushArray(a, Load, segments + 1);
+    for (u32 i = 0; i < segments; i++)
+        if (ph[i].p_type == PT_LOAD)
+            mod->loads[mod->load_count++] = (Load){ ph[i].p_vaddr, ph[i].p_offset, ph[i].p_filesz, ph[i].p_memsz };
+
+    /* counted, then kept: the same bytes twice, whatever becomes of the file */
+    ElfSymbols first = Elf_Symbols(file, b_true);
+    u32 funcs = 0, objs = 0;
+    for (ElfSymbols it = first; Elf_NextSymbol(&it);) {
+        funcs += it.type == STT_FUNC;
+        objs += it.type == STT_OBJECT;
+    }
+    mod->syms = PushArray(a, Sym, funcs + 1);
+    mod->objs = PushArray(a, Sym, objs + 1);
+    for (ElfSymbols it = first; Elf_NextSymbol(&it);) {
+        if (it.type != STT_FUNC && it.type != STT_OBJECT)
+            continue;
+        /* a variable without a size covers nothing, but marks where something is (Go's runtime.types):
+         * found by name, passed over by address (sym_holding) */
+        Sym *s = it.type == STT_FUNC ? &mod->syms[mod->sym_count++] : &mod->objs[mod->obj_count++];
+        *s = (Sym){ .addr = it.value, .size = it.size, .name = Str8Copy(a, it.name) };
+    }
+    Sort(mod->syms, mod->sym_count, sizeof(Sym), sym_cmp, 0);
+    Sort(mod->objs, mod->obj_count, sizeof(Sym), sym_cmp, 0);
+}
+
 internal Module *module_load(Proc *p, Mapping const *m) {
     Arena *a = p->arena;
     Module *mod = PushStruct(a, Module);
@@ -1140,67 +1168,13 @@ internal Module *module_load(Proc *p, Mapping const *m) {
     mod->base = Str8PathBase(mod->path);
     mod->next = p->modules;
     p->modules = mod;
-
-    /* the file in scratch (headers read in place: aligned as their types want); what is kept, copied */
     ArenaTemp t = ScratchGet(&a, 1);
-    int fd = Proc_OpenFile(p, m);
-    String8 file = fd >= 0 ? OS_ReadAll(t.arena, fd) : Str8(0, 0);
-    if (fd >= 0)
-        close(fd);
-    if ((usize)file.str & 15) {
-        u8 *aligned = (u8 *)ArenaPushAligned(t.arena, file.size, 16);
-        MemCopy(aligned, file.str, file.size);
-        file.str = aligned;
-    }
-    module_read(a, mod, file);
+    ElfFile file = Elf_Open(t.arena, Proc_OpenFile(p, m));
+    if (file.there)
+        module_read(a, mod, &file);
+    Elf_Close(&file);
     ScratchRelease(t);
     return mod;
-}
-
-internal void module_read(Arena *a, Module *mod, String8 file) {
-    if (file.size < sizeof(Elf64_Ehdr) || !MemMatch(file.str, ELFMAG, SELFMAG) || file.str[EI_CLASS] != ELFCLASS64)
-        return;
-    Elf64_Ehdr *eh = (Elf64_Ehdr *)file.str;
-    if (eh->e_phoff + (u64)eh->e_phnum * sizeof(Elf64_Phdr) > file.size ||
-        eh->e_shoff + (u64)eh->e_shnum * sizeof(Elf64_Shdr) > file.size)
-        return;
-    mod->fixed = eh->e_type == ET_EXEC;
-
-    Elf64_Phdr *ph = (Elf64_Phdr *)(file.str + eh->e_phoff);
-    mod->loads = PushArray(a, Load, eh->e_phnum + 1);
-    for (u32 i = 0; i < eh->e_phnum; i++)
-        if (ph[i].p_type == PT_LOAD)
-            mod->loads[mod->load_count++] = (Load){ ph[i].p_vaddr, ph[i].p_offset, ph[i].p_filesz, ph[i].p_memsz };
-
-    Elf64_Shdr *sh = (Elf64_Shdr *)(file.str + eh->e_shoff);
-    Elf64_Shdr *table = 0;
-    for (u32 pass = 0; pass < 2 && !table; pass++)
-        for (u32 i = 0; i < eh->e_shnum; i++)
-            if (sh[i].sh_type == (pass == 0 ? SHT_SYMTAB : SHT_DYNSYM))
-                table = &sh[i];
-    if (!table || table->sh_link >= eh->e_shnum)
-        return;
-    Elf64_Shdr *strs = &sh[table->sh_link];
-    if (table->sh_offset + table->sh_size > file.size || strs->sh_offset + strs->sh_size > file.size)
-        return;
-    u64 n = table->sh_size / sizeof(Elf64_Sym);
-    Elf64_Sym *syms = (Elf64_Sym *)(file.str + table->sh_offset);
-    mod->syms = PushArray(a, Sym, n + 1);
-    mod->objs = PushArray(a, Sym, n + 1);
-    for (u64 i = 0; i < n; i++) {
-        u32 type = ELF64_ST_TYPE(syms[i].st_info);
-        if ((type != STT_FUNC && type != STT_OBJECT) || !syms[i].st_value || syms[i].st_name >= strs->sh_size)
-            continue;
-        /* a variable without a size covers nothing, but marks where something is (Go's runtime.types):
-         * found by name, passed over by address (sym_holding) */
-        char const *name = (char const *)file.str + strs->sh_offset + syms[i].st_name;
-        Sym *s = type == STT_FUNC ? &mod->syms[mod->sym_count++] : &mod->objs[mod->obj_count++];
-        s->addr = syms[i].st_value;
-        s->size = syms[i].st_size;
-        s->name = Str8Copy(a, Str8((u8 *)name, strnlen(name, strs->sh_size - syms[i].st_name)));
-    }
-    Sort(mod->syms, mod->sym_count, sizeof(Sym), sym_cmp, 0);
-    Sort(mod->objs, mod->obj_count, sizeof(Sym), sym_cmp, 0);
 }
 
 internal Module *module_of(Proc *p, Mapping const *m) {
@@ -1314,11 +1288,11 @@ UnwindTables const *Proc_Unwind(Proc *p, Mappings maps, u64 pc, u64 *vaddr) {
     if (!mod->unwind) {
         mod->unwind = PushStruct(p->arena, UnwindTables);
         ArenaTemp t = ScratchGet(&p->arena, 1);
-        ElfFile f = Elf_ReadAndClose(t.arena, Proc_OpenFile(p, m));
-        if (f.bytes.size) {
-            String8 section = Str8Copy(p->arena, Elf_Section(t.arena, &f, ".eh_frame"));
-            *mod->unwind = Unwind_Read(p->arena, section, Elf_SectionAddress(&f, ".eh_frame"));
-        }
+        ElfFile f = Elf_Open(t.arena, Proc_OpenFile(p, m));
+        if (f.there)
+            *mod->unwind =
+                Unwind_Read(p->arena, Elf_Section(p->arena, &f, ".eh_frame"), Elf_SectionAddress(&f, ".eh_frame"));
+        Elf_Close(&f);
         ScratchRelease(t);
     }
     return mod->unwind;

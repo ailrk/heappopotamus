@@ -915,16 +915,24 @@ internal b32 prop_names(Rng *r, u32 size, Why *why) {
 
 /* ---- a file of a program's (heap_elf.c) ---- */
 
-/* a small ELF file: a section `.plain`, one `.packed` with zlib, one of no bytes in it, and their names */
+#define ELF_SECTIONS 6
+
+/* a small ELF file: a section `.plain`, one `.packed` with zlib, one of no bytes in it, their names, and symbols that borrow
+ * these: a function, a variable, one without a name; and a segment */
 internal String8 elf_make(Arena *arena, String8 plain, u64 plain_at) {
-    static char const names[] = "\0.plain\0.packed\0.nobits\0.names";
+    static char const names[] = "\0.plain\0.packed\0.nobits\0.names\0.symtab";
+    static Elf64_Sym const syms[] = { { 0 },
+                                      { .st_name = 1, .st_info = STT_FUNC, .st_value = 16, .st_size = 4 },
+                                      { .st_name = 8, .st_info = STT_OBJECT, .st_value = 32 },
+                                      { .st_info = STT_FUNC, .st_value = 48 } };
+    Elf64_Phdr ph = { .p_type = PT_LOAD, .p_vaddr = plain_at, .p_memsz = plain.size };
     uLongf packed = compressBound(plain.size);
     u8 *z = PushArrayNoZero(arena, u8, sizeof(Elf64_Chdr) + packed);
     compress(z + sizeof(Elf64_Chdr), &packed, plain.str, plain.size);
     Elf64_Chdr ch = { .ch_type = ELFCOMPRESS_ZLIB, .ch_size = plain.size, .ch_addralign = 1 };
     MemCopy(z, &ch, sizeof(ch));
     u64 zsize = sizeof(ch) + packed, at = sizeof(Elf64_Ehdr);
-    Elf64_Shdr sh[5] = {
+    Elf64_Shdr sh[ELF_SECTIONS] = {
         { 0 },
         { .sh_name = 1, .sh_type = SHT_PROGBITS, .sh_addr = plain_at, .sh_offset = at, .sh_size = plain.size },
         { .sh_name = 8,
@@ -934,9 +942,11 @@ internal String8 elf_make(Arena *arena, String8 plain, u64 plain_at) {
           .sh_size = zsize },
         { .sh_name = 16, .sh_type = SHT_NOBITS, .sh_offset = at, .sh_size = 1000 },
         { .sh_name = 24, .sh_type = SHT_STRTAB, .sh_offset = at + plain.size + zsize, .sh_size = sizeof(names) },
+        { .sh_name = 31, .sh_type = SHT_SYMTAB, .sh_link = 4, .sh_size = sizeof(syms) },
     };
-    u64 table = (at + plain.size + zsize + sizeof(names) + 7) & ~7ull;
-    Elf64_Ehdr eh = { .e_shoff = table, .e_shnum = 5, .e_shstrndx = 4, .e_shentsize = sizeof(Elf64_Shdr) };
+    sh[5].sh_offset = sh[4].sh_offset + sizeof(names);
+    u64 segment = sh[5].sh_offset + sizeof(syms), table = (segment + sizeof(ph) + 7) & ~7ull;
+    Elf64_Ehdr eh = { .e_phoff = segment, .e_phnum = 1, .e_shoff = table, .e_shnum = ELF_SECTIONS, .e_shstrndx = 4 };
     MemCopy(eh.e_ident, ELFMAG, SELFMAG);
     eh.e_ident[EI_CLASS] = ELFCLASS64;
     u8 *file = PushArray(arena, u8, table + sizeof(sh));
@@ -945,12 +955,15 @@ internal String8 elf_make(Arena *arena, String8 plain, u64 plain_at) {
         MemCopy(file + sh[1].sh_offset, plain.str, plain.size);
     MemCopy(file + sh[2].sh_offset, z, zsize);
     MemCopy(file + sh[4].sh_offset, names, sizeof(names));
+    MemCopy(file + sh[5].sh_offset, syms, sizeof(syms));
+    MemCopy(file + segment, &ph, sizeof(ph));
     MemCopy(file + table, sh, sizeof(sh));
     return Str8(file, table + sizeof(sh));
 }
 
 /* A sound file's sections are found whole. One cut short or with wild numbers in it says nothing, or what is in it: it is
- * read out of a program that may be anything */
+ * read out of a program that may be anything. So does one that is cut short or written over while it is open, as a
+ * program built anew is */
 internal b32 prop_elf(Rng *r, u32 size, Why *why) {
     ArenaTemp t = ScratchGet(0, 0);
     String8 plain = Str8(PushArray(t.arena, u8, size * 50 + 1), rng_below(r, size * 50 + 1));
@@ -965,7 +978,7 @@ internal b32 prop_elf(Rng *r, u32 size, Why *why) {
             };
             u64 v = wild[rng_below(r, ArrayCount(wild))];
             /* the header, or the table at the end */
-            u64 from = rng_chance(r, 40) ? 0 : bytes.size - Min(bytes.size, 5 * sizeof(Elf64_Shdr));
+            u64 from = rng_chance(r, 40) ? 0 : bytes.size - Min(bytes.size, ELF_SECTIONS * sizeof(Elf64_Shdr));
             u64 at = from + 8 + rng_below(r, 40) * 4;
             if (rng_chance(r, 30))
                 bytes.size -= rng_below(r, (u32)bytes.size);
@@ -977,7 +990,12 @@ internal b32 prop_elf(Rng *r, u32 size, Why *why) {
     b32 ok = fd >= 0 && write(fd, bytes.str, bytes.size) == (isize)bytes.size && !lseek(fd, 0, SEEK_SET);
     if (!ok)
         WHY(why, "no file to read");
-    ElfFile file = Elf_ReadAndClose(t.arena, fd);
+    ElfFile file = Elf_Open(t.arena, fd);
+    if (!sound && file.there && rng_chance(r, 50)) {
+        u64 at = rng_below(r, (u32)bytes.size), wild = rng_next(r);
+        if (rng_chance(r, 50) ? ftruncate(fd, (off_t)at) : pwrite(fd, &wild, sizeof(wild), (off_t)at) < 0)
+            ok = b_false;
+    }
     char const *names[] = { ".plain", ".packed", ".nobits", ".names", ".plai", "", ".none" };
     for (u32 i = 0; i < ArrayCount(names) && ok; i++) {
         String8 got = Elf_Section(t.arena, &file, names[i]);
@@ -985,13 +1003,23 @@ internal b32 prop_elf(Rng *r, u32 size, Why *why) {
         u32 sum = 0; /* (each byte of it can be read: the sanitizers, or a fault, say it if not) */
         for (usize k = 0; k < got.size; k++)
             sum += got.str[k];
-        b32 right = i < 2 ? Str8Match(got, plain) && at == (i ? 0 : 0x4000) : i == 3 ? got.size == 31 : !got.size;
+        b32 right = i < 2 ? Str8Match(got, plain) && at == (i ? 0 : 0x4000) : i == 3 ? got.size == 39 : !got.size;
         if (sound && !right) {
             WHY(why, "a sound file: %s has %llu bytes (sum %u) at 0x%llx, of %llu", names[i],
                 (unsigned long long)got.size, sum, (unsigned long long)at, (unsigned long long)plain.size);
             ok = b_false;
         }
     }
+    u32 found = 0, segments, letters = 0;
+    for (ElfSymbols it = Elf_Symbols(&file, rng_chance(r, 50)); Elf_NextSymbol(&it); found++)
+        for (usize k = 0; k < it.name.size; k++)
+            letters += it.name.str[k] != 0;
+    Elf64_Phdr const *ph = Elf_Segments(t.arena, &file, &segments);
+    if (sound && ok && (found != 2 || letters != 13 || segments != 1 || ph[0].p_vaddr != 0x4000)) {
+        WHY(why, "a sound file: %u symbols (%u letters), %u segments", found, letters, segments);
+        ok = b_false;
+    }
+    Elf_Close(&file);
     ScratchRelease(t);
     return ok;
 }

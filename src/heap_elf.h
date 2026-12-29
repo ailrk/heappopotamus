@@ -5,37 +5,56 @@
 #include "base_string.h"
 #include "base_types.h"
 
-/* A program's file (a library's, a runtime's), read whole and looked into (heap_elf.c). It may be any file: cut short,
- * made anew while it is read, or meant to do harm. What is said of it is within what was read of it, or empty */
+#include <elf.h>
+
+/* A program's file (a library's, a runtime's), open, and looked into (heap_elf.c): its headers are read at once, a section
+ * when it is asked for, for such a file can have hundreds of megabytes. It may be any file: cut short, made anew while it is
+ * read (so it is read and never mapped: a page that is gone from a mapped file ends who touches it), or meant to do harm.
+ * What is said of it is within what was read of it, or empty */
 typedef struct {
-    String8 bytes; /* aligned as its headers want; empty: it is no ELF file of 64 bits, or could not be read */
+    Arena *arena; /* its headers are in it, and the symbols asked for */
+    int fd;       /* only if there is one: Elf_Close */
+    b32 there;    /* false: it is no ELF file of 64 bits, or could not be read. All that is asked of it is empty */
+    u64 size;
+    Elf64_Ehdr head;
+    Elf64_Shdr const *sections; /* none if they are not all in the file */
+    u32 section_count;
+    String8 names; /* the sections' */
 } ElfFile;
 
 /* by its path: a file nobody runs yet */
-ElfFile Elf_ReadPath(Arena *arena, String8 path);
-/* and a program's own, opened for it (Proc_OpenFile); -1: an empty one. The descriptor is closed */
-ElfFile Elf_ReadAndClose(Arena *arena, int fd);
+ElfFile Elf_OpenPath(Arena *arena, String8 path);
+/* and a program's own, opened for it (Proc_OpenFile), the descriptor being the ElfFile's from now on; -1: none */
+ElfFile Elf_Open(Arena *arena, int fd);
+void Elf_Close(ElfFile *file);
 
-/* a section by its name (".debug_info"): its bytes, one that is compressed with zlib inflated into the arena; empty if
+/* a section by its name (".debug_info"): its bytes, read into the arena, one that is compressed with zlib inflated; empty if
  * there is none such, or it is not in the file */
 String8 Elf_Section(Arena *arena, ElfFile const *file, char const *name);
+/* is there one with anything in it? */
+b32 Elf_HasSection(ElfFile const *file, char const *name);
 /* its sections' names, one after another: *at 0 to begin with; false: that was the last */
 b32 Elf_NextSection(ElfFile const *file, u32 *at, String8 *name);
+/* where it is in the program's memory, as the file has it; 0 if in none */
+u64 Elf_SectionAddress(ElfFile const *file, char const *name);
+/* its segments' headers, *count of them */
+Elf64_Phdr const *Elf_Segments(Arena *arena, ElfFile const *file, u32 *count);
 
-/* its symbols, .symtab's and .dynsym's both, one after another: begun as { .file = ... }; false: that was the last */
+/* its symbols, .symtab's and then .dynsym's, one after another: begun by Elf_Symbols, which reads the first table (a
+ * copy of what it gives goes over the same bytes again); false: that was the last */
 typedef struct {
     ElfFile const *file;
-    u32 section;
+    b32 either;         /* .dynsym's only if there is no .symtab: it says the same again */
+    u32 tables;         /* looked at so far */
+    String8 all, names; /* the table's at hand */
     u64 next;
     String8 name; /* what was found: never empty */
     u64 value, size;
-    b32 is_function;
+    u32 type; /* STT_FUNC, STT_OBJECT, ... */
 } ElfSymbols;
+ElfSymbols Elf_Symbols(ElfFile const *file, b32 either);
 b32 Elf_NextSymbol(ElfSymbols *it);
 /* it lies where its addresses say, and not anywhere (ET_EXEC) */
 b32 Elf_Fixed(ElfFile const *file);
-
-/* where it is in the program's memory, as the file has it; 0 if in none */
-u64 Elf_SectionAddress(ElfFile const *file, char const *name);
 
 #endif

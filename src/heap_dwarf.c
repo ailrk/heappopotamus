@@ -89,7 +89,7 @@ ElfFile Dw_Open(Arena *arena, Proc *p, String8 path) {
         if (maps.maps[i].inode && Str8Match(maps.maps[i].path, path))
             its = &maps.maps[i];
     /* (none of its mappings are left once it has ended: then by its path, which is all there is) */
-    ElfFile file = its ? Elf_ReadAndClose(arena, Proc_OpenFile(p, its)) : Elf_ReadPath(arena, path);
+    ElfFile file = its ? Elf_Open(arena, Proc_OpenFile(p, its)) : Elf_OpenPath(arena, path);
     ScratchRelease(t);
     return file;
 }
@@ -124,10 +124,9 @@ internal LineSections const *dw_lines(Proc *p, DwFile *df) {
         Arena *kept = Rt_KeptArena(p);
         ArenaTemp t = ScratchGet(&kept, 1);
         ElfFile f = Dw_Open(t.arena, p, df->path);
-        if (f.bytes.size) {
-            df->lines.line = Str8Copy(kept, Elf_Section(t.arena, &f, ".debug_line"));
-            df->lines.line_str = Str8Copy(kept, Elf_Section(t.arena, &f, ".debug_line_str"));
-        }
+        df->lines.line = Elf_Section(kept, &f, ".debug_line");
+        df->lines.line_str = Elf_Section(kept, &f, ".debug_line_str");
+        Elf_Close(&f);
         ScratchRelease(t);
     }
     return &df->lines;
