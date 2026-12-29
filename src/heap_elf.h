@@ -36,8 +36,8 @@ ElfFile Elf_Beside(Arena *arena, ElfFile const *file, String8 root, String8 path
  * says none, or that isn't there. root: as above */
 ElfFile Elf_Common(Arena *arena, ElfFile const *file, String8 root);
 
-/* a section by its name (".debug_info"): its bytes, read into the arena, one that is compressed with zlib inflated; empty if
- * there is none such, or it is not in the file */
+/* a section by its name (".debug_info"): its bytes, read into the arena, one that is compressed (zlib or zstd) inflated;
+ * empty if there is none such, or it is not in the file */
 String8 Elf_Section(Arena *arena, ElfFile const *file, char const *name);
 /* is there one with anything in it? */
 b32 Elf_HasSection(ElfFile const *file, char const *name);
