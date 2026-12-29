@@ -19,6 +19,7 @@
 #define A_THREAD 1500   /* blocks: two heaps of 64 MB and a part of a third */
 #define SMALL    1000
 #define SMALLS   170000
+#define MIXED    100000
 #define MOST     (1 << 18)
 
 typedef struct {
@@ -89,11 +90,26 @@ internal void *small_blocks(void *none) {
     return none;
 }
 
+/* Of many sizes, so that what is left at a heap's end is given out, too: the arena still says where the last of it was split off, and
+ * that block lives */
+internal void *mixed_blocks(void *none) {
+    u32 x = 1;
+    for (u32 i = 0; i < MIXED; i++) {
+        x = x * 1103515245 + 12345;
+        lives(24 + (x >> 8) % 3000);
+    }
+    is_ready();
+    for (;;)
+        pause();
+    return none;
+}
+
 typedef enum {
     One_Heap,
     Forked,
     Threads,
     Small_Blocks,
+    Mixed_Blocks,
     Come_And_Go,
     Big_Blocks,
     Areas,
@@ -103,6 +119,7 @@ global char const *const g_kinds[] = { "the main heap",
                                        "the main heap after a fork",
                                        "threads' heaps",
                                        "a thread's small blocks",
+                                       "a thread's blocks of many sizes",
                                        "threads' heaps that come and go",
                                        "big blocks",
                                        "big areas of the program's own" };
@@ -120,9 +137,10 @@ internal void program(Kind kind) {
             lives(BLOCK);
         frees_some();
         break;
-    case Small_Blocks: {
+    case Small_Blocks:
+    case Mixed_Blocks: {
         pthread_t t;
-        pthread_create(&t, 0, small_blocks, 0);
+        pthread_create(&t, 0, kind == Small_Blocks ? small_blocks : mixed_blocks, 0);
         while (!__atomic_load_n(&g_made->ready, __ATOMIC_ACQUIRE))
             usleep(1000);
     } break;
@@ -204,7 +222,7 @@ internal b32 looked_at(Kind kind, char const *want) {
         for (u32 i = 0; i < g_made->live_count; i++) {
             b32 there = has(all, count, g_made->live[i]);
             found += there;
-            missing += there || i == 0 ? 0 : kind == Small_Blocks ? SMALL : BLOCK;
+            missing += there || i == 0 ? 0 : kind == Small_Blocks || kind == Mixed_Blocks ? SMALL : BLOCK;
         }
         for (u32 i = 0; i < g_made->freed_count && kind != Come_And_Go; i++)
             back += has(all, count, g_made->freed[i]);

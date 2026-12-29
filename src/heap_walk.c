@@ -36,13 +36,14 @@
 #define IS_MMAPPED 2ull
 #define SIZE_BITS  7ull
 /* malloc maps a block of its own from here on, unless it is told another threshold (M_MMAP_THRESHOLD) */
-#define MMAPPED_LEAST KB(128)
-#define TCACHE_CHUNK  0x290 /* tcache_perthread_struct: 64 counts of 2 bytes, 64 heads, and the header */
-#define TCACHE_BINS   64
-#define HEAP_MAX      MB(64) /* glibc's HEAP_MAX_SIZE on 64 bits */
-#define ARENA_FAST    16     /* offsetof(struct malloc_state, fastbinsY) */
-#define ARENA_TOP     96     /* offsetof(struct malloc_state, top) */
-#define NFASTBINS     10
+#define MMAPPED_LEAST  KB(128)
+#define TCACHE_CHUNK   0x290 /* tcache_perthread_struct: 64 counts of 2 bytes, 64 heads, and the header */
+#define TCACHE_BINS    64
+#define HEAP_MAX       MB(64) /* glibc's HEAP_MAX_SIZE on 64 bits */
+#define ARENA_FAST     16     /* offsetof(struct malloc_state, fastbinsY) */
+#define ARENA_TOP      96     /* offsetof(struct malloc_state, top) */
+#define ARENA_TOP_BARE 8      /* the same in glibc 2.44, which has no fastbins */
+#define NFASTBINS      10
 #ifndef WALK_MAX       /* (tests/run.sh builds it with less) */
 #define WALK_MAX GB(1) /* a heap bigger than this is not read */
 #endif
@@ -374,6 +375,27 @@ internal u64 thread_heap(Proc *p, u64 lo, u64 end, u64 *ar) {
     return *ar && sane && size >= 4096 && size <= HEAP_MAX && lo + size <= end ? size : 0;
 }
 
+/* does a thread's arena end at `at`, by its last two words? `size`: of the heap it is in */
+internal b32 ends_arena(Walk *w, u64 at, u64 size) {
+    u64 has = word_at(w, at - 16), most = word_at(w, at - 8);
+    return !((has | most) & 4095) && has >= size && most >= has;
+}
+
+/* The top of a thread's arena, in its newest heap; 0: not known. *fastbins: it has them. glibc 2.44 has none, and top right behind
+ * the lock and flags, where the older have a flag and never an address; what is at ARENA_TOP there is a bin's */
+internal u64 arena_top(Proc *p, u64 ar, b32 *fastbins) {
+    u64 const at[] = { ARENA_TOP_BARE, ARENA_TOP };
+    for (u32 i = 0; i < ArrayCount(at); i++) {
+        b32 ok, there;
+        u64 top = Rt_ReadWord(p, ar + at[i], &ok);
+        *fastbins = at[i] == ARENA_TOP;
+        if (ok && top && !(top & 15) && Rt_ReadWord(p, top & ~(HEAP_MAX - 1), &there) == ar && there)
+            return top;
+    }
+    *fastbins = b_false;
+    return 0;
+}
+
 /* Its chunks; *tcache: the header of the chunk with its thread's lists, if it is in there. false: they aren't to be made out.
  * The first is behind the arena (malloc_state), whose end says how much memory it has and the most it ever had; other words of
  * it can read like a chunk's size that leads to one. Elsewhere it is looked for if there is none behind these */
@@ -382,8 +404,9 @@ internal b32 walk_thread_heap(Walk *w, Proc *p, u64 lo, u64 size, u64 *tcache) {
     b32 with_arena = !word_at(w, lo + 8);
     for (u32 sure = with_arena; sure < 2; sure--) {
         for (u64 s = lo + 32; s < lo + 8192; s += 16) {
-            u64 has = word_at(w, s - 16), most = word_at(w, s - 8), top = 0;
-            if (sure && ((has | most) & 4095 || has < size || most < has))
+            u64 top = 0;
+            /* (before glibc 2.42 a word lies between, as a chunk begins at a multiple of 16) */
+            if (sure && !ends_arena(w, s, size) && !ends_arena(w, s - 8, size))
                 continue;
             if (walk_heap(w, s, lo + size, b_true, b_false, &top)) {
                 u32 first = w->raw_count;
@@ -515,9 +538,9 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
             if (!size)
                 continue;
             /* the newest is where its arena's top is */
-            b32 known, newest = Rt_ReadWord(p, ar + ARENA_TOP, &known) - lo < size;
-            b32 may = (known && newest) || (older + size <= OLDER_READ && older_count < OLDER_MOST);
-            if (may && !(known && newest))
+            b32 fastbins, newest = arena_top(p, ar, &fastbins) - lo < size;
+            b32 may = newest || (older + size <= OLDER_READ && older_count < OLDER_MOST);
+            if (may && !newest)
                 older += size, older_count++;
             u64 tcache = 0;
             if (may && w.region_count + maps.count < most && walk_thread_heap(&w, p, lo, size, &tcache)) {
@@ -525,7 +548,7 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
                 if (tcache)
                     tcaches[tcache_count++] = tcache;
                 /* the arena lives in the first heap of a thread's arena: right after heap_info */
-                if (ar > lo && ar < lo + 256)
+                if (fastbins && ar > lo && ar < lo + 256)
                     arenas[arena_count++] = ar;
             } else {
                 stats->left_out += size;
