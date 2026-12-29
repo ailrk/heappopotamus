@@ -16,6 +16,7 @@
 
 #define _GNU_SOURCE
 #include "heap.h"
+#include "heap_elf.h"
 #include "heap_when.h"
 
 #include <bpf/bpf.h>
@@ -191,6 +192,29 @@ internal void *bpf_main(void *arg) {
 internal struct bpf_link *attach_one(struct bpf_program *prog, i32 pid, char const *path, char const *func, u64 cookie,
                                      b32 ret, b32 multi);
 
+/* how far it is from free to realloc in the C library at `path`: between them lies malloc's own code that calls free (heap_bpf.bpf.c,
+ * empties_cache); 0 if they don't lie so, the file can't be read, or it is not glibc: in another allocator what lies there may be a
+ * call that the program made, as operator delete */
+internal u64 free_to_realloc(char const *path) {
+    ArenaTemp t = ScratchGet(0, 0);
+    ElfFile file = Elf_OpenPath(t.arena, Str8C(path));
+    u64 from = 0, to = 0;
+    b32 glibc = b_false;
+    for (ElfSymbols it = Elf_Symbols(&file, b_false); (!from || !to || !glibc) && Elf_NextSymbol(&it);) {
+        if (it.type != STT_FUNC)
+            continue;
+        if (Str8Match(it.name, Str8Lit("free")))
+            from = it.value;
+        else if (Str8Match(it.name, Str8Lit("realloc")))
+            to = it.value;
+        else if (Str8Match(it.name, Str8Lit("gnu_get_libc_version")))
+            glibc = b_true;
+    }
+    Elf_Close(&file);
+    ScratchRelease(t);
+    return glibc && from && to > from && to - from < KB(16) ? to - from : 0;
+}
+
 /* What is freed twice is told from a free that begins anew (heap_bpf.bpf.c) by its return: a probe there costs each free something,
  * so it goes in when that is asked for first. It stays then */
 internal b32 free_return_in(Bpf *b) {
@@ -202,8 +226,10 @@ internal b32 free_return_in(Bpf *b) {
     if (!link)
         return b_false;
     b->links[b->link_count++] = link;
-    u32 at = 4;
-    u64 on = 1;
+    u32 at = 5;
+    u64 own = free_to_realloc(b->libc_path), on = 1;
+    bpf_map_update_elem(b->config_fd, &at, &own, BPF_ANY);
+    at = 4;
     b->free_return_in = bpf_map_update_elem(b->config_fd, &at, &on, BPF_ANY) == 0;
     return b->free_return_in;
 }
