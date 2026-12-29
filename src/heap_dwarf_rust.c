@@ -34,7 +34,8 @@ internal i64 made_for(DwFile *df, i64 fn, RustRoom *room) {
  * text, and nothing else */
 internal b32 makes_text(String8 name) {
     static char const *const known[] = { "alloc::fmt::format::format_inner", "std::path::Path::join",
-                                         "std::path::Path::_join", "std::path::Path::to_path_buf",
+                                         "std::path::Path::_join",           "std::path::Path::to_path_buf",
+                                         "std::path::PathBuf::_push",        "std::fs::ReadDir::next",
                                          "alloc::string::String::clone" };
     for (u32 i = 0; i < ArrayCount(known); i++)
         if (Str8Match(name, Str8C(known[i])))
