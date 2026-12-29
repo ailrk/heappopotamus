@@ -10,6 +10,7 @@
  */
 #define _GNU_SOURCE
 #include "arch.h"
+#include "heap_copies.h"
 #include "heap_elf.h"
 #include "heap_look.h"
 #include "heap_memory.h"
@@ -1373,6 +1374,98 @@ internal b32 machines_answer(void) {
     return ok;
 }
 
+/* ---- chunks with the very same content (heap_copies.c) ---- */
+
+/* made-up chunks of few sizes and few contents, handed over in pieces, against every two of them compared */
+internal b32 prop_copies(Rng *r, u32 size, Why *why) {
+    ArenaTemp t = ScratchGet(0, 0);
+    u32 n = rng_below(r, 4 + size * 12);
+    Chunk *chunks = PushArray(t.arena, Chunk, n + 1);
+    u8 **bytes = PushArray(t.arena, u8 *, n + 1), *not = PushArray(t.arena, u8, n + 1);
+    u64 at = HEAP_LO;
+    CopyCount c = Copies_Begin(t.arena, chunks, n);
+    for (u32 i = 0; i < n; i++) {
+        u64 is = rng_chance(r, 10) ? rng_between(r, 60, 70) : rng_below(r, 20);
+        chunks[i] =
+            (Chunk){ .addr = at, .size = is, .born_ns = rng_chance(r, 20) ? BORN_BEFORE : 1000 + rng_below(r, 50) };
+        at += Max(AlignUpPow2(is, 16), 16);
+        bytes[i] = PushArray(t.arena, u8, is + 8);
+        /* (alike but for one byte, at either end or between: the first contents to be taken for one another) */
+        if (is && rng_chance(r, 70))
+            bytes[i][rng_below(r, 3) * (is - 1) / 2] = (u8)rng_below(r, 3);
+        for (u32 k = 0; k < 8; k++)
+            bytes[i][is + k] = 0xee; /* what is behind it is no part of it */
+        u32 how = rng_below(r, 12);
+        if (how == 0) {
+            Copies_Not(&c, i);
+            not[i] = 1;
+        }
+        if (how == 1 && is > 8) { /* not all of it came */
+            Copies_Add(&c, i, bytes[i], 8);
+            not[i] = 2;
+            continue;
+        }
+        for (u64 off = 0; off < is;) {
+            u64 piece = how & 1 ? is : 8 * rng_between(r, 1, 4);
+            piece = Min(piece, is - off);
+            Copies_Add(&c, i, bytes[i] + off, piece);
+            off += piece;
+        }
+    }
+    Copies *copies = Copies_End(&c);
+    u64 *like;
+    b32 ok = b_true;
+    u8 *is = Copies_Of(t.arena, copies, chunks, n, &like);
+    for (u32 i = 0; i < n && ok; i++) {
+        u32 want = COPY_NO;
+        u64 want_like = 0;
+        b32 zero = chunks[i].size != 0;
+        for (u64 k = 0; k < chunks[i].size; k++)
+            zero = zero && !bytes[i][k];
+        if (not[i])
+            want = not[i] == 1 ? COPY_NOT : COPY_NO;
+        else if (zero)
+            want = COPY_ZERO;
+        for (u32 k = 0; k < i && !want && !not[i] && chunks[i].size; k++)
+            if (!not[k] && chunks[k].size == chunks[i].size && !memcmp(bytes[k], bytes[i], chunks[i].size)) {
+                want = COPY_YES;
+                want_like = chunks[k].addr;
+            }
+        if (is[i] != want || like[i] != want_like) {
+            WHY(why, "chunk %u of %llu bytes: told %u like 0x%llx, and it is %u like 0x%llx", i,
+                (unsigned long long)chunks[i].size, is[i], (unsigned long long)like[i], want,
+                (unsigned long long)want_like);
+            ok = b_false;
+        }
+    }
+    /* seen later: some are gone, and at some addresses is another by now */
+    u64 latest = 0;
+    for (u32 i = 0; i < n; i++)
+        latest = chunks[i].born_ns == BORN_BEFORE ? latest : Max(latest, chunks[i].born_ns);
+    Chunk *later = PushArray(t.arena, Chunk, n + 1);
+    u32 *was = PushArray(t.arena, u32, n + 1), left = 0;
+    for (u32 i = 0; i < n; i++) {
+        if (rng_chance(r, 30))
+            continue;
+        was[left] = i;
+        later[left] = chunks[i];
+        if (rng_chance(r, 30))
+            later[left].born_ns = latest + 1;
+        left++;
+    }
+    u8 *then = Copies_Of(t.arena, copies, later, left, 0);
+    for (u32 i = 0; i < left && ok; i++) {
+        u32 want = later[i].born_ns != BORN_BEFORE && later[i].born_ns > latest ? COPY_NO : is[was[i]];
+        if (then[i] != want) {
+            WHY(why, "seen later, chunk %u is told as %u, not %u", was[i], then[i], want);
+            ok = b_false;
+        }
+    }
+    Copies_Release(copies);
+    ScratchRelease(t);
+    return ok;
+}
+
 /* ---- a size that the program says, and that is nonsense ---- */
 
 /* So many bytes as an arena has no room for: none, and what was in it stays as it was. Of numbers near 4 GB, too, where so
@@ -1524,6 +1617,8 @@ int main(int argc, char **argv) {
     prop_run("pause: the map as it was, its bytes as they were, and the change told after", 200, 10, prop_pause);
     prop_run("shape: what a chunk reaches, those chunks and no other, and their map holds", 300, 12, prop_shape);
     prop_run("names: a structure of a known shape, from any chunk of it, is named for what it is", 400, 12, prop_names);
+    prop_run("copies: chunks with the very same content, and those of zeros, as every two compared", 2000, 12,
+             prop_copies);
     prop_run("elf: a file's sections as they are, and of a broken one nothing that is not in it", 2000, 12, prop_elf);
     if ((!getenv("PROP_ONLY") || strstr("linear", getenv("PROP_ONLY"))) && !shape_is_linear())
         g_props_failed = 1;
