@@ -102,6 +102,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - Python by type with `PYTHONMALLOC=debug`: an object's size went 16 or 32 bytes past its end. Haskell by type with
   `--nonmoving-gc`: a thread's size went into what lies behind it.
 - The tab of all texts showed the filler at the end of arm64 code as text, on machines with pages of 64 KB.
+- **A thread's stack that you chose stays that thread's.** In a program whose threads come
+  and go, its box became another thread's once the first had ended.
 
 ## Unreleased
 

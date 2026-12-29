@@ -205,6 +205,10 @@ internal String8 region_short(Arena *arena, String8 key, String8 name, ViewKind 
         String8 part = Str8Skip(rest, dash + 1);
         if (Str8HasPrefix(part, Str8Lit("gen")))
             return Str8F(arena, "gen %.*s", Str8Expand(Str8Skip(part, 3)));
+        if (Str8HasPrefix(part, Str8Lit("thread"))) /* (whole: cut, two would be one) */
+            return Str8FindSubstr(name, Str8Lit("main thread")) != STR8_NOT_FOUND
+                       ? Str8Lit("main thread")
+                       : Str8F(arena, "thread %.*s", Str8Expand(Str8Skip(part, 6)));
         return part.size > 12 ? Str8Prefix(part, 12) : part;
     }
     return key.size > 12 ? Str8Prefix(key, 12) : key;
