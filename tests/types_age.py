@@ -15,10 +15,10 @@ def number(path):
 
 
 class Watched:
-    def __init__(self, at, seconds):
+    def __init__(self, at, seconds, grain="type"):
         env = dict(os.environ, XDG_STATE_HOME=at, XDG_CACHE_HOME=at, XDG_CONFIG_HOME=at)
         self.p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
-        self.pid = int(re.search(r"\(pid (\d+)", self.ask("open", "\t".join([aged, "type", "200000", str(seconds), at])))[1])
+        self.pid = int(re.search(r"\(pid (\d+)", self.ask("open", "\t".join([aged, grain, "200000", str(seconds), at])))[1])
         self.told, self.nodes = "", {}
 
     def ask(self, word, body=""):
@@ -119,6 +119,18 @@ with tempfile.TemporaryDirectory() as at:
     beats = number(at + "/beats")
     if many != {"Tick": 100, "Stone": 200000, "Beat": beats}:
         wrong.append(f"ended while it was read: {root} {many}, Beats made: {beats}")
+    w.end()
+# by call site: what nothing points to is asked at the first look, not at each after it, and again at the end
+with tempfile.TemporaryDirectory() as at:
+    w = Watched(at, 1000, "site")
+    root, many = w.look()
+    os.kill(w.pid, signal.SIGUSR1)
+    while ", ended)" not in root and clock() < end + 60:
+        time.sleep(0.1)
+        root, many = w.look()
+    lost = next((n for n in w.nodes.values() if n.startswith("forget ")), "")
+    if not re.search(r"50 chunks .*(none pointed to|\d+ not pointed to \([^)]*\))$", lost):
+        wrong.append(f"what nothing points to at its end: {lost or root}")
     w.end()
 for line in wrong[:10]:
     print(line)
