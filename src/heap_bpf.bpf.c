@@ -146,10 +146,11 @@ struct {
 } pending SEC(".maps");
 
 /* [0]: the process watched (its tgid); [1]: events the ring had no room for;
- * [2], [3]: where its C library is (lo, hi); [4]: is there a probe on free's return (free_out)? */
+ * [2], [3]: where its C library is (lo, hi); [4]: is there a probe on free's return (free_out)?
+ * [5]: how far behind free's beginning malloc's own code goes on, up to realloc; 0: not known */
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
-    __uint(max_entries, 5);
+    __uint(max_entries, 6);
     __type(key, u32);
     __type(value, u64);
 } config SEC(".maps");
@@ -389,12 +390,25 @@ struct {
     __type(value, struct freeing);
 } freeing SEC(".maps");
 
+/* As a thread ends, the C library gives back what lay in its cache, block by block, and may do that by calling free: for each that the
+ * program freed before, a second time (seen in Ubuntu's glibc 2.39 on arm64 and in 2.42 on x86-64; in Ubuntu's on x86-64 the compiler
+ * put free's work into the caller). These calls come from the code between free and realloc, in every glibc looked at, 2.31 to 2.44.
+ * What else of the C library calls free, as fclose, lies elsewhere, and so does free_sized */
+static __noinline int empties_cache(struct pt_regs *ctx) {
+    u32 k = 5;
+    u64 *own = bpf_map_lookup_elem(&config, &k);
+    u64 behind = caller_of(ctx) - PT_REGS_IP(ctx);
+    return own && behind < *own;
+}
+
 /* the same free, entered again? If not, it begins */
 static __noinline int is_freeing(struct pt_regs *ctx) {
     u32 k = 4;
     u64 *seen = bpf_map_lookup_elem(&config, &k);
     if (!seen || !*seen)
         return 0;
+    if (empties_cache(ctx))
+        return 1;
     u64 tid = bpf_get_current_pid_tgid();
     struct freeing *was = bpf_map_lookup_elem(&freeing, &tid);
     if (was && was->addr == PT_REGS_PARM1(ctx) && inside(ctx, was->sp))
