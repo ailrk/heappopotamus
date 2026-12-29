@@ -15,13 +15,8 @@
  * Everything here is certain or left out: a field no selector leads to, or two do, has no name.
  */
 #pragma once
+#include "arch.h"
 #include "ghc_select.h"
-
-#if defined(__aarch64__)
-#define GHC_SELECTS Select_arm64
-#else
-#define GHC_SELECTS Select_x86_64
-#endif
 
 #define GHC_DEEP 4 /* records unpacked into records into records */
 
@@ -529,6 +524,20 @@ internal b32 ghc_unwrap(GhcCtx *g, Selecting const *s, SelValue v, String8 name,
     return parts != 0;
 }
 
+/* whose instructions the program's selectors are; false: a machine whose are not read, and no field has a name */
+internal b32 ghc_selects(SelectArch *arch) {
+    static struct {
+        char const *machine;
+        SelectArch arch;
+    } const known[] = { { "x86-64", Select_x86_64 }, { "arm64", Select_arm64 } };
+    for (u32 i = 0; i < ArrayCount(known); i++)
+        if (Str8Match(Str8C(known[i].machine), Str8C(Arch_Here()->name))) {
+            *arch = known[i].arch;
+            return b_true;
+        }
+    return b_false;
+}
+
 /* the names of the fields of a constructor's objects; none known: an empty list */
 internal GhcNames *ghc_names(GhcCtx *g, u64 info, u32 deep) {
     enum {
@@ -541,11 +550,12 @@ internal GhcNames *ghc_names(GhcCtx *g, u64 info, u32 deep) {
     GhcNames *names = PushStruct(g->arena, GhcNames);
     GhcInfo *gi = ghc_info(g, info);
     u8 *table = gi && gi->name.size && gi->ptrs + gi->nptrs ? Rt_ReadBytes(g->p, g->arena, info - 4, 4) : 0;
-    if (table && deep) {
+    SelectArch arch;
+    if (table && deep && ghc_selects(&arch)) {
         GhcCon con = ghc_con(gi->name);
         String8 module = ghc_symbols_of(g->arena, con);
         GhcSelectors const *all = ghc_selectors(g, module);
-        SelectFrom from = { .arch = GHC_SELECTS, .read = ghc_code_read, .applies = ghc_code_applies, .user = g };
+        SelectFrom from = { .arch = arch, .read = ghc_code_read, .applies = ghc_code_applies, .user = g };
         ArenaTemp t = ScratchGet(&g->arena, 1);
         Selecting *s = PushStruct(t.arena, Selecting);
         GhcNames got = { .fields = PushArrayNoZero(t.arena, GhcField, MOST) };

@@ -5,5 +5,5 @@
 cd "${1:-.}" || exit 2
 asks='__(x86_64|amd64|i386|aarch64|arm|arm64|riscv)[a-z0-9_]*__|__TARGET_ARCH'
 limit='1(u|ul|ull|U|UL|ULL)? *<< *4[78]([^0-9]|$)|0x0*7f{10,}([^0-9a-fA-F]|$)|0x0*f{12}(u|U|l|L|[^0-9a-fA-F]|$)'
-found=$(grep -nE "$asks|$limit" src/*.c src/*.h runtimes/*.c | grep -vE '^src/(arch\.c|base_hash\.c):')
+found=$(grep -nE "$asks|$limit" src/*.c src/*.h runtimes/*.c runtimes/*.h | grep -vE '^src/(arch\.c|base_hash\.c):')
 [ -z "$found" ] || { echo "$found"; exit 1; }
