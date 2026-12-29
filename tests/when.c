@@ -221,8 +221,13 @@ int main(int argc, char **argv) {
     for (u32 i = 0; i < 35; i++)
         nap_us(100000);
     expect("it goes on by itself while we live", g_shared->given == 130);
-    Model_GoOn(m);
-    expect("it doesn't go on, or is halted again above the limit", wait_done(2) && !Model_Halted(m, 0, 0));
+    Model_GoOn(m, 0);
+    halted = wait_halt(m, &met, &tid);
+    expect("not at the next new high", halted && met.live == 102);
+    more.high = 1000; /* (no matter any more up to there) */
+    Model_HaltWhen(m, &more, 1);
+    Model_GoOn(m, 0);
+    expect("it doesn't go on", wait_done(2) && !Model_Halted(m, 0, 0));
     Model_CatchUp(m);
     expect("not 120 live after it", Model_WhenLive(m, 0) == 120);
 
@@ -230,7 +235,7 @@ int main(int argc, char **argv) {
     Model_HaltWhen(m, 0, 0);
     u64 freed = g_shared->freed;
     go();
-    while (!g_shared->block)
+    for (u32 i = 0; i < 50000 && !__atomic_load_n(&g_shared->block, __ATOMIC_ACQUIRE); i++)
         nap_us(100);
     WhenCond goes = { .kind = When_Freed, .addr = g_shared->block };
     Model_HaltWhen(m, &goes, 1);
@@ -238,7 +243,7 @@ int main(int argc, char **argv) {
     expect("one is freed: it isn't halted",
            halted && met.kind == When_Freed && met.addr == g_shared->block && met.size == SIZE);
     expect("it is freed already", g_shared->freeing == freed + 1 && g_shared->freed == freed);
-    Model_GoOn(m);
+    Model_GoOn(m, 0);
     expect("it doesn't go on after the free", wait_done(3));
 
     /* and twice: halted before glibc hears of it; who freed it first is known */

@@ -2147,7 +2147,8 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
                 chunk_tabs(&o, is->bytes, is->chunks);
             else if (k->values && is->count && is->kind != Type_Unknown)
                 object_tabs(&o, pages_of(is->count));
-            OutStr(&o, Str8Lit(TAB_TYPE "\\t1\\t\\ttint\n"));
+            OutStr(&o, Str8Lit(TAB_TYPE "\\t1\\t\\ttint"));
+            OutStr(&o, map->halts && is->chunks ? Str8Lit("\\n" TAB_HALT "\\t1\\t\\ttint\n") : Str8Lit("\n"));
         }
     }
     for (u32 i = count; i < b->tree_count; i++) {

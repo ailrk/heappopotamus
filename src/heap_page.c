@@ -14,6 +14,7 @@
  */
 
 #define _GNU_SOURCE
+#include "heap_halts.h"
 #include "heap_map.h"
 #include "heap_spread.h"
 #include "heap_rt.h"
@@ -1873,6 +1874,54 @@ internal String8 call_place(Arena *arena, Proc *p, Mappings maps, u64 pc, String
     if (Dwarf_Line(p, maps, pc - 1, arena, path, line))
         return Str8F(arena, "%.*s:%u, in %.*s", Str8Expand(path_name(*path)), *line, Str8Expand(function));
     return Str8F(arena, "in %.*s", Str8Expand(function));
+}
+
+void Map_HaltPage(Map *map, Proc *p, Arena *arena, HaltRow const *rows, u32 count, String8 why, Stack const *stack,
+                  Stack const *before, String8 *text, String8 *spans) {
+    enum {
+        CALLS = 6
+    };
+    Look *look = map->builds[map->cur].look;
+    Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
+    if (why.size) {
+        pen_topic(&pen, Str8Lit("the program stands still"), why);
+        Stack const *both[] = { stack, before };
+        for (u32 s = 0; s < 2; s++) {
+            if (!both[s])
+                continue;
+            if (s)
+                pen_line(&pen, Str8Lit("it was freed before in"), Paint_Heading);
+            for (u32 i = 0; i < Min(both[s]->nframes, (u32)CALLS); i++) {
+                String8 path;
+                u32 line;
+                String8 place = call_place(arena, p, look->maps, both[s]->frames[i], &path, &line);
+                pen_to(&pen, 0);
+                pen_put(&pen, place, 0)->note = path;
+                pen_newline(&pen);
+            }
+        }
+        pen_newline(&pen);
+    }
+    pen_columns(&pen, Str8Lit("halt the program when"));
+    u32 wide = 0;
+    for (u32 i = 0; i < count; i++)
+        wide = Max(wide, cells(rows[i].says));
+    for (u32 i = 0; i < count; i++) {
+        pen_put(&pen, rows[i].says, 0);
+        pen_to(&pen, wide + 3);
+        Span *value =
+            pen_put(&pen, rows[i].value, Str8Match(rows[i].value, Str8Lit("no")) ? Paint_Comment : Paint_Number);
+        value->key = value->edit = rows[i].edit;
+        value->note = Str8Lit("it is halted in that very call, and with Space it runs on");
+        if (rows[i].beside.size) {
+            pen_to(&pen, wide + 3 + 12);
+            pen_put(&pen, rows[i].beside, Paint_Comment);
+        }
+        pen_newline(&pen);
+    }
+    *text = Str8Copy(arena, OutString(&pen.out));
+    *spans = spans_text(arena, &pen.spans);
+    OutRelease(&pen.out);
 }
 
 /* the line that allocated the chunk, and the calls that led there. false: it has no line there */

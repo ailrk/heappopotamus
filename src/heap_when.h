@@ -13,7 +13,8 @@
 
 typedef enum {
     When_Allocated = 1, /* one more from these call paths */
-    When_MoreLive, /* more than `most` from these live: as that many are passed, not again before it was that many or fewer */
+    /* more than `most` from these live. After that at each new high alone: what is at its limit goes below and over it all the time */
+    When_MoreLive,
     When_Freed,      /* the block at `addr` goes back (or realloc takes it); once, as another may get the address */
     When_FreedTwice, /* what is freed isn't a block: it was freed already, or malloc never gave it out */
 } WhenKind;
@@ -39,15 +40,18 @@ CallPath *When_Paths(Arena *arena, WhenSeen const *seen, u32 count, b32 sized, u
 
 typedef struct {
     WhenKind kind;
+    u32 tag;               /* who asks knows it again by this: WhenMet.tag */
     u64 addr;              /* When_Freed */
     u64 most;              /* When_MoreLive */
+    u64 high;              /* When_MoreLive: that so many live was told already. 0: nothing was */
     CallPath const *paths; /* When_Allocated, When_MoreLive */
     u32 path_count;
 } WhenCond;
 
 /* one was met */
 typedef struct {
-    u32 cond; /* which, in the order they were given */
+    u64 nth;       /* the program's halts are counted: which one this is */
+    u32 cond, tag; /* which, in the order they were given, and its tag */
     WhenKind kind;
     u64 addr, size;   /* the block; size 0: not known */
     u64 live;         /* When_MoreLive: so many, with this one */
@@ -75,7 +79,12 @@ b32 Model_HaltWhen(Model *m, WhenCond const *conds, u32 count);
 /* Does it stand, and by what? *tid: the thread in whose call that was; 0: it hasn't told yet. Its other threads stand from
  * their next malloc or free on. No other condition is told before it goes on */
 b32 Model_Halted(Model *m, WhenMet *met, u32 *tid);
-void Model_GoOn(Model *m);
+/* told by the thread that reads the ring, as soon as it stands. 0: nobody any more */
+void Model_OnHalt(Model *m, void (*told)(void *ctx), void *ctx);
+void Model_GoOn(Model *m, u64 nth); /* that halt, if it still stands (WhenMet.nth); 0: whichever */
+/* It goes on by itself if this isn't said again within so long (HALT_FOR_MS as it begins): whoever asked for it may be gone */
+#define HALT_FOR_MS 30000
+void Model_HaltFor(Model *m, u64 ms);
 u64 Model_WhenLive(Model *m, u32 cond);
 
 #endif /* HEAP_WHEN_H */
