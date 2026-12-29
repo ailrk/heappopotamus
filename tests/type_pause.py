@@ -55,10 +55,10 @@ class Session:
         os.kill(self.pid, signal.SIGUSR1)
         time.sleep(0.3)
 
-    def stopped(self):
-        """was it stopped since it began? (it lets the signal that sent it on wait: tests/type_pause.c)"""
-        waits = re.search(r"^ShdPnd:\t([0-9a-f]+)", open(f"/proc/{self.pid}/status").read(), re.M)[1]
-        return bool(int(waits, 16) >> (signal.SIGCONT - 1) & 1)
+    def woken(self):
+        """how often it has gone to wait: it only does so for step(), and each time it was stopped, by ptrace too, it does once more"""
+        time.sleep(0.05)
+        return int(re.search(r"^voluntary_ctxt_switches:\t(\d+)", open(f"/proc/{self.pid}/status").read(), re.M)[1])
 
     def page(self, i, tab=""):
         f = self.ask("files", T.join([i, "1"] + ([tab] if tab else []))).rstrip(NL).split(T)
@@ -126,9 +126,10 @@ undo = []
 if not cells:
     expect("a chunk's bytes can be written by type", False, (c, lines[:3]))
 else:
+    before = s.woken()
     done, undo, message = s.write(cells[0][7], "5a")
     expect("written in the pause", done == "1", message)
-    expect("a write stops it for a moment (or a stop isn't seen here at all)", s.stopped())
+    expect("a write stops it for a moment (or a stop isn't seen here at all)", s.woken() > before)
 
 # another grain: 54 objects of the next step, bytes and all, though the index is asked for before a refresh
 s.step()
@@ -178,9 +179,10 @@ s.end()
 s = Session(sys.argv[4])
 s.look("paused")
 s.step()
+before = s.woken()
 s.ask("grain", "address")
 s.look("paused")
-expect("it isn't stopped for the new moment", objects(s.index()) == 54 and not s.stopped())
+expect("it isn't stopped for the new moment", objects(s.index()) == 54 and s.woken() == before, (before, s.woken()))
 have = s.index().split(NL)[0].split(" ")[1]
 s.look()
 delta = s.index(have)

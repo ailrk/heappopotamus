@@ -39,10 +39,8 @@ int main(void) {
         return 1;
     sigset_t told;
     sigemptyset(&told);
-    sigaddset(&told, SIGCONT); /* (never taken: once it was stopped and went on, that stays to be seen as pending) */
     sigaddset(&told, SIGUSR1);
     sigprocmask(SIG_BLOCK, &told, 0);
-    sigdelset(&told, SIGCONT);
     void *held = of_an_object();
     last = of_nobody();
     leads = leads_in();
