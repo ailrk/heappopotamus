@@ -30,6 +30,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   one is freed twice. It stands in the very call, and the map is of that moment. Set it
   in the tab `halt when` (`o` on a box). Also for a program you attached to, on Linux
   5.17 or newer: the blocks it had before don't count for "more than so many".
+- Less empty room on the map. A call site with few chunks has a smaller box, just big enough
+  for its name. By shape, a table that is almost empty has room only for what hangs from it, and
+  small trees stand under each other beside a deep one.
 - **A pause can halt the program itself**, opened or attached to, where lopan has
   the setting for it (after 0.11): the map and all its pages are of one moment, and
   it goes on with Space, or by itself whatever ends heappopotamus.

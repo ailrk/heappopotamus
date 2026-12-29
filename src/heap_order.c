@@ -46,6 +46,97 @@ internal int addr_cmp(void const *a, void const *b, void *ctx) {
     return x < y ? -1 : x > y;
 }
 
+/* a tree that hangs from a word of a table */
+typedef struct {
+    u32 site, top; /* its first chunk's place in the order reached */
+    u64 word;      /* its address */
+} TableTree;
+
+/* the room under a tree that stands at the top of a band of deeper ones: a line of it is being filled */
+typedef struct {
+    u32 wide, row; /* its slots, and the line's first level in the band */
+    u32 x, deep;   /* so many slots of the line are taken, and the deepest there has so many levels */
+} Under;
+
+/* the cells of all tables that are almost empty */
+typedef struct {
+    TableCell *cells;
+    u32 count;
+} SparseTables;
+
+internal int table_tree_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    TableTree const *x = a, *y = b;
+    if (x->site != y->site)
+        return x->site < y->site ? -1 : 1;
+    return x->word < y->word ? -1 : x->word > y->word;
+}
+
+internal int table_cell_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = ((TableCell const *)a)->word, y = ((TableCell const *)b)->word;
+    return x < y ? -1 : x > y;
+}
+
+/* How many cells a table of `words` has for a site's trees, and in cell_of which each of these is in (by word; given: the word itself).
+ * Nearly all empty (three quarters; one that was so before, half), it has as many as trees, rounded up. They are given out in the
+ * words' order the first time; from then on a tree stays in its own, and one that is new takes the first that is free: put in between,
+ * it would move all after it. And they stay as many until there are four times as many as trees: how many stand in a line comes from
+ * that, and one tree coming and going would move all of them */
+internal u32 sparse_cells(SparseTables *all, OrderKept const *was, u64 site, TableTree const *trees, u32 count,
+                          u32 words, u32 *cell_of) {
+    ArenaTemp t = ScratchGet(0, 0);
+    u32 const none = ~0u;
+    u32 *had = PushArrayNoZero(t.arena, u32, count + 1), cells = 0;
+    for (u32 i = 0; i < count; i++) {
+        u32 at = SortedFrom(was->cells, was->cell_count, word, trees[i].word);
+        TableCell const *own = &was->cells[at];
+        b32 stays = at < was->cell_count && own->word == trees[i].word && own->site == site;
+        had[i] = stays ? own->cell : none;
+        cells = stays ? own->cells : cells;
+    }
+    if (words <= count * (cells ? 2ull : 4ull)) {
+        ScratchRelease(t);
+        return words;
+    }
+    if (cells > 4ull * count) { /* (most have gone: closer together again) */
+        cells = 0;
+        for (u32 i = 0; i < count; i++)
+            had[i] = none;
+    }
+    for (cells = Max(cells, 1u); cells < count;)
+        cells *= 2;
+    u8 *taken = PushArray(t.arena, u8, cells);
+    for (u32 i = 0; i < count; i++)
+        if (had[i] != none)
+            taken[had[i]] = 1;
+    u32 next = 0;
+    for (u32 i = 0; i < count; i++) {
+        u32 cell = had[i];
+        if (cell == none) {
+            while (taken[next])
+                next++;
+            cell = next++;
+        }
+        cell_of[trees[i].top] = cell;
+        all->cells[all->count++] = (TableCell){ trees[i].word, site, cell, cells };
+    }
+    ScratchRelease(t);
+    return cells;
+}
+
+OrderKept Order_Keep(Arena *arena, OrderKept const *kept) {
+    OrderKept own = { .whole_count = kept->whole_count, .cell_count = kept->cell_count };
+    own.whole = PushArrayNoZero(arena, u64, kept->whole_count + 1);
+    own.cells = PushArrayNoZero(arena, TableCell, kept->cell_count + 1);
+    if (kept->whole_count)
+        MemCopy(own.whole, kept->whole, (usize)kept->whole_count * sizeof(u64));
+    if (kept->cell_count)
+        MemCopy(own.cells, kept->cells, (usize)kept->cell_count * sizeof(TableCell));
+    Sort(own.cells, own.cell_count, sizeof(TableCell), table_cell_cmp, 0);
+    return own;
+}
+
 /* The order the map shows a shape in (rank, row, beside, slot, piece: by chunk of the shape). The
  * chunks as they were reached, nearest first, so a list is in the list's order; but what a chunk holds
  * (a chunk it was reached from that points nowhere itself, of another site or size: a node's name)
@@ -57,7 +148,7 @@ internal int addr_cmp(void const *a, void const *b, void *ctx) {
  * a box of the map: a chunk and all under it if they are few, else a chunk and the levels under it that
  * are few, what hangs from those being pieces of their own: far out the map is a tree of boxes, as near
  * it is one of chunks */
-Order Order_Make(Arena *arena, Look const *look, u64 const *was_whole, u32 was_whole_count) {
+Order Order_Make(Arena *arena, Look const *look, OrderKept const *was) {
     ArenaTemp t = ScratchGet(&arena, 1);
     Look const *of = look;
     u32 reached = look->count;
@@ -171,8 +262,8 @@ Order Order_Make(Arena *arena, Look const *look, u64 const *was_whole, u32 was_w
              * the size it would be cut at: a tree that went between 130 and 131 chunks was one piece and
              * thirty-three by turns, drawn anew at every look with all beside it) */
             u64 top_addr = of->chunks[order[top]].addr;
-            u32 at = SortedFromKeys(was_whole, was_whole_count, top_addr);
-            b32 stays = at < was_whole_count && was_whole[at] == top_addr;
+            u32 at = SortedFromKeys(was->whole, was->whole_count, top_addr);
+            b32 stays = at < was->whole_count && was->whole[at] == top_addr;
             u32 lenient = stays ? 3 : 2; /* halves */
             b32 whole = all[top] <= (ORDER_PIECE + ORDER_PIECE / 2) * lenient / 2;
             piece_top[piece] = top;
@@ -347,6 +438,7 @@ Order Order_Make(Arena *arena, Look const *look, u64 const *was_whole, u32 was_w
     u32 *band_row = PushArray(t.arena, u32, of->site_count + 1),
         *band_deep = PushArray(t.arena, u32, of->site_count + 1);
     u32 *band_wide = PushArrayNoZero(t.arena, u32, of->site_count + 1);
+    Under *room_under = PushArray(t.arena, Under, of->site_count + 1); /* the last tree at the band's top */
     f32 *shift = PushArray(t.arena, f32, reached + 1);
     u32 *row_of = PushArray(t.arena, u32, reached + 1);
     /* each tree's slots, the widest of each site and all of them, and whether all of a site's hang from
@@ -369,7 +461,25 @@ Order Order_Make(Arena *arena, Look const *look, u64 const *was_whole, u32 was_w
     /* A table's (all hang from one chunk, each from a word of it): a cell for each word, the cells all
      * as wide as the widest tree and the bands as deep as the deepest (both rounded up, to change
      * seldom): a tree is where its word is, whatever comes and goes in the other cells. Entries put and
-     * dropped all the time moved every chain on the map at every look, placed one after another */
+     * dropped all the time moved every chain on the map at every look, placed one after another.
+     * One that is almost empty has cells only for what hangs from it (sparse_cells): of 1024 words with 10 chains
+     * the box was all white */
+    SparseTables sparse = { .cells = PushArrayNoZero(t.arena, TableCell, pieces + 1) };
+    TableTree *hang = PushArrayNoZero(t.arena, TableTree, pieces + 1);
+    u32 hanging = 0;
+    for (u32 i = 0; i < pieces; i++) {
+        u32 r = piece_top[i], s = of->site[order[r]];
+        if (!under[r] && holder[s] < ~0u - 1)
+            hang[hanging++] = (TableTree){ s, r, of->chunks[order[holder[s]]].addr + via[r] };
+    }
+    Sort(hang, hanging, sizeof(TableTree), table_tree_cmp, 0);
+    u32 *hang_first = PushArray(t.arena, u32, of->site_count + 1),
+        *hang_count = PushArray(t.arena, u32, of->site_count + 1);
+    for (u32 i = hanging; i-- > 0;) {
+        hang_first[hang[i].site] = i;
+        hang_count[hang[i].site]++;
+    }
+    u32 *cell_of = PushArrayNoZero(t.arena, u32, reached + 1); /* by a tree's first chunk */
     u32 *cell = PushArray(t.arena, u32, of->site_count + 1), *cells = PushArray(t.arena, u32, of->site_count + 1);
     u32 *across = PushArray(t.arena, u32, of->site_count + 1), *down = PushArray(t.arena, u32, of->site_count + 1);
     for (u32 i = 0; i < of->site_count; i++) {
@@ -382,6 +492,11 @@ Order Order_Make(Arena *arena, Look const *look, u64 const *was_whole, u32 was_w
         for (down[i] = 2; down[i] < most[i] + 1; down[i] *= 2) {
         }
         cells[i] = words > 1 ? words : 0;
+        for (u32 n = hang_first[i]; n < hang_first[i] + hang_count[i]; n++)
+            cell_of[hang[n].top] = via[hang[n].top] / 8;
+        if (cells[i])
+            cells[i] = sparse_cells(&sparse, was, Str8Hash(of->sites[i].name), &hang[hang_first[i]], hang_count[i],
+                                    words, cell_of);
         /* a slot is TREE_PITCH wide and a level TREE_LEVEL tall at the least: bands b with
          * (slots / b) * TREE_PITCH = 2 * b * levels * TREE_LEVEL */
         f64 slots = cells[i] ? (f64)cells[i] * cell[i] : total[i], levels = cells[i] ? down[i] : most[i];
@@ -394,11 +509,29 @@ Order Order_Make(Arena *arena, Look const *look, u64 const *was_whole, u32 was_w
         if (!tree[s] || held[r] || under[r])
             continue;
         if (cells[s]) {
-            u32 at = via[r] / 8;
+            u32 at = cell_of[r];
             shift[r] = (f32)(at % across[s] * cell[s]);
             row_of[r] = at / across[s] * down[s];
             band_row[s] = Max(band_row[s], row_of[r]);
             band_deep[s] = down[s];
+            continue;
+        }
+        /* Under one that stands at the band's top, in lines as wide as that one, nearly as far down as the band goes already: beside
+         * one tree of 26 levels, nine of one to six levels stood in a row over nothing */
+        Under *u = &room_under[s];
+        if (u->x + span[r] > u->wide) {
+            u->x = 0;
+            u->row += u->deep + 1;
+            u->deep = 0;
+        }
+        u32 down_to = 1; /* (in steps, too: a list beside it that gets longer at every look moves them seldom) */
+        while (down_to * 2 <= band_deep[s])
+            down_to *= 2;
+        if (span[r] <= u->wide && u->row + deep[r] <= down_to) {
+            shift[r] = (f32)(band_at[s] - u->wide + u->x);
+            row_of[r] = band_row[s] + u->row;
+            u->x += span[r];
+            u->deep = Max(u->deep, deep[r]);
             continue;
         }
         if (band_at[s] && band_at[s] + span[r] > band_wide[s]) {
@@ -410,6 +543,7 @@ Order Order_Make(Arena *arena, Look const *look, u64 const *was_whole, u32 was_w
         row_of[r] = band_row[s];
         band_at[s] += span[r];
         band_deep[s] = Max(band_deep[s], deep[r]);
+        *u = (Under){ .wide = span[r], .row = deep[r] + 1 };
     }
     /* what a tree's site has that is no part of its trees (held by a chunk of another site): each a piece
      * of its own, in a band after the trees */
@@ -441,9 +575,7 @@ Order Order_Make(Arena *arena, Look const *look, u64 const *was_whole, u32 was_w
         }
     }
     Sort(wholes, whole_count, sizeof(u64), addr_cmp, 0);
-    o.whole = PushArrayNoZero(arena, u64, whole_count + 1);
-    MemCopy(o.whole, wholes, (usize)whole_count * sizeof(u64));
-    o.whole_count = whole_count;
+    o.kept = Order_Keep(arena, &(OrderKept){ wholes, whole_count, sparse.cells, sparse.count });
     ScratchRelease(t);
     return o;
 }

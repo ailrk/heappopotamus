@@ -172,7 +172,7 @@ the program (pid 1234)  560 KB, 11503 chunks
   of 24 bytes take far more room than one buffer of 2 MB. The names and
   the stats panel give the bytes (`big_buffer  2048 KB`), and the layer
   `memory` colours by them. A call site's or a region's box is never
-  less than about half as wide and a quarter as tall as the biggest one,
+  less than about a third as wide and a tenth as tall as the biggest one,
   so that its name and its colour can be seen: one with a single chunk is
   mostly empty.
 - **Ids**, for lopan's search, `goto` and trail: a chunk is its address

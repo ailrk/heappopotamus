@@ -1474,11 +1474,8 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     m.info = PushArray(m.aside, ChunkInfo, look->count + 1);
     m.lines = PushArrayNoZero(m.aside, u32, look->count + 1);
     if (look->reach)
-        m.ord = Order_Make(m.aside, look, prev->tree_whole, prev->tree_whole_count);
-    b->tree_whole = PushArrayNoZero(m.arena, u64, m.ord.whole_count + 1);
-    if (m.ord.whole_count) /* (none, if the map is of no shape) */
-        MemCopy(b->tree_whole, m.ord.whole, (usize)m.ord.whole_count * sizeof(u64));
-    b->tree_whole_count = m.ord.whole_count;
+        m.ord = Order_Make(m.aside, look, &prev->order);
+    b->order = Order_Keep(m.arena, &m.ord.kept);
 
     prof("info");
     make_groups(&m);

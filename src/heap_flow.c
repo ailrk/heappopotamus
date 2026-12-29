@@ -19,6 +19,11 @@
 
 #define SHRINK 0.6
 
+/* none so small beside the biggest that its name can't be read: at the least these parts of its width and height */
+#define LEAST_WIDE      5
+#define SITE_LEAST_WIDE 3 /* (a function's name is longer than a type's) */
+#define LEAST_TALL      10
+
 internal Place *place_find(Build *b, u64 key) {
     if (!key)
         return 0;
@@ -74,8 +79,8 @@ void Flow_Size(TNode *nodes, u32 i, Build *prev, u32 const *lines, Order const *
                 kids[c].slot_h = 2.0 * lines[p->members[c]] + 2;
             }
         }
-        /* A site's (or a region's) box is at the least half as wide and a quarter as tall as the
-         * biggest of them: a box is as big as its chunks are many, so a site of one chunk of 2 MB was a sliver with
+        /* A site's (or a region's) box is at the least a third as wide and a tenth as tall as the
+         * biggest of them, which is room for its name: a box is as big as its chunks are many, so a site of one chunk of 2 MB was a sliver with
          * no room for its name or a layer's colour, though it holds the most. Its chunks stay where they
          * are, in its corner; the rest of it is empty */
         if (p->kind == N_Root && !p->by_content) {
@@ -85,14 +90,15 @@ void Flow_Size(TNode *nodes, u32 i, Build *prev, u32 const *lines, Order const *
                     most_w = Max(most_w, kids[c].w);
                     most_h = Max(most_h, kids[c].h);
                 }
-            /* The least is kept from the build before while it is still between a third and three
-             * quarters of the biggest's width (a sixth and three eighths of its height): taken anew at
+            /* The least is kept from the build before while it is still between two thirds and one and a half
+             * times what it would be now: taken anew at
              * every look, each step the biggest site grew by moved every other box, just when one
              * watches a leak. So all move once as the biggest grows by a half */
-            if (!(p->least_w >= most_w / 3 && p->least_w <= most_w * 0.75))
-                p->least_w = ceil(most_w / 2); /* (wider than tall: for its name) */
-            if (!(p->least_h >= most_h / 6 && p->least_h <= most_h * 0.375))
-                p->least_h = ceil(most_h / SITE_LEAST);
+            f64 least_w = most_w / SITE_LEAST_WIDE, least_h = most_h / LEAST_TALL;
+            if (!(p->least_w >= least_w / 1.5 && p->least_w <= least_w * 1.5))
+                p->least_w = ceil(least_w);
+            if (!(p->least_h >= least_h / 1.5 && p->least_h <= least_h * 1.5))
+                p->least_h = ceil(least_h);
             for (u32 c = 0; c < count; c++)
                 if (kids[c].kind == N_Group) {
                     kids[c].w = Max(kids[c].w, p->least_w);
@@ -109,8 +115,8 @@ void Flow_Size(TNode *nodes, u32 i, Build *prev, u32 const *lines, Order const *
                 most_h = Max(most_h, kids[c].h);
             }
             for (u32 c = 0; c < count; c++) {
-                kids[c].w = Max(kids[c].w, ceil(most_w / 5));
-                kids[c].h = Max(kids[c].h, ceil(most_h / 10));
+                kids[c].w = Max(kids[c].w, ceil(most_w / LEAST_WIDE));
+                kids[c].h = Max(kids[c].h, ceil(most_h / LEAST_TALL));
                 kids[c].slot_w = Max(kids[c].slot_w, kids[c].w);
                 kids[c].slot_h = Max(kids[c].slot_h, kids[c].h);
             }
