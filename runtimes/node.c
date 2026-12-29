@@ -2349,7 +2349,9 @@ internal String8 v8_text_whole(V8Heap *h, u32 text, u64 most, b32 lines, b32 *wh
     u32 cap = 64, n = 0, high = 0;
     Part *todo = PushArrayNoZero(a, Part, cap);
     todo[n++] = (Part){ text, 0, left };
-    while (n && left) {
+    /* (each has two parts at the most: after more steps than that without a letter, one leads back to itself, as it was written
+     * while it was read) */
+    for (u64 idle = 0; n && left && idle <= 2ull * h->count + 2; idle++) {
         Part at = todo[--n];
         if (at.text == V8_NONE || !at.len || h->objects[at.text].kind >= (u32)v->first_nonstring)
             continue;
@@ -2410,6 +2412,7 @@ internal String8 v8_text_whole(V8Heap *h, u32 text, u64 most, b32 lines, b32 *wh
             size += v8_letter(to + size, ch);
         }
         left -= take;
+        idle = 0;
     }
     return Str8(to, size);
 }
