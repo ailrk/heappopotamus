@@ -7,72 +7,13 @@
  * made a chunk, and what that says of it).
  */
 
-#include "heap_lang.h"
+#include "heap_dwarf.h"
 
-#define NO_KIND   (~0u)
 #define READ_MOST KB(64) /* of a chunk */
 /* and of a single object that is bigger: a table of 131,072 pointers, and what may stand before it */
 #define ONE_MOST (MB(1) + KB(64))
 
 #define FROM_ROOT 0x80000000u
-/* malloc's own sizes, all one knows of a chunk that was there before: up to so much more than asked for */
-#define ROUNDED_BY 16
-
-/* a pointer in an object: where, and to what */
-struct KindPtr {
-    u32 off, to; /* `to` a kind; NO_KIND: a pointer to anything */
-    b32 maybe;   /* in a union: it may be another of its members that is there */
-    b32 left; /* and what was moved out of there leaves its bytes: how many are in a list, an old owner may say there */
-    struct PtrIf const *when; /* it is one only then; 0: always */
-    u32 len_at,
-        head_at; /* to a list: where, in the same object, is how many are in it, and which is the first; + 1, 0: not said */
-    u32 cap_at;    /* and for how many it has room, + 1: a queue may go round its end; 0: not said */
-    b32 by_end;    /* and it isn't how many that is said at len_at, but where the last one ends */
-    b32 by_places; /* and at head_at where the first is that is left, not which */
-    u32 queue;  /* a queue's: so many bytes of its owner, from here on, say where its items are (Language.queue_met) */
-    u32 blocks; /* a queue's: it leads to a list of blocks, each with some of that kind, + 1; 0: it is none */
-    b32 ring;   /* it stands where a list's last node leads back to, and that is no node */
-    b32 table;  /* that list is a hash table, the pointer to its middle; head_at: its places less one */
-    u32 same; /* in a union: the next of the pointers at this place, and after the last the first; its own: there is no other */
-};
-
-/* something else in the object that has to be so for a pointer in it to be one */
-typedef struct PtrIf {
-    struct PtrIf const *too;
-    u32 off, size;
-    DwWhen is; /* a variant: the number there says it is that one (its `off` is of the struct alone) */
-    u32 below; /* or it is one of a row, the number there says how many are filled, and this has to be less: + 1; 0: a variant */
-    u32 bits; /* or one of these bits has to be set there; 0: it is one of the others */
-} PtrIf;
-
-/* A type as people know it: the same struct in each unit that declares it is one; two that share only their name are two */
-struct Kind {
-    String8 key, name;
-    /* where the language says it by a type's path, not by a file: that, and whose it is (TypeWhose); empty: by the file */
-    String8 module;
-    u8 whose;
-    b32 whose_unsaid; /* nothing says it (HeapType) */
-    String8 plain;    /* its name as a pointer to it has it: `Item`, where `name` is `a::Item` as there is another */
-    u32 file, type;   /* one of those: DwState.files, and its place in that file's tree */
-    u64 size;         /* of one of them (of a row's elements) */
-    u8 kind;          /* TypeKind */
-    b32 row;          /* an object is as many as there are in a chunk: letters, numbers, pointers */
-    b32 open_end;     /* its last member is an array without a length: a chunk has one, however big */
-    b32 begins;       /* no type of the program's: a chunk that begins with one, and what follows is not known */
-    u32 tail;         /* that kind of this one, + 1; 0: not made yet */
-    u32 vacant;       /* and that of room for some, + 1 */
-    b32 node;         /* what one of a library's containers has for each that is in it: always a chunk of its own */
-    Language const *lang;
-    b32 is_vacant;   /* it is that: a list's room, and nobody knows how many are in it */
-    u32 whole, part; /* chunks that begin with it, by pointers: a whole number of it; and others */
-    b32 header; /* chunks were met that begin with it and are no whole number of it: it is what others begin with */
-    b32 looked; /* its pointers are known */
-    KindPtr *ptrs;
-    u32 ptr_count;
-    u64 reach; /* they, and what says whether they are some, are before that */
-    u64 count, bytes, chunks;
-};
-
 /* so much is read at once of so many of a kind, one after the other: of a big one as far as its pointers go */
 static inline u32 Read_Most(Kind const *k, u64 many) {
     u64 all = many ? k->size * (many - 1) + k->reach : 0;
@@ -149,14 +90,8 @@ struct Census {
     DwGlobals types[DW_FILES];
     u32 *kind_of[DW_FILES]; /* by a tree's type: its kind + 1 */
     u32 kind_cap[DW_FILES];
-    u32 letters;          /* the kind of Rust's letters, + 2; 1: it has none; 0: not looked for yet */
-    u32 chars;            /* of C++'s, the same */
-    i64 *nodes[DW_FILES]; /* the entries of the nodes of C++'s containers, each name once */
-    u32 node_count[DW_FILES];
-    b32 nodes_read[DW_FILES];
-    RtCache crates; /* of a Rust program, by their names, hashed: whose (Rust_Whose); no room: not looked for yet */
-    RtCache rust;   /* what was found out of its functions and types (heap_dwarf_rust.c) */
-    RtCache bases[DW_FILES]; /* names of the classes that others inherit from (is_base) */
+    void *of_lang[LANGUAGES]; /* what each keeps (Census_Kept) */
+    RtCache bases[DW_FILES];  /* names of the classes that others inherit from (is_base) */
     Kind *kinds;
     u32 kind_count, kinds_cap;
     RtCache by_key;
@@ -186,15 +121,6 @@ struct Census {
     u32 rounds, linked, linked_at; /* so many chunks, and of the next so many objects */
 };
 
-/* a key's value in a cache, if it is there: nothing is put in */
-internal inline u64 *Kept_Has(RtCache const *c, u64 key, b32 *found) {
-    u32 mask = c->cap - 1, i = (u32)((key * 0x9e3779b97f4a7c15ull) >> 40) & mask;
-    while (c->keys[i] && c->keys[i] != key)
-        i = (i + 1) & mask;
-    *found = c->keys[i] == key;
-    return &c->vals[i];
-}
-
 /* ---- going through the heap (heap_dwarf_census.c) ---- */
 
 Tally Tally_Make(Arena *arena, u32 cap);
@@ -205,27 +131,11 @@ String8 Census_WhoseTold(Census *c, Arena *arena);
 void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, Tally *proven);
 /* goes on for so long; true when it is done. *part: how much of a hundred is, about */
 b32 Census_Continue(Census *c, DwState *s, DwHeap const *heap, u64 ms, u32 *part);
-/* A list's owner was read: how many are in it, from where. It is that owner's word that counts, too, if the room was made for
- * another type: Rust turns one list into another without asking for new memory. A queue may go round the end of its room (`cap`,
- * 0: not known): what doesn't fit behind the first is at the beginning. maybe: it may be an old one's word */
-typedef struct {
-    u64 items, first, cap;
-    b32 maybe;
-    /* where the owner is, if it leaves its bytes there when the list is moved to another; 0: it doesn't. And is that a variable? */
-    u64 owner;
-    b32 variable;
-    b32 movable; /* or is it alone in a box (Evidence.movable)? */
-} ListSays;
-void List_Met(Census *c, u64 v, u32 to, ListSays says);
 /* is a chunk still the one it was when the list was made? The program runs on: asked after something of it was read
  * (Model_CatchUp), and what was read of another is thrown away */
 b32 Known_Lives(Model *model, Known const *k);
 void Census_Free(Census *c);
-/* the program's own file: the first that runs */
-String8 Census_Program(Mappings maps);
 
-/* the kind of a file's entry; NO_KIND if it says nothing of memory (void, a function, one that is declared only) */
-u32 Kind_OfDie(Census *c, DwState *s, u32 file, i64 die);
 /* kind, with its pointers known. Good until another kind is made */
 Kind *Kind_WithPtrs(Census *c, DwState *s, u32 kind);
 /* Where in a chunk its object `from` begins (*at), and how many lie behind it without a gap, it among them: as many as are read at
@@ -240,7 +150,5 @@ b32 Kind_BeginsWith(Census *c, DwState *s, u32 whole, u32 part);
 
 /* what the functions that made the chunks say of them (made, made_sure, weak, weak_several), and their names */
 void Makers_Ask(Census *c, DwState *s, DwHeap const *heap);
-/* The functions around a return address, the innermost first: those the compiler put into others are among them */
-u32 Makers_FunctionsAt(DwState *s, DwHeap const *heap, u64 pc, DwFile **df, i64 *out, u32 most);
 
 #endif

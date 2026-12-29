@@ -4,13 +4,9 @@
 /* What the three files share that know C++'s library: heap_dwarf_cpp.c (its memory), heap_dwarf_cpp_short.c (its values),
  * heap_dwarf_libcxx.c (clang's) */
 
-#include "heap_dwarf_heap.h"
+#include "heap_lang.h"
 
 extern Language const Language_Cpp;
-/* is an entry of a unit in C++? */
-static inline b32 Cpp_Is(Die const *d) {
-    return Lang_Of(d) == &Language_Cpp;
-}
 /* a map's entry, `long -> Person`; empty: it is no pair of a key and a value */
 String8 Cpp_Entry(Arena *arena, DwFile *df, i64 pair);
 /* GCC's: a queue's owner, from its pointer to the list of its blocks on */
@@ -54,7 +50,7 @@ typedef struct {
 /* the same for what is only a part of a struct: clang's library has it so */
 i64 Libcxx_RoomFor(DwFile *df, i64 i);
 /* a member's type that is declared as letters, and room for something; -1: it is as it is declared */
-i64 Libcxx_MemberType(DwFile *df, i64 of, Die const *m);
+i64 Libcxx_MemberType(DwFile *df, i64 of, i64 m);
 /* the same questions as above, for the types of this library */
 b32 Libcxx_IsNode(String8 name);
 b32 Libcxx_IsNodeBase(String8 name);
