@@ -278,6 +278,16 @@ the program (pid 1234)  560 KB, 11503 chunks
   that `g`, about: it is read as it runs, as at any look. The stats say so
   until you go on. The program goes on and its events are taken all the
   while; Space again, and all that changed comes at once.
+- **A pause that halts the program, too**, if lopan asks for it (a setting
+  there, from the release after 0.11 on): every thread of it stands still, as
+  under a debugger, and the map and each page are of that very moment. Values
+  can be changed meanwhile. It goes on with the next Space, when you close the
+  map, if heappopotamus ends in whatever way, and by itself after 30 s in which
+  no window asked for anything. What it started runs on. Not halted, and that is
+  said: one that another debugger holds, and one with a thread that can't be
+  stopped within a second. Others may take a halted program for dead:
+  connections time out, a watchdog may end it. Some waits (`epoll_wait`,
+  `semop`, `sigtimedwait`) end early with `EINTR` when it goes on.
 - **Addresses** are the same on every run: the program is started without
   address randomization, as gdb does (`HEAPPOPOTAMUS_ASLR=1` keeps it).
   So a chunk's id, its place on the map and your pins hold across runs.
@@ -1027,6 +1037,7 @@ src/
   heap_model.c         the live chunks
   heap_look.c          a look at the program: what was there, as plain values (the only place that asks it)
   heap_hold.c          a page made of many readings that shows one moment of the program
+  heap_halt.c          the program held, every thread of it, until it is let go
   heap_memory.c        the program's bytes, from wherever they come: as it runs, or kept for a pause
   heap_types.c         the map by type (the grain `type`), as a runtime says it
                        (docs/by-type.md: what one has to answer)

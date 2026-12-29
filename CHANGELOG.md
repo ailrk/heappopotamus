@@ -22,6 +22,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   heappopotamus at that moment left it stopped. Now it stands still as under a
   debugger, and goes on by itself whatever ends heappopotamus. One that already runs
   under a debugger or `strace` can't be attached to: heappopotamus says who has it.
+- **A pause can halt the program itself**, opened or attached to, where lopan has
+  the setting for it (after 0.11): the map and all its pages are of one moment, and
+  it goes on with Space, or by itself whatever ends heappopotamus.
 - **What you chose stays marked** when you go to another grain, with lopan 0.11: a
   struct's chunks among all others by address, or whose call site they are. And `g`
   says what is missing where `type` can't be had.
