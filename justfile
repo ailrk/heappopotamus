@@ -6,8 +6,9 @@ warn   := "-std=c11 -Wall -Wextra -Wshadow -Wno-unused-function -Isrc -Idist -DH
 bpfcc    := env_var_or_default("BPF_CC", "clang")
 bpfflags := env_var_or_default("BPF_CFLAGS", "")
 bpfarch  := if arch() == "aarch64" { "arm64" } else { "x86" }
-# and what differs by the machine for them (the rest asks src/arch.h)
+# and what differs by the machine for them, and for the tap (the rest asks src/arch.h)
 bpfhead  := if arch() == "aarch64" { "src/arch_arm64.bpf.h" } else { "src/arch_x86_64.bpf.h" }
+taphead  := if arch() == "aarch64" { "arch_arm64.tap.h" } else { "arch_x86_64.tap.h" }
 
 # lopan's base and OS layer (copied from lopan: keep them as they are there)
 base   := "src/base_arena.c src/base_string.c src/base_hash.c src/base_sort.c src/os_posix.c"
@@ -108,7 +109,7 @@ caps:
 # nix's linker would have it: it takes the C library that the program has, never the one it was built with
 tap flags="-O2 -g":
     mkdir -p dist
-    NIX_DONT_SET_RPATH=1 {{cc}} {{warn}} {{flags}} -fPIC -shared -fvisibility=hidden -ftls-model=initial-exec src/tap.c -o dist/libheappopotamus.so
+    NIX_DONT_SET_RPATH=1 {{cc}} {{warn}} {{flags}} -fPIC -shared -fvisibility=hidden -ftls-model=initial-exec -DARCH_TAP_HEAD='"{{taphead}}"' src/tap.c -o dist/libheappopotamus.so
 
 # the program to look at, built so its functions have names -> dist/toy
 toy:
@@ -251,7 +252,8 @@ compdb: bpf
         echo '['
         sep=''
         for f in {{srcs}} tools/embed.c toys/toy.c; do entry "$f" ''; done
-        for f in src/tap.c runtimes/*.c; do entry "$f" '"-fPIC", "-fvisibility=hidden",'; done
+        entry src/tap.c '"-fPIC", "-fvisibility=hidden", "-DARCH_TAP_HEAD=\"{{taphead}}\"",'
+        for f in runtimes/*.c; do entry "$f" '"-fPIC", "-fvisibility=hidden",'; done
         # the probes, as `bpf` compiles them: for the BPF machine, GNU C (no -std), their own headers
         bpf='"-target", "bpf", "-D__TARGET_ARCH_{{bpfarch}}", "-DARCH_HEAD=\"{{bpfhead}}\"", "-I.", "-O2", "-g", "-Wall"'
         for inc in {{bpfflags}}; do bpf="$bpf, \"$inc\""; done

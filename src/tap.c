@@ -46,6 +46,8 @@
 #include <sys/syscall.h>
 #include <sys/xattr.h>
 
+#include ARCH_TAP_HEAD /* what differs by the machine: arch_x86_64.tap.h or arch_arm64.tap.h */
+
 extern void *__libc_malloc(size_t size);
 extern void __libc_free(void *ptr);
 extern void *__libc_calloc(size_t n, size_t size);
@@ -129,7 +131,8 @@ __attribute__((noinline)) internal void tap_record(u32 kind, void *addr, u64 siz
     u32 n = 0;
     if (g_frames > 0) {
         void *raw[TAP_FRAMES];
-        int got = backtrace(raw, (int)g_frames);
+        n = wide_stack((u64)__builtin_frame_address(0), frames, g_frames);
+        int got = n ? 0 : backtrace(raw, (int)g_frames);
         for (int i = 0; i < got; i++)
             frames[n++] = (u64)raw[i];
     } else {
