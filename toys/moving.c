@@ -1,5 +1,5 @@
 /* moving: threads that count, and one that makes and frees all the time; for tests/halt.py. What it counts lies in shared memory,
- * a file, which is read from outside to see whether it stands still. moving FILE [exec] */
+ * a file, which is read from outside to see whether it stands still. moving FILE [exec | big] (big: a heap that takes long to read) */
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -31,12 +31,12 @@ int main(int argc, char **argv) {
     pthread_t t;
     pthread_create(&t, 0, count, (void *)0);
     pthread_create(&t, 0, count, (void *)1);
-    for (long n = 0; n < 1000; n++) {
+    for (long n = 0; n < (argc > 2 && !strcmp(argv[2], "big") ? 1500000 : 1000); n++) {
         Leaf *leaf = malloc(sizeof *leaf);
         *leaf = (Leaf){ n, leaves };
         leaves = leaf;
     }
-    for (long n = 1000;; n++) { /* the newest goes, and one comes */
+    for (long n = 0;; n++) { /* the newest goes, and one comes */
         Leaf *old = leaves;
         leaves = old->next;
         free(old);

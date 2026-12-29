@@ -893,8 +893,10 @@ internal void halt_why(Session *s, String8 why) {
 /* Is it held? Not any more if nobody asked for so long: said from there on, until the pause is over */
 internal b32 halt_holds(Session *s) {
     if (s->halt && !Halt_Holding(s->halt)) {
+        b32 asked = Halt_WasAsked(s->halt);
         halt_end(s);
-        halt_why(s, Str8Lit("the program went on by itself: it wasn't asked about for 30 s"));
+        halt_why(s, asked ? Str8Lit("the program goes on, as it was asked to")
+                          : Str8Lit("the program went on by itself: it wasn't asked about for 30 s"));
     }
     return s->halt != 0;
 }
@@ -918,8 +920,10 @@ internal void halt_begin(Session *s, Arena *arena) {
         }
         if (s->bpf)
             Bpf_Drain(s->bpf);
-        if (s->bpf || Model_Settle(s->model))
+        if (s->bpf || Model_Settle(s->model)) {
+            Halt_Watch(s->halt, OS_STDIN); /* (this answer may be long) */
             return;
+        }
         halt_end(s);
         struct timespec ts = { 0, 1000000 };
         nanosleep(&ts, 0);
@@ -1978,11 +1982,19 @@ void Heap_Serve(void) {
         }
         u64 asked_ms = OS_NowMs();
         Out o = OutMake();
-        if (s->halt)
+        /* A window sends its next question ahead of the answer for one thing alone, that the program is to go on: then it goes on
+         * in the middle of the answer. (Come with this one it is here already) */
+        if (s->halt && in->at < in->len)
+            halt_end(s);
+        if (s->halt) {
             Halt_Longer(s->halt, HALT_ANSWER_MS);
+            Halt_Watch(s->halt, in->fd);
+        }
         String8 answer = serve_one(s, t.arena, word, body, &o);
-        if (s->halt)
+        if (s->halt) {
+            Halt_Watch(s->halt, -1);
             Halt_Longer(s->halt, HALT_ASKED_MS);
+        }
         wire_write(answer, OutString(&o));
         if (trace.size) {
             u64 done_ms = OS_NowMs();
