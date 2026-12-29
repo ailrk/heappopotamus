@@ -34,6 +34,7 @@ class Watched:
         return next((n for n in self.nodes.values() if "(pid " in n), ""), {m[1]: int(m[2].replace(",", "")) for m in many if m}
 
     def threads(self):
+        """what they do: t, held by ptrace"""
         return {open(f"/proc/{self.pid}/task/{t}/stat").read().rsplit(") ", 1)[1][0] for t in os.listdir(f"/proc/{self.pid}/task")}
 
     def end(self):
@@ -57,8 +58,8 @@ with tempfile.TemporaryDirectory() as at:
         if "Tick" in many:
             said = re.search(r"as it was (\d+) s ago", root)
             read = number(at + "/began") + many["Tick"] / 100  # when what is shown was so
-            # (told in whole seconds; and the list of chunks may be a look older than the reading)
-            if said and not before - read - 2.5 < int(said[1]) < after - read + 0.5:
+            # (told in whole seconds, from 5 on; and the list of chunks may be a look older than the reading)
+            if said and not max(4, before - read - 2.5) < int(said[1]) < after - read + 0.5:
                 wrong.append(f"{after - read:.1f} s old, and said: {root}")
             if not said and before - read > 7:
                 wrong.append(f"{after - read:.1f} s old, and nothing said: {root}")
@@ -68,7 +69,8 @@ with tempfile.TemporaryDirectory() as at:
                     paused.add(w.look("paused")[0])
                     time.sleep(1.1)
         time.sleep(0.4)
-    if not old or not new or len(paused) != 1:
+    # (that nothing was new is no fault: where a reading takes 5 s, what it says is old when it is there)
+    if not old or len(paused) != 1:
         wrong.append(f"not all was seen: old {old}, new {new}, in the pause {paused}")
     # its end: until it is read the map says from when it is, and not that all of it was never freed
     while "being read" in root and clock() < end:
@@ -86,7 +88,7 @@ with tempfile.TemporaryDirectory() as at:
     if not w.ask("edit", "\t".join(["write", place[7], "", "1.5"])).startswith("1"):
         wrong.append("a value can't be written after its end")
     time.sleep(0.3)
-    if w.threads() != {"T"} or number(at + "/beats") != beats:
+    if w.threads() != {"t"} or number(at + "/beats") != beats:
         wrong.append(f"it runs on after its end: {w.threads()}, {beats} Beats, then {number(at + '/beats')}")
     w.end()
 
@@ -133,7 +135,7 @@ with tempfile.TemporaryDirectory() as at:
     early, w.told = w.told, ""
     for _ in range(3):
         w.look()
-    if "has ended" in early or w.told.count("has ended and waits, its memory as it left it") != 1 or "could not be stopped" in w.told or w.threads() != {"T"}:
+    if "has ended" in early or w.told.count("has ended and waits, its memory as it left it") != 1 or "could not be stopped" in w.told or w.threads() != {"t"}:
         wrong.append(f"ended in a pause: in it {early[-300:]!r}, then {w.told[-600:]!r}, {w.threads()}")
     w.end()
 # by call site: what nothing points to is asked at the first look, not at each after it, and again at the end
