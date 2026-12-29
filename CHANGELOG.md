@@ -55,7 +55,7 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 ### Fixed
 
 - **Attached to a C or C++ program with a heap over 1 GB, its chunks from before are on the map**; it said only that they
-  are left out. They are read for 0.7 s at most, some ten million chunks, and as many as half of the memory that is left
+  are left out. They are read for 0.7 s at most, 10 to 20 million chunks, and as many as half of the memory that is left
   has room for. The heap isn't copied any more, so that takes less memory, and at most a third of the time it took, in
   which the program stands still.
 - Attached to a C program with a heap too big to be read whole, with glibc 2.42 or older: some freed chunks of a thread's
