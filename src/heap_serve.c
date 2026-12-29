@@ -1046,9 +1046,7 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
         if (bare)
             had = Str8F(t.arena, ", a %s program: %s", bare->language, bare->no_malloc);
         say(s, Str8(0, 0),
-            Str8F(t.arena,
-                  "attached to %.*s (pid %d)%.*s. It stood still while it was walked: if it runs in a terminal, its "
-                  "shell may take it for stopped and put it in the background (`fg` brings it back)%.*s",
+            Str8F(t.arena, "attached to %.*s (pid %d)%.*s. It stood still while it was walked%.*s",
                   Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc), Str8Expand(had), Str8Expand(swap)));
         ScratchRelease(t);
         s->map = Map_Make();
