@@ -1532,8 +1532,10 @@ internal u8 const *v8_bytes(V8Heap const *h, u32 object) {
     return h->v->page_bytes[page] + (addr - h->v->page_lo[page]);
 }
 
+/* (off is -1 for a field that this Node doesn't say the place of) */
 internal u64 v8_own_word(V8Heap const *h, u32 object, u64 off) {
-    return off + 8 <= h->objects[object].size ? GetLE(v8_bytes(h, object) + off, 8) : 0;
+    u64 size = h->objects[object].size;
+    return size >= 8 && off <= size - 8 ? GetLE(v8_bytes(h, object) + off, 8) : 0;
 }
 
 internal u32 v8_instance_type(V8Heap const *h, u32 object) {
