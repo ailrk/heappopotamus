@@ -2653,6 +2653,20 @@ internal String8 within_of(GhcMoment *m, GhcField const *f) {
     return parts == dots ? Str8Copy(m->arena, f->within) : Str8(0, 0);
 }
 
+/* How big it is. Of what doesn't say it (a thread) closure_at goes on to the next closure: in a segment no further than its
+ * slot */
+internal u64 size_of(GhcMoment *m, GhcAt const *at) {
+    GhcRead const *r = &m->reading.read;
+    u64 block = (at->addr - r->lo) / GHC_BLOCK, size = at->words * 8;
+    u32 k = at->addr >= r->lo && block < r->blocks ? r->group[block] : 0;
+    if (!k || r->chunks[k - 1].cls != GHC_NONMOVING || ghc_size(at->gi, at->bytes, at->got, 0))
+        return size;
+    GhcWalker w = ghc_walker(&m->c->g, &r->chunks[k - 1], m->reading.before + (usize)(k - 1) * GHC_BDESCR,
+                             r->bytes[k - 1], r->got[k - 1]);
+    u64 off = at->addr - r->chunks[k - 1].addr;
+    return w.slot && off >= w.slots_from ? Min(size, w.slot - (off - w.slots_from) % w.slot) : size;
+}
+
 internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *out) {
     enum {
         FIELDS = 100
@@ -2665,7 +2679,7 @@ internal b32 object_make(GhcMoment *m, u64 addr, b32 with_fields, HeapObject *ou
     *out = (HeapObject){ .addr = addr,
                          .when = m->when,
                          .mark = mark_of(m, &at),
-                         .size = (u32)Min(at.words * 8, 0xffffffffull),
+                         .size = (u32)Min(size_of(m, &at), 0xffffffffull),
                          .key = Str8Copy(m->arena, m->c->types[type].key),
                          .says = told_of(m, addr, 2, b_false),
                          .full = full_of(m, addr) };
