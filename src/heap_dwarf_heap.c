@@ -147,8 +147,8 @@ internal void census_told(Census *c, DwState *s, Proc *p, Arena *arena, HeapType
     out->told = Census_WhoseTold(c, arena);
     if (c->cut)
         out->hint =
-            Str8Lit("Of an array with very many pointers only the first 131,072 are followed: what the others lead to "
-                    "may be here.");
+            Str8Lit("Of an array with very many pointers only the beginning is followed, at most 131,072 of them: "
+                    "what the others lead to may be here.");
 }
 
 internal HeapKept *heap_kept(Proc *p) {

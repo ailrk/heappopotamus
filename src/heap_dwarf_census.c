@@ -15,6 +15,8 @@
 
 #define BATCH      256       /* pieces of memory read at once */
 #define PTRS_MOST  (1 << 17) /* pointers in one object that are followed: a table of a hash has many */
+#define AT_ONCE    MB(16)    /* and so much of it */
+#define BIG_MOST   MB(64)    /* so much of objects bigger than READ_MOST; of the others only their beginning */
 #define EDGES_MOST (1 << 25) /* pointers kept, for who holds what */
 #define ROUNDS     12
 
@@ -1151,16 +1153,25 @@ internal void ring_met(Census *c, u64 at) {
 typedef void Meet(Census *c, DwState *s, u64 v, u32 to, u32 from);
 internal void meet_said(Census *c, DwState *s, u64 v, u32 to, u32 from);
 internal void read_all(Census *c, DwState *s, Proc *p, Follow const *items, u32 count, Meet *meet) {
-    ArenaTemp t = ScratchGet(0, 0);
-    u64 src[BATCH];
+    u64 src[BATCH], all = 0, *big = &c->big_read[meet == meet_said];
     u8 *dst[BATCH];
     u32 len[BATCH], got[BATCH];
-    u64 left = 32 * ONE_MOST; /* (not every one of them may be so big) */
     for (u32 i = 0; i < count; i++) {
-        src[i] = items[i].addr;
         u64 size = c->kinds[items[i].kind].size;
-        len[i] = Read_Most(left >= size ? size : 0, size * items[i].many);
-        left -= Min(left, (u64)len[i]);
+        src[i] = items[i].addr;
+        len[i] = Read_Most(size, size * items[i].many);
+        all += len[i];
+        if (all > AT_ONCE && i) { /* (big ones: in two goes) */
+            read_all(c, s, p, items, i, meet);
+            read_all(c, s, p, items + i, count - i, meet);
+            return;
+        }
+    }
+    ArenaTemp t = ScratchGet(0, 0);
+    for (u32 i = 0; i < count; i++) {
+        if (len[i] > READ_MOST && *big + len[i] > BIG_MOST)
+            len[i] = READ_MOST, c->cut = b_true;
+        *big += len[i] > READ_MOST ? len[i] : 0;
         dst[i] = PushArrayNoZero(t.arena, u8, len[i] + 8);
     }
     Proc_ReadMany(p, src, dst, len, got, count);
