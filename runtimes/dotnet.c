@@ -359,6 +359,7 @@ typedef struct {
     String8 app;  /* the folder of the program */
     String8 program;
     b32 deps_looked;
+    u32 long_tries; /* looks that took FIRST_MS for a copy of the heap, before there was one */
 } Dn;
 
 /* What the collector keeps for debuggers (GcDacVars, gcinterface.dac.h): its layout is versioned: major
@@ -1587,9 +1588,14 @@ internal void wait_collected(Proc *p, Dn *d, u64 until) {
 /* All of the heap's bytes as they were at one moment, as far as that can be had of a program that runs: read, and read again
  * if a collection came between. false: they can't be had now; or, *much then its size, there are too many */
 #define ROOM_MOST (512ull << 20) /* of a bigger heap no two copies are held */
-internal b32 heap_copy(Proc *p, Dn *d, DnHeap *h, Arena *arena, u64 *much) {
+/* So long it is tried. On a slow machine, or with a small young heap, some 400 ms bring none in one look of six: until there is a
+ * first one, a look waits longer; but only the first few, as there may never be any */
+#define COPY_MS    400
+#define FIRST_MS   1500
+#define FIRST_MOST 3
+internal b32 heap_copy(Proc *p, Dn *d, DnHeap *h, Arena *arena, u64 ms, u64 *much) {
     /* (with its objects' places and what each is held by it comes to some half more) */
-    u64 most = Min(memory_free() / 3 * 2, (u64)DN_MOST), until = OS_NowMs() + 400;
+    u64 most = Min(memory_free() / 3 * 2, (u64)DN_MOST), until = OS_NowMs() + ms;
     u8 *room =
         0; /* where the bytes go: the same for each try, so that the system needn't find memory while time counts */
     u64 room_size = 0, last = 0;
@@ -1655,7 +1661,7 @@ internal b32 heap_copy(Proc *p, Dn *d, DnHeap *h, Arena *arena, u64 *much) {
 
 internal b32 heap_read(Proc *p, Dn *d, DnHeap *h, Arena *arena) {
     u64 much = 0, from = 0;
-    if (!heap_copy(p, d, h, arena, &much))
+    if (!heap_copy(p, d, h, arena, COPY_MS, &much))
         return b_false;
     for (u32 i = 0; i < h->seg_count; i++)
         walk_segment(p, d, h, arena, &h->segs[i], &from, 0);
@@ -1986,7 +1992,12 @@ internal b32 dotnet_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, Hea
         w->of = p;
         w->dn = d;
         w->execs = Proc_ExecsSeen(p);
-        if (!heap_copy(p, d, &w->h, w->arena, &much)) {
+        b32 first = d->long_tries < FIRST_MOST;
+        d->long_tries += first;
+        b32 copied = heap_copy(p, d, &w->h, w->arena, first ? FIRST_MS : COPY_MS, &much);
+        if (copied)
+            d->long_tries = FIRST_MOST;
+        if (!copied) {
             work_end(w);
             if (much)
                 out->never =
