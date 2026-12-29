@@ -118,6 +118,14 @@ check() {
     fi
 }
 
+# unbuilt LOG NAME: a test of ours did not build. If the compiler says that it, or our source, is wrong, that is a failure: skipped,
+# nobody would run it again. Else this machine lacks something for it (a header, a library, the sanitizers)
+unbuilt() {
+    why=$(grep -E '^(tests|src)/[^:]*:[0-9]+:[0-9]+: error:' "$1" | head -1)
+    [ -z "$why" ] || { check "$2: its test does not build any more ($why)" false; return; }
+    skip "$2: the test did not build ($(grep error "$1" | head -1))"
+}
+
 msg() { # word body: a question of lopan's protocol
     n=$(printf '%s' "$2" | wc -c)
     printf '%s\t%d\n%s' "$1" $((n)) "$2"
@@ -1494,21 +1502,21 @@ if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP
     out=$("$t/ends-attached" 2>&1)
     check "ends: a program attached to runs on, and its child ($out)" '[ -z "$out" ]'
 else
-    skip "ends: attached (the test did not build)"
+    unbuilt "$t/ends-attached.log" "ends: attached"
 fi
 if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/zeroed.c $globals_srcs -rdynamic -ldl -lm \
     -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/zeroed" 2> "$t/zeroed.log"; then
     out=$("$t/zeroed" 2>&1)
     check "zeroed data is its file's, also where the system calls it [heap]; the heap behind it is not ($out)" '[ -z "$out" ]'
 else
-    skip "zeroed data: the test did not build ($(grep error "$t/zeroed.log" | head -1))"
+    unbuilt "$t/zeroed.log" "zeroed data"
 fi
 if ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/walked.c $globals_srcs -rdynamic -ldl -lm \
     -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/walked" 2> "$t/walked.log"; then
     out=$("$t/walked" 2>&1)
     check "attach: malloc's big blocks are found, and what only looks like one isn't taken for one ($out)" '[ -z "$out" ]'
 else
-    skip "attach: the walk of big blocks: the test did not build ($(grep error "$t/walked.log" | head -1))"
+    unbuilt "$t/walked.log" "attach: the walk of big blocks"
 fi
 # heaps too big to be read, or in several pieces: every block is found, or lies in what is said to be left out
 heaps_built() {
@@ -1523,7 +1531,7 @@ if heaps_built; then
         check "attach: and heaps over the limit ($limit: $out)" '[ -z "$out" ]'
     done
 else
-    skip "attach: heaps in several pieces: the test did not build ($(grep error "$t/heaps.log" | head -1))"
+    unbuilt "$t/heaps.log" "attach: heaps in several pieces"
 fi
 section=halt
 # the program held, every thread of it, and let go (heap_halt.c); then as a window's pause asks for it
@@ -1532,7 +1540,7 @@ if ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/halt.
     out=$("$t/halt" 10 2> /dev/null)
     check "halt: held, nothing in it moves, and it goes on, whoever ends; no signal is lost ($out)" '[ -z "$out" ]'
 else
-    skip "halt: the test did not build ($(grep error "$t/halt.log" | head -1))"
+    unbuilt "$t/halt.log" "halt"
 fi
 if command -v python3 > /dev/null && ${CC:-cc} -g -O1 -o "$t/moving" toys/moving.c -lpthread 2> "$t/moving.log"; then
     mkdir -p "$t/halted"
@@ -1547,7 +1555,7 @@ if ${CC:-cc} -std=c11 -g -O1 -fno-omit-frame-pointer -Isrc -I"$dist" -DHEAP_VERS
     out=$(HEAPPOPOTAMUS_TAP=$(realpath "$dist/libheappopotamus.so") timeout 120 "$t/when" 2>&1 || echo "it ended with $?")
     check "halted in the call that meets a condition, and goes on ($out)" '[ -z "$out" ]'
 else
-    skip "halted in the call that meets a condition: the test did not build ($(grep error "$t/when.log" | head -1))"
+    unbuilt "$t/when.log" "halted in the call that meets a condition"
 fi
 # and as it is set on the map: it stands, says why and by which calls, and goes on with the window
 if command -v python3 > /dev/null &&
@@ -1563,7 +1571,7 @@ if ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/untou
     out=$("$t/untouched" 2>&1)
     check "attach: a program stays as it is: no page tables for what it never touched, a guard page is no swap ($out)" '[ -z "$out" ]'
 else
-    skip "attach: what a program never touched: the test did not build ($(grep error "$t/untouched.log" | head -1))"
+    unbuilt "$t/untouched.log" "attach: what a program never touched"
 fi
 section=dwarf
 # a program's variables and their types, as its debug info has them (Dwarf_Globals), for C and, if there is a go, for Go
@@ -1602,7 +1610,7 @@ if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP
         skip "globals: Go's (no go)"
     fi
 else
-    skip "globals: it could not be built ($(grep -m1 error "$t/globals.log"))"
+    unbuilt "$t/globals.log" "globals"
 fi
 
 section=tight
@@ -1614,7 +1622,7 @@ if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP
     check "spread: lines and steps are what a slow count and the program itself say ($(echo "$out" | grep ', not \|WRONG\|ERROR' | head -3))" \
         'echo "$out" | grep -q "^all right$"'
 else
-    skip "spread: it could not be built ($(grep -m1 error "$t/spread.log"))"
+    unbuilt "$t/spread.log" "spread"
 fi
 
 section=grains
