@@ -27,6 +27,14 @@ ElfFile Elf_OpenPath(Arena *arena, String8 path);
 /* and a program's own, opened for it (Proc_OpenFile), the descriptor being the ElfFile's from now on; -1: none */
 ElfFile Elf_Open(Arena *arena, int fd);
 void Elf_Close(ElfFile *file);
+/* What was taken out of the file at `path` and stands beside it (its debug info, all of its symbols), as debug packages and `objcopy
+ * --only-keep-debug` make it: where gdb looks, by the file's build id and by the name it says itself. Nothing is fetched. Only if it
+ * is this very file's, by its build id or its checksum; there: false, if none is. root: what stands before all paths, as
+ * /proc/PID/root for the files as that program sees them */
+ElfFile Elf_Beside(Arena *arena, ElfFile const *file, String8 root, String8 path);
+/* the file with the debug info that a package's programs have in common (.gnu_debugaltlink, as dwz makes it); there: false, if it
+ * says none, or that isn't there */
+ElfFile Elf_Common(Arena *arena, ElfFile const *file);
 
 /* a section by its name (".debug_info"): its bytes, read into the arena, one that is compressed with zlib inflated; empty if
  * there is none such, or it is not in the file */

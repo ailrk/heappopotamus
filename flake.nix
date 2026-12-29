@@ -52,7 +52,7 @@
 
       devShells = forAll (pkgs: {
         default = pkgs.mkShell.override { stdenv = pkgs.clangStdenv; } {
-          packages = [ pkgs.just pkgs.clang-tools pkgs.gdb pkgs.python3 pkgs.pkg-config pkgs.bpftools ];
+          packages = [ pkgs.just pkgs.clang-tools pkgs.gdb pkgs.python3 pkgs.pkg-config pkgs.bpftools pkgs.dwz ];
           buildInputs = [ pkgs.libbpf pkgs.elfutils pkgs.zlib ];
           BPF_CC = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
           BPF_CFLAGS = "-I${pkgs.libbpf}/include -I${pkgs.linuxHeaders}/include";

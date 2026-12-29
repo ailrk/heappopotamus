@@ -21,6 +21,7 @@ enum {
     T_pointer = 0x0f,
     T_reference = 0x10,
     T_compile_unit = 0x11,
+    T_partial_unit = 0x3c, /* what several units have in common (dwz) */
     T_struct = 0x13,
     T_function = 0x15, /* the type of one (subroutine_type) */
     T_typedef = 0x16,
@@ -66,7 +67,8 @@ typedef struct {
 
 /* a compilation unit: where its line table begins (~0: it has none), and the directory it was compiled in */
 typedef struct {
-    u32 off; /* in .debug_info */
+    u32 off;    /* in .debug_info */
+    b32 common; /* it is in the file that several programs have in common (Elf_Common), and so is its line table */
     u64 lines;
     String8 dir;
 } Unit;
@@ -111,7 +113,7 @@ typedef struct {
     u32 global_count;
     Unit *units; /* by off */
     u32 unit_count;
-    LineSections lines; /* read when a line is first asked for (lines_read) */
+    LineSections lines, lines_common; /* read when a line is first asked for (lines_read) */
     b32 lines_read;
     PickType *types; /* those a reader can pick from, by name, each once (dw_types); 0: not looked for yet */
     u32 type_count;
