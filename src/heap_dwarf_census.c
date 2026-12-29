@@ -205,16 +205,21 @@ typedef struct {
     DwState *s;
     u32 file, count;
     KindPtr *out;
+    b32 more; /* there are more than PTRS_MOST */
 } PtrsOf;
 
 /* the pointers in one of a type, at `off` */
 internal void ptrs_add(PtrsOf *o, u32 type, u64 off, u32 depth, b32 maybe, PtrIf const *when) {
     Census *c = o->c;
-    if (type == DW_NONE || depth > 24 || o->count >= PTRS_MOST)
+    if (type == DW_NONE || depth > 24 || o->more)
         return;
     u32 before = o->count, bare = c->types[o->file].types[type].bare;
     DwType const is = c->types[o->file].types[bare]; /* (a copy: taking another type may move them) */
     if (is.kind == DwType_Pointer) {
+        if (o->count >= PTRS_MOST) {
+            o->more = b_true;
+            return;
+        }
         u32 to = kind_of(c, o->s, o->file, is.element);
         o->out[o->count++] = (KindPtr){ .off = (u32)off, .to = to, .maybe = maybe, .when = when };
     } else if (is.kind == DwType_Struct || is.kind == DwType_Union) {
@@ -236,10 +241,12 @@ internal void ptrs_add(PtrsOf *o, u32 type, u64 off, u32 depth, b32 maybe, PtrIf
         u64 each = c->types[o->file].types[c->types[o->file].types[is.element].bare].size;
         for (u64 i = 0; i < is.count && each; i++) {
             ptrs_add(o, is.element, off + i * each, depth + 1, maybe, when);
-            if (o->count == before || o->count >= PTRS_MOST)
+            if (o->count == before || o->more)
                 break; /* (none in the first: none in any) */
         }
     }
+    if (is.kind == DwType_Union && o->more)
+        o->count = before; /* (what else may be there isn't known: then none of it is) */
     if ((is.kind != DwType_Struct && is.kind != DwType_Union) || o->count == before)
         return;
 
@@ -275,6 +282,48 @@ b32 Ptr_Holds(KindPtr const *ptr, u8 const *bytes, u64 at, u64 len) {
     return b_true;
 }
 
+/* Each pointer in a union knows the next one at its place, the last the first: far from it, where the members are tables */
+internal void same_places(KindPtr *ptrs, u32 count) {
+    u32 maybes = 0, cap = 64;
+    for (u32 i = 0; i < count; i++) {
+        ptrs[i].same = i;
+        maybes += ptrs[i].maybe;
+    }
+    if (!maybes)
+        return;
+    while (cap < maybes * 2 + 2)
+        cap *= 2;
+    ArenaTemp t = ScratchGet(0, 0);
+    RtCache last = Rt_CacheMake(t.arena, cap);
+    for (u32 i = 0; i < count; i++) {
+        b32 found;
+        u64 *at = ptrs[i].maybe ? Rt_CacheSlot(&last, (u64)ptrs[i].off + 1, &found) : 0;
+        if (!at)
+            continue;
+        if (found) {
+            ptrs[i].same = ptrs[*at].same;
+            ptrs[*at].same = i;
+        }
+        *at = i;
+    }
+    ScratchRelease(t);
+}
+
+/* so far an object has to be read for its pointers, and for what says whether they are some */
+internal u64 ptrs_reach(KindPtr const *ptrs, u32 count, u64 size) {
+    u64 to = 8;
+    for (u32 i = 0; i < count; i++) {
+        KindPtr const *ptr = &ptrs[i];
+        u64 own = !ptr->blocks ? 8 : ptr->split ? LIBCXX_QUEUE_BYTES : QUEUE_BYTES;
+        to = Max(to, ptr->off + own);
+        /* (they are + 1, and 0 where there is none) */
+        to = Max(to, (u64)Max(ptr->len_at, Max(ptr->head_at, ptr->cap_at)) + 7);
+        for (PtrIf const *w = ptr->when; w; w = w->too)
+            to = Max(to, (u64)w->off + w->size);
+    }
+    return Min(to, size);
+}
+
 Kind *Kind_WithPtrs(Census *c, DwState *s, u32 kind) {
     if (!c->kinds[kind].looked) {
         ArenaTemp t = ScratchGet(&c->data, 1);
@@ -291,7 +340,9 @@ Kind *Kind_WithPtrs(Census *c, DwState *s, u32 kind) {
         if (count)
             MemCopy(k->ptrs, found, count * sizeof(KindPtr));
         k->ptr_count = count;
-        c->cut = c->cut || count >= PTRS_MOST || (count && k->size > ONE_MOST);
+        same_places(k->ptrs, count);
+        k->reach = ptrs_reach(k->ptrs, count, k->size);
+        c->cut = c->cut || of.more || k->reach > ONE_MOST;
         k->looked = b_true;
         ScratchRelease(t);
     }
@@ -404,10 +455,9 @@ internal b32 may_be(Known const *k, Kind const *is) {
 /* A value read out of an object at ptrs[at], as a pointer: marks in its lowest bits taken off, where one to such a thing has
  * none. 0: it is none that can be believed. In a union, the one member whose type the chunk may be; if it may be
  * another too, or several of it, nobody can say which is there */
-internal u64 believed(Census const *c, KindPtr const *ptrs, u32 count, u32 at, u64 v) {
+internal u64 believed(Census const *c, KindPtr const *ptrs, u32 at, u64 v) {
     enum {
-        MARKS = 7,
-        NEAR = 1024 /* what may lie in the same place stands near it, in a table of very many, too */
+        MARKS = 7
     };
     u32 to = ptrs[at].to;
     if (v & MARKS && to != NO_KIND && !c->kinds[to].row && !(c->kinds[to].size & MARKS))
@@ -417,8 +467,8 @@ internal u64 believed(Census const *c, KindPtr const *ptrs, u32 count, u32 at, u
     u32 chunk = to == NO_KIND ? NO_KIND : chunk_of(c, v);
     if (chunk == NO_KIND || c->all[chunk].addr != v || !may_be(&c->all[chunk], &c->kinds[to]))
         return 0;
-    for (u32 i = at > NEAR ? at - NEAR : 0; i < count && i < at + NEAR; i++) {
-        if (!ptrs[i].maybe || ptrs[i].off != ptrs[at].off || ptrs[i].to == to || ptrs[i].to == NO_KIND)
+    for (u32 i = ptrs[at].same; i != at; i = ptrs[i].same) {
+        if (ptrs[i].to == to || ptrs[i].to == NO_KIND)
             continue;
         Kind const *other = &c->kinds[ptrs[i].to];
         if (may_be(&c->all[chunk], other) || fits_many(&c->all[chunk], other->size))
@@ -1157,9 +1207,8 @@ internal void read_all(Census *c, DwState *s, Proc *p, Follow const *items, u32 
     u8 *dst[BATCH];
     u32 len[BATCH], got[BATCH];
     for (u32 i = 0; i < count; i++) {
-        u64 size = c->kinds[items[i].kind].size;
         src[i] = items[i].addr;
-        len[i] = Read_Most(size, size * items[i].many);
+        len[i] = Read_Most(&c->kinds[items[i].kind], items[i].many);
         all += len[i];
         if (all > AT_ONCE && i) { /* (big ones: in two goes) */
             read_all(c, s, p, items, i, meet);
@@ -1243,7 +1292,7 @@ internal void read_all(Census *c, DwState *s, Proc *p, Follow const *items, u32 
                     continue;
                 }
                 if (v)
-                    v = believed(c, ptrs, ptr_count, q, v);
+                    v = believed(c, ptrs, q, v);
                 if (v != read && meet == meet_said && told_by_mark(c, v, ptrs[q].to))
                     continue;
                 if (v && !gone) {

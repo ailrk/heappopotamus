@@ -1347,6 +1347,13 @@ if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g toys/table.c -o "$t/table" 2> "$t/tab
     check "C by type: all that a table of 70,000 pointers leads to is known, in a global and in a block (140,000: $out)" '[ "$out" = 140000 ]'
 fi
 
+# in a union nobody can say which of two tables is there, but by the size of what they lead to
+if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g toys/unions.c -o "$t/unions" 2> "$t/unions.err"; then
+    out=$("$hp" index --after 3000 --types "$t/unions" 2> /dev/null |
+        awk -F"$tab" '$1 == "type" && $4 && $9 ~ /^(apple|bolt|pear|either|sized|cut)$/ { print $9 "=" $4 }' | sort | tr '\n' ' ')
+    check "C by type: of two tables in a union the one that is there, or none ($out)" '[ "$out" = "cut=1 either=1 pear=2000 sized=1 " ]'
+fi
+
 # near a type, each object has a box of its own (of a C program; a language that moves them: ghc)
 if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g toys/orders.c -o "$t/orders" 2> "$t/orders.err"; then
     out=$(python3 tests/boxes.py "$hp" order/ 10 "$t/orders" 2> "$t/boxes.seen")

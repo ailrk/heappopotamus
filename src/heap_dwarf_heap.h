@@ -11,12 +11,8 @@
 
 #define NO_KIND   (~0u)
 #define READ_MOST KB(64) /* of a chunk */
-#define ONE_MOST  MB(1)  /* and of a single object that is bigger: a table of 131,072 pointers */
-
-/* so much is read at once of objects of this size, `all` bytes of them */
-static inline u32 Read_Most(u64 size, u64 all) {
-    return (u32)Min(all, Max((u64)READ_MOST, Min(size, (u64)ONE_MOST)));
-}
+/* and of a single object that is bigger: a table of 131,072 pointers, and what may stand before it */
+#define ONE_MOST (MB(1) + KB(64))
 
 #define FROM_ROOT 0x80000000u
 /* malloc's own sizes, all one knows of a chunk that was there before: up to so much more than asked for */
@@ -37,6 +33,7 @@ typedef struct {
     u32 blocks; /* a queue's: it leads to a list of blocks, each with some of that kind, + 1; 0: it is none */
     b32 ring;   /* it stands where a list's last node leads back to, and that is no node */
     b32 table;  /* that list is a hash table, the pointer to its middle; head_at: its places less one */
+    u32 same; /* in a union: the next of the pointers at this place, and after the last the first; its own: there is no other */
 } KindPtr;
 
 /* something else in the object that has to be so for a pointer in it to be one */
@@ -72,8 +69,15 @@ typedef struct {
     b32 looked; /* its pointers are known */
     KindPtr *ptrs;
     u32 ptr_count;
+    u64 reach; /* they, and what says whether they are some, are before that */
     u64 count, bytes, chunks;
 } Kind;
+
+/* so much is read at once of so many of a kind, one after the other: of a big one as far as its pointers go */
+static inline u32 Read_Most(Kind const *k, u64 many) {
+    u64 all = many ? k->size * (many - 1) + k->reach : 0;
+    return (u32)Min(all, Max((u64)READ_MOST, Min(k->reach, (u64)ONE_MOST)));
+}
 
 typedef struct {
     u64 addr, size, born;
