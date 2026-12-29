@@ -148,10 +148,10 @@ else). Most programs hardly notice; a tight allocation loop runs
 hundreds of times slower. Full speed returns when you close the map.
 Starting the program from lopan costs far less.
 
-Attach to a program that allocates millions of times a second, and some
-events are lost at the start (`lost` in the statistics). Blocks whose end
-was among them stay on the map though they were freed: a few hundred of
-10,000 were seen. At a usual pace there were none.
+If a program allocates faster than heappopotamus can take it in, events are
+lost (`lost` in the statistics). Blocks whose end was among them stay on the
+map though they were freed, and the map says so at its top. Open it anew
+then. On four processors 24 threads that did nothing else lost none, 64 did.
 
 By call site, a program with very many small blocks also costs memory:
 heappopotamus can take many times as much as the program at its peak. For a
