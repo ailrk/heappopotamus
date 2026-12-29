@@ -374,9 +374,9 @@ b32 Alloc_RuntimeFunction(String8 name) {
 /* each function's name in an ELF file: into `out`, a name a line; sections: its sections' names, too */
 internal void elf_functions(Arena *arena, String8 path, Out *out, b32 sections) {
     ArenaTemp t = ScratchGet(&arena, 1);
-    ElfFile file = Elf_ReadPath(t.arena, path);
-    for (ElfSymbols it = { .file = &file }; Elf_NextSymbol(&it);)
-        if (it.is_function) {
+    ElfFile file = Elf_OpenPath(t.arena, path);
+    for (ElfSymbols it = Elf_Symbols(&file, b_false); Elf_NextSymbol(&it);)
+        if (it.type == STT_FUNC) {
             OutStr(out, it.name);
             OutStr(out, Str8Lit("\n"));
         }
@@ -385,17 +385,19 @@ internal void elf_functions(Arena *arena, String8 path, Out *out, b32 sections) 
         OutStr(out, name);
         OutStr(out, Str8Lit("\n"));
     }
+    Elf_Close(&file);
     ScratchRelease(t);
 }
 
 u64 Elf_Symbol(String8 path, String8 name, b32 *fixed) {
     ArenaTemp t = ScratchGet(0, 0);
-    ElfFile file = Elf_ReadPath(t.arena, path);
+    ElfFile file = Elf_OpenPath(t.arena, path);
     u64 found = 0;
     *fixed = Elf_Fixed(&file);
-    for (ElfSymbols it = { .file = &file }; !found && Elf_NextSymbol(&it);)
+    for (ElfSymbols it = Elf_Symbols(&file, b_false); !found && Elf_NextSymbol(&it);)
         if (Str8Match(it.name, name))
             found = it.value;
+    Elf_Close(&file);
     ScratchRelease(t);
     return found;
 }
