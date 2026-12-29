@@ -2048,6 +2048,17 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
     else
         skip "attach: many threads (toys/threads.c could not be built: $(head -1 "$t/threads.log"))"
     fi
+    # attached while 24 threads allocate as fast as they can: the ring is read from the first probe on (toys/fast.c)
+    if ${CC:-cc} -O1 -g -o "$t/fast" toys/fast.c -lpthread 2> "$t/fast.log"; then
+        "$t/fast" &
+        fast=$!
+        sleep 1
+        out=$(timeout 60 "$att" index --after 500 --pid "$fast" 2>&1 > /dev/null | tail -1)
+        check "attach: 24 threads that do nothing but allocate, and no event is lost ($out)" 'echo "$out" | grep -q " 0 events lost"'
+        kill "$fast" 2> /dev/null
+    else
+        skip "attach: at full speed (toys/fast.c could not be built: $(head -1 "$t/fast.log"))"
+    fi
     # a heap over 1 GB, of which next to nothing is touched, is read whole
     printf '#include <stdlib.h>\n#include <sys/prctl.h>\n#include <unistd.h>\nstruct Block { struct Block *next; char rest[99992]; } *all;\nint main(void) { prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0); for (int i = 0; i < 11300; i++) { if (i == 11000) sleep(2); struct Block *b = malloc(sizeof(*b)); b->next = all; all = b; if (i > 11000) usleep(10000); } sleep(60); }\n' > "$t/big_heap.c"
     if ${CC:-cc} -O1 -g -o "$t/big_heap" "$t/big_heap.c" 2> /dev/null; then

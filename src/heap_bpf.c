@@ -109,6 +109,7 @@ internal void take_up_to_now(void *ctx) {
     b->until = (u64)now.tv_sec * 1000000000ull + (u64)now.tv_nsec + 20000;
     ring_buffer__consume(b->ring);
     flush(b);
+    Model_Lost(b->model, Bpf_Lost(b));
     pthread_mutex_unlock(&b->poll_lock);
 }
 
@@ -169,7 +170,25 @@ global Probe const g_probes[] = {
 internal struct bpf_link *attach_one(struct bpf_program *prog, i32 pid, char const *path, char const *func, u64 cookie,
                                      b32 ret, b32 multi);
 
+/* the ring read from now on; false, with *error, if it can't be */
+internal b32 reader_in(Bpf *b, Arena *arena, String8 *error) {
+    b->ring = ring_buffer__new(bpf_map__fd(bpf_object__find_map_by_name(b->obj, "events")), on_event, b, 0);
+    if (!b->ring) {
+        *error = Str8F(arena, "no ring for the probes: %s", strerror(errno));
+        return b_false;
+    }
+    b->stop = b_false;
+    pthread_create(&b->thread, 0, bpf_main, b);
+    return b_true;
+}
+
 internal void probes_out(Bpf *b) {
+    if (b->ring) {
+        __atomic_store_n(&b->stop, b_true, __ATOMIC_RELEASE);
+        pthread_join(b->thread, 0);
+        ring_buffer__free(b->ring);
+        b->ring = 0;
+    }
     for (u32 i = 0; i < b->link_count; i++)
         bpf_link__destroy(b->links[i]);
     b->link_count = 0;
@@ -225,6 +244,12 @@ internal b32 probes_in(Bpf *b, Proc *p, String8 const *paths, u32 path_count, b3
     u32 zero = 0;
     u64 target = (u64)Proc_Pid(p);
     bpf_map_update_elem(b->config_fd, &zero, &target, BPF_ANY);
+    /* Read before the first probe is in: they go in one after the other, and until the last is there a program that allocates
+     * without rest has filled the ring. What is lost then may be the end of a block seen born, which would stay on the map */
+    if (!reader_in(b, arena, error)) {
+        probes_out(b);
+        return b_false;
+    }
 
     /* glibc's malloc family, in the C library */
     char *cpath = 0;
@@ -250,6 +275,7 @@ internal b32 probes_in(Bpf *b, Proc *p, String8 const *paths, u32 path_count, b3
                 if (g_probes[i].needed) {
                     *error = Str8F(arena, "no probe on %s (%.*s)", g_probes[i].func, Str8Expand(tried));
                     probes_out(b);
+                    Model_Forget(b->model); /* (what those that were in have seen: its end may come while none is) */
                     return b_false;
                 }
                 continue;
@@ -428,13 +454,6 @@ Bpf *Bpf_Attach(Proc *p, Model *m, String8 const *files, u32 nfiles, Arena *aren
     }
     spec_probes_in(b, p, files, nfiles, b->multi, arena);
     Bpf_SetLibc(b, p);
-    b->ring = ring_buffer__new(bpf_map__fd(bpf_object__find_map_by_name(b->obj, "events")), on_event, b, 0);
-    if (!b->ring) {
-        *error = Str8F(arena, "no ring for the probes: %s", strerror(errno));
-        Bpf_Detach(b);
-        return 0;
-    }
-    pthread_create(&b->thread, 0, bpf_main, b);
     Model_FedBy(m, take_up_to_now, b);
     return b;
 }
@@ -523,13 +542,7 @@ u64 Bpf_Lost(Bpf *b) {
 void Bpf_Detach(Bpf *b) {
     if (!b)
         return;
-    if (b->ring) {
-        Model_FedBy(b->model, 0, 0);
-        __atomic_store_n(&b->stop, b_true, __ATOMIC_RELEASE);
-        pthread_join(b->thread, 0);
-    }
-    if (b->ring)
-        ring_buffer__free(b->ring);
+    Model_FedBy(b->model, 0, 0);
     probes_out(b);
     pthread_mutex_destroy(&b->poll_lock);
     ArenaRelease(b->arena);

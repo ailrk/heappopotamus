@@ -52,6 +52,7 @@ struct Model {
     pthread_mutex_t lock;
     b32 stop;
     u64 start_ns;                 /* when events started (no ring: given) */
+    u64 lost_told;                /* events lost, in all, as last told (Model_Lost) */
     void (*up_to_now)(void *ctx); /* no ring: how whoever feeds it takes all the program has done (Model_FedBy) */
     void *fed_ctx;
     ChunkTable chunks;
@@ -259,6 +260,7 @@ internal void model_forget(Model *m) {
     m->stats.live = 0;
     m->stats.live_bytes = 0;
     m->stats.left_out = 0;
+    m->stats.lost = 0;
     m->stats.brks = 0;
     m->stats.brk_stack = 0;
     m->stats.brk_at = 0;
@@ -440,6 +442,16 @@ u32 Model_Seed(Model *m, Chunk const *chunks, u32 count, u64 left_out) {
         m->stats.version++;
     pthread_mutex_unlock(&m->lock);
     return added;
+}
+
+void Model_Lost(Model *m, u64 lost) {
+    pthread_mutex_lock(&m->lock);
+    if (lost != m->lost_told) { /* (less than before: it is counted anew) */
+        m->stats.lost += lost > m->lost_told ? lost - m->lost_told : lost;
+        m->lost_told = lost;
+        m->stats.version++;
+    }
+    pthread_mutex_unlock(&m->lock);
 }
 
 void Model_Stop(Model *m) {
