@@ -66,8 +66,15 @@ class Session:
         return list(dict.fromkeys(unescape(f[4]) for f in self.page(kind, "1", "values")[1] if len(f) > 4 and f[4].startswith("o@")))
 
     def panel(self, kind, row=0):
-        keys = self.rows(kind)
-        return self.page(kind, "1", "values", "panel", keys[row]) if row < len(keys) else ("", [])
+        """an object's panel; if the heap was collected as it was read, as the panel says, at the next look"""
+        for _ in range(10):
+            keys = self.rows(kind)
+            said = self.page(kind, "1", "values", "panel", keys[row]) if row < len(keys) else ("", [])
+            if "it is read again at the next look" not in said[0]:
+                break
+            time.sleep(0.5)
+            self.look()
+        return said
 
     def end(self):
         self.p.stdin.write(b"quit\t0\n")
