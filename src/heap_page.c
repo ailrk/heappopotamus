@@ -4025,15 +4025,46 @@ typedef struct {
     Map *map;
     Proc *p;
     Whose *whose;
-    TypeSource from; /* by type, of a C program: who says which thing an address is in */
+    TypeSource from; /* by type: who says which thing an address is in */
     b32 things;
+    /* a runtime is asked once for all of them (places_ask) */
+    u64 *asked;
+    Object *in;
+    Field *field_of;
+    ObjectLife *life;
+    u32 count;
 } Places;
 
 internal Places places_of(Map *map, Proc *p, Whose *whose, Arena *arena) {
     Build *b = &map->builds[map->cur];
     Places of = { .map = map, .p = p, .whose = whose };
-    of.things = !b->bucket_of && Source_Of(b->look, p, arena, &of.from) && !of.from.rt;
+    of.things = !b->bucket_of && Source_Of(b->look, p, arena, &of.from) && (!of.from.rt || of.from.rt->objects_at);
     return of;
+}
+
+/* Whose these are, by a runtime's word: each question may cost it a reading of its heap, so it is one for all, in the moment the page
+ * is made in, as what stands there is. What the search found may be gone by now: then it is nobody's, or what is there now */
+internal void places_ask(Places *of, Arena *arena, SearchHit const *hits, u32 count) {
+    if (!of->things || !of->from.rt || !count)
+        return;
+    of->asked = PushArray(arena, u64, count);
+    of->in = PushArray(arena, Object, count);
+    of->field_of = PushArray(arena, Field, count);
+    of->life = PushArray(arena, ObjectLife, count);
+    of->count = count;
+    for (u32 i = 0; i < count; i++)
+        of->asked[i] = hits[i].addr;
+    for (u32 at = 0; at < count; at += RUNTIME_ADDRS)
+        (void)Source_ObjectsAt(&of->from, arena, of->asked + at, Min(count - at, (u32)RUNTIME_ADDRS), of->in + at,
+                               of->field_of + at, of->life + at);
+}
+
+/* the object of a runtime a place is in, as places_ask was told; ~0: in none */
+internal u32 object_asked(Places const *of, u64 addr) {
+    for (u32 i = 0; i < of->count; i++)
+        if (of->asked[i] == addr)
+            return of->in[i].key.size ? i : ~0u;
+    return ~0u;
 }
 
 /* A field as its writer knows it: `name`, not `name.(anonymous)._M_local_buf`. What has no name is passed over, and at a name that
@@ -4065,6 +4096,17 @@ internal String8 without_arguments(Arena *arena, String8 type) {
  * thing itself. room: where it is longer, what a type is made of is left out */
 internal String8 thing_at(Places const *of, Arena *arena, u64 addr, usize room, HeapObject *it) {
     HeapObject there;
+    if (of->things && of->from.rt) {
+        u32 at = object_asked(of, addr);
+        if (at == ~0u)
+            return Str8(0, 0);
+        *it = of->in[at];
+        String8 type = key_name(of->map, arena, it->key), field = of->field_of[at].name;
+        b32 item = field.size && field.str[0] == '[';
+        if (!field.size || (item && field.str[field.size - 1] == ']'))
+            return type; /* (one of a row: which one, how far in it is says) */
+        return Str8F(arena, "%.*s%s%.*s", Str8Expand(type), item ? "" : ".", Str8Expand(field));
+    }
     if (!of->things || !Source_ObjectAt(&of->from, arena, addr, &there) || !there.key.size ||
         !Source_ValueAt(&of->from, arena, there.key, there.addr, there.mark, there.when, it))
         return Str8(0, 0);
@@ -4109,6 +4151,22 @@ internal String8 place_in(Places const *of, Arena *arena, u64 addr, u32 room) {
     Look const *look = of->map->builds[of->map->cur].look;
     String8 name = Whose_Name(of->whose, Whose_At(of->whose, addr)), behind = Str8(0, 0);
     i64 at = Look_ChunkAt(look->chunks, look->count, addr);
+    HeapObject own;
+    String8 object = of->from.rt ? thing_at(of, arena, addr, PLACE_IN, &own) : Str8(0, 0);
+    if (object.size) {
+        /* (how big the object is, not the block it shares with others) */
+        String8 far = addr < own.addr               ? Str8Lit("in front of it")
+                      : addr - own.addr >= own.size ? Str8Lit("in what it keeps apart")
+                                                    : Str8F(arena, "+%llu", (unsigned long long)(addr - own.addr));
+        b32 dead = of->life[object_asked(of, addr)] == Life_Dead;
+        behind = Str8F(arena, ", %.*s, %.*s%s", Str8Expand(Map_SizeText(arena, own.size)), Str8Expand(far),
+                       dead ? ", not used any more" : "");
+        name = cut_to(arena, one_line(arena, object),
+                      room > behind.size + 8 ? room - (u32)behind.size
+                      : room                 ? 8
+                                             : PLACE_IN);
+        return Str8Cat2(arena, name, behind);
+    }
     if (Look_IsPage(look, at)) /* (which object of it, is not known without asking for all) */
         return room ? cut_to(arena, name, room) : name;
     if (at >= 0 && !Str8HasPrefix(look->sites[look->site[at]].name, Str8Lit(SITE_STACKS))) {
@@ -4171,6 +4229,7 @@ b32 Map_TextPanel(Map *map, Proc *p, SearchText const *of, HeapSearch *places, W
         SearchHit *hits = PushArray(arena, SearchHit, PLACES);
         u32 n = Search_Hits(places, 0, PLACES, hits);
         Places in = places_of(map, p, whose, arena);
+        places_ask(&in, arena, hits, n);
         for (u32 i = 0; i < n; i++) {
             pen_to(&pen, 0);
             panel_pointer(&pen, map, p, hits[i].addr, Str8(0, 0));
@@ -4437,6 +4496,7 @@ b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, Strin
     SearchHit *rows = PushArray(arena, SearchHit, FOUND_ROWS);
     Places in = places_of(map, p, of->whose, arena);
     u32 count = found_rows(of, (k - 1) * FOUND_ROWS, FOUND_ROWS, rows);
+    places_ask(&in, arena, rows, count);
     if (count)
         pen_columns(&pen, Str8F(arena, "%-16s%-*s%-*s%s", "at", IN + 2, "in", THERE + 2, "what stands there", "as"));
     for (u32 i = 0; i < count; i++) {
@@ -4525,6 +4585,7 @@ b32 Map_FoundPanel(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, 
         pen_line(&pen, Str8Lit("(it can't be read any more)"), Paint_Comment);
     }
     Places in = places_of(map, p, of->whose, arena);
+    places_ask(&in, arena, &hit, 1);
     pen_part(&pen, Str8Lit("place"));
     pen_to(&pen, 0);
     panel_pointer(&pen, map, p, hit.addr, Str8(0, 0));

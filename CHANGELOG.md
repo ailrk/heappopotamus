@@ -13,6 +13,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   address, `0x55555555a650`, shows who holds it. What you look for is written
   nowhere. Also for a program you attached to: what it has in swap is left
   there, and the page says how much that is.
+  By type, in Python, Haskell, Go, Java, .NET and Node.js each place is told by the
+  object it is in, with its field (`Account.number, 32 B, +16`), and beside it
+  stands who holds that.
 - **What you chose stays marked** when you go to another grain, with lopan 0.11: a
   struct's chunks among all others by address, or whose call site they are. And `g`
   says what is missing where `type` can't be had.

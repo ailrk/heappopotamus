@@ -24,6 +24,22 @@ failed=""
 checks=0
 skipped=""
 
+# whose_address NAME RUNTIME WORD=ROW PROGRAM...: runtimes/NAME.c says of any word of an object whose it is (tests/objects_at.py), and
+# what is looked for in the memory is told by that (tests/found_type.py)
+whose_address() {
+    name=$1 runtime=$2 row=$3
+    shift 3
+    if ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc -DRUNTIME_FILE="\"../runtimes/$name.c\"" -DRUNTIME_IS="$runtime" \
+        tests/at_any_rt.c -o "$t/at-$name.so" 2> "$t/at.err"; then
+        out=$(python3 tests/objects_at.py "$hp" "$name" "$t/at-$name.so" "" 0 "$@" 2>&1)
+        check "$name: whose an address is, wherever in the object, and in which field ($out)" '[ -z "$out" ]'
+    else
+        check "$name: whose an address is: the test is built ($(grep -m1 error "$t/at.err"))" false
+    fi
+    out=$(python3 tests/found_type.py "$hp" "$row" "$@" 2>&1)
+    check "$name: what is looked for in its memory is told by the object it is in ($out)" '[ -z "$out" ]'
+}
+
 # each pattern (an extended regular expression) is on some line of a file: what is missing, said
 has_all() {
     file=$1
@@ -476,6 +492,7 @@ if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x 
         out=$(python3 tests/java_types.py "$hp" "$jbin/java" "$t/shop" "$t/tills.jar" $flags 2>&1)
         check "jvm${flags:+ ($flags)}: by type: each class's number, whose it is, its fields, what holds what, a leak ($out)" '[ -z "$out" ]'
     done
+    whose_address jvm Runtime_Jvm 'customer-299=byte\[\], 32 B, \+16 ' "$jbin/java" -Xmx256m -cp "$t/shop:$t/tills.jar" com.example.shop.Shop
     # one that allocates without a pause: found at a first look, and no row of two objects. (The runtime without the sanitizers:
     # with them it is too slow for the time between two collections)
     mkdir -p "$t/quick"
@@ -601,6 +618,7 @@ if command -v go > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/toy-go" 
     # by type: so many of each, single ones with their fields, what holds them; what `append` left behind said apart
     out=$(python3 tests/go_types.py "$hp" "$t/toy-go" "$t/toy-go-nodwarf" 2>&1)
     check "go: the heap by type ($out)" '[ -z "$out" ]'
+    whose_address go Runtime_Go 'person-49=string, 9 B, \+0 ' "$t/toy-go"
     # one that collects hundreds of times a second: found at a first look, and each number right, whatever came or went
     # meanwhile. (With the runtime as it is given out: with the sanitizers it is ten times too slow for that)
     mkdir -p "$t/quick"
@@ -707,6 +725,7 @@ if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null
     left_out node JavaScript "V8 heap: " "$(command -v "$node")" toys/node/toy.js
     out=$(python3 tests/moves.py "$hp" "^V8 heap: " "$(command -v "$node")" toys/node/toy.js 2>&1)
     check "node: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
+    AT_TYPES=15 whose_address node Runtime_Node 'customer-299=string, 32 B, \+16 ' "$(command -v "$node")" toys/node/shop/shop.js
     out=$(python3 tests/node_types.py "$hp" "$(command -v "$node")" 2>&1)
     check "node: by type: each class's number, as V8 counts it, whose it is, every kind of value, what holds what, a leak ($out)" '[ -z "$out" ]'
     out=$(python3 tests/node_torn.py "$hp" "$(command -v "$node")" 2>&1)
@@ -787,6 +806,7 @@ if command -v dotnet > /dev/null && reads dotnet "$(dotnet --list-runtimes 2>/de
         ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -fPIC -shared runtimes/dotnet.c -o "$t/objects-rt/dotnet.so" 2>> "$t/objects.log"; then
         out=$(OBJECTS_RUNTIMES="$t/objects-rt" python3 tests/types_dotnet.py "$hp" "$t/objects" "$(command -v dotnet)" "$t/dotnet-types/out/Types.dll" "$t/dotnet-types.log" 2>&1)
         check "dotnet: its heap by type, each counted, and the fields of single objects ($out)" '[ -z "$out" ]'
+        whose_address dotnet Runtime_Dotnet 'owner-299=string\.text, [0-9]+ B, \+12 ' "$(command -v dotnet)" "$t/dotnet-types/out/Types.dll"
     else
         skip "dotnet: by type (the toy or the test did not build)"
     fi
@@ -1789,6 +1809,12 @@ if [ -x "$dist/toy-hs-types-map" ] && command -v python3 > /dev/null &&
     ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc tests/ghc_rt.c -o "$t/ghc-told.so" 2> "$t/ghc-told.err"; then
     out=$(python3 tests/hs_made.py "$hp" "$t/ghc-told.so" "$dist/toy-hs-types" "$dist/toy-hs-types-map" 2>&1)
     check "haskell: the lines that made its values, and without GHC's table what would tell them ($out)" '[ -z "$out" ]'
+    for how in "" --nonmoving-gc; do
+        out=$(GHCRTS=$how python3 tests/objects_at.py "$hp" ghc "$t/ghc-told.so" main:Main.Account 3000 "$dist/toy-hs-types" 2>&1)
+        check "haskell: whose an address is, wherever in the object, and in which field${how:+, $how} ($out)" '[ -z "$out" ]'
+    done
+    out=$(python3 tests/found_type.py "$hp" haskell "$dist/toy-hs-types" 2>&1)
+    check "found: in a Haskell heap by the object and its field ($out)" '[ -z "$out" ]'
     out=$(python3 tests/by_line.py "$hp" "$dist/toy-hs-types" "$dist/toy-hs-types-map" "$(command -v python3)" 2>&1)
     check "by call site: a runtime's objects by module and line, the same boxes without debug info ($out)" '[ -z "$out" ]'
 elif [ -s "$t/ghc-told.err" ] && grep -q "error" "$t/ghc-told.err"; then
@@ -1824,6 +1850,8 @@ if command -v python3 > /dev/null && python3 -c 'import sys; sys.exit(not (3, 12
     check "python by address: a line is a reference, no letters, hashes or leftovers that read like an address ($out)" '[ -z "$out" ]'
     out=$(python3 tests/py_edit.py "$hp" "$(command -v python3)" 2>&1)
     check "python by type: what is changed on a page is seen at the next question ($out)" '[ -z "$out" ]'
+    out=$(python3 tests/found_type.py "$hp" python "$(command -v python3)" toys/objects.py 2>&1)
+    check "found: in a Python heap by the object and its field ($out)" '[ -z "$out" ]'
     # its threads replace the objects while they are read
     out=$(python3 tests/moment.py "$hp" 10 "$(command -v python3)" toys/churn.py 2>&1)
     code=$?
@@ -1836,6 +1864,10 @@ if command -v python3 > /dev/null && python3 -c 'import sys; sys.exit(not (3, 12
         check "python: the lines that make a class' objects, and with tracemalloc how many each ($out)" '[ -z "$out" ]'
         out=$(python3 tests/py_rows.py "$hp" "$(command -v python3)" "$t/python-told.so" 2>&1)
         check "python by type: a type's rows come to its bytes ($out)" '[ -z "$out" ]'
+        for how in "" malloc debug; do
+            out=$(PYTHONMALLOC=$how python3 tests/objects_at.py "$hp" python "$t/python-told.so" __main__.Slotted 1000 "$(command -v python3)" toys/objects.py 2>&1)
+            check "python: whose an address is, wherever in the object, and in which field${how:+, PYTHONMALLOC=$how} ($out)" '[ -z "$out" ]'
+        done
         out=$(python3 tests/py_fails.py "$hp" "$(command -v python3)" "$t/python-told.so" 2>&1)
         check "python by type: a program that can't be read now and then breaks nothing ($out)" '[ -z "$out" ]'
     else

@@ -378,7 +378,9 @@ Type a word or a number in the search (`/`): the last row, `"word" in all of its
 memory`, leads to the program's own box, and `o` there opens the tab `found`: a row
 for each place, with what stands around it and what it is in, the freed ones
 last once all is read; above them how many are whose; beside a place the
-whole text and the way to the chunk. `Order` finds just that, `order` also
+whole text and the way to the chunk. By type it is in an object,
+`Account.number, 32 B, +16`, and beside it stands who holds that (not in Erlang,
+OCaml and PHP). `Order` finds just that, `order` also
 `ORDER`. A whole number is looked for as an integer and as a float, in 4 and in 8
 bytes. Pairs of hexadecimal digits, `de ad be ef`, are looked for as bytes and, as
 they may be meant so, as text: one part of the page under the other. An address of
