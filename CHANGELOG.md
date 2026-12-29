@@ -21,7 +21,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   12 s ago`. A big heap is read only now and then, and nothing told you.
 - **A C, C++ or Rust program that ends is read by type once more**, and what the map
   then shows was never freed. It was the last reading before, of a big program many
-  seconds old. Its other threads stand still from its end on; they ran on.
+  seconds old. Its other threads stand still from its end on; they ran on. By call
+  site, what nothing points to is asked once more then, too.
 - A program that was killed stays on the map by type, as it last was; it went to by
   call site.
 - By call site, pick a block or a chunk, and a line from who holds it ends at that
