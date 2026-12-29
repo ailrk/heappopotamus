@@ -104,6 +104,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - The tab of all texts showed the filler at the end of arm64 code as text, on machines with pages of 64 KB.
 - **A thread's stack that you chose stays that thread's.** In a program whose threads come
   and go, its box became another thread's once the first had ended.
+- **How tight a C, C++ or Rust type's objects lie is right for those from before you
+  attached, too.** They were counted with malloc's room, 40 bytes for one of 32.
 
 ## Unreleased
 
