@@ -1353,6 +1353,10 @@ internal void exec_seen(Session *s) {
         return;
     s->execs = execs;
     texts_drop(s); /* they were the other's */
+    if (s->halts && Halts_Another(s->halts))
+        say(s, Str8Lit("."),
+            Str8Lit("another program runs in its place: what the one before was to be halted at isn't waited for any "
+                    "more"));
     s->another_chosen = !s->unchosen;
     s->types_seen = b_false;
     if (s->unchosen) { /* what was chosen for the first one: a wrapper has no runtime, what it starts may */

@@ -253,6 +253,22 @@ for _ in range(3):
     s.look()
 s.end()
 
+# another program runs in its place: a box's condition was the first one's, `freed twice` is asked of whichever it is
+if not attached:
+    s = Source("site", "again")
+    expect("a limit far away", s.set("site-entry_new", 1, "1000000")[0] == "1" and s.set(".", 0, "yes")[0] == "1")
+    end = time.time() + 15
+    while time.time() < end and not any("isn't waited for any more" in l for l in s.told):
+        s.look()
+        time.sleep(0.05)
+    expect("that is said", any("another program runs in its place" in l and "isn't waited for" in l for l in s.told), s.told)
+    time.sleep(0.5)
+    s.look()
+    expect("and so in the tab", re.search(r"so many live +no", s.tab("site-entry_new")[0]), s.tab("site-entry_new")[0])
+    expect("but what is the program's own", re.search(r"yes", s.tab(".")[0]), s.tab(".")[0])
+    expect("and the new one can be halted", s.set("site-entry_new", 0, "yes")[0] == "1" and s.until_halt())
+    s.end()
+
 # in a pause that held nothing: from the halt on it is of that moment
 s = Source("site")
 s.look()
