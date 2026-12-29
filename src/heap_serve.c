@@ -279,6 +279,7 @@ typedef struct {
     b32 ended_told;           /* the program's end, told */
     b32 end_read;             /* and that it is being read by type: it is told when that is through */
     b32 ended_still;          /* it has ended, and its other threads were stopped, for good */
+    b32 ended_tried;          /* that was tried */
     /* index-delta: what the window was sent last */
     Arena *owners_arena;
     Owners owners;
@@ -867,7 +868,7 @@ internal void session_close(Session *s) {
     s->version = 0; /* another program: the next index is whole */
     s->lost_told = 0;
     s->unheld_end = b_false;
-    s->ended_told = s->end_read = s->ended_still = b_false;
+    s->ended_told = s->end_read = s->ended_still = s->ended_tried = b_false;
     s->kinds_told = b_false;
     MemZero(&s->vis, sizeof(s->vis));
     s->view_new = b_false;
@@ -1014,6 +1015,20 @@ internal void another_say(Session *s) {
                     "while it runs"));
 }
 
+/* Only the thread that ended the program waits: the others would run on, and what they get would be taken for what it left. They
+ * stand from here on, as they would have ended then, and what they did so far is taken. One that stands in the middle of telling
+ * what it did would keep all that came after from being read: they are let go for a moment then, and stopped again */
+internal b32 stand_still(Session *s) {
+    for (u32 i = 0; i < 50 && Proc_Pause(s->proc); i++) {
+        if (Model_Settle(s->model))
+            return b_true;
+        Proc_Resume(s->proc);
+        struct timespec ts = { 0, 1000000 };
+        nanosleep(&ts, 0);
+    }
+    return b_false;
+}
+
 /* rebuilt if anything could have changed; true if the map did */
 internal b32 session_refresh(Session *s) {
     ModelStats st = Model_Stats(s->model);
@@ -1040,15 +1055,13 @@ internal b32 session_refresh(Session *s) {
         another_say(s);
         Look_Release(s->look);
         s->look = Look_Take(s->watch);
-        if (s->look->held && s->look->alive && !s->ended_still) {
-            /* Only the thread that ended it waits: the others would run on, and what they get would be taken for what it left.
-             * They stand from here on, as they would have ended then, and what they did so far is taken */
-            s->ended_still = b_true;
-            Proc_Pause(s->proc);
-            Model_Settle(s->model);
+        if (s->look->held && s->look->alive && !s->ended_tried) {
+            s->ended_tried = b_true;
+            s->ended_still = stand_still(s);
             Look_Release(s->look);
             s->look = Look_Take(s->watch);
         }
+        s->look->still = s->ended_still;
         unheld_say(s);
     }
     /* By site says most at first sight: who allocated what. But chunks found by walking (a program
@@ -1178,6 +1191,9 @@ internal b32 session_refresh(Session *s) {
     if (!s->ended_told && (Proc_Held(s->proc) || !Proc_Alive(s->proc))) {
         say(s, Str8Lit("."),
             !Proc_Held(s->proc) ? Str8Lit("the program is gone: the map is as it last was")
+            : !s->ended_still
+                ? Str8Lit("the program has ended and waits, but some of its threads could not be stopped: "
+                          "they run on, and what they do is on the map, too")
             : end == MapEnd_Reading
                 ? Str8Lit("the program has ended and waits, its memory as it left it, which is read "
                           "by type once more now. You can close the map meanwhile")
