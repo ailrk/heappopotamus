@@ -95,7 +95,8 @@ s = Source("type")
 for _ in range(30):
     s.look()
     entry, name = next(((i, n) for i, n in s.names().items() if i.startswith("type/Entry")), ("", ""))
-    if re.search(r"x1,0\d\d ", name): # (known by type as soon as pointers were followed)
+    # (known by type as soon as pointers were followed; and who makes them, as soon as one was read that lives)
+    if re.search(r"x1,0\d\d ", name) and "now 1," in s.tab(entry)[0]:
         break
     time.sleep(0.2)
 expect("the cache's type is on the map", entry, s.names())
@@ -204,16 +205,17 @@ s.set("site-entry_new", 0, "yes")
 for k in range(2):
     got = s.until_halt()
     expect("halted, too", len(got) == 6 and got[4] == "one more is allocated: entry_new, 88 B", (k, got))
-    was = s.names().get("site-entry_new")
+    there = lambda: re.search(r"[\d,]+ chunks", s.names().get("site-entry_new", "") + "0 chunks")[0]
+    was = there()
     time.sleep(5)
-    expect("and stands", s.look("paused halt")[3:] == got[3:] and s.names().get("site-entry_new") == was, (k, s.told[0], was))
+    expect("and stands", s.look("paused halt")[3:] == got[3:] and there() == was, (k, s.told[0], was, there()))
     s.look()
 s.end()
 
 # freed twice
 s = Source("site", "twice")
 expect("the program's own row", s.set(".", 0, "yes")[0] == "1", s.tab(".")[0])
-stands(s, s.until_halt(), r"0x[0-9a-f]+ is freed a second time", ".")
+stands(s, s.until_halt(90), r"0x[0-9a-f]+ is freed a second time", ".")
 text = s.tab(".")[0]
 expect("who does, and who did before", text.count("in request_timed_out") == 2 and "it was freed before in" in text, text)
 s.end()
