@@ -1,0 +1,282 @@
+/*
+ * A program held: every thread of it stands still until it is let go (the real pause; Proc_Pause is for the moment of a
+ * write). By ptrace, for what happens if heappopotamus is killed: the kernel lets go of all that it traced, where a SIGSTOP
+ * would leave the user's program stopped for good.
+ *
+ * Whoever traces is a thread, not a process. So one is started for each halt, and to let go is for it to end: the kernel then
+ * lets go of every thread, also of one that was asked to stop and hasn't yet, and a signal that a thread was stopped with
+ * reaches it. It is the way it goes if heappopotamus dies, and the only one there is.
+ *
+ * Which threads are held is asked of the kernel, round after round, and not kept: threads begin, end, and start another program
+ * in the place of all (exec) while we go round.
+ */
+#define _GNU_SOURCE
+#include "heap.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <string.h>
+#include <sys/ptrace.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define HALT_MS 1000 /* a thread that hasn't stopped by then: none is held */
+#define REAP_MS 50   /* so often it is asked whether one that is held has ended */
+
+struct Halt {
+    Arena *arena;
+    i32 pid;
+    i32 tracer; /* the thread that holds it */
+    pthread_t thread;
+    pthread_mutex_t lock;
+    pthread_cond_t moved;
+    enum {
+        Halt_Begins,
+        Halt_Holds,
+        Halt_Fails,
+        Halt_Over
+    } state;
+    b32 ours;      /* a child of heappopotamus' own */
+    b32 wanted;    /* until it is to be let go */
+    u64 until_ms;  /* let go then, if nobody has said more */
+    String8 error; /* why it couldn't be held */
+};
+
+typedef struct {
+    char state; /* `t`: stopped, for whoever traces it; 0: it is gone */
+    i32 tracer; /* 0: nobody */
+    u32 threads;
+} ThreadIs;
+
+/* (a file of /proc says that it is empty: read until its end) */
+internal String8 proc_text(Arena *arena, String8 path) {
+    int fd = open(Str8CStr(arena, path), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return Str8(0, 0);
+    String8 text = OS_ReadAll(arena, fd);
+    close(fd);
+    return text;
+}
+
+/* a line of a /proc status file, what stands behind its name */
+internal String8 status_line(String8 status, String8 name) {
+    usize at = Str8FindSubstr(status, name);
+    if (at == STR8_NOT_FOUND)
+        return Str8(0, 0);
+    String8 rest = Str8Skip(status, at + name.size);
+    return Str8Trim(Str8Eat(&rest, '\n'));
+}
+
+internal ThreadIs thread_is(Arena *arena, i32 pid, i32 tid) {
+    ThreadIs is = { 0 };
+    String8 status = proc_text(arena, Str8F(arena, "/proc/%d/task/%d/status", pid, tid));
+    String8 state = status_line(status, Str8Lit("\nState:"));
+    if (!state.size)
+        return is;
+    is.state = (char)state.str[0];
+    is.tracer = (i32)Str8ToU64(status_line(status, Str8Lit("\nTracerPid:")), 10);
+    is.threads = (u32)Str8ToU64(status_line(status, Str8Lit("\nThreads:")), 10);
+    return is;
+}
+
+internal String8 name_of(Arena *arena, i32 pid) {
+    String8 name = Str8Trim(proc_text(arena, Str8F(arena, "/proc/%d/comm", pid)));
+    return name.size ? name : Str8Lit("another program");
+}
+
+typedef enum {
+    Round_All,
+    Round_Some,
+    Round_Fails
+} Round;
+
+/* Each thread asked for once; those not held are told to stop. All: every one that there was is held */
+internal Round round_go(Halt *h, String8 *error) {
+    ArenaTemp t = ScratchGet(&h->arena, 1);
+    OS_DirEntries tasks = OS_DirListKinds(t.arena, Str8F(t.arena, "/proc/%d/task", h->pid));
+    Round r = Round_All;
+    u32 there = 0, said = 0;
+    if (!tasks.count) {
+        *error = Str8Lit("the program has ended");
+        r = Round_Fails;
+    }
+    for (u32 i = 0; i < tasks.count && r != Round_Fails; i++) {
+        i32 tid = (i32)Str8ToU64(tasks.names[i], 10);
+        ThreadIs is = tid ? thread_is(t.arena, h->pid, tid) : (ThreadIs){ 0 };
+        if (!is.state) { /* (it ended since; the next round has it no more) */
+            r = Round_Some;
+            continue;
+        }
+        there++;
+        said = is.threads;
+        if (is.state == 'Z' || is.state == 'X' || (is.state == 't' && is.tracer == h->tracer))
+            continue;
+        r = Round_Some;
+        if (is.tracer && is.tracer != h->tracer) {
+            *error =
+                Str8F(h->arena, "%.*s (pid %d) holds it already", Str8Expand(name_of(t.arena, is.tracer)), is.tracer);
+            r = Round_Fails;
+        } else if (!is.tracer && ptrace(PTRACE_SEIZE, tid, 0, 0) != 0 && errno != ESRCH) {
+            /* (EPERM is also said of one that is just ending, and of one somebody took a moment ago: asked anew) */
+            is = thread_is(t.arena, h->pid, tid);
+            if (is.state && is.state != 'Z' && is.state != 'X' && !is.tracer) {
+                *error = Str8Lit("the system doesn't allow it to be held (`just caps`, or run as its user)");
+                r = Round_Fails;
+            }
+        } else {
+            ptrace(PTRACE_INTERRUPT, tid, 0, 0);
+        }
+    }
+    if (r == Round_All && there != said)
+        r = Round_Some; /* (the list was read while one began or ended) */
+    ScratchRelease(t);
+    return r;
+}
+
+/* A thread that is traced and killed isn't gone until its tracer has waited for it, and the program's parent is told nothing before
+ * that: a shell would wait for a program that ended long ago. Of one that is our own child only its first thread is left: that it
+ * ended is for Proc_Alive to learn */
+internal void ended_reap(Halt *h) {
+    int const mine = WNOHANG | __WALL | __WNOTHREAD;
+    siginfo_t of = { 0 };
+    /* (first the stops, each told once: they hide what has ended) */
+    while (waitid(P_ALL, 0, &of, WSTOPPED | mine) == 0 && of.si_pid)
+        of.si_pid = 0;
+    for (;;) {
+        of.si_pid = 0;
+        if (waitid(P_ALL, 0, &of, WEXITED | WNOWAIT | mine) != 0 || !of.si_pid || (h->ours && of.si_pid == h->pid))
+            return;
+        waitid(P_PID, (id_t)of.si_pid, &of, WEXITED | mine);
+    }
+}
+
+internal void *halt_main(void *of) {
+    Halt *h = of;
+    h->tracer = (i32)syscall(SYS_gettid);
+    String8 error = Str8(0, 0);
+    u64 until = OS_NowMs() + HALT_MS;
+    /* Twice in a row: a thread that a held one had started before it was held may have been missed by the first round, and
+     * is there for the second */
+    u32 clean = 0;
+    Round r = Round_Some;
+    while (clean < 2 && r != Round_Fails && OS_NowMs() < until) {
+        r = round_go(h, &error);
+        clean = r == Round_All ? clean + 1 : 0;
+        if (r == Round_Some) {
+            struct timespec ts = { 0, 200000 };
+            nanosleep(&ts, 0);
+        }
+    }
+    if (clean < 2 && !error.size)
+        error = Str8Lit(
+            "one of its threads can't be stopped just now (it waits for a disk, or for a child it has just started)");
+    pthread_mutex_lock(&h->lock);
+    h->error = error;
+    h->state = clean == 2 ? Halt_Holds : Halt_Fails;
+    pthread_cond_broadcast(&h->moved);
+    while (h->state == Halt_Holds && h->wanted) {
+        u64 now = OS_NowMs();
+        if (now >= h->until_ms)
+            break;
+        ended_reap(h);
+        struct timespec at;
+        clock_gettime(CLOCK_MONOTONIC, &at);
+        u64 ns = (u64)at.tv_nsec + Min(h->until_ms - now, (u64)REAP_MS) * 1000000ull;
+        at.tv_sec += (time_t)(ns / 1000000000ull);
+        at.tv_nsec = (long)(ns % 1000000000ull);
+        pthread_cond_timedwait(&h->moved, &h->lock, &at);
+    }
+    if (h->state == Halt_Holds)
+        h->state = Halt_Over;
+    pthread_mutex_unlock(&h->lock);
+    return 0; /* (and all are let go) */
+}
+
+/* once its thread has ended the kernel lets go; until it has, the threads would be taken for stopped by somebody else */
+internal void let_go_seen(Halt *h) {
+    for (u32 k = 0; k < 2000; k++) {
+        ArenaTemp t = ScratchGet(&h->arena, 1);
+        OS_DirEntries tasks = OS_DirListKinds(t.arena, Str8F(t.arena, "/proc/%d/task", h->pid));
+        b32 any = b_false;
+        for (u32 i = 0; i < tasks.count && !any; i++)
+            any = thread_is(t.arena, h->pid, (i32)Str8ToU64(tasks.names[i], 10)).tracer == h->tracer;
+        ScratchRelease(t);
+        if (!any)
+            return;
+        struct timespec ts = { 0, 100000 };
+        nanosleep(&ts, 0);
+    }
+}
+
+void Halt_End(Halt *h) {
+    if (!h)
+        return;
+    pthread_mutex_lock(&h->lock);
+    h->wanted = b_false;
+    pthread_cond_broadcast(&h->moved);
+    pthread_mutex_unlock(&h->lock);
+    pthread_join(h->thread, 0);
+    let_go_seen(h);
+    pthread_cond_destroy(&h->moved);
+    pthread_mutex_destroy(&h->lock);
+    ArenaRelease(h->arena);
+}
+
+Halt *Halt_Begin(i32 pid, b32 ours, u64 for_ms, Arena *arena, String8 *error) {
+    Arena *own = ArenaAlloc(MB(64));
+    Halt *h = PushStruct(own, Halt);
+    h->arena = own;
+    h->pid = pid;
+    h->ours = ours;
+    h->wanted = b_true;
+    h->until_ms = OS_NowMs() + HALT_MS + for_ms;
+    pthread_mutex_init(&h->lock, 0);
+    pthread_condattr_t clock;
+    pthread_condattr_init(&clock);
+    pthread_condattr_setclock(&clock, CLOCK_MONOTONIC);
+    pthread_cond_init(&h->moved, &clock);
+    pthread_condattr_destroy(&clock);
+    /* no signal is met in it: what ends heappopotamus is another thread's to meet */
+    sigset_t all, was;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &was);
+    b32 begun = pthread_create(&h->thread, 0, halt_main, h) == 0;
+    pthread_sigmask(SIG_SETMASK, &was, 0);
+    if (!begun) {
+        *error = Str8Lit("no thread to hold it with");
+        pthread_cond_destroy(&h->moved);
+        pthread_mutex_destroy(&h->lock);
+        ArenaRelease(own);
+        return 0;
+    }
+    pthread_mutex_lock(&h->lock);
+    while (h->state == Halt_Begins)
+        pthread_cond_wait(&h->moved, &h->lock);
+    b32 holds = h->state != Halt_Fails;
+    pthread_mutex_unlock(&h->lock);
+    if (holds)
+        return h;
+    *error = Str8Copy(arena, h->error);
+    Halt_End(h);
+    return 0;
+}
+
+b32 Halt_Holding(Halt *h) {
+    if (!h)
+        return b_false;
+    pthread_mutex_lock(&h->lock);
+    b32 holds = h->state == Halt_Holds;
+    pthread_mutex_unlock(&h->lock);
+    return holds;
+}
+
+void Halt_Longer(Halt *h, u64 for_ms) {
+    pthread_mutex_lock(&h->lock);
+    h->until_ms = OS_NowMs() + for_ms;
+    pthread_cond_broadcast(&h->moved);
+    pthread_mutex_unlock(&h->lock);
+}
