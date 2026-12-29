@@ -100,6 +100,19 @@ internal u64 st_frame_end(Proc *p, Mappings maps, u64 pc, u64 fp, u64 caller, u6
     return said && end <= (caller ? caller : hi) ? end : fp + ST_RECORD;
 }
 
+/* a place whose thread has ended; ST_THREADS_MAX: all are there still. (A program that starts a thread for each request has
+ * had more than there are places for in minutes, and has few at any time) */
+internal u32 st_slot_ended(St const *s, ProcThread const *threads, u32 count) {
+    for (u32 slot = 0; slot < s->thread_count; slot++) {
+        b32 there = b_false;
+        for (u32 i = 0; i < count && !there; i++)
+            there = threads[i].tid == s->tids[slot];
+        if (!there)
+            return slot;
+    }
+    return ST_THREADS_MAX;
+}
+
 internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
     *count = 0;
     St *s = st_ctx(p);
@@ -113,6 +126,7 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
     roots->count = 0;
     u32 nthreads = 0;
     ProcThread *threads = Proc_Threads(p, arena, &nthreads);
+    b32 none_ended = b_false; /* of those that have a place: not asked again for each of thousands */
     for (u32 i = 0; i < nthreads; i++) {
         ProcThread *th = &threads[i];
         /* its place among those seen; where it is now, or where it last waited */
@@ -120,9 +134,12 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
         while (slot < s->thread_count && s->tids[slot] != th->tid)
             slot++;
         if (slot == s->thread_count) {
+            if (slot == ST_THREADS_MAX && !none_ended)
+                slot = st_slot_ended(s, threads, nthreads), none_ended = slot == ST_THREADS_MAX;
             if (slot == ST_THREADS_MAX)
                 continue;
-            s->tids[s->thread_count++] = th->tid;
+            s->thread_count = Max(s->thread_count, slot + 1);
+            s->tids[slot] = th->tid;
             s->sps[slot] = 0;
         }
         if (th->tid == Proc_Pid(p))

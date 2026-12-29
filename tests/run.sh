@@ -682,6 +682,12 @@ if ${CC:-cc} -g -O0 -fno-omit-frame-pointer -pthread -o "$t/toy-stack" toys/stac
 else
     skip "stack: the toy did not build"
 fi
+if ${CC:-cc} -g -O0 -pthread -o "$t/threads-after" toys/threads_after.c 2> "$t/stack.log"; then
+    out=$(python3 tests/threads_after.py "$hp" "$t/threads-after" 2>&1)
+    check "stack: threads that begin after others have ended are on the map, however many there were ($out)" '[ -z "$out" ]'
+else
+    skip "stack: toys/threads_after.c did not build"
+fi
 if command -v dotnet > /dev/null && reads dotnet "$(dotnet --list-runtimes 2>/dev/null | grep -o 'NETCore.App 8\.' | head -1 | grep -o 8 || dotnet --version 2>/dev/null)" 8 8 &&
     cp -r toys/dotnet "$t/dotnet" &&
     DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 dotnet build -c Release -o "$t/dotnet/out" "$t/dotnet" > "$t/dotnet.log" 2>&1; then
