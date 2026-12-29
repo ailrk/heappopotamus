@@ -749,8 +749,10 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u64 each, u32 *count, Wal
                     break;
             }
             /* (caught while a piece is cut off its top, say. Without glibc it is musl's own books, and nothing is missing) */
-            if (!main_lo && !w.cut && has_glibc(maps))
+            if (!main_lo && !w.cut && has_glibc(maps)) {
                 stats->left_out += hi - m->lo;
+                stats->caught += hi - m->lo;
+            }
             while (maps.maps[i].hi < hi)
                 i++;
             continue;
@@ -776,12 +778,14 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u64 each, u32 *count, Wal
             if (fastbins && ar > lo && ar < lo + 256 && arena_count < most)
                 arenas[arena_count++] = ar;
             u64 tcache = 0;
-            if (may && tcache_count + maps.count < most && walk_thread_heap(&w, lo, size, &tcache)) {
+            may = may && tcache_count + maps.count < most;
+            if (may && walk_thread_heap(&w, lo, size, &tcache)) {
                 stats->heaps++;
                 if (tcache)
                     tcaches[tcache_count++] = tcache;
             } else {
                 stats->left_out += size;
+                stats->caught += may ? size : 0;
             }
             at = taken = lo + size;
         }

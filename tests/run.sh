@@ -2181,6 +2181,20 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
             kill "$big" 2> /dev/null
         done
     fi
+    # a heap that can't be walked just then, as a thread is in the middle of malloc: a moment later it can
+    if ${CC:-cc} -O1 -g -o "$t/torn" tests/torn.c 2> "$t/torn.log"; then
+        "$t/torn" > /dev/null &
+        torn=$!
+        sleep 0.5
+        for i in 1 2 3 4 5 6 7 8; do
+            "$att" index --after 50 --pid "$torn" 2> /dev/null | grep "^n$tab\.$tab" | cut -f8
+        done > "$t/torn_tops"
+        check "attach: a heap caught in the middle of malloc is walked again ($(sort "$t/torn_tops" | uniq -c | tr -s ' \n' ' ;'))" \
+            '[ "$(grep -c "50[0-9] chunks" "$t/torn_tops")" = 8 ] && ! grep -q "left out" "$t/torn_tops"'
+        kill "$torn" 2> /dev/null
+    else
+        unbuilt "$t/torn.log" "attach: a heap caught in the middle of malloc"
+    fi
     # what it says of a program with no malloc to tap, whose heap each look reads: not that there was nothing
     for prog in "$toy" "$t/toy-go"; do
         [ -x "$prog" ] || continue
