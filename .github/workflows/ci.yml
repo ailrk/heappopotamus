@@ -7,6 +7,7 @@
 #   runtimes    the tests with GHC, OCaml, a JDK, PHP, Erlang, Rust and clang's C++ library, which the others skip, on both machines
 #   ubuntu      without nix, as the release binaries are built (`just package`),
 #               then the tests against it (Python and Go there are used too)
+# The suite takes an hour on one machine: the last three jobs run it on three each, a third of its parts on each (tests/parts.py).
 # Attaching for real needs `just caps` (root), so those tests are skipped here.
 name: ci
 
@@ -73,13 +74,20 @@ jobs:
   sanitizers:
     needs: tested
     if: ${{ !cancelled() && needs.tested.outputs.already != 'yes' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
       - name: just test (AddressSanitizer and UBSan)
-        run: nix develop -c just test
+        run: |
+          ONLY=$(python3 tests/parts.py share ${{ matrix.share }} 3)
+          export ONLY
+          nix develop -c just test
 
   # (a job of its own: fetching them takes longer than the tests)
   runtimes:
@@ -89,13 +97,17 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-latest, ubuntu-24.04-arm]
+        share: [1, 2, 3]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
       - name: the tests, with none of these skipped
-        run: nix develop -c sh tools/runtimes.sh
+        run: |
+          ONLY=$(python3 tests/parts.py share ${{ matrix.share }} 3)
+          export ONLY
+          nix develop -c sh tools/runtimes.sh
 
   # (on both machines, as release.yml does: 0.4.0's tag was the first to run the whole suite on arm64)
   ubuntu:
@@ -105,6 +117,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        share: [1, 2, 3]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
@@ -117,5 +130,6 @@ jobs:
       - name: tests
         run: |
           HEAP_ATTACH=$(sh tools/attachable.sh)
-          export HEAP_ATTACH
+          ONLY=$(python3 tests/parts.py share ${{ matrix.share }} 3)
+          export HEAP_ATTACH ONLY
           sh tests/run.sh dist
