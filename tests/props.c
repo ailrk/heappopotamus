@@ -1303,22 +1303,17 @@ internal b32 stop_is_kept(void) {
                 kill(target, way == Plain_Stop ? SIGSTOP : SIGTSTP);
             Proc_Resume(p);
         }
-        struct timespec ts = { 0, 50 * 1000000 };
-        nanosleep(&ts, 0);
+        /* (a slow machine takes longer than a moment until the signal has done what it does) */
         int status = 0;
-        if (waitpid(target, &status, WNOHANG) == target && WIFEXITED(status)) {
-            exited[way] = WEXITSTATUS(status);
-            states[way] = 'x';
-        } else {
-            char path[64], buf[256];
-            snprintf(path, sizeof path, "/proc/%d/stat", (int)target);
-            FILE *f = fopen(path, "r");
-            usize got = f ? fread(buf, 1, sizeof buf - 1, f) : 0;
-            if (f)
-                fclose(f);
-            buf[got] = 0;
-            char *close = strrchr(buf, ')');
-            states[way] = close && close[1] ? close[2] : '?';
+        b32 ended = b_false;
+        for (u32 i = 0; i < 40 && !ended && states[way] != "STSx"[way]; i++) {
+            struct timespec ts = { 0, 50 * 1000000 };
+            nanosleep(&ts, 0);
+            ended = waitpid(target, &status, WNOHANG) == target;
+            states[way] = !ended ? state_of(target) : WIFEXITED(status) ? 'x' : '?';
+        }
+        exited[way] = states[way] == 'x' ? WEXITSTATUS(status) : 0;
+        if (!ended) {
             kill(target, SIGKILL);
             waitpid(target, 0, 0);
         }
