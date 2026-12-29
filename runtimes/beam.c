@@ -24,9 +24,15 @@
  */
 
 enum {
-    B_PROC_READ = 1024,     /* bytes of a process read */
-    B_TERMS_MAX = 64u << 20 /* bytes of a heap read at most, for its terms */
+    B_PROC_READ = 1024, /* bytes of a process read */
 };
+
+#ifndef B_TERMS_MAX        /* (tests/run.sh builds it with less) */
+#define B_TERMS_MAX MB(64) /* bytes of a heap read at most, for its terms on a page */
+#endif
+#ifndef B_COUNT_MAX
+#define B_COUNT_MAX MB(4) /* and for how many of each there are */
+#endif
 
 /* term tags (64-bit) */
 #define B_PRIMARY(t) ((t) & 3)
@@ -646,7 +652,10 @@ internal void beam_describe(Proc *p, Chunk const *chunks, u8 *const *bytes, u32 
             u8 *pb = Rt_ReadBytes(p, arena, h->proc, B_PROC_READ);
             used = pb && GetLE(pb + b->heap, 8) == h->lo ? GetLE(pb + b->top, 8) - h->lo : 0;
         }
-        u8 *buf = used && used <= (4u << 20) ? Rt_ReadBytes(p, arena, h->lo, (u32)used) : 0;
+        if (used > B_COUNT_MAX)
+            out[i].lines = Str8F(arena, "its terms: not counted, as they are more than %.*s\n",
+                                 Str8Expand(Rt_SizeText(arena, B_COUNT_MAX)));
+        u8 *buf = used && used <= B_COUNT_MAX ? Rt_ReadBytes(p, arena, h->lo, (u32)used) : 0;
         if (!buf)
             continue;
         static char const *const kinds[16] = {
@@ -780,6 +789,12 @@ internal u32 beam_fields(Proc *p, Chunk const *c, PageView const *page, Arena *a
         }
         at += size * 8;
     }
+    if (want == B_TERMS_MAX && top > want && to > want &&
+        top > from) /* (where a term begins is known from the heap's start on alone) */
+        Rt_FieldAdd(&f, arena, Max(want, from), (u32)(Min(top, to) - Max(want, from)),
+                    Str8F(arena, "terms: not told, only those in the first %.*s of a heap are",
+                          Str8Expand(Rt_SizeText(arena, want))),
+                    0);
     /* the free words, then the stack */
     if (top < stop && top < to && stop > from)
         Rt_FieldAdd(
