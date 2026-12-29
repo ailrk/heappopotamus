@@ -106,6 +106,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   and go, its box became another thread's once the first had ended.
 - **How tight a C, C++ or Rust type's objects lie is right for those from before you
   attached, too.** They were counted with malloc's room, 40 bytes for one of 32.
+- **Attached to a C or C++ program, a plain buffer is no longer taken for a row of structs**
+  because its size happens to fit: 30,000 bytes were 1,250 `Elem`. What its function made
+  before you attached isn't known, so it has no type, unless a pointer says one.
 
 ## Unreleased
 
