@@ -25,8 +25,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - **A program can be halted at what happens in its memory**: when more than so many of
   a type or of a call site live, when one more is allocated, when a block is freed, or
   one is freed twice. It stands in the very call, and the map is of that moment. Set it
-  in the tab `halt when` (`o` on a box). For programs that you open, not those you
-  attach to.
+  in the tab `halt when` (`o` on a box). Also for a program you attached to, on Linux
+  5.17 or newer: the blocks it had before don't count for "more than so many".
 - **A pause can halt the program itself**, opened or attached to, where lopan has
   the setting for it (after 0.11): the map and all its pages are of one moment, and
   it goes on with Space, or by itself whatever ends heappopotamus.

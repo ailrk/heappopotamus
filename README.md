@@ -296,7 +296,7 @@ the program (pid 1234)  560 KB, 11503 chunks
 
 ### Halted when something happens
 
-A program that you open can be halted at what it does with its memory: in the
+A program can be halted at what it does with its memory: in the
 very call, so that you see who does it and what stood on the map then. Open a
 box with `o` and take its tab `halt when`; `e` on a value changes it, `no`
 takes it away.
@@ -316,11 +316,19 @@ it go on.
   such were seen until then. Where one line makes several types of the same
   size, they can't be told apart as they are made; the tab says how many
   don't count for that.
-- Only for programs opened with the tap: not attached to, nor seen by probes.
-  Where a language frees nothing itself (Java, Go) there is nothing to halt at.
+- Where a language frees nothing itself (Java, Go) there is nothing to halt at.
+- A program you attached to can be halted, too, on Linux 5.17 or newer. The
+  blocks it had before don't count for `more than so many`, as nobody knows who
+  made them, and a second free is told only if the first one was seen.
+  Not blocks of another allocator than the C library's.
+  A call waits for heappopotamus for 20 ms at most, and only 1 ms where many do.
+  On a machine that is too busy for that it may go on, and the next one is halted.
 - Meanwhile a `malloc` and a `free` that may be the one looked for wait for
   heappopotamus: 0.7 µs more for the two, on top of 1.2 µs as always; all others
   0.1 µs. (Measured once, with a program that does nothing else.)
+  Attached to, where the two take 7 µs as always, it is 14 µs with one thread and
+  38 with four; and 0.8 ms with 24 threads on 4 processors, if they do nothing else
+  (3 ms where the kernel runs with `preempt=voluntary`, as servers' often do).
 
 ### Finding a chunk
 

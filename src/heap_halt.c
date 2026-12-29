@@ -45,6 +45,7 @@ struct Halt {
         Halt_Over
     } state;
     b32 ours;      /* a child of heappopotamus' own */
+    i32 first;     /* the thread to be taken before all others; 0: none, or it was */
     b32 wanted;    /* until it is to be let go */
     u64 until_ms;  /* let go then, if nobody has said more */
     i32 fd;        /* or when there is something to read here; -1: nowhere */
@@ -107,6 +108,9 @@ typedef enum {
  * before they could be. Taken first and asked about after it: one that starts the next and ends lives for microseconds, less than it
  * takes to read of it. And by the option what it starts before it stops is held from its birth on, so that such a line ends */
 internal Round round_ask(Halt *h, String8 *error) {
+    if (h->first && ptrace(PTRACE_SEIZE, h->first, 0, PTRACE_O_TRACECLONE) == 0)
+        ptrace(PTRACE_INTERRUPT, h->first, 0, 0);
+    h->first = 0;
     ArenaTemp t = ScratchGet(&h->arena, 1);
     OS_DirEntries tasks = OS_DirListKinds(t.arena, Str8F(t.arena, "/proc/%d/task", h->pid));
     Round r = Round_All;
@@ -268,11 +272,12 @@ void Halt_End(Halt *h) {
     ArenaRelease(h->arena);
 }
 
-Halt *Halt_Begin(i32 pid, b32 ours, u64 for_ms, Arena *arena, String8 *error) {
+Halt *Halt_Begin(i32 pid, i32 first, b32 ours, u64 for_ms, Arena *arena, String8 *error) {
     Arena *own = ArenaAlloc(MB(64));
     Halt *h = PushStruct(own, Halt);
     h->arena = own;
     h->pid = pid;
+    h->first = first;
     h->ours = ours;
     h->wanted = b_true;
     h->fd = -1;

@@ -40,12 +40,14 @@ CallPath *When_Paths(Arena *arena, WhenSeen const *seen, u32 count, b32 sized, u
 
 typedef struct {
     WhenKind kind;
-    u32 tag;               /* who asks knows it again by this: WhenMet.tag */
-    u64 addr;              /* When_Freed */
+    u32 tag; /* who asks knows it again by this: WhenMet.tag */
+    u64 addr,
+        born_ns; /* When_Freed: the block, and when it was made, as its address may be another's by now; 0: whichever it is */
     u64 most;              /* When_MoreLive */
     u64 high;              /* When_MoreLive: that so many live was told already. 0: nothing was */
     CallPath const *paths; /* When_Allocated, When_MoreLive */
     u32 path_count;
+    b32 seen_only; /* When_FreedTwice: only what was seen freed before; not all blocks are known (attached) */
 } WhenCond;
 
 /* one was met */
@@ -65,22 +67,33 @@ When *When_Make(WhenCond const *conds, u32 count);
 void When_Release(When *w);
 /* a chunk that lives as the conditions are set: it counts among the living */
 void When_There(When *w, Stack const *stack, u64 size);
-/* what happens, in order. b_true: a condition is met (the first of them, if several are) */
-b32 When_Alloc(When *w, u64 addr, u64 size, Stack const *stack, WhenMet *met);
+/* what happens, in order. b_true: a condition is met (the first of them, if several are). stands: it can be halted in this call; if
+ * not, the call is over: it counts, but meets nothing */
+b32 When_Alloc(When *w, u64 addr, u64 size, b32 stands, Stack const *stack, WhenMet *met);
 /* by: who frees. made, size: who allocated it, and how much; 0: there is no such block */
-b32 When_Free(When *w, u64 addr, Stack const *by, Stack const *made, u64 size, WhenMet *met);
+b32 When_Free(When *w, u64 addr, b32 stands, Stack const *by, Stack const *made, u64 size, WhenMet *met);
+/* a When_Freed can't be met any more: its block was freed in a call that was over. *tag: whose; each is told once */
+void When_Miss(When *w, u32 cond);
+b32 When_Missed(When *w, u32 *tag);
 u64 When_Live(When const *w, u32 cond); /* so many live now of a When_MoreLive's */
 /* which calls may meet one, for the tap: all others needn't wait */
 void When_Asks(When const *w, TapAsk *ask);
 
 /* A program opened with the tap is halted when one of these is met, in that very call; 0 of them: never. In place of those
- * before. false: it has no tap to wait in (attached to, or probed) */
+ * before. false: nothing can wait there (Model_CanHalt) */
 b32 Model_HaltWhen(Model *m, WhenCond const *conds, u32 count);
+/* Who feeds it (Model_Feed) can let calls wait: `ask` is told which, under the model's lock; false: it couldn't. A call that waits is
+ * fed as soon as it is made, and goes on when Model_Feed has returned: by then whoever is told (Model_OnHalt) holds the program,
+ * as here nothing else does. 0: it can't */
+void Model_AskedBy(Model *m, b32 (*ask)(void *ctx, TapAsk const *what), void *ctx);
+b32 Model_CanHalt(Model *m); /* by one or the other */
 /* Does it stand, and by what? *tid: the thread in whose call that was; 0: it hasn't told yet. Its other threads stand from
  * their next malloc or free on. No other condition is told before it goes on */
 b32 Model_Halted(Model *m, WhenMet *met, u32 *tid);
 /* told by the thread that reads the ring, as soon as it stands. 0: nobody any more */
 void Model_OnHalt(Model *m, void (*told)(void *ctx), void *ctx);
+/* a block that was waited for was gone before the program could be halted (When_Missed) */
+b32 Model_Missed(Model *m, u32 *tag);
 void Model_GoOn(Model *m, u64 nth); /* that halt, if it still stands (WhenMet.nth); 0: whichever */
 /* It goes on by itself if this isn't said again within so long (HALT_FOR_MS as it begins): whoever asked for it may be gone */
 #define HALT_FOR_MS 30000

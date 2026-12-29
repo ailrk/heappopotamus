@@ -16,6 +16,7 @@
 
 #define _GNU_SOURCE
 #include "heap.h"
+#include "heap_when.h"
 
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
@@ -27,9 +28,13 @@
 #include <time.h>
 #include <unistd.h>
 #include <linux/capability.h>
+#include <sched.h>
+#include <sys/epoll.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 
-#include "heap_bpf_o.h" /* dist/: the compiled probes, as a C array (just bpf) */
+#include "heap_bpf_o.h"       /* dist/: the compiled probes, as a C array (just bpf) */
+#include "heap_bpf_waits_o.h" /* and those that can wait for our word, for kernels that have bpf_loop */
 
 #define FRAMES 8 /* heap_bpf.bpf.c's */
 
@@ -38,7 +43,17 @@ typedef struct {
     u32 kind, nframes;
     u64 addr, size, time_ns;
     u64 frames[FRAMES];
+    u64 waits;
 } BpfEvent;
+
+/* struct wait, there */
+enum {
+    JUDGING = 2,
+    JUDGED
+};
+typedef struct {
+    u64 time_ns, state;
+} BpfWait;
 
 #define BATCH 512
 #define LINKS 1024
@@ -60,6 +75,8 @@ struct Bpf {
     String8 libc;    /* the C library's path, as the program has it */
     struct ring_buffer *ring;
     int config_fd;
+    int asked_fd, waiting_fd; /* which calls wait for our word, and those that do; -1: these probes can't */
+    int woken_fd;             /* epoll's: each time a call wakes us, and not as long as the ring has something */
     pthread_t thread;
     b32 stop;
     pthread_mutex_t poll_lock; /* the ring is read by one at a time: the thread, or who asks (take_up_to_now) */
@@ -75,9 +92,19 @@ internal int quiet_print(enum libbpf_print_level level, char const *fmt, va_list
     return vfprintf(stderr, fmt, args);
 }
 
-internal void flush(Bpf *b) {
-    Model_Feed(b->model, b->batch, b->batched);
+internal void flush(Bpf *b, i32 last_waits) {
+    Model_Feed(b->model, b->batch, b->batched, last_waits);
     b->batched = 0;
+}
+
+/* The call that told of itself so waits still: then it is told how far we are with it. (It gives up if we are late, and its thread may
+ * wait in another by now) */
+internal b32 waits_still(Bpf *b, BpfEvent const *e, u64 state) {
+    BpfWait w;
+    if (bpf_map_lookup_elem(b->waiting_fd, &e->waits, &w) != 0 || w.time_ns != e->time_ns)
+        return b_false;
+    w.state = state;
+    return bpf_map_update_elem(b->waiting_fd, &e->waits, &w, BPF_EXIST) == 0;
 }
 
 internal int on_event(void *ctx, void *data, size_t size) {
@@ -93,8 +120,12 @@ internal int on_event(void *ctx, void *data, size_t size) {
     t->size = e->size;
     t->time_ns = e->time_ns;
     MemCopy(t->frames, e->frames, t->nframes * sizeof(u64));
-    if (b->batched == BATCH)
-        flush(b);
+    b32 waits = e->waits && waits_still(b, e, JUDGING);
+    if (b->batched == BATCH || waits)
+        flush(b, waits ? (i32)e->waits : 0);
+    /* (if that was what the program is to be halted at, it is held by now: Model_OnHalt) */
+    if (waits)
+        waits_still(b, e, JUDGED);
     return e->time_ns > b->until ? -1 : 0; /* (this one is taken) */
 }
 
@@ -108,19 +139,46 @@ internal void take_up_to_now(void *ctx) {
     clock_gettime(CLOCK_MONOTONIC, &now); /* (the events' clock) */
     b->until = (u64)now.tv_sec * 1000000000ull + (u64)now.tv_nsec + 20000;
     ring_buffer__consume(b->ring);
-    flush(b);
+    flush(b, 0);
     Model_Lost(b->model, Bpf_Lost(b));
     pthread_mutex_unlock(&b->poll_lock);
 }
 
+/* Calls that wait for our word keep their processors busy: with more of them than processors we would come last. So: short turns, but
+ * soon (needs no rights; since Linux 6.12, before that it changes nothing) */
+internal void turns_soon(void) {
+    struct {
+        u32 size, policy;
+        u64 flags;
+        i32 nice;
+        u32 priority;
+        u64 runtime, deadline, period;
+    } attr = { .size = sizeof(attr), .policy = SCHED_OTHER, .nice = getpriority(PRIO_PROCESS, 0), .runtime = 100000 };
+    syscall(SYS_sched_setattr, 0, &attr, 0);
+}
+
 internal void *bpf_main(void *arg) {
     Bpf *b = (Bpf *)arg;
+    turns_soon();
     while (!__atomic_load_n(&b->stop, __ATOMIC_ACQUIRE)) {
         take_up_to_now(b);
-        struct timespec ts = { 0, 2 * 1000000 }; /* events wait in the ring meanwhile */
-        nanosleep(&ts, 0);
+        /* events wait in the ring meanwhile; a call that waits for our word wakes us */
+        struct epoll_event woken;
+        epoll_wait(b->woken_fd, &woken, 1, 2);
     }
     return 0;
+}
+
+/* (`kinds` last: what is read of the rest while it is written says nothing) */
+internal b32 ask(void *ctx, TapAsk const *what) {
+    Bpf *b = (Bpf *)ctx;
+    if (b->asked_fd < 0)
+        return b_false;
+    u32 zero = 0;
+    TapAsk none = *what;
+    none.kinds = 0;
+    return bpf_map_update_elem(b->asked_fd, &zero, &none, BPF_ANY) == 0 &&
+           (!what->kinds || bpf_map_update_elem(b->asked_fd, &zero, what, BPF_ANY) == 0);
 }
 
 /* which of the capabilities attaching needs this process has, in effect */
@@ -172,9 +230,16 @@ internal struct bpf_link *attach_one(struct bpf_program *prog, i32 pid, char con
 
 /* the ring read from now on; false, with *error, if it can't be */
 internal b32 reader_in(Bpf *b, Arena *arena, String8 *error) {
-    b->ring = ring_buffer__new(bpf_map__fd(bpf_object__find_map_by_name(b->obj, "events")), on_event, b, 0);
-    if (!b->ring) {
+    int events_fd = bpf_map__fd(bpf_object__find_map_by_name(b->obj, "events"));
+    struct epoll_event wakes = { .events = EPOLLIN | EPOLLET };
+    b->ring = ring_buffer__new(events_fd, on_event, b, 0);
+    b->woken_fd = b->ring ? epoll_create1(EPOLL_CLOEXEC) : -1;
+    if (b->woken_fd < 0 || epoll_ctl(b->woken_fd, EPOLL_CTL_ADD, events_fd, &wakes) != 0) {
         *error = Str8F(arena, "no ring for the probes: %s", strerror(errno));
+        if (b->woken_fd >= 0)
+            close(b->woken_fd);
+        ring_buffer__free(b->ring);
+        b->ring = 0;
         return b_false;
     }
     b->stop = b_false;
@@ -186,6 +251,7 @@ internal void probes_out(Bpf *b) {
     if (b->ring) {
         __atomic_store_n(&b->stop, b_true, __ATOMIC_RELEASE);
         pthread_join(b->thread, 0);
+        close(b->woken_fd);
         ring_buffer__free(b->ring);
         b->ring = 0;
     }
@@ -219,7 +285,9 @@ internal b32 probes_in(Bpf *b, Proc *p, String8 const *paths, u32 path_count, b3
     u32 log_size = 256 * 1024;
     char *log = (char *)PushArray(t.arena, u8, log_size);
     LIBBPF_OPTS(bpf_object_open_opts, opts, .kernel_log_buf = log, .kernel_log_size = log_size);
-    b->obj = bpf_object__open_mem(heap_bpf_o, heap_bpf_o_len, &opts);
+    b32 waits = libbpf_probe_bpf_helper(BPF_PROG_TYPE_KPROBE, BPF_FUNC_loop, 0) == 1;
+    b->obj = waits ? bpf_object__open_mem(heap_bpf_waits_o, heap_bpf_waits_o_len, &opts)
+                   : bpf_object__open_mem(heap_bpf_o, heap_bpf_o_len, &opts);
     if (!b->obj) {
         *error = Str8F(arena, "the probes could not be read: %s", strerror(errno));
         ScratchRelease(t);
@@ -241,6 +309,8 @@ internal b32 probes_in(Bpf *b, Proc *p, String8 const *paths, u32 path_count, b3
     }
     ScratchRelease(t);
     b->config_fd = bpf_map__fd(bpf_object__find_map_by_name(b->obj, "config"));
+    b->asked_fd = waits ? bpf_map__fd(bpf_object__find_map_by_name(b->obj, "asked")) : -1;
+    b->waiting_fd = waits ? bpf_map__fd(bpf_object__find_map_by_name(b->obj, "waiting")) : -1;
     u32 zero = 0;
     u64 target = (u64)Proc_Pid(p);
     bpf_map_update_elem(b->config_fd, &zero, &target, BPF_ANY);
@@ -455,6 +525,8 @@ Bpf *Bpf_Attach(Proc *p, Model *m, String8 const *files, u32 nfiles, Arena *aren
     spec_probes_in(b, p, files, nfiles, b->multi, arena);
     Bpf_SetLibc(b, p);
     Model_FedBy(m, take_up_to_now, b);
+    if (b->asked_fd >= 0)
+        Model_AskedBy(m, ask, b);
     return b;
 }
 
@@ -542,6 +614,8 @@ u64 Bpf_Lost(Bpf *b) {
 void Bpf_Detach(Bpf *b) {
     if (!b)
         return;
+    Model_HaltWhen(b->model, 0, 0); /* (nobody is to wait any more) */
+    Model_AskedBy(b->model, 0, 0);
     Model_FedBy(b->model, 0, 0);
     probes_out(b);
     pthread_mutex_destroy(&b->poll_lock);

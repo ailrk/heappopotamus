@@ -142,9 +142,10 @@ String8 Proc_WhyNotPaused(Proc *p);
 
 /* A program held, every thread of it, until it is let go: heap_halt.c. It goes on by itself if heappopotamus ends, however
  * that happens, and `for_ms` after it was last said that it is still wanted (Halt_Longer). 0, with *error: it couldn't be
- * held, and runs. Its children run on. ours: it is a child of heappopotamus' own */
+ * held, and runs. Its children run on. first: this thread before all others, as it won't stay where it is for long; 0: none.
+ * ours: it is a child of heappopotamus' own */
 typedef struct Halt Halt;
-Halt *Halt_Begin(i32 pid, b32 ours, u64 for_ms, Arena *arena, String8 *error);
+Halt *Halt_Begin(i32 pid, i32 first, b32 ours, u64 for_ms, Arena *arena, String8 *error);
 b32 Halt_Holding(Halt *h); /* false: it went on by itself, or h is 0 */
 /* As soon as there is something to read at `fd` (-1: not looked for any more) it goes on by itself: while a long answer is made, the
  * window's next question waits there, and that is to go on */
@@ -324,7 +325,9 @@ typedef struct {
 typedef struct Model Model;
 Model *Model_Start(Proc *p);     /* the tap's: a thread starts draining the ring */
 Model *Model_Make(u64 start_ns); /* events come through Model_Feed (eBPF); start_ns: CLOCK_MONOTONIC */
-void Model_Feed(Model *m, TapEvent const *events, u32 count);
+/* last_waits: the thread whose call the last one is, if it waits for the word whether the program is to be halted in it; 0: that is over,
+ * as all the others are, and halts nothing */
+void Model_Feed(Model *m, TapEvent const *events, u32 count, i32 last_waits);
 /* chunks found otherwise (heap_walk): those at an address it has no chunk at, as born before */
 u32 Model_Seed(Model *m, Chunk const *chunks, u32 count, u64 left_out);
 /* so many events were lost on their way, in all, says who feeds it */
