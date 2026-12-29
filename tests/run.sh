@@ -178,7 +178,8 @@ mkdir -p "$t/bare" && cp -r "$hp" "$(dirname "$hp")/libheappopotamus.so" "$(dirn
 bare_is() { # PROGRAM TYPE COUNT NUMBER: without them it ends well, has so many of a type of the program's own, and says what is missing; else why not
     "$unplugged" index --after 1000 --by-type "$1" > "$t/bare.map" 2> "$t/bare.err" || echo "it ended with $?;"
     awk -F"$tab" '$1 == "n" && $2 ~ /^type\// { print $8 }' "$t/bare.map" | grep -q "^$2  x$3  " || echo "no $3 $2;"
-    grep -q "No plugin knows the library of a language it is written in (DW_AT_language 0x$4)" "$t/bare.map" || echo "it isn't said;"
+    grep -q "No plugin knows the library of a language it is written in (DW_AT_language 0x$4)" "$t/bare.map" ||
+        echo "it isn't said, but: $(grep -o -m1 "No plugin knows[^)]*)" "$t/bare.map" || echo nothing);"
 }
 
 # ---- a program behind a wrapper ----
@@ -1991,6 +1992,13 @@ EOF
 else
     skip "debug info in a file beside the program (no objcopy)"
 fi
+# a part in assembler, as Rust's own library has some on arm64: it has no library that a plugin could know
+printf '.text\n.globl idle\nidle:\n nop\n.section .note.GNU-stack,"",%%progbits\n' > "$t/idle.s"
+${CC:-cc} -O1 -g -fno-omit-frame-pointer -Wl,-u,idle toys/bank.c "$t/idle.s" -o "$t/with-idle" 2> "$t/idle.err"
+"$unplugged" index --after 900 --by-type "$t/with-idle" > "$t/idle.map" 2>> "$t/idle.err"
+out=$(grep -o -m1 "No plugin knows[^)]*)" "$t/idle.map")
+check "debug info of a program with assembler in it: no plugin is said to be missing ($out; $(tail -1 "$t/idle.err"))" \
+    'grep -q "^n${tab}type/" "$t/idle.map" && [ -z "$out" ]'
 
 section=grains
 # what is chosen in one grain is marked in the next; what can't be had says why
