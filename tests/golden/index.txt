@@ -1,9 +1,9 @@
 ==== by address, far out
 lopan	1
-n	.		dir	f4e9bc23e1f5751b1298f3e537594eaa	0	0	made-up (pid 1)  9344 B, 11 chunks
-n	heap	.	dir	93977e30523cb209415332bb77a020d4	0	0	[heap]  9344 B, 11 chunks
+n	.		dir	0b0abe8a0a08c272ccb1ec2712135b4f	0	0	made-up (pid 1)  9344 B, 11 chunks
+n	heap	.	dir	ddd76a39cfd3526c15d25c9cc3228ebe	0	0	[heap]  9344 B, 11 chunks
 n	map-7ffff7000000	.	file	bfca5e57f0c47fbc53ac8b79f43aeeca	0	0	libc.so.6  1024 KB  r-x
-n	heap/555555510000+4000	heap	file	11c115fbb5f4421548498909afbbee41	0	0	read_file  x4 +7  555555511060
+n	heap/555555510000+4000	heap	file	b31ffc3b1623a6bbecccd07a096477be	0	0	read_file  x4 +7  555555511060
 a	.	what	program
 b	.	0.00	0.00	401.25	186.00	13.50	0	0
 a	heap	what	region
@@ -34,25 +34,33 @@ a	.	layer-about:spread	How loose a box's chunks lie: 100 is side by side, 200 on
 a	.	layer-low:spread	tighter
 a	.	layer-high:spread	looser
 a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
+a	.	layer:copies	tint
+a	.	layer-about:copies	Of a hundred bytes, how many are in chunks that are copies of another, byte for byte. The first of each content is no copy.
+a	.	layer-low:copies	fewer copies
+a	.	layer-high:copies	more copies
 a	heap	memory	9000
+a	heap	copies	4
+l	heap	ddd76a39cfd3526c15d25c9cc3228ebe	4 of its 11 chunks are copies of another: 368 B of 9344 B, 4 %. There may be more: what was there before heappopotamus looked is known only as big as malloc made it. 1 could not be counted.
 a	heap	age	1
 a	heap	spread	100
 a	heap/555555510000+4000	memory	9000
+a	heap/555555510000+4000	copies	4
 a	heap/555555510000+4000	age	1
 a	heap/555555510000+4000	spread	100
 a	.	layer-ran:memory	1
 a	.	layer-ran:age	1
 a	.	layer-ran:growing	0
 a	.	layer-ran:spread	1
+a	.	layer-ran:copies	1
 ==== by address, every chunk shown
 lopan	1
-n	.		dir	f4e9bc23e1f5751b1298f3e537594eaa	0	0	made-up (pid 1)  9344 B, 11 chunks
-n	heap	.	dir	93977e30523cb209415332bb77a020d4	0	0	[heap]  9344 B, 11 chunks
+n	.		dir	0b0abe8a0a08c272ccb1ec2712135b4f	0	0	made-up (pid 1)  9344 B, 11 chunks
+n	heap	.	dir	ddd76a39cfd3526c15d25c9cc3228ebe	0	0	[heap]  9344 B, 11 chunks
 n	map-7ffff7000000	.	file	bfca5e57f0c47fbc53ac8b79f43aeeca	0	0	libc.so.6  1024 KB  r-x
-n	heap/555555510000+4000	heap	file	70d3196614a0cf0c5349d5580a5568a9	1	85	read_file  x4 +7  555555511060
+n	heap/555555510000+4000	heap	file	a1788f491b69257af6d1511af58aeeed	1	85	read_file  x4 +7  555555511060
 n	0x555555511060	heap/555555510000+4000	chunk	e1f4c70b1628c3fa8014d06ca1739a88	1	9	new\nline
 n	0x555555513130	heap/555555510000+4000	chunk	d4c301da9cdd4f9e0b2a9951c0a91829	10	16	read_file
-n	0x555555513160	heap/555555510000+4000	chunk	78195794e50f813767dafe886832aa1c	17	22	sl/ash#one
+n	0x555555513160	heap/555555510000+4000	chunk	ec99ffeb99216d88b24ad98e92759b1f	17	22	sl/ash#one
 n	0x5555555131a0	heap/555555510000+4000	chunk	7ff62efdba6d7622081e6a4f6f5dc41a	23	31	read_file
 n	0x555555513250	heap/555555510000+4000	chunk	8d18aee63895184e0f7847656b723381	32	40	naïve
 n	0x555555513300	heap/555555510000+4000	chunk	a86da5d3424ffb0bb82d047a58bd2f24	41	46	read_file
@@ -146,10 +154,17 @@ a	.	layer-about:spread	How loose a box's chunks lie: 100 is side by side, 200 on
 a	.	layer-low:spread	tighter
 a	.	layer-high:spread	looser
 a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
+a	.	layer:copies	tint
+a	.	layer-about:copies	Of a hundred bytes, how many are in chunks that are copies of another, byte for byte. The first of each content is no copy.
+a	.	layer-low:copies	fewer copies
+a	.	layer-high:copies	more copies
 a	heap	memory	9000
+a	heap	copies	4
+l	heap	ddd76a39cfd3526c15d25c9cc3228ebe	4 of its 11 chunks are copies of another: 368 B of 9344 B, 4 %. There may be more: what was there before heappopotamus looked is known only as big as malloc made it. 1 could not be counted.
 a	heap	age	1
 a	heap	spread	100
 a	heap/555555510000+4000	memory	9000
+a	heap/555555510000+4000	copies	4
 a	heap/555555510000+4000	age	1
 a	heap/555555510000+4000	spread	100
 a	0x555555511060	memory	8000
@@ -157,7 +172,7 @@ a	0x555555511060	age	1
 a	0x555555513130	memory	40
 a	0x555555513130	age	1
 a	0x555555513160	memory	30
-a	0x555555513160	age	1
+a	0x555555513160	age	0
 a	0x5555555131a0	memory	100
 a	0x5555555131a0	age	1
 a	0x555555513250	memory	100
@@ -165,19 +180,24 @@ a	0x555555513250	age	1
 a	0x555555513300	memory	90
 a	0x555555513300	age	1
 a	0x555555513390	memory	100
+a	0x555555513390	copies	100
 a	0x555555513390	age	1
 a	0x5555555134f0	memory	30
+a	0x5555555134f0	copies	100
 a	0x5555555134f0	age	1
 a	0x555555513510	memory	30
+a	0x555555513510	copies	100
 a	0x555555513510	age	1
 a	0x555555513540	memory	100
 a	0x555555513540	age	1
 a	0x5555555135d0	memory	100
+a	0x5555555135d0	copies	100
 a	0x5555555135d0	age	1
 a	.	layer-ran:memory	1
 a	.	layer-ran:age	1
 a	.	layer-ran:growing	0
 a	.	layer-ran:spread	1
+a	.	layer-ran:copies	1
 e	use	0x555555511060	0x5555555131a0	3	scan
 e	use	0x555555513130	0x5555555135d0	3	scan
 e	use	0x555555513160	0x555555513390	3	scan
@@ -218,22 +238,22 @@ r	use	0x555555513540	76	9	0x555555511068	0x555555511060	g
 r	use	0x5555555135d0	83	9	0x5555555134f0	0x5555555134f0	g
 r	use	0x5555555135d0	84	9	0x5555555134f0	0x5555555134f0	g
 r	use	0x5555555135d0	85	9	0x5555555134f8	0x5555555134f0	g
-t	heap/555555510000+4000	new\nline  8368 B  born 0.000s  0x555555511060\n+000  a0 31 51 55 55 55 00 00  a0 31 51 55 55 55 00 00  .1QUUU...1QUUU..\n+010  a8 31 51 55 55 55 00 00  60 10 51 55 55 55 00 00  .1QUUU..`.QUUU..\n+020  60 10 51 55 55 55 00 00  60 10 51 55 55 55 00 00  `.QUUU..`.QUUU..\n+030  60 10 51 55 55 55 00 00  60 10 51 55 55 55 00 00  `.QUUU..`.QUUU..\n... 8304 more bytes\n+000 -> 0x5555555131a0\n+008 -> 0x5555555131a0\n+010 -> 0x5555555131a8 (+8)\nread_file  48 B  born 0.000s  0x555555513130\n+000  d0 35 51 55 55 55 00 00  d0 35 51 55 55 55 00 00  .5QUUU...5QUUU..\n+010  d8 35 51 55 55 55 00 00  30 31 51 55 55 54 00 00  .5QUUU..01QUUT..\n+020  30 31 51 55 55 54 00 00  30 31 51 55 55 54 00 00  01QUUT..01QUUT..\n+000 -> 0x5555555135d0\n+008 -> 0x5555555135d0\n+010 -> 0x5555555135d8 (+8)\nsl/ash#one  32 B  born 0.000s  0x555555513160\n+000  90 33 51 55 55 55 00 00  90 33 51 55 55 55 00 00  .3QUUU...3QUUU..\n+010  98 33 51 55 55 55 00 00  60 31 51 55 55 54 00 00  .3QUUU..`1QUUT..\n+000 -> 0x555555513390\n+008 -> 0x555555513390\n+010 -> 0x555555513398 (+8)\nread_file  128 B  born 0.000s  0x5555555131a0\n+000  60 31 51 55 55 55 00 00  60 31 51 55 55 55 00 00  `1QUUU..`1QUUU..\n+010  68 31 51 55 55 55 00 00  a0 31 51 55 55 54 00 00  h1QUUU...1QUUT..\n+020  a0 31 51 55 55 54 00 00  a0 31 51 55 55 54 00 00  .1QUUT...1QUUT..\n+030  a0 31 51 55 55 54 00 00  a0 31 51 55 55 54 00 00  .1QUUT...1QUUT..\n... 64 more bytes\n+000 -> 0x555555513160\n+008 -> 0x555555513160\n+010 -> 0x555555513168 (+8)\nnaïve  160 B  born 0.000s  0x555555513250\n+000  40 35 51 55 55 55 00 00  40 35 51 55 55 55 00 00  @5QUUU..@5QUUU..\n+010  48 35 51 55 55 55 00 00  50 32 51 55 55 55 00 00  H5QUUU..P2QUUU..\n+020  50 32 51 55 55 55 00 00  50 32 51 55 55 55 00 00  P2QUUU..P2QUUU..\n+030  50 32 51 55 55 55 00 00  50 32 51 55 55 55 00 00  P2QUUU..P2QUUU..\n... 96 more bytes\n+000 -> 0x555555513540\n+008 -> 0x555555513540\n+010 -> 0x555555513548 (+8)\nread_file  96 B  born 0.000s  0x555555513300\n+000  00 33 51 55 55 55 00 00  00 33 51 55 55 55 00 00  .3QUUU...3QUUU..\n+010  08 33 51 55 55 55 00 00  00 33 51 55 55 54 00 00  .3QUUU...3QUUT..\n+020  00 33 51 55 55 54 00 00  00 33 51 55 55 54 00 00  .3QUUT...3QUUT..\n+030  00 33 51 55 55 54 00 00  00 33 51 55 55 54 00 00  .3QUUT...3QUUT..\n... 32 more bytes\nlist_push  160 B  born 0.000s  0x555555513390\n+000  30 31 51 55 55 55 00 00  30 31 51 55 55 55 00 00  01QUUU..01QUUU..\n+010  38 31 51 55 55 55 00 00  90 33 51 55 55 55 00 00  81QUUU...3QUUU..\n+020  90 33 51 55 55 55 00 00  90 33 51 55 55 55 00 00  .3QUUU...3QUUU..\n+030  90 33 51 55 55 55 00 00  90 33 51 55 55 55 00 00  .3QUUU...3QUUU..\n... 96 more bytes\n+000 -> 0x555555513130\n+008 -> 0x555555513130\n+010 -> 0x555555513138 (+8)\nread_file  32 B  born 0.000s  0x5555555134f0\n+000  10 35 51 55 55 55 00 00  10 35 51 55 55 55 00 00  .5QUUU...5QUUU..\n+010  18 35 51 55 55 55 00 00  f0 34 51 55 55 55 00 00  .5QUUU...4QUUU..\n+000 -> 0x555555513510\n+008 -> 0x555555513510\n+010 -> 0x555555513518 (+8)\nmain  32 B  born 0.000s  0x555555513510\n+000  50 32 51 55 55 55 00 00  50 32 51 55 55 55 00 00  P2QUUU..P2QUUU..\n+010  58 32 51 55 55 55 00 00  10 35 51 55 55 55 00 00  X2QUUU...5QUUU..\n+000 -> 0x555555513250\n+008 -> 0x555555513250\n+010 -> 0x555555513258 (+8)\nlist_push  144 B  born 0.000s  0x555555513540\n+000  60 10 51 55 55 55 00 00  60 10 51 55 55 55 00 00  `.QUUU..`.QUUU..\n+010  68 10 51 55 55 55 00 00  40 35 51 55 55 54 00 00  h.QUUU..@5QUUT..\n+020  40 35 51 55 55 54 00 00  40 35 51 55 55 54 00 00  @5QUUT..@5QUUT..\n+030  40 35 51 55 55 54 00 00  40 35 51 55 55 54 00 00  @5QUUT..@5QUUT..\n... 80 more bytes\n+000 -> 0x555555511060\n+008 -> 0x555555511060\n+010 -> 0x555555511068 (+8)\nmain  144 B  born 0.000s  0x5555555135d0\n+000  f0 34 51 55 55 55 00 00  f0 34 51 55 55 55 00 00  .4QUUU...4QUUU..\n+010  f8 34 51 55 55 55 00 00  d0 35 51 55 55 55 00 00  .4QUUU...5QUUU..\n+020  d0 35 51 55 55 55 00 00  d0 35 51 55 55 55 00 00  .5QUUU...5QUUU..\n+030  d0 35 51 55 55 55 00 00  d0 35 51 55 55 55 00 00  .5QUUU...5QUUU..\n... 80 more bytes\n+000 -> 0x5555555134f0\n+008 -> 0x5555555134f0\n+010 -> 0x5555555134f8 (+8)\n	1\t1\t8\t4\n1\t32\t14\t3\n2\t1\t4\t1\n2\t7\t2\t5\n2\t10\t2\t5\n2\t13\t2\t5\n2\t16\t2\t5\n2\t19\t2\t5\n2\t22\t2\t5\n2\t25\t2\t5\n2\t28\t2\t5\n2\t32\t2\t5\n2\t35\t2\t5\n2\t38\t2\t5\n2\t41\t2\t5\n2\t44\t2\t5\n2\t47\t2\t5\n2\t50\t2\t5\n2\t53\t2\t5\n2\t57\t16\t2\n3\t1\t4\t1\n3\t7\t2\t5\n3\t10\t2\t5\n3\t13\t2\t5\n3\t16\t2\t5\n3\t19\t2\t5\n3\t22\t2\t5\n3\t25\t2\t5\n3\t28\t2\t5\n3\t50\t2\t1\n3\t53\t2\t1\n3\t57\t16\t2\n4\t1\t4\t1\n4\t25\t2\t1\n4\t28\t2\t1\n4\t50\t2\t1\n4\t53\t2\t1\n4\t57\t16\t2\n5\t1\t4\t1\n5\t25\t2\t1\n5\t28\t2\t1\n5\t50\t2\t1\n5\t53\t2\t1\n5\t57\t16\t2\n6\t1\t19\t1\n7\t1\t4\t1\n8\t1\t4\t1\n9\t1\t4\t1\n10\t1\t9\t4\n10\t31\t14\t3\n11\t1\t4\t1\n11\t7\t2\t5\n11\t10\t2\t5\n11\t13\t2\t5\n11\t16\t2\t5\n11\t19\t2\t5\n11\t22\t2\t5\n11\t25\t2\t5\n11\t28\t2\t5\n11\t32\t2\t5\n11\t35\t2\t5\n11\t38\t2\t5\n11\t41\t2\t5\n11\t44\t2\t5\n11\t47\t2\t5\n11\t50\t2\t5\n11\t53\t2\t5\n11\t57\t16\t2\n12\t1\t4\t1\n12\t7\t2\t5\n12\t10\t2\t5\n12\t13\t2\t5\n12\t16\t2\t5\n12\t19\t2\t5\n12\t22\t2\t5\n12\t25\t2\t5\n12\t28\t2\t5\n12\t50\t2\t1\n12\t53\t2\t1\n12\t57\t16\t2\n13\t1\t4\t1\n13\t25\t2\t1\n13\t28\t2\t1\n13\t50\t2\t1\n13\t53\t2\t1\n13\t57\t16\t2\n14\t1\t4\t1\n15\t1\t4\t1\n16\t1\t4\t1\n17\t1\t10\t4\n17\t32\t14\t3\n18\t1\t4\t1\n18\t7\t2\t5\n18\t10\t2\t5\n18\t13\t2\t5\n18\t16\t2\t5\n18\t19\t2\t5\n18\t22\t2\t5\n18\t25\t2\t5\n18\t28\t2\t5\n18\t32\t2\t5\n18\t35\t2\t5\n18\t38\t2\t5\n18\t41\t2\t5\n18\t44\t2\t5\n18\t47\t2\t5\n18\t50\t2\t5\n18\t53\t2\t5\n18\t57\t16\t2\n19\t1\t4\t1\n19\t7\t2\t5\n19\t10\t2\t5\n19\t13\t2\t5\n19\t16\t2\t5\n19\t19\t2\t5\n19\t22\t2\t5\n19\t25\t2\t5\n19\t28\t2\t5\n19\t50\t2\t1\n19\t53\t2\t1\n19\t57\t16\t2\n20\t1\t4\t1\n21\t1\t4\t1\n22\t1\t4\t1\n23\t1\t9\t4\n23\t32\t14\t3\n24\t1\t4\t1\n24\t7\t2\t5\n24\t10\t2\t5\n24\t13\t2\t5\n24\t16\t2\t5\n24\t19\t2\t5\n24\t22\t2\t5\n24\t25\t2\t5\n24\t28\t2\t5\n24\t32\t2\t5\n24\t35\t2\t5\n24\t38\t2\t5\n24\t41\t2\t5\n24\t44\t2\t5\n24\t47\t2\t5\n24\t50\t2\t5\n24\t53\t2\t5\n24\t57\t16\t2\n25\t1\t4\t1\n25\t7\t2\t5\n25\t10\t2\t5\n25\t13\t2\t5\n25\t16\t2\t5\n25\t19\t2\t5\n25\t22\t2\t5\n25\t25\t2\t5\n25\t28\t2\t5\n25\t50\t2\t1\n25\t53\t2\t1\n25\t57\t16\t2\n26\t1\t4\t1\n26\t25\t2\t1\n26\t28\t2\t1\n26\t50\t2\t1\n26\t53\t2\t1\n26\t57\t16\t2\n27\t1\t4\t1\n27\t25\t2\t1\n27\t28\t2\t1\n27\t50\t2\t1\n27\t53\t2\t1\n27\t57\t16\t2\n28\t1\t17\t1\n29\t1\t4\t1\n30\t1\t4\t1\n31\t1\t4\t1\n32\t1\t6\t4\n32\t29\t14\t3\n33\t1\t4\t1\n33\t7\t2\t5\n33\t10\t2\t5\n33\t13\t2\t5\n33\t16\t2\t5\n33\t19\t2\t5\n33\t22\t2\t5\n33\t25\t2\t5\n33\t28\t2\t5\n33\t32\t2\t5\n33\t35\t2\t5\n33\t38\t2\t5\n33\t41\t2\t5\n33\t44\t2\t5\n33\t47\t2\t5\n33\t50\t2\t5\n33\t53\t2\t5\n33\t57\t16\t2\n34\t1\t4\t1\n34\t7\t2\t5\n34\t10\t2\t5\n34\t13\t2\t5\n34\t16\t2\t5\n34\t19\t2\t5\n34\t22\t2\t5\n34\t25\t2\t5\n34\t28\t2\t5\n34\t50\t2\t1\n34\t53\t2\t1\n34\t57\t16\t2\n35\t1\t4\t1\n35\t25\t2\t1\n35\t28\t2\t1\n35\t50\t2\t1\n35\t53\t2\t1\n35\t57\t16\t2\n36\t1\t4\t1\n36\t25\t2\t1\n36\t28\t2\t1\n36\t50\t2\t1\n36\t53\t2\t1\n36\t57\t16\t2\n37\t1\t17\t1\n38\t1\t4\t1\n39\t1\t4\t1\n40\t1\t4\t1\n41\t1\t9\t4\n41\t31\t14\t3\n42\t1\t4\t1\n42\t7\t2\t1\n42\t25\t2\t1\n42\t28\t2\t1\n42\t32\t2\t1\n42\t50\t2\t1\n42\t53\t2\t1\n42\t57\t16\t2\n43\t1\t4\t1\n43\t25\t2\t1\n43\t28\t2\t1\n43\t32\t2\t1\n43\t50\t2\t1\n43\t53\t2\t1\n43\t57\t16\t2\n44\t1\t4\t1\n44\t7\t2\t1\n44\t25\t2\t1\n44\t28\t2\t1\n44\t32\t2\t1\n44\t50\t2\t1\n44\t53\t2\t1\n44\t57\t16\t2\n45\t1\t4\t1\n45\t7\t2\t1\n45\t25\t2\t1\n45\t28\t2\t1\n45\t32\t2\t1\n45\t50\t2\t1\n45\t53\t2\t1\n45\t57\t16\t2\n46\t1\t17\t1\n47\t1\t9\t4\n47\t32\t14\t3\n48\t1\t4\t1\n48\t7\t2\t5\n48\t10\t2\t5\n48\t13\t2\t5\n48\t16\t2\t5\n48\t19\t2\t5\n48\t22\t2\t5\n48\t25\t2\t5\n48\t28\t2\t5\n48\t32\t2\t5\n48\t35\t2\t5\n48\t38\t2\t5\n48\t41\t2\t5\n48\t44\t2\t5\n48\t47\t2\t5\n48\t50\t2\t5\n48\t53\t2\t5\n48\t57\t16\t2\n49\t1\t4\t1\n49\t7\t2\t5\n49\t10\t2\t5\n49\t13\t2\t5\n49\t16\t2\t5\n49\t19\t2\t5\n49\t22\t2\t5\n49\t25\t2\t5\n49\t28\t2\t5\n49\t50\t2\t1\n49\t53\t2\t1\n49\t57\t16\t2\n50\t1\t4\t1\n50\t25\t2\t1\n50\t28\t2\t1\n50\t50\t2\t1\n50\t53\t2\t1\n50\t57\t16\t2\n51\t1\t4\t1\n51\t25\t2\t1\n51\t28\t2\t1\n51\t50\t2\t1\n51\t53\t2\t1\n51\t57\t16\t2\n52\t1\t17\t1\n53\t1\t4\t1\n54\t1\t4\t1\n55\t1\t4\t1\n56\t1\t9\t4\n56\t31\t14\t3\n57\t1\t4\t1\n57\t7\t2\t5\n57\t10\t2\t5\n57\t13\t2\t5\n57\t16\t2\t5\n57\t19\t2\t5\n57\t22\t2\t5\n57\t25\t2\t5\n57\t28\t2\t5\n57\t32\t2\t5\n57\t35\t2\t5\n57\t38\t2\t5\n57\t41\t2\t5\n57\t44\t2\t5\n57\t47\t2\t5\n57\t50\t2\t5\n57\t53\t2\t5\n57\t57\t16\t2\n58\t1\t4\t1\n58\t7\t2\t5\n58\t10\t2\t5\n58\t13\t2\t5\n58\t16\t2\t5\n58\t19\t2\t5\n58\t22\t2\t5\n58\t25\t2\t5\n58\t28\t2\t5\n58\t50\t2\t1\n58\t53\t2\t1\n58\t57\t16\t2\n59\t1\t4\t1\n60\t1\t4\t1\n61\t1\t4\t1\n62\t1\t4\t4\n62\t26\t14\t3\n63\t1\t4\t1\n63\t7\t2\t5\n63\t10\t2\t5\n63\t13\t2\t5\n63\t16\t2\t5\n63\t19\t2\t5\n63\t22\t2\t5\n63\t25\t2\t5\n63\t28\t2\t5\n63\t32\t2\t5\n63\t35\t2\t5\n63\t38\t2\t5\n63\t41\t2\t5\n63\t44\t2\t5\n63\t47\t2\t5\n63\t50\t2\t5\n63\t53\t2\t5\n63\t57\t16\t2\n64\t1\t4\t1\n64\t7\t2\t5\n64\t10\t2\t5\n64\t13\t2\t5\n64\t16\t2\t5\n64\t19\t2\t5\n64\t22\t2\t5\n64\t25\t2\t5\n64\t28\t2\t5\n64\t50\t2\t1\n64\t53\t2\t1\n64\t57\t16\t2\n65\t1\t4\t1\n66\t1\t4\t1\n67\t1\t4\t1\n68\t1\t9\t4\n68\t32\t14\t3\n69\t1\t4\t1\n69\t7\t2\t5\n69\t10\t2\t5\n69\t13\t2\t5\n69\t16\t2\t5\n69\t19\t2\t5\n69\t22\t2\t5\n69\t25\t2\t5\n69\t28\t2\t5\n69\t32\t2\t5\n69\t35\t2\t5\n69\t38\t2\t5\n69\t41\t2\t5\n69\t44\t2\t5\n69\t47\t2\t5\n69\t50\t2\t5\n69\t53\t2\t5\n69\t57\t16\t2\n70\t1\t4\t1\n70\t7\t2\t5\n70\t10\t2\t5\n70\t13\t2\t5\n70\t16\t2\t5\n70\t19\t2\t5\n70\t22\t2\t5\n70\t25\t2\t5\n70\t28\t2\t5\n70\t50\t2\t1\n70\t53\t2\t1\n70\t57\t16\t2\n71\t1\t4\t1\n71\t25\t2\t1\n71\t28\t2\t1\n71\t50\t2\t1\n71\t53\t2\t1\n71\t57\t16\t2\n72\t1\t4\t1\n72\t25\t2\t1\n72\t28\t2\t1\n72\t50\t2\t1\n72\t53\t2\t1\n72\t57\t16\t2\n73\t1\t17\t1\n74\t1\t4\t1\n75\t1\t4\t1\n76\t1\t4\t1\n77\t1\t4\t4\n77\t27\t14\t3\n78\t1\t4\t1\n78\t7\t2\t5\n78\t10\t2\t5\n78\t13\t2\t5\n78\t16\t2\t5\n78\t19\t2\t5\n78\t22\t2\t5\n78\t25\t2\t5\n78\t28\t2\t5\n78\t32\t2\t5\n78\t35\t2\t5\n78\t38\t2\t5\n78\t41\t2\t5\n78\t44\t2\t5\n78\t47\t2\t5\n78\t50\t2\t5\n78\t53\t2\t5\n78\t57\t16\t2\n79\t1\t4\t1\n79\t7\t2\t5\n79\t10\t2\t5\n79\t13\t2\t5\n79\t16\t2\t5\n79\t19\t2\t5\n79\t22\t2\t5\n79\t25\t2\t5\n79\t28\t2\t5\n79\t50\t2\t1\n79\t53\t2\t1\n79\t57\t16\t2\n80\t1\t4\t1\n80\t25\t2\t1\n80\t28\t2\t1\n80\t50\t2\t1\n80\t53\t2\t1\n80\t57\t16\t2\n81\t1\t4\t1\n81\t25\t2\t1\n81\t28\t2\t1\n81\t50\t2\t1\n81\t53\t2\t1\n81\t57\t16\t2\n82\t1\t17\t1\n83\t1\t4\t1\n84\t1\t4\t1\n85\t1\t4\t1\n	
+t	heap/555555510000+4000	new\nline  8368 B  born 0.000s  0x555555511060\n+000  a0 31 51 55 55 55 00 00  a0 31 51 55 55 55 00 00  .1QUUU...1QUUU..\n+010  a8 31 51 55 55 55 00 00  60 10 51 55 55 55 00 00  .1QUUU..`.QUUU..\n+020  60 10 51 55 55 55 00 00  60 10 51 55 55 55 00 00  `.QUUU..`.QUUU..\n+030  60 10 51 55 55 55 00 00  60 10 51 55 55 55 00 00  `.QUUU..`.QUUU..\n... 8304 more bytes\n+000 -> 0x5555555131a0\n+008 -> 0x5555555131a0\n+010 -> 0x5555555131a8 (+8)\nread_file  48 B  born 0.000s  0x555555513130\n+000  d0 35 51 55 55 55 00 00  d0 35 51 55 55 55 00 00  .5QUUU...5QUUU..\n+010  d8 35 51 55 55 55 00 00  30 31 51 55 55 54 00 00  .5QUUU..01QUUT..\n+020  30 31 51 55 55 54 00 00  30 31 51 55 55 54 00 00  01QUUT..01QUUT..\n+000 -> 0x5555555135d0\n+008 -> 0x5555555135d0\n+010 -> 0x5555555135d8 (+8)\nsl/ash#one  32 B  born before  0x555555513160\n+000  90 33 51 55 55 55 00 00  90 33 51 55 55 55 00 00  .3QUUU...3QUUU..\n+010  98 33 51 55 55 55 00 00  60 31 51 55 55 54 00 00  .3QUUU..`1QUUT..\n+000 -> 0x555555513390\n+008 -> 0x555555513390\n+010 -> 0x555555513398 (+8)\nread_file  128 B  born 0.000s  0x5555555131a0\n+000  60 31 51 55 55 55 00 00  60 31 51 55 55 55 00 00  `1QUUU..`1QUUU..\n+010  68 31 51 55 55 55 00 00  a0 31 51 55 55 54 00 00  h1QUUU...1QUUT..\n+020  a0 31 51 55 55 54 00 00  a0 31 51 55 55 54 00 00  .1QUUT...1QUUT..\n+030  a0 31 51 55 55 54 00 00  a0 31 51 55 55 54 00 00  .1QUUT...1QUUT..\n... 64 more bytes\n+000 -> 0x555555513160\n+008 -> 0x555555513160\n+010 -> 0x555555513168 (+8)\nnaïve  160 B  born 0.000s  0x555555513250\n+000  40 35 51 55 55 55 00 00  40 35 51 55 55 55 00 00  @5QUUU..@5QUUU..\n+010  48 35 51 55 55 55 00 00  50 32 51 55 55 55 00 00  H5QUUU..P2QUUU..\n+020  50 32 51 55 55 55 00 00  50 32 51 55 55 55 00 00  P2QUUU..P2QUUU..\n+030  50 32 51 55 55 55 00 00  50 32 51 55 55 55 00 00  P2QUUU..P2QUUU..\n... 96 more bytes\n+000 -> 0x555555513540\n+008 -> 0x555555513540\n+010 -> 0x555555513548 (+8)\nread_file  96 B  born 0.000s  0x555555513300\n+000  00 33 51 55 55 55 00 00  00 33 51 55 55 55 00 00  .3QUUU...3QUUU..\n+010  08 33 51 55 55 55 00 00  00 33 51 55 55 54 00 00  .3QUUU...3QUUT..\n+020  00 33 51 55 55 54 00 00  00 33 51 55 55 54 00 00  .3QUUT...3QUUT..\n+030  00 33 51 55 55 54 00 00  00 33 51 55 55 54 00 00  .3QUUT...3QUUT..\n... 32 more bytes\nlist_push  160 B  born 0.000s  0x555555513390\n+000  30 31 51 55 55 55 00 00  30 31 51 55 55 55 00 00  01QUUU..01QUUU..\n+010  38 31 51 55 55 55 00 00  90 33 51 55 55 55 00 00  81QUUU...3QUUU..\n+020  90 33 51 55 55 55 00 00  90 33 51 55 55 55 00 00  .3QUUU...3QUUU..\n+030  90 33 51 55 55 55 00 00  90 33 51 55 55 55 00 00  .3QUUU...3QUUU..\n... 96 more bytes\n+000 -> 0x555555513130\n+008 -> 0x555555513130\n+010 -> 0x555555513138 (+8)\nread_file  32 B  born 0.000s  0x5555555134f0\n+000  10 35 51 55 55 55 00 00  10 35 51 55 55 55 00 00  .5QUUU...5QUUU..\n+010  18 35 51 55 55 55 00 00  f0 34 51 55 55 55 00 00  .5QUUU...4QUUU..\n+000 -> 0x555555513510\n+008 -> 0x555555513510\n+010 -> 0x555555513518 (+8)\nmain  32 B  born 0.000s  0x555555513510\n+000  50 32 51 55 55 55 00 00  50 32 51 55 55 55 00 00  P2QUUU..P2QUUU..\n+010  58 32 51 55 55 55 00 00  10 35 51 55 55 55 00 00  X2QUUU...5QUUU..\n+000 -> 0x555555513250\n+008 -> 0x555555513250\n+010 -> 0x555555513258 (+8)\nlist_push  144 B  born 0.000s  0x555555513540\n+000  60 10 51 55 55 55 00 00  60 10 51 55 55 55 00 00  `.QUUU..`.QUUU..\n+010  68 10 51 55 55 55 00 00  40 35 51 55 55 54 00 00  h.QUUU..@5QUUT..\n+020  40 35 51 55 55 54 00 00  40 35 51 55 55 54 00 00  @5QUUT..@5QUUT..\n+030  40 35 51 55 55 54 00 00  40 35 51 55 55 54 00 00  @5QUUT..@5QUUT..\n... 80 more bytes\n+000 -> 0x555555511060\n+008 -> 0x555555511060\n+010 -> 0x555555511068 (+8)\nmain  144 B  born 0.000s  0x5555555135d0\n+000  f0 34 51 55 55 55 00 00  f0 34 51 55 55 55 00 00  .4QUUU...4QUUU..\n+010  f8 34 51 55 55 55 00 00  d0 35 51 55 55 55 00 00  .4QUUU...5QUUU..\n+020  d0 35 51 55 55 55 00 00  d0 35 51 55 55 55 00 00  .5QUUU...5QUUU..\n+030  d0 35 51 55 55 55 00 00  d0 35 51 55 55 55 00 00  .5QUUU...5QUUU..\n... 80 more bytes\n+000 -> 0x5555555134f0\n+008 -> 0x5555555134f0\n+010 -> 0x5555555134f8 (+8)\n	1\t1\t8\t4\n1\t32\t14\t3\n2\t1\t4\t1\n2\t7\t2\t5\n2\t10\t2\t5\n2\t13\t2\t5\n2\t16\t2\t5\n2\t19\t2\t5\n2\t22\t2\t5\n2\t25\t2\t5\n2\t28\t2\t5\n2\t32\t2\t5\n2\t35\t2\t5\n2\t38\t2\t5\n2\t41\t2\t5\n2\t44\t2\t5\n2\t47\t2\t5\n2\t50\t2\t5\n2\t53\t2\t5\n2\t57\t16\t2\n3\t1\t4\t1\n3\t7\t2\t5\n3\t10\t2\t5\n3\t13\t2\t5\n3\t16\t2\t5\n3\t19\t2\t5\n3\t22\t2\t5\n3\t25\t2\t5\n3\t28\t2\t5\n3\t50\t2\t1\n3\t53\t2\t1\n3\t57\t16\t2\n4\t1\t4\t1\n4\t25\t2\t1\n4\t28\t2\t1\n4\t50\t2\t1\n4\t53\t2\t1\n4\t57\t16\t2\n5\t1\t4\t1\n5\t25\t2\t1\n5\t28\t2\t1\n5\t50\t2\t1\n5\t53\t2\t1\n5\t57\t16\t2\n6\t1\t19\t1\n7\t1\t4\t1\n8\t1\t4\t1\n9\t1\t4\t1\n10\t1\t9\t4\n10\t31\t14\t3\n11\t1\t4\t1\n11\t7\t2\t5\n11\t10\t2\t5\n11\t13\t2\t5\n11\t16\t2\t5\n11\t19\t2\t5\n11\t22\t2\t5\n11\t25\t2\t5\n11\t28\t2\t5\n11\t32\t2\t5\n11\t35\t2\t5\n11\t38\t2\t5\n11\t41\t2\t5\n11\t44\t2\t5\n11\t47\t2\t5\n11\t50\t2\t5\n11\t53\t2\t5\n11\t57\t16\t2\n12\t1\t4\t1\n12\t7\t2\t5\n12\t10\t2\t5\n12\t13\t2\t5\n12\t16\t2\t5\n12\t19\t2\t5\n12\t22\t2\t5\n12\t25\t2\t5\n12\t28\t2\t5\n12\t50\t2\t1\n12\t53\t2\t1\n12\t57\t16\t2\n13\t1\t4\t1\n13\t25\t2\t1\n13\t28\t2\t1\n13\t50\t2\t1\n13\t53\t2\t1\n13\t57\t16\t2\n14\t1\t4\t1\n15\t1\t4\t1\n16\t1\t4\t1\n17\t1\t10\t4\n17\t32\t14\t3\n18\t1\t4\t1\n18\t7\t2\t5\n18\t10\t2\t5\n18\t13\t2\t5\n18\t16\t2\t5\n18\t19\t2\t5\n18\t22\t2\t5\n18\t25\t2\t5\n18\t28\t2\t5\n18\t32\t2\t5\n18\t35\t2\t5\n18\t38\t2\t5\n18\t41\t2\t5\n18\t44\t2\t5\n18\t47\t2\t5\n18\t50\t2\t5\n18\t53\t2\t5\n18\t57\t16\t2\n19\t1\t4\t1\n19\t7\t2\t5\n19\t10\t2\t5\n19\t13\t2\t5\n19\t16\t2\t5\n19\t19\t2\t5\n19\t22\t2\t5\n19\t25\t2\t5\n19\t28\t2\t5\n19\t50\t2\t1\n19\t53\t2\t1\n19\t57\t16\t2\n20\t1\t4\t1\n21\t1\t4\t1\n22\t1\t4\t1\n23\t1\t9\t4\n23\t32\t14\t3\n24\t1\t4\t1\n24\t7\t2\t5\n24\t10\t2\t5\n24\t13\t2\t5\n24\t16\t2\t5\n24\t19\t2\t5\n24\t22\t2\t5\n24\t25\t2\t5\n24\t28\t2\t5\n24\t32\t2\t5\n24\t35\t2\t5\n24\t38\t2\t5\n24\t41\t2\t5\n24\t44\t2\t5\n24\t47\t2\t5\n24\t50\t2\t5\n24\t53\t2\t5\n24\t57\t16\t2\n25\t1\t4\t1\n25\t7\t2\t5\n25\t10\t2\t5\n25\t13\t2\t5\n25\t16\t2\t5\n25\t19\t2\t5\n25\t22\t2\t5\n25\t25\t2\t5\n25\t28\t2\t5\n25\t50\t2\t1\n25\t53\t2\t1\n25\t57\t16\t2\n26\t1\t4\t1\n26\t25\t2\t1\n26\t28\t2\t1\n26\t50\t2\t1\n26\t53\t2\t1\n26\t57\t16\t2\n27\t1\t4\t1\n27\t25\t2\t1\n27\t28\t2\t1\n27\t50\t2\t1\n27\t53\t2\t1\n27\t57\t16\t2\n28\t1\t17\t1\n29\t1\t4\t1\n30\t1\t4\t1\n31\t1\t4\t1\n32\t1\t6\t4\n32\t29\t14\t3\n33\t1\t4\t1\n33\t7\t2\t5\n33\t10\t2\t5\n33\t13\t2\t5\n33\t16\t2\t5\n33\t19\t2\t5\n33\t22\t2\t5\n33\t25\t2\t5\n33\t28\t2\t5\n33\t32\t2\t5\n33\t35\t2\t5\n33\t38\t2\t5\n33\t41\t2\t5\n33\t44\t2\t5\n33\t47\t2\t5\n33\t50\t2\t5\n33\t53\t2\t5\n33\t57\t16\t2\n34\t1\t4\t1\n34\t7\t2\t5\n34\t10\t2\t5\n34\t13\t2\t5\n34\t16\t2\t5\n34\t19\t2\t5\n34\t22\t2\t5\n34\t25\t2\t5\n34\t28\t2\t5\n34\t50\t2\t1\n34\t53\t2\t1\n34\t57\t16\t2\n35\t1\t4\t1\n35\t25\t2\t1\n35\t28\t2\t1\n35\t50\t2\t1\n35\t53\t2\t1\n35\t57\t16\t2\n36\t1\t4\t1\n36\t25\t2\t1\n36\t28\t2\t1\n36\t50\t2\t1\n36\t53\t2\t1\n36\t57\t16\t2\n37\t1\t17\t1\n38\t1\t4\t1\n39\t1\t4\t1\n40\t1\t4\t1\n41\t1\t9\t4\n41\t31\t14\t3\n42\t1\t4\t1\n42\t7\t2\t1\n42\t25\t2\t1\n42\t28\t2\t1\n42\t32\t2\t1\n42\t50\t2\t1\n42\t53\t2\t1\n42\t57\t16\t2\n43\t1\t4\t1\n43\t25\t2\t1\n43\t28\t2\t1\n43\t32\t2\t1\n43\t50\t2\t1\n43\t53\t2\t1\n43\t57\t16\t2\n44\t1\t4\t1\n44\t7\t2\t1\n44\t25\t2\t1\n44\t28\t2\t1\n44\t32\t2\t1\n44\t50\t2\t1\n44\t53\t2\t1\n44\t57\t16\t2\n45\t1\t4\t1\n45\t7\t2\t1\n45\t25\t2\t1\n45\t28\t2\t1\n45\t32\t2\t1\n45\t50\t2\t1\n45\t53\t2\t1\n45\t57\t16\t2\n46\t1\t17\t1\n47\t1\t9\t4\n47\t32\t14\t3\n48\t1\t4\t1\n48\t7\t2\t5\n48\t10\t2\t5\n48\t13\t2\t5\n48\t16\t2\t5\n48\t19\t2\t5\n48\t22\t2\t5\n48\t25\t2\t5\n48\t28\t2\t5\n48\t32\t2\t5\n48\t35\t2\t5\n48\t38\t2\t5\n48\t41\t2\t5\n48\t44\t2\t5\n48\t47\t2\t5\n48\t50\t2\t5\n48\t53\t2\t5\n48\t57\t16\t2\n49\t1\t4\t1\n49\t7\t2\t5\n49\t10\t2\t5\n49\t13\t2\t5\n49\t16\t2\t5\n49\t19\t2\t5\n49\t22\t2\t5\n49\t25\t2\t5\n49\t28\t2\t5\n49\t50\t2\t1\n49\t53\t2\t1\n49\t57\t16\t2\n50\t1\t4\t1\n50\t25\t2\t1\n50\t28\t2\t1\n50\t50\t2\t1\n50\t53\t2\t1\n50\t57\t16\t2\n51\t1\t4\t1\n51\t25\t2\t1\n51\t28\t2\t1\n51\t50\t2\t1\n51\t53\t2\t1\n51\t57\t16\t2\n52\t1\t17\t1\n53\t1\t4\t1\n54\t1\t4\t1\n55\t1\t4\t1\n56\t1\t9\t4\n56\t31\t14\t3\n57\t1\t4\t1\n57\t7\t2\t5\n57\t10\t2\t5\n57\t13\t2\t5\n57\t16\t2\t5\n57\t19\t2\t5\n57\t22\t2\t5\n57\t25\t2\t5\n57\t28\t2\t5\n57\t32\t2\t5\n57\t35\t2\t5\n57\t38\t2\t5\n57\t41\t2\t5\n57\t44\t2\t5\n57\t47\t2\t5\n57\t50\t2\t5\n57\t53\t2\t5\n57\t57\t16\t2\n58\t1\t4\t1\n58\t7\t2\t5\n58\t10\t2\t5\n58\t13\t2\t5\n58\t16\t2\t5\n58\t19\t2\t5\n58\t22\t2\t5\n58\t25\t2\t5\n58\t28\t2\t5\n58\t50\t2\t1\n58\t53\t2\t1\n58\t57\t16\t2\n59\t1\t4\t1\n60\t1\t4\t1\n61\t1\t4\t1\n62\t1\t4\t4\n62\t26\t14\t3\n63\t1\t4\t1\n63\t7\t2\t5\n63\t10\t2\t5\n63\t13\t2\t5\n63\t16\t2\t5\n63\t19\t2\t5\n63\t22\t2\t5\n63\t25\t2\t5\n63\t28\t2\t5\n63\t32\t2\t5\n63\t35\t2\t5\n63\t38\t2\t5\n63\t41\t2\t5\n63\t44\t2\t5\n63\t47\t2\t5\n63\t50\t2\t5\n63\t53\t2\t5\n63\t57\t16\t2\n64\t1\t4\t1\n64\t7\t2\t5\n64\t10\t2\t5\n64\t13\t2\t5\n64\t16\t2\t5\n64\t19\t2\t5\n64\t22\t2\t5\n64\t25\t2\t5\n64\t28\t2\t5\n64\t50\t2\t1\n64\t53\t2\t1\n64\t57\t16\t2\n65\t1\t4\t1\n66\t1\t4\t1\n67\t1\t4\t1\n68\t1\t9\t4\n68\t32\t14\t3\n69\t1\t4\t1\n69\t7\t2\t5\n69\t10\t2\t5\n69\t13\t2\t5\n69\t16\t2\t5\n69\t19\t2\t5\n69\t22\t2\t5\n69\t25\t2\t5\n69\t28\t2\t5\n69\t32\t2\t5\n69\t35\t2\t5\n69\t38\t2\t5\n69\t41\t2\t5\n69\t44\t2\t5\n69\t47\t2\t5\n69\t50\t2\t5\n69\t53\t2\t5\n69\t57\t16\t2\n70\t1\t4\t1\n70\t7\t2\t5\n70\t10\t2\t5\n70\t13\t2\t5\n70\t16\t2\t5\n70\t19\t2\t5\n70\t22\t2\t5\n70\t25\t2\t5\n70\t28\t2\t5\n70\t50\t2\t1\n70\t53\t2\t1\n70\t57\t16\t2\n71\t1\t4\t1\n71\t25\t2\t1\n71\t28\t2\t1\n71\t50\t2\t1\n71\t53\t2\t1\n71\t57\t16\t2\n72\t1\t4\t1\n72\t25\t2\t1\n72\t28\t2\t1\n72\t50\t2\t1\n72\t53\t2\t1\n72\t57\t16\t2\n73\t1\t17\t1\n74\t1\t4\t1\n75\t1\t4\t1\n76\t1\t4\t1\n77\t1\t4\t4\n77\t27\t14\t3\n78\t1\t4\t1\n78\t7\t2\t5\n78\t10\t2\t5\n78\t13\t2\t5\n78\t16\t2\t5\n78\t19\t2\t5\n78\t22\t2\t5\n78\t25\t2\t5\n78\t28\t2\t5\n78\t32\t2\t5\n78\t35\t2\t5\n78\t38\t2\t5\n78\t41\t2\t5\n78\t44\t2\t5\n78\t47\t2\t5\n78\t50\t2\t5\n78\t53\t2\t5\n78\t57\t16\t2\n79\t1\t4\t1\n79\t7\t2\t5\n79\t10\t2\t5\n79\t13\t2\t5\n79\t16\t2\t5\n79\t19\t2\t5\n79\t22\t2\t5\n79\t25\t2\t5\n79\t28\t2\t5\n79\t50\t2\t1\n79\t53\t2\t1\n79\t57\t16\t2\n80\t1\t4\t1\n80\t25\t2\t1\n80\t28\t2\t1\n80\t50\t2\t1\n80\t53\t2\t1\n80\t57\t16\t2\n81\t1\t4\t1\n81\t25\t2\t1\n81\t28\t2\t1\n81\t50\t2\t1\n81\t53\t2\t1\n81\t57\t16\t2\n82\t1\t17\t1\n83\t1\t4\t1\n84\t1\t4\t1\n85\t1\t4\t1\n	
 ==== by site, far out
 lopan	1
-n	.		dir	7e5e6c2b5fab64dae59c7a3de43cd4ab	0	0	made-up (pid 1)  9344 B, 11 chunks
+n	.		dir	0f98ad0e7b0ac472ff8561aeecb13abe	0	0	made-up (pid 1)  9344 B, 11 chunks
 n	site-list_push	.	dir	33cfe08ecf778a044b8f24aeb63bdad1	0	0	list_push  304 B, 2 chunks
 n	site-main	.	dir	74da3874512bae13f706a82abdcfa8f9	0	0	main  176 B, 2 chunks
 n	site-naïve	.	dir	8601aadab263cf316565e000bf35f391	0	0	naïve  160 B, 1 chunk
 n	site-new\nline	.	dir	62d8b299e28470b9228e73b5c45b267d	0	0	new\nline  8368 B, 1 chunk
 n	site-read_file	.	dir	c7dc9911d0f4a9d1f9163cce4b7dd750	0	0	read_file  304 B, 4 chunks
-n	site-sl/ash#one	.	dir	53276b87fd0fc55dea6ad3f2dacc1b73	0	0	sl/ash#one  32 B, 1 chunk
+n	site-sl/ash#one	.	dir	7755a63ed0af66374b271489cecfcfe3	0	0	sl/ash#one  32 B, 1 chunk
 n	site-list_push/555555513000+800	site-list_push	file	d5d6c008d073ab89b2fdf0faf724421e	0	0	2 chunks  555555513390
 n	site-main/555555513500+100	site-main	file	c52cd2ed81ea61c10d57712e4567a7ed	0	0	2 chunks  555555513510
 n	site-naïve/555555513250+10	site-naïve	file	d45dae7092ec046d9a8619ec1c378b98	0	0	1 chunk  555555513250
 n	site-new\nline/555555511060+10	site-new\nline	file	eb709760ecc1b38bdb5b3c64c32f773d	0	0	1 chunk  555555511060
 n	site-read_file/555555513000+800	site-read_file	file	73b0d35a7b773d88bafb321e06e70559	0	0	4 chunks  555555513130
-n	site-sl/ash#one/555555513160+10	site-sl/ash#one	file	04660a113f8d114b309455f0a7f2acfe	0	0	1 chunk  555555513160
+n	site-sl/ash#one/555555513160+10	site-sl/ash#one	file	fdb3140a3dcc62111dcdadec8c1ccf4b	0	0	1 chunk  555555513160
 a	.	what	program
 b	.	0.00	0.00	518.00	145.25	12.50	0	0
 a	site-list_push	what	call site
@@ -300,11 +320,19 @@ a	.	layer-about:spread	How loose a box's chunks lie: 100 is side by side, 200 on
 a	.	layer-low:spread	tighter
 a	.	layer-high:spread	looser
 a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
+a	.	layer:copies	tint
+a	.	layer-about:copies	Of a hundred bytes, how many are in chunks that are copies of another, byte for byte. The first of each content is no copy.
+a	.	layer-low:copies	fewer copies
+a	.	layer-high:copies	more copies
 a	site-list_push	memory	300
+a	site-list_push	copies	53
+l	site-list_push	33cfe08ecf778a044b8f24aeb63bdad1	1 of its 2 chunks is a copy of another: 160 B of 304 B, 53 %.
 a	site-list_push	age	1
 l	site-list_push	33cfe08ecf778a044b8f24aeb63bdad1	On 6 cache lines, 5 would do side by side: 1.2 times as many.
 a	site-list_push	spread	120
 a	site-main	memory	100
+a	site-main	copies	100
+l	site-main	74da3874512bae13f706a82abdcfa8f9	All of its 2 chunks are copies of another: 176 B.
 a	site-main	age	1
 l	site-main	74da3874512bae13f706a82abdcfa8f9	On 4 cache lines, 3 would do side by side: 1.3 times as many.
 a	site-main	spread	130
@@ -313,15 +341,19 @@ a	site-naïve	age	1
 a	site-new\nline	memory	8000
 a	site-new\nline	age	1
 a	site-read_file	memory	300
+a	site-read_file	copies	11
+l	site-read_file	c7dc9911d0f4a9d1f9163cce4b7dd750	1 of its 4 chunks is a copy of another: 32 B of 304 B, 11 %.
 a	site-read_file	age	1
 l	site-read_file	c7dc9911d0f4a9d1f9163cce4b7dd750	On 9 cache lines, 5 would do side by side: 1.8 times as many.
 a	site-read_file	spread	180
 a	site-sl/ash#one	memory	30
-a	site-sl/ash#one	age	1
+a	site-sl/ash#one	age	0
 a	site-list_push/555555513000+800	memory	300
+a	site-list_push/555555513000+800	copies	53
 a	site-list_push/555555513000+800	age	1
 a	site-list_push/555555513000+800	spread	120
 a	site-main/555555513500+100	memory	100
+a	site-main/555555513500+100	copies	100
 a	site-main/555555513500+100	age	1
 a	site-main/555555513500+100	spread	130
 a	site-naïve/555555513250+10	memory	100
@@ -329,29 +361,31 @@ a	site-naïve/555555513250+10	age	1
 a	site-new\nline/555555511060+10	memory	8000
 a	site-new\nline/555555511060+10	age	1
 a	site-read_file/555555513000+800	memory	300
+a	site-read_file/555555513000+800	copies	11
 a	site-read_file/555555513000+800	age	1
 a	site-read_file/555555513000+800	spread	180
 a	site-sl/ash#one/555555513160+10	memory	30
-a	site-sl/ash#one/555555513160+10	age	1
+a	site-sl/ash#one/555555513160+10	age	0
 a	.	layer-ran:memory	6
 a	.	layer-ran:age	6
 a	.	layer-ran:growing	0
 a	.	layer-ran:spread	3
+a	.	layer-ran:copies	3
 ==== by site, every chunk shown
 lopan	1
-n	.		dir	7e5e6c2b5fab64dae59c7a3de43cd4ab	0	0	made-up (pid 1)  9344 B, 11 chunks
+n	.		dir	0f98ad0e7b0ac472ff8561aeecb13abe	0	0	made-up (pid 1)  9344 B, 11 chunks
 n	site-list_push	.	dir	33cfe08ecf778a044b8f24aeb63bdad1	0	0	list_push  304 B, 2 chunks
 n	site-main	.	dir	74da3874512bae13f706a82abdcfa8f9	0	0	main  176 B, 2 chunks
 n	site-naïve	.	dir	8601aadab263cf316565e000bf35f391	0	0	naïve  160 B, 1 chunk
 n	site-new\nline	.	dir	62d8b299e28470b9228e73b5c45b267d	0	0	new\nline  8368 B, 1 chunk
 n	site-read_file	.	dir	c7dc9911d0f4a9d1f9163cce4b7dd750	0	0	read_file  304 B, 4 chunks
-n	site-sl/ash#one	.	dir	53276b87fd0fc55dea6ad3f2dacc1b73	0	0	sl/ash#one  32 B, 1 chunk
+n	site-sl/ash#one	.	dir	7755a63ed0af66374b271489cecfcfe3	0	0	sl/ash#one  32 B, 1 chunk
 n	site-list_push/555555513000+800	site-list_push	file	f38e1dca2b089458c812aaaf3fb4cef2	1	18	2 chunks  555555513390
 n	site-main/555555513500+100	site-main	file	023af59c9f82db6ed8a3e15edc51bd59	1	15	2 chunks  555555513510
 n	site-naïve/555555513250+10	site-naïve	file	8d18aee63895184e0f7847656b723381	1	9	1 chunk  555555513250
 n	site-new\nline/555555511060+10	site-new\nline	file	e1f4c70b1628c3fa8014d06ca1739a88	1	9	1 chunk  555555511060
 n	site-read_file/555555513000+800	site-read_file	file	8adbca6cefb4711269a25a0cd23ea328	1	28	4 chunks  555555513130
-n	site-sl/ash#one/555555513160+10	site-sl/ash#one	file	78195794e50f813767dafe886832aa1c	1	6	1 chunk  555555513160
+n	site-sl/ash#one/555555513160+10	site-sl/ash#one	file	ec99ffeb99216d88b24ad98e92759b1f	1	6	1 chunk  555555513160
 n	0x555555513390	site-list_push/555555513000+800	chunk	8bb496b7f87088b7227d6b7be6c4db20	1	9	list_push
 n	0x555555513540	site-list_push/555555513000+800	chunk	d97c2cbb6ea35275f5a5ac5de35a588f	10	18	list_push
 n	0x555555513510	site-main/555555513500+100	chunk	fe5cfe56113ef563067e09f2bb511d1e	1	6	main
@@ -362,7 +396,7 @@ n	0x555555513130	site-read_file/555555513000+800	chunk	d4c301da9cdd4f9e0b2a9951c
 n	0x5555555131a0	site-read_file/555555513000+800	chunk	7ff62efdba6d7622081e6a4f6f5dc41a	8	16	read_file
 n	0x555555513300	site-read_file/555555513000+800	chunk	a86da5d3424ffb0bb82d047a58bd2f24	17	22	read_file
 n	0x5555555134f0	site-read_file/555555513000+800	chunk	e119a39bed975e4f888e9472553fc521	23	28	read_file
-n	0x555555513160	site-sl/ash#one/555555513160+10	chunk	78195794e50f813767dafe886832aa1c	1	6	sl/ash#one
+n	0x555555513160	site-sl/ash#one/555555513160+10	chunk	ec99ffeb99216d88b24ad98e92759b1f	1	6	sl/ash#one
 a	.	what	program
 b	.	0.00	0.00	326.00	184.25	12.50	0	0
 a	site-list_push	what	call site
@@ -484,11 +518,19 @@ a	.	layer-about:spread	How loose a box's chunks lie: 100 is side by side, 200 on
 a	.	layer-low:spread	tighter
 a	.	layer-high:spread	looser
 a	.	layer-about:growing	What gained bytes and kept them. Not known yet: watched for under five seconds.
+a	.	layer:copies	tint
+a	.	layer-about:copies	Of a hundred bytes, how many are in chunks that are copies of another, byte for byte. The first of each content is no copy.
+a	.	layer-low:copies	fewer copies
+a	.	layer-high:copies	more copies
 a	site-list_push	memory	300
+a	site-list_push	copies	53
+l	site-list_push	33cfe08ecf778a044b8f24aeb63bdad1	1 of its 2 chunks is a copy of another: 160 B of 304 B, 53 %.
 a	site-list_push	age	1
 l	site-list_push	33cfe08ecf778a044b8f24aeb63bdad1	On 6 cache lines, 5 would do side by side: 1.2 times as many.
 a	site-list_push	spread	120
 a	site-main	memory	100
+a	site-main	copies	100
+l	site-main	74da3874512bae13f706a82abdcfa8f9	All of its 2 chunks are copies of another: 176 B.
 a	site-main	age	1
 l	site-main	74da3874512bae13f706a82abdcfa8f9	On 4 cache lines, 3 would do side by side: 1.3 times as many.
 a	site-main	spread	130
@@ -497,15 +539,19 @@ a	site-naïve	age	1
 a	site-new\nline	memory	8000
 a	site-new\nline	age	1
 a	site-read_file	memory	300
+a	site-read_file	copies	11
+l	site-read_file	c7dc9911d0f4a9d1f9163cce4b7dd750	1 of its 4 chunks is a copy of another: 32 B of 304 B, 11 %.
 a	site-read_file	age	1
 l	site-read_file	c7dc9911d0f4a9d1f9163cce4b7dd750	On 9 cache lines, 5 would do side by side: 1.8 times as many.
 a	site-read_file	spread	180
 a	site-sl/ash#one	memory	30
-a	site-sl/ash#one	age	1
+a	site-sl/ash#one	age	0
 a	site-list_push/555555513000+800	memory	300
+a	site-list_push/555555513000+800	copies	53
 a	site-list_push/555555513000+800	age	1
 a	site-list_push/555555513000+800	spread	120
 a	site-main/555555513500+100	memory	100
+a	site-main/555555513500+100	copies	100
 a	site-main/555555513500+100	age	1
 a	site-main/555555513500+100	spread	130
 a	site-naïve/555555513250+10	memory	100
@@ -513,17 +559,21 @@ a	site-naïve/555555513250+10	age	1
 a	site-new\nline/555555511060+10	memory	8000
 a	site-new\nline/555555511060+10	age	1
 a	site-read_file/555555513000+800	memory	300
+a	site-read_file/555555513000+800	copies	11
 a	site-read_file/555555513000+800	age	1
 a	site-read_file/555555513000+800	spread	180
 a	site-sl/ash#one/555555513160+10	memory	30
-a	site-sl/ash#one/555555513160+10	age	1
+a	site-sl/ash#one/555555513160+10	age	0
 a	0x555555513390	memory	100
+a	0x555555513390	copies	100
 a	0x555555513390	age	1
 a	0x555555513540	memory	100
 a	0x555555513540	age	1
 a	0x555555513510	memory	30
+a	0x555555513510	copies	100
 a	0x555555513510	age	1
 a	0x5555555135d0	memory	100
+a	0x5555555135d0	copies	100
 a	0x5555555135d0	age	1
 a	0x555555513250	memory	100
 a	0x555555513250	age	1
@@ -536,13 +586,15 @@ a	0x5555555131a0	age	1
 a	0x555555513300	memory	90
 a	0x555555513300	age	1
 a	0x5555555134f0	memory	30
+a	0x5555555134f0	copies	100
 a	0x5555555134f0	age	1
 a	0x555555513160	memory	30
-a	0x555555513160	age	1
+a	0x555555513160	age	0
 a	.	layer-ran:memory	6
 a	.	layer-ran:age	6
 a	.	layer-ran:growing	0
 a	.	layer-ran:spread	3
+a	.	layer-ran:copies	3
 e	use	0x555555513390	0x555555513130	3	scan
 e	use	0x555555513540	0x555555511060	3	scan
 e	use	0x555555513510	0x555555513250	3	scan
@@ -588,4 +640,4 @@ t	site-main/555555513500+100	main  32 B  born 0.000s  0x555555513510\n+000  50 3
 t	site-naïve/555555513250+10	naïve  160 B  born 0.000s  0x555555513250\n+000  40 35 51 55 55 55 00 00  40 35 51 55 55 55 00 00  @5QUUU..@5QUUU..\n+010  48 35 51 55 55 55 00 00  50 32 51 55 55 55 00 00  H5QUUU..P2QUUU..\n+020  50 32 51 55 55 55 00 00  50 32 51 55 55 55 00 00  P2QUUU..P2QUUU..\n+030  50 32 51 55 55 55 00 00  50 32 51 55 55 55 00 00  P2QUUU..P2QUUU..\n... 96 more bytes\n+000 -> 0x555555513540\n+008 -> 0x555555513540\n+010 -> 0x555555513548 (+8)\n	1\t1\t6\t4\n1\t29\t14\t3\n2\t1\t4\t1\n2\t7\t2\t5\n2\t10\t2\t5\n2\t13\t2\t5\n2\t16\t2\t5\n2\t19\t2\t5\n2\t22\t2\t5\n2\t25\t2\t5\n2\t28\t2\t5\n2\t32\t2\t5\n2\t35\t2\t5\n2\t38\t2\t5\n2\t41\t2\t5\n2\t44\t2\t5\n2\t47\t2\t5\n2\t50\t2\t5\n2\t53\t2\t5\n2\t57\t16\t2\n3\t1\t4\t1\n3\t7\t2\t5\n3\t10\t2\t5\n3\t13\t2\t5\n3\t16\t2\t5\n3\t19\t2\t5\n3\t22\t2\t5\n3\t25\t2\t5\n3\t28\t2\t5\n3\t50\t2\t1\n3\t53\t2\t1\n3\t57\t16\t2\n4\t1\t4\t1\n4\t25\t2\t1\n4\t28\t2\t1\n4\t50\t2\t1\n4\t53\t2\t1\n4\t57\t16\t2\n5\t1\t4\t1\n5\t25\t2\t1\n5\t28\t2\t1\n5\t50\t2\t1\n5\t53\t2\t1\n5\t57\t16\t2\n6\t1\t17\t1\n7\t1\t4\t1\n8\t1\t4\t1\n9\t1\t4\t1\n	
 t	site-new\nline/555555511060+10	new\nline  8368 B  born 0.000s  0x555555511060\n+000  a0 31 51 55 55 55 00 00  a0 31 51 55 55 55 00 00  .1QUUU...1QUUU..\n+010  a8 31 51 55 55 55 00 00  60 10 51 55 55 55 00 00  .1QUUU..`.QUUU..\n+020  60 10 51 55 55 55 00 00  60 10 51 55 55 55 00 00  `.QUUU..`.QUUU..\n+030  60 10 51 55 55 55 00 00  60 10 51 55 55 55 00 00  `.QUUU..`.QUUU..\n... 8304 more bytes\n+000 -> 0x5555555131a0\n+008 -> 0x5555555131a0\n+010 -> 0x5555555131a8 (+8)\n	1\t1\t8\t4\n1\t32\t14\t3\n2\t1\t4\t1\n2\t7\t2\t5\n2\t10\t2\t5\n2\t13\t2\t5\n2\t16\t2\t5\n2\t19\t2\t5\n2\t22\t2\t5\n2\t25\t2\t5\n2\t28\t2\t5\n2\t32\t2\t5\n2\t35\t2\t5\n2\t38\t2\t5\n2\t41\t2\t5\n2\t44\t2\t5\n2\t47\t2\t5\n2\t50\t2\t5\n2\t53\t2\t5\n2\t57\t16\t2\n3\t1\t4\t1\n3\t7\t2\t5\n3\t10\t2\t5\n3\t13\t2\t5\n3\t16\t2\t5\n3\t19\t2\t5\n3\t22\t2\t5\n3\t25\t2\t5\n3\t28\t2\t5\n3\t50\t2\t1\n3\t53\t2\t1\n3\t57\t16\t2\n4\t1\t4\t1\n4\t25\t2\t1\n4\t28\t2\t1\n4\t50\t2\t1\n4\t53\t2\t1\n4\t57\t16\t2\n5\t1\t4\t1\n5\t25\t2\t1\n5\t28\t2\t1\n5\t50\t2\t1\n5\t53\t2\t1\n5\t57\t16\t2\n6\t1\t19\t1\n7\t1\t4\t1\n8\t1\t4\t1\n9\t1\t4\t1\n	
 t	site-read_file/555555513000+800	read_file  48 B  born 0.000s  0x555555513130\n+000  d0 35 51 55 55 55 00 00  d0 35 51 55 55 55 00 00  .5QUUU...5QUUU..\n+010  d8 35 51 55 55 55 00 00  30 31 51 55 55 54 00 00  .5QUUU..01QUUT..\n+020  30 31 51 55 55 54 00 00  30 31 51 55 55 54 00 00  01QUUT..01QUUT..\n+000 -> 0x5555555135d0\n+008 -> 0x5555555135d0\n+010 -> 0x5555555135d8 (+8)\nread_file  128 B  born 0.000s  0x5555555131a0\n+000  60 31 51 55 55 55 00 00  60 31 51 55 55 55 00 00  `1QUUU..`1QUUU..\n+010  68 31 51 55 55 55 00 00  a0 31 51 55 55 54 00 00  h1QUUU...1QUUT..\n+020  a0 31 51 55 55 54 00 00  a0 31 51 55 55 54 00 00  .1QUUT...1QUUT..\n+030  a0 31 51 55 55 54 00 00  a0 31 51 55 55 54 00 00  .1QUUT...1QUUT..\n... 64 more bytes\n+000 -> 0x555555513160\n+008 -> 0x555555513160\n+010 -> 0x555555513168 (+8)\nread_file  96 B  born 0.000s  0x555555513300\n+000  00 33 51 55 55 55 00 00  00 33 51 55 55 55 00 00  .3QUUU...3QUUU..\n+010  08 33 51 55 55 55 00 00  00 33 51 55 55 54 00 00  .3QUUU...3QUUT..\n+020  00 33 51 55 55 54 00 00  00 33 51 55 55 54 00 00  .3QUUT...3QUUT..\n+030  00 33 51 55 55 54 00 00  00 33 51 55 55 54 00 00  .3QUUT...3QUUT..\n... 32 more bytes\nread_file  32 B  born 0.000s  0x5555555134f0\n+000  10 35 51 55 55 55 00 00  10 35 51 55 55 55 00 00  .5QUUU...5QUUU..\n+010  18 35 51 55 55 55 00 00  f0 34 51 55 55 55 00 00  .5QUUU...4QUUU..\n+000 -> 0x555555513510\n+008 -> 0x555555513510\n+010 -> 0x555555513518 (+8)\n	1\t1\t9\t4\n1\t31\t14\t3\n2\t1\t4\t1\n2\t7\t2\t5\n2\t10\t2\t5\n2\t13\t2\t5\n2\t16\t2\t5\n2\t19\t2\t5\n2\t22\t2\t5\n2\t25\t2\t5\n2\t28\t2\t5\n2\t32\t2\t5\n2\t35\t2\t5\n2\t38\t2\t5\n2\t41\t2\t5\n2\t44\t2\t5\n2\t47\t2\t5\n2\t50\t2\t5\n2\t53\t2\t5\n2\t57\t16\t2\n3\t1\t4\t1\n3\t7\t2\t5\n3\t10\t2\t5\n3\t13\t2\t5\n3\t16\t2\t5\n3\t19\t2\t5\n3\t22\t2\t5\n3\t25\t2\t5\n3\t28\t2\t5\n3\t50\t2\t1\n3\t53\t2\t1\n3\t57\t16\t2\n4\t1\t4\t1\n4\t25\t2\t1\n4\t28\t2\t1\n4\t50\t2\t1\n4\t53\t2\t1\n4\t57\t16\t2\n5\t1\t4\t1\n6\t1\t4\t1\n7\t1\t4\t1\n8\t1\t9\t4\n8\t32\t14\t3\n9\t1\t4\t1\n9\t7\t2\t5\n9\t10\t2\t5\n9\t13\t2\t5\n9\t16\t2\t5\n9\t19\t2\t5\n9\t22\t2\t5\n9\t25\t2\t5\n9\t28\t2\t5\n9\t32\t2\t5\n9\t35\t2\t5\n9\t38\t2\t5\n9\t41\t2\t5\n9\t44\t2\t5\n9\t47\t2\t5\n9\t50\t2\t5\n9\t53\t2\t5\n9\t57\t16\t2\n10\t1\t4\t1\n10\t7\t2\t5\n10\t10\t2\t5\n10\t13\t2\t5\n10\t16\t2\t5\n10\t19\t2\t5\n10\t22\t2\t5\n10\t25\t2\t5\n10\t28\t2\t5\n10\t50\t2\t1\n10\t53\t2\t1\n10\t57\t16\t2\n11\t1\t4\t1\n11\t25\t2\t1\n11\t28\t2\t1\n11\t50\t2\t1\n11\t53\t2\t1\n11\t57\t16\t2\n12\t1\t4\t1\n12\t25\t2\t1\n12\t28\t2\t1\n12\t50\t2\t1\n12\t53\t2\t1\n12\t57\t16\t2\n13\t1\t17\t1\n14\t1\t4\t1\n15\t1\t4\t1\n16\t1\t4\t1\n17\t1\t9\t4\n17\t31\t14\t3\n18\t1\t4\t1\n18\t7\t2\t1\n18\t25\t2\t1\n18\t28\t2\t1\n18\t32\t2\t1\n18\t50\t2\t1\n18\t53\t2\t1\n18\t57\t16\t2\n19\t1\t4\t1\n19\t25\t2\t1\n19\t28\t2\t1\n19\t32\t2\t1\n19\t50\t2\t1\n19\t53\t2\t1\n19\t57\t16\t2\n20\t1\t4\t1\n20\t7\t2\t1\n20\t25\t2\t1\n20\t28\t2\t1\n20\t32\t2\t1\n20\t50\t2\t1\n20\t53\t2\t1\n20\t57\t16\t2\n21\t1\t4\t1\n21\t7\t2\t1\n21\t25\t2\t1\n21\t28\t2\t1\n21\t32\t2\t1\n21\t50\t2\t1\n21\t53\t2\t1\n21\t57\t16\t2\n22\t1\t17\t1\n23\t1\t9\t4\n23\t31\t14\t3\n24\t1\t4\t1\n24\t7\t2\t5\n24\t10\t2\t5\n24\t13\t2\t5\n24\t16\t2\t5\n24\t19\t2\t5\n24\t22\t2\t5\n24\t25\t2\t5\n24\t28\t2\t5\n24\t32\t2\t5\n24\t35\t2\t5\n24\t38\t2\t5\n24\t41\t2\t5\n24\t44\t2\t5\n24\t47\t2\t5\n24\t50\t2\t5\n24\t53\t2\t5\n24\t57\t16\t2\n25\t1\t4\t1\n25\t7\t2\t5\n25\t10\t2\t5\n25\t13\t2\t5\n25\t16\t2\t5\n25\t19\t2\t5\n25\t22\t2\t5\n25\t25\t2\t5\n25\t28\t2\t5\n25\t50\t2\t1\n25\t53\t2\t1\n25\t57\t16\t2\n26\t1\t4\t1\n27\t1\t4\t1\n28\t1\t4\t1\n	
-t	site-sl/ash#one/555555513160+10	sl/ash#one  32 B  born 0.000s  0x555555513160\n+000  90 33 51 55 55 55 00 00  90 33 51 55 55 55 00 00  .3QUUU...3QUUU..\n+010  98 33 51 55 55 55 00 00  60 31 51 55 55 54 00 00  .3QUUU..`1QUUT..\n+000 -> 0x555555513390\n+008 -> 0x555555513390\n+010 -> 0x555555513398 (+8)\n	1\t1\t10\t4\n1\t32\t14\t3\n2\t1\t4\t1\n2\t7\t2\t5\n2\t10\t2\t5\n2\t13\t2\t5\n2\t16\t2\t5\n2\t19\t2\t5\n2\t22\t2\t5\n2\t25\t2\t5\n2\t28\t2\t5\n2\t32\t2\t5\n2\t35\t2\t5\n2\t38\t2\t5\n2\t41\t2\t5\n2\t44\t2\t5\n2\t47\t2\t5\n2\t50\t2\t5\n2\t53\t2\t5\n2\t57\t16\t2\n3\t1\t4\t1\n3\t7\t2\t5\n3\t10\t2\t5\n3\t13\t2\t5\n3\t16\t2\t5\n3\t19\t2\t5\n3\t22\t2\t5\n3\t25\t2\t5\n3\t28\t2\t5\n3\t50\t2\t1\n3\t53\t2\t1\n3\t57\t16\t2\n4\t1\t4\t1\n5\t1\t4\t1\n6\t1\t4\t1\n	
+t	site-sl/ash#one/555555513160+10	sl/ash#one  32 B  born before  0x555555513160\n+000  90 33 51 55 55 55 00 00  90 33 51 55 55 55 00 00  .3QUUU...3QUUU..\n+010  98 33 51 55 55 55 00 00  60 31 51 55 55 54 00 00  .3QUUU..`1QUUT..\n+000 -> 0x555555513390\n+008 -> 0x555555513390\n+010 -> 0x555555513398 (+8)\n	1\t1\t10\t4\n1\t32\t14\t3\n2\t1\t4\t1\n2\t7\t2\t5\n2\t10\t2\t5\n2\t13\t2\t5\n2\t16\t2\t5\n2\t19\t2\t5\n2\t22\t2\t5\n2\t25\t2\t5\n2\t28\t2\t5\n2\t32\t2\t5\n2\t35\t2\t5\n2\t38\t2\t5\n2\t41\t2\t5\n2\t44\t2\t5\n2\t47\t2\t5\n2\t50\t2\t5\n2\t53\t2\t5\n2\t57\t16\t2\n3\t1\t4\t1\n3\t7\t2\t5\n3\t10\t2\t5\n3\t13\t2\t5\n3\t16\t2\t5\n3\t19\t2\t5\n3\t22\t2\t5\n3\t25\t2\t5\n3\t28\t2\t5\n3\t50\t2\t1\n3\t53\t2\t1\n3\t57\t16\t2\n4\t1\t4\t1\n5\t1\t4\t1\n6\t1\t4\t1\n	

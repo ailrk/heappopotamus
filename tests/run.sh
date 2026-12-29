@@ -1546,6 +1546,14 @@ else
     skip "c by type: its pages (no python3, or no compiler: $(head -1 "$t/type_pages.err" 2> /dev/null))"
 fi
 
+# chunks with the very same content, of a program that knows which it has
+if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer toys/copies.c -o "$t/copies" 2> "$t/copies.err"; then
+    out=$(python3 tests/copies.py "$hp" "$t/copies" 2>&1)
+    check "copies: by call site, which chunks have the very same content, and after some were freed and others written ($out)" '[ -z "$out" ]'
+else
+    skip "copies: no python3, or no compiler ($(head -1 "$t/copies.err" 2> /dev/null))"
+fi
+
 # all texts in a program's memory, which are known: how often each, what its copies take, where they are
 if command -v python3 > /dev/null && ${CC:-cc} -g -O1 -fno-omit-frame-pointer tests/texts.c -o "$t/texts" 2> "$t/texts.err"; then
     out=$(python3 tests/texts.py "$hp" "$t/texts" 2>&1)
