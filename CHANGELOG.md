@@ -77,6 +77,7 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   that a search found ([docs/by-type.md](docs/by-type.md)).
 - Python by type with `PYTHONMALLOC=debug`: an object's size went 16 or 32 bytes past its end. Haskell by type with
   `--nonmoving-gc`: a thread's size went into what lies behind it.
+- The tab of all texts showed the filler at the end of arm64 code as text, on machines with pages of 64 KB.
 
 ## Unreleased
 
