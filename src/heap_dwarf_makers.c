@@ -302,3 +302,9 @@ void Makers_Ask(Census *c, DwState *s, DwHeap const *heap) {
     }
     ScratchRelease(t);
 }
+
+b32 Makers_Stack(DwHeap const *heap, u32 chunk, Stack *out) {
+    if (heap->model)
+        *out = Model_Stack(heap->model, heap->chunks[chunk].stack);
+    return heap->model != 0;
+}

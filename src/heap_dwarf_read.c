@@ -4,7 +4,7 @@
  */
 
 #define _GNU_SOURCE
-#include "heap_lang.h"
+#include "heap_dwarf.h"
 #include "arch.h"
 
 #include <string.h>

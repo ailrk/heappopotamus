@@ -3,7 +3,7 @@
  * called; a struct's layout by its name; and all types that a file's variables lead to, as a tree (DwType).
  */
 
-#include "heap_lang.h"
+#include "heap_dwarf.h"
 
 i64 Dw_At(DwFile *df, u32 off) {
     u32 lo = SortedFrom(df->dies, df->count, off, off);
@@ -615,7 +615,7 @@ internal void tree_grow(DwTree *t, u32 from) {
                     Die *m = &df->dies[k];
                     if (m->depth != d->depth + 1 || (m->tag != T_member && m->tag != T_inheritance))
                         continue;
-                    i64 of_member = Lang_MemberType(df, core, m);
+                    i64 of_member = Lang_MemberType(df, core, k);
                     /* (a union's members may have no place said: they begin where it does) */
                     is.fields[is.field_count++] =
                         (DwField){ .name = m->name,

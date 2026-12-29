@@ -12,18 +12,19 @@
 internal i64 named(DwFile *df, i64 t, char const *name, u64 *off, u32 depth) {
     i64 core = t >= 0 ? Dw_Strip(df, t) : -1;
     if (core < 0 || depth > 12 ||
-        (df->dies[core].tag != T_struct && df->dies[core].tag != T_class && df->dies[core].tag != T_union))
+        (Die_Tag(df, core) != T_struct && Die_Tag(df, core) != T_class && Die_Tag(df, core) != T_union))
         return -1;
-    for (u32 k = (u32)core + 1; k < df->count && df->dies[k].depth > df->dies[core].depth; k++) {
-        Die const *m = &df->dies[k];
-        if (m->depth != df->dies[core].depth + 1 || (m->tag != T_member && m->tag != T_inheritance) || !m->type)
+    for (i64 k = Die_Child(df, core); k >= 0; k = Die_Next(df, k)) {
+        if ((Die_Tag(df, k) != T_member && Die_Tag(df, k) != T_inheritance) || Die_Type(df, k) < 0)
             continue;
-        u64 at = m->value > 0 ? (u64)m->value : 0, in = 0;
-        i64 type = Dw_At(df, m->type);
-        b32 it = m->tag == T_member && Str8Match(m->name, Str8C(name));
-        if (m->value < 0 && df->dies[core].tag != T_union)
+        u64 at = Die_Value(df, k) > 0 ? (u64)Die_Value(df, k) : 0, in = 0;
+        i64 type = Die_Type(df, k);
+        b32 it = Die_Tag(df, k) == T_member && Str8Match(Die_Name(df, k), Str8C(name));
+        if (Die_Value(df, k) < 0 && Die_Tag(df, core) != T_union)
             continue; /* (one of the class' own, or some bits) */
-        i64 is = it ? type : m->tag == T_inheritance || !m->name.size ? named(df, type, name, &in, depth + 1) : -1;
+        i64 is = it                                                         ? type
+                 : Die_Tag(df, k) == T_inheritance || !Die_Name(df, k).size ? named(df, type, name, &in, depth + 1)
+                                                                            : -1;
         if (is >= 0) {
             *off = at + in;
             return is;
@@ -42,7 +43,7 @@ internal i64 named_at(DwFile *df, i64 t, char const *name, char const *or, u64 p
 }
 
 internal b32 is_called(DwFile const *df, i64 i, char const *name) {
-    return i >= 0 && Str8HasPrefix(df->dies[i].name, Str8C(name));
+    return i >= 0 && Str8HasPrefix(Die_Name(df, i), Str8C(name));
 }
 
 /* what a container's allocator is for, which stands by itself or as the second of a pair */
@@ -82,7 +83,7 @@ b32 Libcxx_IsNodeBase(String8 name) {
 
 i64 Libcxx_InNode(DwFile *df, i64 node, u64 *off) {
     i64 core = node >= 0 ? Dw_Strip(df, node) : -1;
-    if (core < 0 || !Libcxx_IsNode(df->dies[core].name))
+    if (core < 0 || !Libcxx_IsNode(Die_Name(df, core)))
         return -1;
     if (!is_called(df, core, "__shared_ptr_emplace<"))
         return without_wrap(df, named(df, core, "__value_", off, 0));
@@ -96,26 +97,26 @@ i64 Libcxx_OptionalOf(DwFile *df, i64 i, u64 *off) {
 }
 
 i64 Libcxx_RoomFor(DwFile *df, i64 i) {
-    Die const *d = &df->dies[i];
     u64 off = 0;
-    if (Str8HasPrefix(d->name, Str8Lit("__value_type<")) || Str8HasPrefix(d->name, Str8Lit("__hash_value_type<"))) {
+    if (Str8HasPrefix(Die_Name(df, i), Str8Lit("__value_type<")) ||
+        Str8HasPrefix(Die_Name(df, i), Str8Lit("__hash_value_type<"))) {
         i64 in = without_wrap(df, i);
         return in != i ? in : -1;
     }
-    b32 nameless = d->tag == T_union && !d->name.size;
-    i64 around = nameless || Str8Match(d->name, Str8Lit("_Storage")) ? Dw_Parent(df, i) : -1;
-    if (around < 0 || !Libcxx_IsNode(df->dies[around].name))
+    b32 nameless = Die_Tag(df, i) == T_union && !Die_Name(df, i).size;
+    i64 around = nameless || Str8Match(Die_Name(df, i), Str8Lit("_Storage")) ? Dw_Parent(df, i) : -1;
+    if (around < 0 || !Libcxx_IsNode(Die_Name(df, around)))
         return -1;
     return nameless ? without_wrap(df, named(df, i, "__value_", &off, 0))
                     : (is_called(df, around, "__shared_ptr_emplace<") ? Dw_TypeFor(df, around, Str8Lit("_Tp")) : -1);
 }
 
-i64 Libcxx_MemberType(DwFile *df, i64 of, Die const *m) {
-    if (!Cpp_Is(&df->dies[of]) || !Libcxx_IsNode(df->dies[of].name))
+i64 Libcxx_MemberType(DwFile *df, i64 of, i64 m) {
+    if (!Die_Is(df, of, &Language_Cpp) || !Libcxx_IsNode(Die_Name(df, of)))
         return -1;
     if (is_called(df, of, "__shared_ptr_emplace<"))
-        return Str8Match(m->name, Str8Lit("__buffer_")) ? Dw_TypeFor(df, of, Str8Lit("_Tp")) : -1;
-    return Str8Match(m->name, Str8Lit("__value_")) ? without_wrap(df, Dw_At(df, m->type)) : -1;
+        return Str8Match(Die_Name(df, m), Str8Lit("__buffer_")) ? Dw_TypeFor(df, of, Str8Lit("_Tp")) : -1;
+    return Str8Match(Die_Name(df, m), Str8Lit("__value_")) ? without_wrap(df, Die_Type(df, m)) : -1;
 }
 
 b32 Libcxx_Line(DwFile *df, i64 i, Line *out) {
@@ -215,9 +216,9 @@ b32 Libcxx_Line(DwFile *df, i64 i, Line *out) {
         if (is_called(df, to, "__compressed_pair<"))
             to = Dw_TypeFor(df, to, Str8Lit("_T1"));
         to = to >= 0 ? Dw_Strip(df, to) : -1;
-        if (to < 0 || df->dies[to].tag != T_pointer)
+        if (to < 0 || Die_Tag(df, to) != T_pointer)
             return b_false;
-        out->of = df->dies[to].type ? Dw_Strip(df, Dw_At(df, df->dies[to].type)) : -1;
+        out->of = Die_Type(df, to) >= 0 ? Dw_Strip(df, Die_Type(df, to)) : -1;
         return b_true;
     }
     }
@@ -268,13 +269,13 @@ String8 Libcxx_QueueSaid(ShortIn const *in, Line const *line, u8 const *b, u32 d
 /* ---- for the census: which pointers lead where ---- */
 
 u32 Libcxx_Pointers(Census *c, DwState *s, u32 file, i64 die, u64 off, KindPtr *out, u32 before, u32 count) {
-    DwFile *df = &s->files[file];
-    if (Str8HasPrefix(df->dies[die].name, Str8Lit("__"))) {
+    DwFile *df = Dw_FileAt(s, file);
+    if (Str8HasPrefix(Die_Name(df, die), Str8Lit("__"))) {
         /* a node's own: to others like it; a tree's to the one above may be to where the owner is */
         b32 tree = is_called(df, die, "__tree_node<");
         if (tree || is_called(df, die, "__list_node<") || is_called(df, die, "__hash_node<"))
             for (u32 i = before; i < count; i++)
-                if (out[i].to != NO_KIND && Cpp_IsNodeBase(&c->kinds[out[i].to]))
+                if (out[i].to != NO_KIND && Cpp_IsNodeBase(Kind_At(c, out[i].to)))
                     out[i].to = tree && out[i].off - off == 16 ? NO_KIND : Kind_OfDie(c, s, file, die);
         return count;
     }
@@ -288,7 +289,7 @@ u32 Libcxx_Pointers(Census *c, DwState *s, u32 file, i64 die, u64 off, KindPtr *
     u32 const node = line.node >= 0 ? Kind_OfDie(c, s, file, line.node) : NO_KIND;
     switch (line.kind) {
     case Line_Text: {
-        PtrIf *made = PushStruct(c->data, PtrIf);
+        PtrIf *made = PushStruct(Census_Arena(c), PtrIf);
         *made =
             (PtrIf){ .too = is.when, .off = (u32)(off + (line.at ? 0 : 23)), .size = 1, .bits = line.at ? 1 : 0x80 };
         is.when = made;
@@ -341,15 +342,14 @@ void Libcxx_QueueMet(Census *c, Proc *p, u8 const *queue, u32 list, u32 kind, b3
         BLOCKS = 1 << 16
     };
     u64 first = GetLE(queue, 8), begin = GetLE(queue + 8, 8), end = GetLE(queue + 16, 8), start = GetLE(queue + 32, 8),
-        size = GetLE(queue + 40, 8), room = block_of(c->kinds[kind].size), count = (end - begin) / 8;
+        size = GetLE(queue + 40, 8), room = block_of(Kind_At(c, kind)->size), count = (end - begin) / 8;
     if (begin < first || end < begin || (begin - first) % 8 || (end - begin) % 8 || count > BLOCKS ||
         start > count * room || size > count * room - start)
         return;
     List_Met(c, first, list, (ListSays){ .items = count, .first = (begin - first) / 8, .maybe = maybe });
-    ArenaTemp t = ScratchGet(&c->data, 1);
+    ArenaTemp t = Census_Scratch(c);
     u8 *blocks = count ? Rt_ReadBytes(p, t.arena, begin, (u32)count * 8) : 0;
-    if (c->model)
-        Model_CatchUp(c->model);
+    Census_CatchUp(c);
     for (u64 i = 0; blocks && i < count; i++) {
         /* (at both ends there may be blocks that have none) */
         u64 from = Max(start, i * room), to = Min(start + size, (i + 1) * room);

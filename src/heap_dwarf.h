@@ -7,43 +7,8 @@
  */
 
 #include "heap_elf.h"
+#include "heap_lang.h"
 #include "heap_lines.h"
-#include "heap_rt.h"
-
-/* the tags of entries (DW_TAG_*) */
-enum {
-    T_array = 0x01,
-    T_class = 0x02,
-    T_enum = 0x04,
-    T_param = 0x05,
-    T_lexical = 0x0b,
-    T_member = 0x0d,
-    T_pointer = 0x0f,
-    T_reference = 0x10,
-    T_compile_unit = 0x11,
-    T_imported_unit = 0x3d,
-    T_partial_unit = 0x3c, /* what several units have in common (dwz) */
-    T_struct = 0x13,
-    T_function = 0x15, /* the type of one (subroutine_type) */
-    T_typedef = 0x16,
-    T_union = 0x17,
-    T_inheritance = 0x1c,
-    T_inlined = 0x1d,
-    T_variant = 0x19,      /* one of what a Rust enum may be: `value` its number, if it says one (`decl`) */
-    T_variant_part = 0x33, /* those, and which member says which it is (`origin`) */
-    T_subrange = 0x21,
-    T_base = 0x24,
-    T_const = 0x26,
-    T_enumerator = 0x28,
-    T_subprogram = 0x2e,
-    T_type_param = 0x2f, /* what a template is made for (template_type_parameter) */
-    T_variable = 0x34,
-    T_volatile = 0x35,
-    T_restrict = 0x37,
-    T_namespace = 0x39,
-    T_rvalue_ref = 0x42,
-    T_atomic = 0x47,
-};
 
 typedef struct {
     u32 off; /* in .debug_info */
@@ -102,7 +67,7 @@ typedef struct {
     u32 die;
 } NamedDie;
 
-typedef struct {
+struct DwFile {
     String8 path;
     Die *dies;
     u32 count;
@@ -123,7 +88,7 @@ typedef struct {
     RtCache shared;    /* and names, `Item`, that types have which are not the same, wherever they are written */
     NamedDie *records; /* if `several` has any: the structs, classes and unions, by full name or by their typedef's */
     u32 record_count;
-} DwFile;
+};
 
 #define DW_FILES 32
 
@@ -135,7 +100,7 @@ typedef struct {
     i64 type; /* -1: taken back */
 } Choice;
 
-typedef struct {
+struct DwState {
     DwFile files[DW_FILES];
     u32 file_count;
     String8 none[DW_FILES]; /* files with no debug info (looked at once) */
@@ -147,62 +112,32 @@ typedef struct {
     u64 walked_born;  /* and the birth of the youngest chunk there was then */
     Choice *choices;
     u32 choice_count, choice_cap;
-} DwState;
+};
 
 /* ---- a file, read (heap_dwarf_read.c) ---- */
 
 /* a file's .debug_info, what is kept of it; false if it has none (or not readable) */
 b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df);
 
+/* what an entry is written in (heap_lang.c) */
+Language const *Lang_Of(Die const *d);
+
 /* ---- its types (heap_dwarf_types.c) ---- */
 
 /* An entry is named by its place in DwFile.dies; -1: none. A type is an entry: the one its offset says (Die.type) */
 i64 Dw_At(DwFile *df, u32 off);
-/* what an entry is written in: a struct for its functions, the module of a struct; -1: none */
-i64 Dw_Parent(DwFile const *df, i64 i);
-/* what is said of an entry once, for all places it is at: all that it declares is there; itself, if it is that */
-i64 Dw_Origin(DwFile *df, i64 i);
 /* finds each struct's definition by its name, for Dw_Strip, and the names that several have; Dw_Read's last step */
 void Dw_Definitions(DwFile *df, Arena *arena);
-/* a type with its typedefs and qualifiers seen through, and one only declared as where it is defined (as it is, if
- * several have its name) */
-i64 Dw_Strip(DwFile *df, i64 i);
 /* an array's element count: its subranges' counts multiplied (0 if not known) */
 u64 Dw_Count(DwFile *df, i64 i);
 /* The number that says that a Rust enum is this variant; which: the member that has it. Rust writes it as short as it goes: a
  * -5 is a byte, 0xfb, and only a sign in that member's type says that it isn't 251 */
 u64 Dw_VariantValue(DwFile *df, i64 which, i64 variant);
-enum {
-    Variant_NoEnum = -1,
-    Variant_NotSaid = -2, /* it is one, and which variant can't be told */
-};
-/* the variant an enum is: its member's entry. *off, *len: where that is said, of a length 0 if it has but one */
-i64 Dw_VariantOf(DwFile *df, i64 core, u8 const *b, u64 size, u64 *off, u32 *len);
-/* a member of a struct by name: its entry; -1: none */
-i64 Dw_Member(DwFile *df, i64 t, char const *name);
-/* One of several types is in a struct, and a number in it says which, as a library declares what may be this or that, or
- * nothing (Lang_OneOf) */
-typedef struct {
-    i64 type[64];
-    u32 count;
-    u64 off;       /* where in the struct each of them would be */
-    u64 at, first; /* where the number is, and which means the first; any that means none: nothing is there */
-    u32 at_size;
-} OneOf;
-/* the type an entry has for one of its parameters: `T` of RawVec<Shape>; -1: none */
-i64 Dw_TypeFor(DwFile *df, i64 i, String8 param);
-/* a type's size in bytes; 0 if not known */
-u64 Dw_Size(DwFile *df, i64 i);
 /* does another type have its name, which is not the same? */
 b32 Dw_HasNamesake(DwFile const *df, i64 i);
-/* a type's name with all that it is written in, `a::Item`, `main::T`; perhaps without the outermost, which may be the
- * program itself */
-String8 Dw_FullName(Arena *arena, DwFile const *df, i64 i, b32 without_outermost);
 /* Is what lies `at` bytes into a value of this type in a union of more than one member (those that take no room aside)? Which of
  * them is there isn't known, then; *around: the path to the union, the outermost if it is one in another. Empty: the value itself */
 b32 Dw_InUnion(DwFile *df, Arena *arena, i64 type, u64 at, String8 *around);
-/* as the source calls it: `struct node`, `char *`, `int[2][3]` */
-String8 Dw_Name(Arena *arena, DwFile *df, i64 i);
 
 /* A file's types as DwTypes, taken as they are asked for: each with all it leads to, once */
 typedef struct {
@@ -242,10 +177,6 @@ u32 Dw_Scopes(DwFile *df, i64 fn, u64 vaddr, i64 *out, u32 most);
 ElfFile Dw_Open(Arena *arena, Proc *p, String8 path);
 /* and the one with what several programs have in common (Elf_Common) */
 ElfFile Dw_OpenCommon(Arena *arena, Proc *p, ElfFile const *file);
-/* a file's debug info, read the first time it is asked for; 0: it has none */
-DwFile *Dw_File(Proc *p, DwState *s, String8 path);
-/* the file an entry is declared in, as the compiler had it; empty if not said */
-String8 Dw_DeclaredIn(Proc *p, DwFile *df, i64 i, Arena *arena);
 /* what the places of a function's variables count from, in the frame with this frame pointer, at pc; sp, cfa: its stack pointer
  * and its canonical address, if they are known, else 0 */
 b32 Dw_FrameBase(Proc *p, Mappings maps, DwFile *df, i64 fn, u64 pc, u64 fp, u64 sp, u64 cfa, u64 *base);
@@ -336,7 +267,6 @@ typedef struct {
 /* a number of a base type; an enum's value by its name; n letters as they are, with dots for what is none */
 String8 Dw_BaseSaid(Arena *arena, Die const *d, u8 const *b);
 String8 Dw_EnumSaid(Arena *arena, DwFile const *df, i64 core, u64 v);
-String8 Dw_TextShown(Arena *arena, u8 const *b, u64 n);
 
 /* a field as a note, for a page: a runtime's plugin says its own so (Rt_FieldAdd) */
 void Dw_EmitAdd(Emit *e, u64 off, u32 len, String8 note);
@@ -344,48 +274,5 @@ void Dw_EmitAdd(Emit *e, u64 off, u32 len, String8 note);
 void Dw_EmitLetters(Emit *e, u8 const *b, u64 off, u64 n, u64 len, String8 path);
 /* the fields of a type at off, all that are in it, called `path` and what they are in it */
 void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth);
-
-/* ---- a value in one line (heap_dwarf_short.c) ---- */
-
-enum {
-    SHORT_ITEMS = 3,    /* of a list or a struct */
-    SHORT_DEEP = 3,     /* values in values: a struct further in is its name */
-    SHORT_TEXT = 80,    /* letters of a text, */
-    SHORT_TEXT_IN = 24, /* and of one in another value */
-    SHORT_NAME = 60,
-    SHORT_READ = 4096, /* bytes, at once */
-};
-/* what is at hand to say it */
-typedef struct {
-    Proc *p;
-    DwFile *df;
-    Arena *arena;
-    Chunk const *chunks; /* to follow a pointer into: 0, none is followed */
-    u32 chunk_count;
-    u32 steps;            /* pointers followed so far: only one is */
-    Mappings const *maps; /* to know a vtable by its address; 0: none is known */
-} ShortIn;
-typedef struct {
-    String8 says;
-    u64 full; /* it is only the beginning of so many: items, or a text's bytes; 0: it is all, or not known */
-    b32 one;  /* and that is one object, of which its own type may say more than the pointer's */
-    i64 ptr;  /* where in the value the pointer is that leads to what it says; -1: none */
-} Short;
-/* the value of type t in the bytes b; false: there is none to say */
-b32 Dw_Short(ShortIn const *in, i64 t, u8 const *b, u64 len, u32 deep, Short *out);
-/* one in another: its value, else its type */
-String8 Short_Item(ShortIn const *in, i64 t, u8 const *b, u64 len, u32 deep);
-/* a text of letters of 2 or 4 bytes each (char16_t, char32_t) as UTF-8, up to its end or `most` letters; *all: how many it has */
-String8 Short_Wide(Arena *arena, u8 const *bytes, u64 len, u32 each, u64 most, u64 *all);
-/* a list's first items, `[1, 2, 3, ...]`; empty: they can't be read */
-String8 Short_List(ShortIn const *in, i64 item, u64 at, u64 count, u32 deep);
-/* what a pointer leads to; its type if that can't be read, or is a second step */
-String8 Short_Leads(ShortIn const *in, i64 pointee, u64 to, u32 deep);
-/* a struct's first members, without braces; how many it has */
-String8 Short_Members(ShortIn const *in, i64 core, u8 const *b, u64 len, u32 deep, u32 *count);
-/* `len` bytes, at most SHORT_READ, of `room` that have to be in one live chunk; 0: they aren't */
-u8 *Short_Read(ShortIn const *in, u64 at, u64 room, u64 len);
-/* at most so many bytes, then "..." */
-String8 Short_Cut(Arena *arena, String8 said, usize most);
 
 #endif

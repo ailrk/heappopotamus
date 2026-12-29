@@ -7,23 +7,34 @@
 
 #include "heap_lang_rust.h"
 
+/* what is kept while a census lasts */
+typedef struct {
+    u32 letters;    /* the kind of Rust's letters, + 2; 1: the program has none; 0: not looked for yet */
+    RtCache crates; /* by their names, hashed: whose (Rust_Whose); no room: not looked for yet */
+    RtCache found;  /* what was found out of functions and types (KeptOf) */
+} Kept;
+
+internal Kept *kept(Census *c) {
+    return Census_Kept(c, &Language_Rust, sizeof(Kept));
+}
+
 /* the type a function makes room for, one or a list of them; -1: it says nothing, and who called it may */
 internal i64 made_for(DwFile *df, i64 fn, Room *room) {
-    String8 const t = Str8Lit("T"), name = df->dies[fn].name;
+    String8 const t = Str8Lit("T"), name = Die_Name(df, fn);
     i64 in = Dw_Parent(df, fn);
     if (in < 0)
         return -1;
-    if (Str8HasPrefix(df->dies[in].name, Str8Lit("RawVec<"))) {
+    if (Str8HasPrefix(Die_Name(df, in), Str8Lit("RawVec<"))) {
         *room = Room_List;
         return Dw_TypeFor(df, in, t);
     }
-    if (Str8HasPrefix(df->dies[in].name, Str8Lit("RawTable<"))) {
+    if (Str8HasPrefix(Die_Name(df, in), Str8Lit("RawTable<"))) {
         *room = Room_Table;
         return Dw_TypeFor(df, in, t);
     }
     /* (Box's are in blocks without a name: alloc::boxed::{impl#0}::new<T>) */
-    i64 module = df->dies[in].tag == T_namespace ? Dw_Parent(df, in) : -1;
-    if (module < 0 || !Str8Match(df->dies[module].name, Str8Lit("boxed")) ||
+    i64 module = Die_Tag(df, in) == T_namespace ? Dw_Parent(df, in) : -1;
+    if (module < 0 || !Str8Match(Die_Name(df, module), Str8Lit("boxed")) ||
         !(Str8HasPrefix(name, Str8Lit("new")) || Str8HasPrefix(name, Str8Lit("try_new"))))
         return -1;
     *room = Str8FindSubstr(name, Str8Lit("slice")) != STR8_NOT_FOUND ? Room_List : Room_One;
@@ -45,30 +56,32 @@ internal b32 makes_text(String8 name) {
 
 /* the kind of Rust's letters, from any file of the program's that has them */
 internal u32 letters(Census *c, DwState *s) {
+    Kept *k = kept(c);
     u32 kind = NO_KIND;
-    for (u32 f = 0; f < s->file_count && !c->letters; f++)
-        for (u32 i = 0; i < s->files[f].count && kind == NO_KIND; i++)
-            if (Lang_Of(&s->files[f].dies[i]) == &Language_Rust && s->files[f].dies[i].tag == T_base &&
-                Str8Match(s->files[f].dies[i].name, Str8Lit("u8")))
+    for (u32 f = 0; f < Dw_FileCount(s) && !k->letters; f++) {
+        DwFile *df = Dw_FileAt(s, f);
+        for (i64 i = Die_From(df, 0, T_base, 0); i >= 0 && kind == NO_KIND; i = Die_From(df, i + 1, T_base, 0))
+            if (Die_Is(df, i, &Language_Rust) && Str8Match(Die_Name(df, i), Str8Lit("u8")))
                 kind = Kind_OfDie(c, s, f, i);
-    if (!c->letters)
-        c->letters = kind + 1 ? kind + 2 : 1;
-    return c->letters > 1 ? c->letters - 2 : NO_KIND;
+    }
+    if (!k->letters)
+        k->letters = kind + 1 ? kind + 2 : 1;
+    return k->letters > 1 ? k->letters - 2 : NO_KIND;
 }
 
 /* Is a function of Rust's own library, or not Rust at all? Past one that isn't nobody is asked: a list may have an allocator of
  * its own, and what that asks for is no list */
 internal b32 of_library(DwFile const *df, i64 fn) {
-    return Lang_Of(&df->dies[fn]) != &Language_Rust || Rust_IsLibrary(df, fn);
+    return !Die_Is(df, fn, &Language_Rust) || Rust_IsLibrary(df, fn);
 }
 
 b32 Rust_IsLibrary(DwFile const *df, i64 i) {
     static char const *const known[] = { "alloc", "core", "std", "hashbrown" };
     i64 at = i;
-    for (i64 up = Dw_Parent(df, at); up >= 0 && df->dies[up].tag != T_compile_unit; up = Dw_Parent(df, at))
+    for (i64 up = Dw_Parent(df, at); up >= 0 && Die_Tag(df, up) != T_compile_unit; up = Dw_Parent(df, at))
         at = up;
     for (u32 k = 0; k < ArrayCount(known); k++)
-        if (df->dies[at].tag == T_namespace && Str8Match(df->dies[at].name, Str8C(known[k])))
+        if (Die_Tag(df, at) == T_namespace && Str8Match(Die_Name(df, at), Str8C(known[k])))
             return b_true;
     return b_false;
 }
@@ -117,39 +130,42 @@ internal u64 place_says(String8 path, String8 crate, b32 by_function) {
 
 internal void crates_read(Census *c, DwState *s) {
     ArenaTemp t = ScratchGet(0, 0);
-    c->crates = Rt_CacheMake(c->data, 1 << 12);
+    RtCache *crates = &kept(c)->crates;
+    *crates = Rt_CacheMake(Census_Arena(c), 1 << 12);
     RtCache asked = Rt_CacheMake(t.arena, 1 << 17); /* a crate, and a file: many functions are in one */
-    for (u32 f = 0; f < s->file_count; f++) {
-        DwFile *df = &s->files[f];
+    for (u32 f = 0; f < Dw_FileCount(s); f++) {
+        DwFile *df = Dw_FileAt(s, f);
         String8 crate = { 0 };
-        u32 unit = 0;
-        for (u32 i = 0; i < df->count; i++) {
-            Die const *d = &df->dies[i];
+        i64 unit = 0;
+        for (i64 i = 0; i < Die_Count(df); i++) {
             b32 found, known;
-            if (Lang_Of(d) != &Language_Rust)
+            if (!Die_Is(df, i, &Language_Rust))
                 continue;
-            if (d->tag == T_compile_unit) {
+            if (Die_Tag(df, i) == T_compile_unit) {
                 unit = i;
-                usize at = Str8FindSubstr(d->name, Str8Lit("/@/"));
-                String8 its = at == STR8_NOT_FOUND ? Str8(0, 0) : Str8Skip(d->name, at + 3);
+                usize at = Str8FindSubstr(Die_Name(df, i), Str8Lit("/@/"));
+                String8 its = at == STR8_NOT_FOUND ? Str8(0, 0) : Str8Skip(Die_Name(df, i), at + 3);
                 usize end = Str8FindSubstr(its, Str8Lit("."));
                 u64 *slot =
-                    end == STR8_NOT_FOUND ? 0 : Rt_CacheSlot(&c->crates, Str8Hash(Str8Prefix(its, end)) | 1, &found);
+                    end == STR8_NOT_FOUND ? 0 : Rt_CacheSlot(crates, Str8Hash(Str8Prefix(its, end)) | 1, &found);
                 if (slot)
-                    *slot |= place_says(Str8Prefix(d->name, at), Str8Prefix(its, end), b_false);
+                    *slot |= place_says(Str8Prefix(Die_Name(df, i), at), Str8Prefix(its, end), b_false);
             }
-            if (d->depth <= 1)
-                crate = d->tag == T_namespace ? d->name : Str8(0, 0);
-            if (d->tag != T_subprogram || !d->decl_line || !crate.size)
+            if (Die_Depth(df, i) <= 1)
+                crate = Die_Tag(df, i) == T_namespace ? Die_Name(df, i) : Str8(0, 0);
+            if (Die_Tag(df, i) != T_subprogram || !crate.size)
                 continue;
-            u64 *slot = Rt_CacheSlot(&c->crates, Str8Hash(crate) | 1, &found);
+            u32 line, in_file = Die_DeclaredAt(df, i, &line);
+            if (!line)
+                continue;
+            u64 *slot = Rt_CacheSlot(crates, Str8Hash(crate) | 1, &found);
             if (!slot || *slot & Crate_Own)
                 continue;
-            u64 file = (Str8Hash(crate) ^ ((u64)unit << 32 | d->decl_file)) * 0x9e3779b97f4a7c15ull + f;
+            u64 file = (Str8Hash(crate) ^ ((u64)unit << 32 | in_file)) * 0x9e3779b97f4a7c15ull + f;
             if (Rt_CacheSlot(&asked, file | 1, &known) && known)
                 continue;
             ArenaTemp of = ScratchGet(&t.arena, 1);
-            *slot |= place_says(Dw_DeclaredIn(c->p, df, i, of.arena), crate, b_true);
+            *slot |= place_says(Dw_DeclaredIn(Census_Proc(c), df, i, of.arena), crate, b_true);
             ScratchRelease(of);
         }
     }
@@ -161,14 +177,14 @@ internal u64 crate_of(Census *c, String8 module, String8 *crate) {
     usize end = Str8FindSubstr(module, Str8Lit("::"));
     *crate = end == STR8_NOT_FOUND ? module : Str8Prefix(module, end);
     b32 found;
-    u64 *says = Kept_Has(&c->crates, Str8Hash(*crate) | 1, &found);
+    u64 *says = Kept_Has(&kept(c)->crates, Str8Hash(*crate) | 1, &found);
     return found ? *says : 0;
 }
 
 internal void Rust_Whose(Census *c, DwState *s, u32 file, i64 die, Kind *kind) {
-    DwFile const *df = &s->files[file];
-    ArenaTemp t = ScratchGet(&c->data, 1);
-    String8 full = Dw_FullName(t.arena, df, die, b_false), name = df->dies[die].name;
+    DwFile const *df = Dw_FileAt(s, file);
+    ArenaTemp t = Census_Scratch(c);
+    String8 full = Dw_FullName(t.arena, df, die, b_false), name = Die_Name(df, die);
     usize own = name.size;
     /* (of a `Box<dyn T>` the path stands in its name) */
     b32 bare = full.size == name.size;
@@ -177,13 +193,13 @@ internal void Rust_Whose(Census *c, DwState *s, u32 file, i64 die, Kind *kind) {
          i++)
         if (name.str[i] == ':' && name.str[i + 1] == ':')
             own = name.size - i - 2;
-    if (!c->crates.cap)
+    if (!kept(c)->crates.cap)
         crates_read(c, s);
     /* (numbers and tuples are the language's: they are written nowhere) */
     kind->whose = Whose_Library;
     kind->module = Str8Lit("core");
     if (full.size > own + 2) {
-        kind->module = Str8Copy(c->data, Str8Prefix(full, full.size - own - 2));
+        kind->module = Str8Copy(Census_Arena(c), Str8Prefix(full, full.size - own - 2));
         /* (one that nobody tells of is taken for the program's: one's own types are missed sooner than a library's. Rust_Told) */
         String8 crate;
         u64 says = crate_of(c, kind->module, &crate);
@@ -199,14 +215,14 @@ internal String8 Rust_Told(Census *c, Arena *arena) {
     enum {
         NAMED = 5
     };
-    if (!c->crates.cap)
+    if (!kept(c)->crates.cap)
         return Str8(0, 0);
     String8 names[NAMED], crate;
     u32 count = 0;
     ArenaTemp t = ScratchGet(&arena, 1);
     String8 all = { 0 };
-    for (u32 k = 0; k < c->kind_count; k++) {
-        Kind const *is = &c->kinds[k];
+    for (u32 k = 0; k < Kind_Count(c); k++) {
+        Kind const *is = Kind_At(c, k);
         if (!is->whose_unsaid || !is->count)
             continue;
         crate_of(c, is->module, &crate);
@@ -251,8 +267,8 @@ enum {
 /* a type with its path; of a row, what it is a row of */
 internal String8 path_of(Arena *arena, DwFile *df, i64 *type) {
     *type = Dw_Strip(df, *type);
-    for (u32 guard = 0; *type >= 0 && df->dies[*type].tag == T_array && df->dies[*type].type && guard < 8; guard++)
-        *type = Dw_Strip(df, Dw_At(df, df->dies[*type].type));
+    for (u32 guard = 0; *type >= 0 && Die_Tag(df, *type) == T_array && Die_Type(df, *type) >= 0 && guard < 8; guard++)
+        *type = Dw_Strip(df, Die_Type(df, *type));
     return *type < 0 ? Str8(0, 0) : Dw_FullName(arena, df, *type, b_false);
 }
 
@@ -265,17 +281,16 @@ typedef struct {
 } Params;
 
 internal void params_add(Params *out, Arena *arena, DwFile *df, i64 of) {
-    for (u32 k = (u32)of + 1; of >= 0 && k < df->count && df->dies[k].depth > df->dies[of].depth; k++) {
-        Die const *d = &df->dies[k];
-        if (d->tag != T_type_param || d->depth != df->dies[of].depth + 1 || !d->type || out->count == PARAMS)
+    for (i64 k = Die_Child(df, of); k >= 0; k = Die_Next(df, k)) {
+        if (Die_Tag(df, k) != T_type_param || Die_Type(df, k) < 0 || out->count == PARAMS)
             continue;
-        i64 type = Dw_At(df, d->type);
+        i64 type = Die_Type(df, k);
         String8 path = path_of(arena, df, &type);
         if (!path.size)
             continue;
         out->type[out->count] = type;
         out->path[out->count] = path;
-        out->is_t[out->count++] = Str8Match(d->name, Str8Lit("T"));
+        out->is_t[out->count++] = Str8Match(Die_Name(df, k), Str8Lit("T"));
     }
 }
 
@@ -288,9 +303,10 @@ typedef enum {
     Kept_RivalList,
 } KeptOf;
 internal u64 *kept_of(Census *c, DwState *s, DwFile *df, KeptOf what, i64 of, b32 *found) {
-    if (!c->rust.cap)
-        c->rust = Rt_CacheMake(c->data, 1 << 16);
-    return Rt_CacheSlot(&c->rust, ((u64)what << 8 | (u64)(df - s->files)) << 40 | (u64)of, found);
+    RtCache *all = &kept(c)->found;
+    if (!all->cap)
+        *all = Rt_CacheMake(Census_Arena(c), 1 << 16);
+    return Rt_CacheSlot(all, ((u64)what << 8 | (u64)Dw_FileNumber(s, df)) << 40 | (u64)of, found);
 }
 
 internal Params const *params_of(Census *c, DwState *s, DwFile *df, i64 fn) {
@@ -298,11 +314,11 @@ internal Params const *params_of(Census *c, DwState *s, DwFile *df, i64 fn) {
     u64 *slot = kept_of(c, s, df, Kept_Params, fn, &found);
     if (found)
         return (Params const *)*slot;
-    Params *out = PushStruct(c->data, Params);
-    params_add(out, c->data, df, fn);
-    for (i64 in = Dw_Parent(df, fn); in >= 0 && df->dies[in].tag != T_compile_unit; in = Dw_Parent(df, in))
-        if (df->dies[in].tag != T_namespace)
-            params_add(out, c->data, df, in); /* (a closure's is the function it is written in) */
+    Params *out = PushStruct(Census_Arena(c), Params);
+    params_add(out, Census_Arena(c), df, fn);
+    for (i64 in = Dw_Parent(df, fn); in >= 0 && Die_Tag(df, in) != T_compile_unit; in = Dw_Parent(df, in))
+        if (Die_Tag(df, in) != T_namespace)
+            params_add(out, Census_Arena(c), df, in); /* (a closure's is the function it is written in) */
     if (slot)
         *slot = (u64)out;
     return out;
@@ -360,15 +376,14 @@ internal b32 is_said(String8 type, Params const *by, u32 depth) {
 
 /* another type of the same generic one, as big: the one that `by` says, or (0) any; -1: none */
 internal i64 rival_of(Arena *arena, DwFile *df, i64 type, Params const *by) {
-    Die const *is = &df->dies[type];
-    usize open = Str8FindByte(is->name, '<');
-    if (open == STR8_NOT_FOUND || is->tag != T_struct)
+    usize open = Str8FindByte(Die_Name(df, type), '<');
+    if (open == STR8_NOT_FOUND || Die_Tag(df, type) != T_struct)
         return -1;
-    String8 begins = Str8Prefix(is->name, open + 1);
-    for (u32 i = 0; i < df->count; i++) {
-        Die const *d = &df->dies[i];
-        if (d->tag == T_struct && d->size == is->size && !d->decl && Str8HasPrefix(d->name, begins) &&
-            !Str8Match(d->name, is->name) && (!by || is_said(Dw_FullName(arena, df, i, b_false), by, 0)))
+    String8 begins = Str8Prefix(Die_Name(df, type), open + 1);
+    for (i64 i = Die_From(df, 0, T_struct, 0); i >= 0; i = Die_From(df, i + 1, T_struct, 0)) {
+        if (Die_Size(df, i) == Die_Size(df, type) && !Die_IsDeclared(df, i) && Str8HasPrefix(Die_Name(df, i), begins) &&
+            !Str8Match(Die_Name(df, i), Die_Name(df, type)) &&
+            (!by || is_said(Dw_FullName(arena, df, i, b_false), by, 0)))
             return i;
     }
     return -1;
@@ -378,7 +393,7 @@ internal i64 rival_of(Arena *arena, DwFile *df, i64 type, Params const *by) {
  * no other Worker of something as big */
 internal b32 may_be_merged(Census *c, DwState *s, DwFile *df, i64 fn) {
     i64 in = Dw_Parent(df, fn);
-    usize open = in >= 0 && df->dies[in].tag == T_struct ? Str8FindByte(df->dies[in].name, '<') : STR8_NOT_FOUND;
+    usize open = in >= 0 && Die_Tag(df, in) == T_struct ? Str8FindByte(Die_Name(df, in), '<') : STR8_NOT_FOUND;
     u64 size = open == STR8_NOT_FOUND ? 0 : Dw_Size(df, Dw_TypeFor(df, in, Str8Lit("T")));
     if (!size)
         return b_true;
@@ -388,21 +403,21 @@ internal b32 may_be_merged(Census *c, DwState *s, DwFile *df, i64 fn) {
         return (b32)*slot;
     slot = slot ? slot : &unkept;
     *slot = 0;
-    String8 begins = Str8Prefix(df->dies[in].name, open + 1);
-    for (u32 i = 0; i < df->count && !*slot; i++)
-        *slot = df->dies[i].tag == T_struct && Str8HasPrefix(df->dies[i].name, begins) &&
-                !Str8Match(df->dies[i].name, df->dies[in].name) && Dw_Size(df, Dw_TypeFor(df, i, Str8Lit("T"))) == size;
+    String8 begins = Str8Prefix(Die_Name(df, in), open + 1);
+    for (i64 i = Die_From(df, 0, T_struct, 0); i >= 0 && !*slot; i = Die_From(df, i + 1, T_struct, 0))
+        *slot = Str8HasPrefix(Die_Name(df, i), begins) && !Str8Match(Die_Name(df, i), Die_Name(df, in)) &&
+                Dw_Size(df, Dw_TypeFor(df, i, Str8Lit("T"))) == size;
     return (b32)*slot;
 }
 
 /* has the program lists of another type that is as big? */
 internal b32 has_rival_list(DwFile *df, i64 type) {
     u64 size = Dw_Size(df, type);
-    for (u32 i = 0; i < df->count; i++) {
-        if (df->dies[i].tag != T_struct || !Str8HasPrefix(df->dies[i].name, Str8Lit("RawVec<")))
+    for (i64 i = Die_From(df, 0, T_struct, 0); i >= 0; i = Die_From(df, i + 1, T_struct, 0)) {
+        if (!Str8HasPrefix(Die_Name(df, i), Str8Lit("RawVec<")))
             continue;
         i64 of = Dw_Strip(df, Dw_TypeFor(df, i, Str8Lit("T")));
-        if (of >= 0 && of != type && Dw_Size(df, of) == size && !Str8Match(df->dies[of].name, df->dies[type].name))
+        if (of >= 0 && of != type && Dw_Size(df, of) == size && !Str8Match(Die_Name(df, of), Die_Name(df, type)))
             return b_true;
     }
     return b_false;
@@ -411,7 +426,7 @@ internal b32 has_rival_list(DwFile *df, i64 type) {
 /* Is a function's unit optimized? If not, each parameter has a place on the stack that it keeps, and nothing was merged */
 internal b32 is_optimized(Census *c, DwState *s, DwFile *df, i64 fn) {
     i64 unit = fn;
-    while (unit >= 0 && df->dies[unit].tag != T_compile_unit)
+    while (unit >= 0 && Die_Tag(df, unit) != T_compile_unit)
         unit = Dw_Parent(df, unit);
     if (unit < 0)
         return b_false;
@@ -419,20 +434,8 @@ internal b32 is_optimized(Census *c, DwState *s, DwFile *df, i64 fn) {
     u64 unkept, *slot = kept_of(c, s, df, Kept_Optimized, unit, &found);
     if (found)
         return (b32)*slot;
-    u32 kept = 0, all = 0, in = 0; /* (in: the function with code that this is in; 0: none) */
-    for (u32 i = (u32)unit + 1; i < df->count && df->dies[i].depth > df->dies[unit].depth; i++) {
-        Die const *d = &df->dies[i];
-        if (in && d->depth <= df->dies[in].depth)
-            in = 0;
-        if (d->tag == T_subprogram)
-            in = d->high > d->low ? i : 0;
-        if (!in || d->tag != T_param || d->depth != df->dies[in].depth + 1)
-            continue;
-        all++;
-        kept += d->loc != L_none;
-    }
     slot = slot ? slot : &unkept;
-    *slot = all && kept * 2 < all;
+    *slot = Dw_IsOptimized(df, unit);
     return (b32)*slot;
 }
 
@@ -442,7 +445,7 @@ internal b32 has_rival(Census *c, DwState *s, DwFile *df, i64 type, b32 list) {
     u64 unkept, *slot = kept_of(c, s, df, list ? Kept_RivalList : Kept_Rival, type, &found);
     slot = slot ? slot : &unkept;
     if (!found)
-        *slot = list ? has_rival_list(df, type) : rival_of(c->data, df, type, 0) >= 0;
+        *slot = list ? has_rival_list(df, type) : rival_of(Census_Arena(c), df, type, 0) >= 0;
     return (b32)*slot;
 }
 
@@ -496,7 +499,7 @@ internal i64 meant_by(Census *c, DwState *s, DwHeap const *heap, Stack const *fr
     u32 deep = Makers_FunctionsAt(s, heap, frames->frames[at], &df, scopes, SCOPES), named = 0;
     if (!deep || made < 0)
         return made;
-    ArenaTemp t = ScratchGet(&c->data, 1);
+    ArenaTemp t = Census_Scratch(c);
     Asked ask = { .is = made };
     ask.path = path_of(t.arena, df, &ask.is);
     i64 const was = ask.is;
@@ -523,8 +526,7 @@ internal u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, R
         SCOPES = 64
     };
     Stack frames = { .nframes = 1, .frames = { heap->sites[heap->site[chunk]].pc } };
-    if (heap->model)
-        frames = Model_Stack(heap->model, heap->chunks[chunk].stack);
+    (void)Makers_Stack(heap, chunk, &frames);
     for (u32 up = 0; up < Min(frames.nframes, (u32)FRAMES); up++) {
         DwFile *df;
         i64 scopes[SCOPES];
@@ -534,20 +536,20 @@ internal u32 Rust_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, R
             if (is >= 0) {
                 /* (`vec![a, b, c]` asks for its room as for one [T; 3]. It is a list from then on, and may get shorter) */
                 i64 row = *room == Room_One ? Dw_Strip(df, is) : -1;
-                if (row >= 0 && df->dies[row].tag == T_array && df->dies[row].type) {
-                    is = Dw_At(df, df->dies[row].type);
+                if (row >= 0 && Die_Tag(df, row) == T_array && Die_Type(df, row) >= 0) {
+                    is = Die_Type(df, row);
                     *room = Room_List;
                 }
                 is = meant_by(c, s, heap, &frames, up, is, *room != Room_One);
                 if (is < 0)
                     *room = Room_Several;
-                return Kind_OfDie(c, s, (u32)(df - s->files), is);
+                return Kind_OfDie(c, s, Dw_FileNumber(s, df), is);
             }
             if (!of_library(df, scopes[i]))
                 return NO_KIND;
         }
         /* (the library as Rust's own releases have it says its lines, and no types; as Linux distributions build it, nothing) */
-        ArenaTemp t = ScratchGet(&c->data, 1);
+        ArenaTemp t = Census_Scratch(c);
         b32 text = makes_text(Proc_Symbol(heap->p, heap->maps, frames.frames[up], t.arena).name);
         ScratchRelease(t);
         if (text) {
@@ -567,14 +569,13 @@ internal DwField const *field_of(DwType const *is, char const *name) {
 
 /* a type without its other names; good until another is taken */
 internal DwType const *bare_of(Census const *c, u32 file, u32 type) {
-    DwType const *types = c->types[file].types;
-    return &types[types[type].bare];
+    return Census_Type(c, file, Census_Type(c, file, type)->bare);
 }
 
 internal u32 Rust_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, KindPtr *out, u32 before, u32 count) {
-    DwFile *df = &s->files[file];
-    i64 die = c->trees[file].die_of[type];
-    DwType const is = c->types[file].types[type]; /* (a copy: making a kind may move them) */
+    DwFile *df = Dw_FileAt(s, file);
+    i64 die = Census_Entry(c, file, type);
+    DwType const is = *Census_Type(c, file, type); /* (a copy: making a kind may move them) */
     DwField const *len = field_of(&is, "len");
     b32 node = Str8HasPrefix(is.name, Str8Lit("LeafNode<"));
     if (len && bare_of(c, file, len->type)->size != (node ? 2 : 8))
@@ -608,7 +609,7 @@ internal u32 Rust_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, K
     } else if (field_of(&is, "strong") && field_of(&is, "weak") && Rust_IsLibrary(df, die)) {
         /* what Rc and Arc lead to: once nobody has it any more, its pointers lead to what may be another's */
         for (u32 i = before; i < count; i++) {
-            PtrIf *made = PushStruct(c->data, PtrIf);
+            PtrIf *made = PushStruct(Census_Arena(c), PtrIf);
             *made =
                 (PtrIf){ .too = out[i].when, .off = (u32)(off + field_of(&is, "strong")->off), .size = 4, .bits = ~0u };
             out[i].when = made;
@@ -646,7 +647,7 @@ internal u32 Rust_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, K
             WRITTEN = 1 /* (and 2: received; 4: to be freed) */
         };
         for (u32 i = before; i < count; i++) {
-            PtrIf *made = PushStruct(c->data, PtrIf);
+            PtrIf *made = PushStruct(Census_Arena(c), PtrIf);
             *made = (PtrIf){
                 .too = out[i].when, .off = (u32)(off + field_of(&is, "state")->off), .size = 8, .is = { .is = WRITTEN }
             };
@@ -663,7 +664,7 @@ internal u32 Rust_Pointers(Census *c, DwState *s, u32 file, u32 type, u64 off, K
                 u64 from = off + is.fields[f].off;
                 if (row->kind != DwType_Array || !row->count || out[i].off < from || out[i].off >= from + row->size)
                     continue;
-                PtrIf *made = PushStruct(c->data, PtrIf);
+                PtrIf *made = PushStruct(Census_Arena(c), PtrIf);
                 *made = (PtrIf){ .too = out[i].when,
                                  .off = (u32)(off + len->off),
                                  .size = 2,
