@@ -2057,9 +2057,10 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
                     msg refresh "$nl$(printf '0\t0\t30000\t30000\t9\t\t150')"
                 done
                 msg index-delta 0
-            } | "$att" serve 2> /dev/null | tr -d '\0' | grep -a "^n$tab\.$tab" | cut -f8 > "$t/big_top"
-            check "attach: a heap over 1 GB is on the map, and none of it left out (by $grain: $(cat "$t/big_top"))" \
-                'grep -qE "  1[01][0-9][0-9] MB, 11[0-9]{3} chunks$|  1[01][0-9][0-9] MB( |$)" "$t/big_top" && ! grep -q "left out" "$t/big_top"'
+            } | "$att" serve 2> /dev/null | tr -d '\0' | grep -aE "^n$tab(\.|type/Block/[^$tab]*)$tab" | cut -f8 > "$t/big_top"
+            # (by type the top says what is in memory, next to nothing; the type's row has them all)
+            check "attach: a heap over 1 GB is on the map, and none of it left out (by $grain: $(tr '\n' ';' < "$t/big_top"))" \
+                'grep -qE "^big_heap .*  1[01][0-9][0-9] MB, 11[0-9]{3} chunks$|^Block  x11,[0-9]{3}  1\.[01] GB$" "$t/big_top" && ! grep -q "left out" "$t/big_top"'
             kill "$big" 2> /dev/null
         done
     fi
