@@ -1085,7 +1085,7 @@ for size in 99999999999999999999 80000000000 12x; do
     if [ "$rc" != 0 ] || [ -z "$pid" ] || kill -0 "$pid" 2> /dev/null; then bad="$bad $size(exit $rc)"; fi
 done
 check "serve: a message of an absurd size ends the talk and the program, without a crash ($bad)" '[ -z "$bad" ]'
-check "serve: open answers four fields (root, name, flags, grains), layout-given" 'grep -aq "(pid [0-9]*)${tab}layout-given boxes-relative in-sight find lit${tab}type site address shape" "$t/wire"'
+check "serve: open answers four fields (root, name, flags, grains), layout-given" 'grep -aq "(pid [0-9]*)${tab}layout-given boxes-relative in-sight find lit can-halt${tab}type site address shape" "$t/wire"'
 check "serve: the root is the program asked for (lopan opens it again with it, at another grain)" 'grep -aqF "$toy${tab}toy (pid" "$t/wire"'
 check "serve: the index comes" 'grep -aq "^lopan${tab}1$" "$t/wire"'
 check "serve: after a while, something changed, and a refresh says so" 'grep -aq "^1${tab}[0-9]*${tab}[0-9]*\(ok\)\?$" "$t/wire"'
@@ -1391,7 +1391,7 @@ fi
     msg index-delta "1"
     msg quit ""
 } | "$hp" serve > "$t/gwire" 2>/dev/null
-check "grains: open lists heappopotamus's own, and says it builds what is in sight" 'grep -aq "boxes-relative in-sight find lit${tab}type site address shape" "$t/gwire"'
+check "grains: open lists heappopotamus's own, and says it builds what is in sight" 'grep -aq "boxes-relative in-sight find lit can-halt${tab}type site address shape" "$t/gwire"'
 check "what: each box says what it is, by address and by call site" \
     '(for w in ".:program" "heap:region" "site-list_push:call site"; do grep -aq "^a${tab}${w%%:*}${tab}what${tab}${w#*:}$" "$t/gwire" || exit 1; done) &&
      grep -aq "^a${tab}heap/.*${tab}what${tab}block$" "$t/gwire" && grep -aq "^a${tab}map-.*${tab}what${tab}mapping$" "$t/gwire"'
