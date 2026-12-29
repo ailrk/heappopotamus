@@ -730,9 +730,9 @@ yours, and with a program, which it has.
 | **Node.js** (V8) | its heap walked page by page: each object by its constructor's name, its properties by name and value | all of it |
 | **Erlang and Elixir** (the BEAM) | each process's heap (young and old) a chunk, by its pid and registered name; its terms as Erlang prints them | all of it |
 | **PHP** (Zend) | its heap walked by its chunks and pages: objects by their class, arrays with their keys | all of it |
-| **tcmalloc**, **TBB**, **musl** | probes on their functions (musl's in a static program too) | not seen |
+| **tcmalloc**, **TBB**, **musl** (not tried yet) | probes on their functions (musl's in a static program too) | not seen |
 | **Rust** | through glibc's malloc; if the program chose another allocator, probes on Rust's (`__rust_alloc`, mangled or not), whatever is underneath | glibc's malloc |
-| **GLib** | `g_malloc` and its kin left out of call sites (the program's own show); `g_slice` blocks probed | the call sites |
+| **GLib** (not tried yet) | `g_malloc` and its kin left out of call sites (the program's own show); `g_slice` blocks probed | the call sites |
 
 A program that uses one of these is started with probes in place of the
 tap (it waits before running while they are put in, so nothing is
@@ -823,7 +823,7 @@ field by field:
   function it was started with; the ETS tables; the large binaries, by who
   keeps them and how much of them they use. Of a process that never rests for a
   moment only its size is told. A tuple of three or more is called by its
-  first atom, as a record is or a type of Gleam's; of pairs only the number is
+  first atom, as a record is or a type of Gleam's (no Gleam program tried yet); of pairs only the number is
   told;
 - PHP (the Zend engine): its heap walked by its chunks and pages (no
   probes), objects by their class and their properties' names, arrays

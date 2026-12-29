@@ -142,7 +142,8 @@ lopan ./dist/toy --with dist/heappopotamus -- its arguments</code></pre>
     <tr><th>Node.js</th><td>V8's heap walked: each object by its constructor's name, its properties by name</td></tr>
     <tr><th>Erlang, Elixir</th><td>the map opens by type: the processes and the ETS tables, their terms as Erlang prints them</td></tr>
     <tr><th>PHP</th><td>Zend's heap walked: objects by their class, arrays with their keys</td></tr>
-    <tr><th>tcmalloc, TBB, musl, Rust, GLib</th><td>probes on their functions, their own call sites</td></tr>
+    <tr><th>Rust</th><td>through glibc's malloc, or probes on its functions if the program chose another allocator</td></tr>
+    <tr><th>tcmalloc, TBB, musl, GLib</th><td>not tried yet: there are specs for them, for probes on their functions</td></tr>
     <tr><th>yours</th><td>a spec file of a few lines: which functions give out and take back
       memory, and where their sizes and addresses are
       (<a href="https://github.com/ailrk/heappopotamus/tree/master/allocators">the format</a>)</td></tr>
