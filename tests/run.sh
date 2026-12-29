@@ -1303,6 +1303,19 @@ if ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/walke
 else
     skip "attach: the walk of big blocks: the test did not build ($(grep error "$t/walked.log" | head -1))"
 fi
+# heaps too big to be read, or in several pieces: every block is found, or lies in what is said to be left out
+heaps_built() {
+    ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' "$@" tests/heaps.c $globals_srcs -rdynamic -ldl -lm \
+        -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/heaps" 2> "$t/heaps.log"
+}
+if heaps_built; then
+    out=$("$t/heaps" 2>&1)
+    check "attach: heaps in several pieces, threads' too: what isn't found is said to be left out ($out)" '[ -z "$out" ]'
+    out=$(heaps_built '-DWALK_MAX=MB(32)' && "$t/heaps" some 2>&1)
+    check "attach: and heaps over the limit ($out)" '[ -z "$out" ]'
+else
+    skip "attach: heaps in several pieces: the test did not build ($(grep error "$t/heaps.log" | head -1))"
+fi
 if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/globals.c $globals_srcs -rdynamic -ldl -lm \
     -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/globals" 2> "$t/globals.log"; then
     ${CC:-cc} -g -O1 tests/globals/a.c tests/globals/b.c -o "$t/globals-c"
@@ -1698,6 +1711,26 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
         kill "$many" 2> /dev/null
     else
         skip "attach: many threads (toys/threads.c could not be built: $(head -1 "$t/threads.log"))"
+    fi
+    # a heap over 1 GB, of which next to nothing is touched, isn't read, and that is said for as long as the map is open
+    printf '#include <stdlib.h>\n#include <sys/prctl.h>\n#include <unistd.h>\nstruct Block { struct Block *next; char rest[99992]; } *all;\nint main(void) { prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0); for (int i = 0; i < 11300; i++) { if (i == 11000) sleep(2); struct Block *b = malloc(sizeof(*b)); b->next = all; all = b; if (i > 11000) usleep(10000); } sleep(60); }\n' > "$t/big_heap.c"
+    if ${CC:-cc} -O1 -g -o "$t/big_heap" "$t/big_heap.c" 2> /dev/null; then
+        for grain in address type; do
+            "$t/big_heap" &
+            big=$!
+            sleep 1
+            {
+                msg open "$big$tab$grain"
+                for after in 1 4; do
+                    sleep $after
+                    msg refresh "$nl$(printf '0\t0\t30000\t30000\t9\t\t150')"
+                done
+                msg index-delta 0
+            } | "$att" serve 2> /dev/null | tr -d '\0' | grep -a "^n$tab\.$tab" | cut -f8 > "$t/big_top"
+            check "attach: of a heap over 1 GB the map says at its top how much is left out (by $grain: $(cat "$t/big_top"))" \
+                'grep -qE "; [0-9]+ MB of its heap from before are left out: it is too big to be read whole; what it allocates from now on is seen$" "$t/big_top"'
+            kill "$big" 2> /dev/null
+        done
     fi
     # what the program maps itself: of a program that does so after it is attached to
     printf '#include <sys/mman.h>\n#include <unistd.h>\nvolatile char *last;\n__attribute__((noinline)) void pool_new(void) { char *p = mmap(0, 768 << 10, 3, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); *p = 1; last = p; }\nint main(void) { sleep(1); for (int i = 0; i < 300; i++) { usleep(200000); if (i < 3) pool_new(); } }\n' > "$t/maps.c"

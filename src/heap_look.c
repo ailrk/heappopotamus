@@ -469,6 +469,12 @@ Look *Look_Take(Watch *w) {
     ScratchRelease(aside);
     look->count = n;
     look->stats = stats;
+    if (stats.left_out)
+        look->left_out = Str8F(arena,
+                               "%.*s of its heap from before are left out: it is too big to be read whole; what it "
+                               "allocates from now on is seen%s%.*s",
+                               Str8Expand(Rt_SizeText(arena, stats.left_out)), look->left_out.size ? "; " : "",
+                               Str8Expand(look->left_out));
     look->maps = maps;
     look->runtimes = w->runtimes;
 

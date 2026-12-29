@@ -15,9 +15,10 @@
  * with its own address shifted right by 12.
  *
  *   the main heap         [heap], from its first chunk to its top
- *   a thread's heap       an anonymous mapping aligned on 64 MB: heap_info
- *                         (ar_ptr, prev, size, ...), the arena itself in
- *                         the first one, then chunks up to heap_info.size
+ *   a thread's heap       at a multiple of 64 MB, in an anonymous mapping:
+ *                         heap_info (ar_ptr, prev, size, ...), the arena
+ *                         itself in the first one, then chunks up to
+ *                         heap_info.size; when full, another beside it
  *   a big chunk           a mapping of its own, its header saying IS_MMAPPED
  *
  * Where the first chunk of a thread's heap is depends on the size of
@@ -41,7 +42,15 @@
 #define ARENA_FAST    16     /* offsetof(struct malloc_state, fastbinsY) */
 #define ARENA_TOP     96     /* offsetof(struct malloc_state, top) */
 #define NFASTBINS     10
-#define WALK_MAX      GB(1) /* a heap bigger than this is not read */
+#ifndef WALK_MAX       /* (tests/run.sh builds it with less) */
+#define WALK_MAX GB(1) /* a heap bigger than this is not read */
+#endif
+/* of threads' heaps side by side in one mapping the first is read; of the others, of all mappings together, so many bytes */
+#ifndef BESIDE_READ
+#define BESIDE_READ 0
+#endif
+#define BESIDE_MOST 1024  /* and so many */
+#define HEADS_READ  GB(4) /* of one mapping no more pages are looked at for big chunks */
 
 /* a copy of some of its memory */
 typedef struct {
@@ -326,32 +335,128 @@ internal u64 heap_end(Mappings maps, u32 i) {
     u64 hi = m->hi;
     for (u32 k = i + 1; k < maps.count; k++) {
         Mapping const *next = &maps.maps[k];
-        if (next->lo != hi || !next->readable || !next->writable || !Str8Match(next->path, m->path) ||
-            next->hi - m->lo > WALK_MAX)
+        if (next->lo != hi || !next->readable || !next->writable || !Str8Match(next->path, m->path))
             break;
         hi = next->hi;
     }
     return hi;
 }
 
+/* A thread's heap at lo, a multiple of HEAP_MAX: its size, by its heap_info (its arena, the arena's heap before it, how much of
+ * it is in use), and *ar the arena; 0 if there is none */
+internal u64 thread_heap(Proc *p, u64 lo, u64 end, u64 *ar) {
+    u8 head[32];
+    u8 *dst = head;
+    u32 want = sizeof(head), got = 0;
+    Proc_ReadMany(p, &lo, &dst, &want, &got, 1);
+    if (got != sizeof(head))
+        return 0;
+    *ar = GetLE(head, 8);
+    u64 before = GetLE(head + 8, 8), size = GetLE(head + 16, 8);
+    /* (the arena is in its first heap, which has none before it) */
+    b32 sane = before ? !(before & (HEAP_MAX - 1)) && before != lo : *ar > lo && *ar < lo + 256;
+    return *ar && sane && size >= 4096 && size <= HEAP_MAX && lo + size <= end ? size : 0;
+}
+
+/* its chunks; *tcache: the header of the chunk with its thread's lists, if it is in there. false: they aren't to be made out */
+internal b32 walk_thread_heap(Walk *w, Proc *p, u64 lo, u64 size, u64 *tcache) {
+    w->regions[w->region_count++] = read_region(p, lo, size, w->arena);
+    for (u64 s = lo + 32; s < lo + 8192; s += 16) {
+        u64 top = 0;
+        if (walk_heap(w, s, lo + size, b_true, b_false, &top)) {
+            u32 first = w->raw_count;
+            walk_heap(w, s, lo + size, b_true, b_true, &top);
+            if (w->raw_count > first && w->raw[first].csize == TCACHE_CHUNK)
+                *tcache = w->raw[first].addr;
+            return b_true;
+        }
+    }
+    return b_false;
+}
+
+/* Big chunks, each a mapping of its own. The kernel merges neighbouring anonymous mappings,
+ * so one can be anywhere in [lo, hi) (where it lands differs by machine): every page's start
+ * is looked at, a batch of headers a read, and a chunk found is skipped whole. Not all that reads
+ * like a header is one: what Python keeps before an object's fields does, and hid 64 KB of objects.
+ * So the size must be of whole pages; and a small one, which malloc maps only if the program asked
+ * for it, stands where the mapping begins or right behind another */
+internal void big_chunks(Walk *w, Proc *p, u64 lo, u64 hi, WalkStats *stats) {
+    enum {
+        BATCH = 1024
+    };
+    u64 src[BATCH];
+    u8 heads[BATCH][16];
+    u8 *dst[BATCH];
+    u32 want[BATCH], got[BATCH], found = 0;
+    u64 page_size = Arch_PageSize(), behind = lo, looked = 0, page = lo;
+    while (page < hi && looked < HEADS_READ / page_size) {
+        u32 n = 0;
+        for (u64 at = page; at + 16 <= hi && n < BATCH; at += page_size, n++) {
+            src[n] = at;
+            dst[n] = heads[n];
+            want[n] = 16;
+            got[n] = 0;
+        }
+        if (!n)
+            break;
+        looked += n;
+        Proc_ReadMany(p, src, dst, want, got, n);
+        u64 next = page + (u64)n * page_size;
+        for (u32 k = 0; k < n; k++) {
+            if (src[k] < page)
+                continue; /* inside a chunk found earlier in this batch */
+            u64 prev = GetLE(heads[k], 8), size = GetLE(heads[k] + 8, 8);
+            u64 csize = size & ~SIZE_BITS;
+            /* its size: what was mapped, less a header in newer glibc (seen in 2.44, not in 2.42); the next
+             * on the next page */
+            u64 end = src[k] + prev + csize, whole = AlignUpPow2(end, page_size);
+            if (got[k] != 16 || !(size & IS_MMAPPED) || (size & 1) || (csize & 15) || csize < 4096 ||
+                prev > page_size || (prev & 15) || csize > hi - src[k] || end > hi)
+                continue;
+            if (whole - end != 0 && whole - end != 16)
+                continue;
+            if (whole - src[k] <= MMAPPED_LEAST && src[k] != behind)
+                continue;
+            raw_push(w, (Raw){ src[k] + prev, csize, b_true, b_true });
+            stats->mmapped++;
+            found++;
+            page = behind = whole;
+            if (page > next)
+                next = page;
+        }
+        page = next;
+    }
+    /* (one with none of malloc's in it may be anybody's) */
+    if (found && page < hi)
+        stats->left_out += hi - page;
+}
+
 Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *stats) {
     MemZero(stats, sizeof(*stats));
     Walk w = { 0 };
     w.arena = arena;
-    w.regions = PushArray(arena, Region, maps.count + 8);
-    u64 *tcaches = PushArray(arena, u64, maps.count + 1);
-    u64 *arenas = PushArray(arena, u64, maps.count + 1);
+    u32 most = 2 * maps.count + BESIDE_MOST + 8;
+    w.regions = PushArray(arena, Region, most);
+    u64 *tcaches = PushArray(arena, u64, most);
+    u64 *arenas = PushArray(arena, u64, most);
     u32 tcache_count = 0, arena_count = 0;
     u64 main_top = 0, main_lo = 0, main_hi = 0;
+    u64 taken = 0; /* so far threads' heaps go */
+    u64 beside = 0;
+    u32 beside_count = 0;
 
     for (u32 i = 0; i < maps.count; i++) {
         Mapping *m = &maps.maps[i];
-        u64 len = m->hi - m->lo;
-        if (!m->readable || !m->writable || len > WALK_MAX)
+        if (!m->readable || !m->writable)
             continue;
-
         if (Str8Match(m->path, Str8Lit("[heap]"))) {
             u64 hi = heap_end(maps, i);
+            if (hi - m->lo > WALK_MAX) {
+                stats->left_out += hi - m->lo;
+                while (maps.maps[i].hi < hi)
+                    i++;
+                continue;
+            }
             Region r = read_region(p, m->lo, hi - m->lo, arena);
             w.regions[w.region_count++] = r;
             /* its first chunk: at the start, unless something took a little of it before malloc */
@@ -375,89 +480,33 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
         if (!m->anonymous) /* glibc may name its own mappings ([anon: glibc: malloc]) */
             continue;
 
-        /* a thread's heap: heap_info at the start of a mapping aligned on HEAP_MAX */
-        if ((m->lo & (HEAP_MAX - 1)) == 0) {
-            u8 head[32];
-            u8 *dst = head;
-            u32 want = sizeof(head), got = 0;
-            Proc_ReadMany(p, &m->lo, &dst, &want, &got, 1);
-            u64 ar = GetLE(head, 8), size = GetLE(head + 16, 8);
-            if (got == sizeof(head) && ar && size >= 4096 && size <= HEAP_MAX && m->lo + size <= heap_end(maps, i)) {
-                Region r = read_region(p, m->lo, size, arena);
-                w.regions[w.region_count++] = r;
-                for (u64 s = m->lo + 32; s < m->lo + 8192; s += 16) {
-                    u64 top = 0;
-                    if (walk_heap(&w, s, m->lo + size, b_true, b_false, &top)) {
-                        u32 first = w.raw_count;
-                        walk_heap(&w, s, m->lo + size, b_true, b_true, &top);
-                        stats->heaps++;
-                        if (w.raw_count > first && w.raw[first].csize == TCACHE_CHUNK)
-                            tcaches[tcache_count++] = w.raw[first].addr;
-                        break;
-                    }
-                }
-                /* the arena lives in the first heap of a thread's arena: right after heap_info */
-                if (ar > m->lo && ar < m->lo + 256)
-                    arenas[arena_count++] = ar;
-                while (maps.maps[i].hi < m->lo + size)
-                    i++;
+        /* threads' heaps, each at a multiple of HEAP_MAX: one that is full and the one beside it are one mapping to the
+         * kernel, and big chunks may be in it, too */
+        u64 at = Max(m->lo, taken);
+        b32 first = b_true;
+        for (u64 lo = AlignUpPow2(at, HEAP_MAX); lo + 4096 <= m->hi; lo += HEAP_MAX) {
+            u64 ar, size = thread_heap(p, lo, heap_end(maps, i), &ar);
+            if (!size)
                 continue;
+            b32 may = first || (beside + size <= BESIDE_READ && beside_count < BESIDE_MOST);
+            if (may && !first)
+                beside += size, beside_count++;
+            first = b_false;
+            u64 tcache = 0;
+            if (may && walk_thread_heap(&w, p, lo, size, &tcache)) {
+                stats->heaps++;
+                if (tcache)
+                    tcaches[tcache_count++] = tcache;
+                /* the arena lives in the first heap of a thread's arena: right after heap_info */
+                if (ar > lo && ar < lo + 256)
+                    arenas[arena_count++] = ar;
+            } else {
+                stats->left_out += size;
             }
+            big_chunks(&w, p, at, lo, stats);
+            at = taken = lo + size;
         }
-
-        /* big chunks, each a mapping of its own. The kernel merges neighbouring anonymous mappings,
-         * so one can be anywhere in a mapping (where it lands differs by machine): every page's start
-         * is looked at, a batch of headers a read, and a chunk found is skipped whole. Not all that reads
-         * like a header is one: what Python keeps before an object's fields does, and hid 64 KB of objects.
-         * So the size must be of whole pages; and a small one, which malloc maps only if the program asked
-         * for it, stands where the mapping begins or right behind another */
-        if (!m->readable || !m->writable || m->hi - m->lo > (1ull << 32))
-            continue;
-        {
-            enum {
-                BATCH = 1024
-            };
-            u64 src[BATCH];
-            u8 heads[BATCH][16];
-            u8 *dst[BATCH];
-            u32 want[BATCH], got[BATCH];
-            u64 page_size = Arch_PageSize(), behind = m->lo;
-            for (u64 page = m->lo; page < m->hi;) {
-                u32 n = 0;
-                for (u64 at = page; at + 16 <= m->hi && n < BATCH; at += page_size, n++) {
-                    src[n] = at;
-                    dst[n] = heads[n];
-                    want[n] = 16;
-                    got[n] = 0;
-                }
-                if (!n)
-                    break;
-                Proc_ReadMany(p, src, dst, want, got, n);
-                u64 next = page + (u64)n * page_size;
-                for (u32 k = 0; k < n; k++) {
-                    if (src[k] < page)
-                        continue; /* inside a chunk found earlier in this batch */
-                    u64 prev = GetLE(heads[k], 8), size = GetLE(heads[k] + 8, 8);
-                    u64 csize = size & ~SIZE_BITS;
-                    /* its size: what was mapped, less a header in newer glibc (seen in 2.44, not in 2.42); the next
-                     * on the next page */
-                    u64 end = src[k] + prev + csize, whole = AlignUpPow2(end, page_size);
-                    if (got[k] != 16 || !(size & IS_MMAPPED) || (size & 1) || (csize & 15) || csize < 4096 ||
-                        prev > page_size || (prev & 15) || end > m->hi)
-                        continue;
-                    if (whole - end != 0 && whole - end != 16)
-                        continue;
-                    if (whole - src[k] <= MMAPPED_LEAST && src[k] != behind)
-                        continue;
-                    raw_push(&w, (Raw){ src[k] + prev, csize, b_true, b_true });
-                    stats->mmapped++;
-                    page = behind = whole;
-                    if (page > next)
-                        next = page;
-                }
-                page = next;
-            }
-        }
+        big_chunks(&w, p, at, m->hi, stats);
     }
     Sort(w.raw, w.raw_count, sizeof(Raw), raw_cmp, 0);
 

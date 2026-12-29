@@ -1771,6 +1771,8 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
                        : !b->resident ? Str8F(arena, "by type%.*s", Str8Expand(types_old(k, look, arena)))
                                       : Str8F(arena, "%.*s in memory%.*s", Str8Expand(size_text(arena, b->resident)),
                                               Str8Expand(types_old(k, look, arena)))));
+        if (look->left_out.size)
+            tree.items[0].name = Str8F(arena, "%.*s; %.*s", Str8Expand(tree.items[0].name), Str8Expand(look->left_out));
         /* (how the boxes are to be read, once for all of them) */
         String8 parts = parts_text(aside.arena, b);
         if (parts.size)

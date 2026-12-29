@@ -217,6 +217,7 @@ internal void model_forget(Model *m) {
     m->mapped_count = 0;
     m->stats.live = 0;
     m->stats.live_bytes = 0;
+    m->stats.left_out = 0;
     m->stats.brks = 0;
     m->stats.brk_stack = 0;
     m->stats.brk_at = 0;
@@ -377,8 +378,9 @@ u32 Model_NoStack(Model *m) {
     return id;
 }
 
-u32 Model_Seed(Model *m, Chunk const *chunks, u32 count) {
+u32 Model_Seed(Model *m, Chunk const *chunks, u32 count, u64 left_out) {
     pthread_mutex_lock(&m->lock);
+    m->stats.left_out = left_out;
     Stack none = { 0 };
     u32 stack = stacks_id(&m->stacks, &none);
     u32 added = 0;
@@ -393,7 +395,7 @@ u32 Model_Seed(Model *m, Chunk const *chunks, u32 count) {
         m->stats.live_bytes += c.size;
         added++;
     }
-    if (added)
+    if (added || left_out)
         m->stats.version++;
     pthread_mutex_unlock(&m->lock);
     return added;

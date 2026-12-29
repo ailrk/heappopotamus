@@ -547,7 +547,7 @@ Bpf *Bpf_Begin(Proc *p, Model *m, Arena *arena, WalkStats *walked, String8 *erro
     Bpf_Drain(b);
     u32 n = 0;
     Chunk *before = Heap_Walk(p, Proc_Maps(p, t.arena), t.arena, &n, walked);
-    Model_Seed(m, before, n);
+    Model_Seed(m, before, n, walked->left_out);
     Proc_Resume(p);
     ScratchRelease(t);
     return b;

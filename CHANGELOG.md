@@ -182,6 +182,10 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
 - **Of a Node.js heap over 1 GB only the first GB is read, of a PHP heap over
   512 MB the first 512 MB, and the map didn't say so.** Its top now says how much
   is left out.
+- **Attached to a C or C++ program that had a big heap already, the map lacked much
+  of it, without a word**: a heap over 1 GB, of a thread's own heap what is over
+  64 MB, a single block over 1 GB. Such blocks are found now; the heaps are still
+  not read further, but the top says how much is left out.
 - What `posix_memalign` gives out is seen with jemalloc, mimalloc, tcmalloc,
   TBB's and musl's allocators, too: its answer 0 was taken for a failure.
 - **Attaching to a program with several threads could bring the kernel down,

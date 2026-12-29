@@ -448,9 +448,9 @@ internal int cmd_walkcheck(int argc, char **argv) {
     }
     OS_WriteAll(OS_STDOUT, Str8F(arena,
                                  "tap %u walk %u both %u only-tap %u only-walk %u sizes-agree %u heaps %u cached %u "
-                                 "mmapped %u main-arena %u\n",
+                                 "mmapped %u main-arena %u left-out %llu\n",
                                  n_tap, n_walk, both, only_tap, only_walk, size_ok, ws.heaps, ws.cached, ws.mmapped,
-                                 ws.found_main_arena));
+                                 ws.found_main_arena, (unsigned long long)ws.left_out));
     Model_Stop(m);
     Proc_Stop(p);
     return 0;

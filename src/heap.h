@@ -232,8 +232,9 @@ typedef struct {
     u64 events, allocs, frees;
     u64 unknown_frees; /* frees of what was not seen allocated (before the tap, or by another allocator) */
     u64 live, live_bytes;
-    u64 version; /* goes up with every batch of events taken */
-    u64 waits;   /* the program found the ring full */
+    u64 version;  /* goes up with every batch of events taken */
+    u64 waits;    /* the program found the ring full */
+    u64 left_out; /* of the heap that was there before: so many bytes were not read, it is too big */
     /* the program moving the end of its heap itself (brk, sbrk: not malloc doing it) */
     u64 brks;      /* how often */
     u32 brk_stack; /* from where, the last time */
@@ -251,7 +252,7 @@ Model *Model_Start(Proc *p);     /* the tap's: a thread starts draining the ring
 Model *Model_Make(u64 start_ns); /* events come through Model_Feed (eBPF); start_ns: CLOCK_MONOTONIC */
 void Model_Feed(Model *m, TapEvent const *events, u32 count);
 /* chunks found otherwise (heap_walk): those at an address it has no chunk at, as born before */
-u32 Model_Seed(Model *m, Chunk const *chunks, u32 count);
+u32 Model_Seed(Model *m, Chunk const *chunks, u32 count, u64 left_out);
 void Model_Stop(Model *m);
 /* what is live now, sorted by address, in `arena` */
 Chunk *Model_Snapshot(Model *m, Arena *arena, u32 *count, ModelStats *stats);
@@ -818,6 +819,7 @@ typedef struct {
     u32 chunks;           /* live ones found */
     u32 cached;           /* free ones malloc keeps aside (tcache, fastbins), taken out */
     u32 mmapped;          /* big chunks with a mapping of their own */
+    u64 left_out;         /* bytes of the main heap that were not read: it is too big */
     b32 found_main_arena; /* so its fastbins could be taken out too (glibc before 2.43: newer has none) */
 } WalkStats;
 /* The live chunks of glibc's heaps, from the headers malloc writes before
