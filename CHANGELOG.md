@@ -77,6 +77,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ### Fixed
 
+- Haskell by type: on a busy machine a few hundred objects that live could be shown as
+  gone, and as new a moment later, if the program began to collect all of its heap just
+  as heappopotamus read it.
 - On arm64 a program could end as soon as heappopotamus showed it, if a function with more than 256 KB of variables of its own
   allocated memory: gcc 13.3, Ubuntu 24.04's, writes a wrong unwind table for it.
 - **Attached to a C or C++ program with a heap over 1 GB, its chunks from before are on the map**; it said only that they
