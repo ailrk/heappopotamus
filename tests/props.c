@@ -1238,6 +1238,11 @@ internal b32 pause_in_pause(void) {
     b32 holds = Halt_Holding(halt);
     Halt_End(halt);
     char after = state_of(target);
+    for (u32 i = 0; i < 100 && after != 'S'; i++) {
+        struct timespec ts = { 0, 5 * 1000000 }; /* (it runs until it waits again) */
+        nanosleep(&ts, 0);
+        after = state_of(target);
+    }
     kill(target, SIGKILL);
     waitpid(target, 0, 0);
     ArenaRelease(arena);
