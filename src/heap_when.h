@@ -1,0 +1,81 @@
+#ifndef HEAP_WHEN_H
+#define HEAP_WHEN_H
+
+/*
+ * When a program is to be halted: conditions on what it allocates and frees. This file only judges, event after event, in
+ * the order they happened: nothing here knows a process, a tap or a map. The model asks it (Model_HaltWhen), and the tap
+ * lets a call that may meet one wait for the answer (tap.h, TapAsk), so the program stands in that very call.
+ */
+
+#include "heap.h"
+
+#define WHEN_MOST 16 /* conditions at once */
+
+typedef enum {
+    When_Allocated = 1, /* one more from these call paths */
+    When_MoreLive, /* more than `most` from these live: as that many are passed, not again before it was that many or fewer */
+    When_Freed,      /* the block at `addr` goes back (or realloc takes it); once, as another may get the address */
+    When_FreedTwice, /* what is freed isn't a block: it was freed already, or malloc never gave it out */
+} WhenKind;
+
+/* The innermost calls that led to an allocation, and how big it was. A chunk is of it if its stack begins so; size 0: of any
+ * size. What a type's or a call site's chunks have in common is said by a few of these */
+typedef struct {
+    u32 nframes;
+    u64 frames[TAP_FRAMES], size;
+} CallPath;
+
+/* From chunks that are there: by which call paths those that are wanted can be told from the others. A path is as short as that
+ * allows, and never shorter than `least`: so calls from places not seen yet count, too, where nothing speaks against it */
+typedef struct {
+    Stack const *stack;
+    u32 least; /* so many of its calls at least: up to the one that says whose the chunk is */
+    u64 size;
+    b32 wanted;
+} WhenSeen;
+/* sized: the size belongs to the path (a type's); else any size will do (a call site's). *unsure: so many of the wanted can't be
+ * told from others by their calls and size, and are in none */
+CallPath *When_Paths(Arena *arena, WhenSeen const *seen, u32 count, b32 sized, u32 *path_count, u32 *unsure);
+
+typedef struct {
+    WhenKind kind;
+    u64 addr;              /* When_Freed */
+    u64 most;              /* When_MoreLive */
+    CallPath const *paths; /* When_Allocated, When_MoreLive */
+    u32 path_count;
+} WhenCond;
+
+/* one was met */
+typedef struct {
+    u32 cond; /* which, in the order they were given */
+    WhenKind kind;
+    u64 addr, size;   /* the block; size 0: not known */
+    u64 live;         /* When_MoreLive: so many, with this one */
+    Stack stack;      /* the call it stands in */
+    b32 freed_before; /* When_FreedTwice: it was freed already, */
+    Stack before;     /* here. Else nothing is known of it, or that was long ago */
+} WhenMet;
+
+typedef struct When When;
+When *When_Make(WhenCond const *conds, u32 count);
+void When_Release(When *w);
+/* a chunk that lives as the conditions are set: it counts among the living */
+void When_There(When *w, Stack const *stack, u64 size);
+/* what happens, in order. b_true: a condition is met (the first of them, if several are) */
+b32 When_Alloc(When *w, u64 addr, u64 size, Stack const *stack, WhenMet *met);
+/* by: who frees. made, size: who allocated it, and how much; 0: there is no such block */
+b32 When_Free(When *w, u64 addr, Stack const *by, Stack const *made, u64 size, WhenMet *met);
+u64 When_Live(When const *w, u32 cond); /* so many live now of a When_MoreLive's */
+/* which calls may meet one, for the tap: all others needn't wait */
+void When_Asks(When const *w, TapAsk *ask);
+
+/* A program opened with the tap is halted when one of these is met, in that very call; 0 of them: never. In place of those
+ * before. false: it has no tap to wait in (attached to, or probed) */
+b32 Model_HaltWhen(Model *m, WhenCond const *conds, u32 count);
+/* Does it stand, and by what? *tid: the thread in whose call that was; 0: it hasn't told yet. Its other threads stand from
+ * their next malloc or free on. No other condition is told before it goes on */
+b32 Model_Halted(Model *m, WhenMet *met, u32 *tid);
+void Model_GoOn(Model *m);
+u64 Model_WhenLive(Model *m, u32 cond);
+
+#endif /* HEAP_WHEN_H */

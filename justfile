@@ -19,6 +19,7 @@ srcs   := base + " " + archs + " \
            src/heap_hold.c \
            src/heap_model.c \
            src/heap_walk.c \
+           src/heap_when.c \
            src/heap_alloc.c \
            src/heap_out.c \
            src/heap_names.c \

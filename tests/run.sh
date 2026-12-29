@@ -1494,6 +1494,14 @@ if ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/untou
 else
     skip "attach: what a program never touched: the test did not build ($(grep error "$t/untouched.log" | head -1))"
 fi
+# halted in the very call that meets a condition, before a free is done and before the program has a new block
+if ${CC:-cc} -std=c11 -g -O1 -fno-omit-frame-pointer -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/when.c $globals_srcs -rdynamic -ldl -lm -lpthread \
+    -lz $(pkg-config --cflags --libs libbpf) -o "$t/when" 2> "$t/when.log"; then
+    out=$(HEAPPOPOTAMUS_TAP=$(realpath "$dist/libheappopotamus.so") timeout 120 "$t/when" 2>&1 || echo "it ended with $?")
+    check "halted in the call that meets a condition, and goes on ($out)" '[ -z "$out" ]'
+else
+    skip "halted in the call that meets a condition: the test did not build ($(grep error "$t/when.log" | head -1))"
+fi
 if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/globals.c $globals_srcs -rdynamic -ldl -lm \
     -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/globals" 2> "$t/globals.log"; then
     ${CC:-cc} -g -O1 tests/globals/a.c tests/globals/b.c -o "$t/globals-c"
