@@ -313,7 +313,8 @@ typedef struct {
     String8 told;
 } TypeLine;
 b32 Types_Line(Map *map, Arena *arena, String8 id, TypeLine *out); /* false: no line of the map */
-b32 Types_ViewChanges(Build const *b, Visible const *vis);         /* would it show others than it does? */
+b32 Types_Further(Map const *map); /* is more known of the chosen object's lines than is drawn? */
+b32 Types_ViewChanges(Build const *b, Visible const *vis); /* would it show others than it does? */
 /* a type at the other end of a pointer */
 typedef struct {
     HeapType type;

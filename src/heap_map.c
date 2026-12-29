@@ -1684,5 +1684,5 @@ b32 Map_OfObjects(Map *map) {
 }
 
 b32 Map_Pending(Map *map) {
-    return map->builds[map->cur].pending;
+    return map->builds[map->cur].pending || Types_Further(map);
 }
