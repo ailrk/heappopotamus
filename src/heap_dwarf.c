@@ -385,20 +385,22 @@ internal Return returns_from(Proc *p, Mappings maps, u64 ret, u64 entry) {
 /* The frame pointer of the innermost function that keeps one, if those further in left it alone: then it is in the thread's
  * register, and that isn't read without stopping it. But the function's instructions say how far under it they put the stack
  * pointer, from where the tables say that it was taken from that. What it pushed for the call it waits in comes to it: so many
- * words, of which one number alone has to be borne out by what it returns to. 0: not found so */
+ * words, of which one number alone has to be borne out by what it returns to. The function saved its caller's there: where an
+ * address in code stands instead, that is what a call returns to, and the place is one of a call before. 0: not found so */
 internal u64 fp_found(Proc *p, Mappings maps, UnwindTables const *t, u64 vaddr, u64 pc, u64 sp, u64 above,
                       u8 const *stack, u64 len, u64 low) {
     enum {
         PUSHED = 8
     };
-    i64 back;
-    u64 start, since, below, ret;
+    i64 back, kept;
+    u64 start, since, below, ret, saved;
     if (!Unwind_Returns(t, vaddr, &back) || !Unwind_Function(t, vaddr, &start) || !Unwind_Since(t, vaddr, &since) ||
         since <= start || since > vaddr)
         return 0;
     ArenaTemp temp = ScratchGet(0, 0);
     u32 set = (u32)Min(since - start, (u64)ARCH_SET_MOST), most = (u32)Min(vaddr - since, (u64)ARCH_BEGINNING_MOST);
     u8 *code = most ? Rt_ReadBytes(p, temp.arena, pc - (vaddr - since) - set, set + most) : 0;
+    b32 keeps = Unwind_Saved(t, vaddr, Arch_Here()->dwarf_fp, &kept);
     u32 found[Return_Its + 1] = { 0 };
     u64 at[Return_Its + 1] = { 0 };
     if (code && Arch_StackBelow(Arch_Here(), code, set, set + most, &below))
@@ -407,6 +409,11 @@ internal u64 fp_found(Proc *p, Mappings maps, UnwindTables const *t, u64 vaddr, 
             Return is = Unwind_Word(stack, len, low, its + above + (u64)back, &ret)
                             ? returns_from(p, maps, Arch_ReturnAddress(Arch_Here(), ret), pc - (vaddr - start))
                             : Return_None;
+            Mapping *m = is && keeps && Unwind_Word(stack, len, low, its + above + (u64)kept, &saved) && saved > 4096
+                             ? Maps_Find(maps, saved)
+                             : 0;
+            if (m && m->executable)
+                continue;
             at[is] = its;
             found[is]++;
         }
