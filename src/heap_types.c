@@ -105,8 +105,10 @@ typedef struct TypesKept {
     u64 first_ms; /* when it was asked first */
     /* When the reading that is made now was begun, and the one that is shown: that is how old it is, however long it took */
     u64 begun_ms, said_ms;
-    u64 now_ms; /* the last look at the program as it runs: in a pause, and after its end, no time goes by */
-    b32 missed; /* asked since the last answer, and there was none */
+    u64 now_ms;   /* the last look at the program as it runs: in a pause, and after its end, no time goes by */
+    u64 ended_ms; /* the first look that saw it ended; 0: it runs */
+    MapEnd end;   /* the reading after that */
+    b32 missed;   /* asked since the last answer, and there was none */
     Resident resident;
     u64 c_bytes;
     u32 c_chunks;
@@ -478,11 +480,18 @@ internal void modules_weigh(Map *map, TypesKept *k) {
 /* What the program's types are now (TypeSource), if it is time to ask it: at a new look, and not so often that the asking is what the
  * program's processor is busy with. An answer it can't give now leaves the one before */
 internal void types_ask(Map *map, TypesKept *k, Look const *look, Memory *memory) {
+    if (!look->alive && k->end == MapEnd_Reading) /* (killed while its end was read) */
+        k->end = MapEnd_Kept;
     if (!memory->live || k->serial == look->serial + 1 || !look->alive || k->never.size)
         return;
     k->now_ms = look->held ? k->now_ms : Map_Clock();
+    b32 ends = look->held && !k->end;
+    if (ends)
+        k->end = k->answered && !k->of_malloc ? MapEnd_Kept : MapEnd_Reading;
+    if (k->end && k->end != MapEnd_Reading)
+        return;
     /* (one that is at it is let go on: it rests after, by what all of it took) */
-    if (k->answered && !k->working && Map_Clock() - k->asked_ms < k->cost_ms * ASK_REST)
+    if (!k->end && k->answered && !k->working && Map_Clock() - k->asked_ms < k->cost_ms * ASK_REST)
         return;
     Arena *arena = k->said_in[k->cur ^ 1];
     ArenaTemp t = ScratchGet(&arena, 1);
@@ -491,6 +500,8 @@ internal void types_ask(Map *map, TypesKept *k, Look const *look, Memory *memory
         ScratchRelease(t);
         return;
     }
+    if (ends && Source_Anew(&from)) /* (what was begun before the end would mix the two) */
+        k->working = 0;
     ArenaClear(arena);
     k->of_malloc = !from.allocator;
     k->c_apart = from.allocator && !from.malloc_too;
@@ -514,6 +525,8 @@ internal void types_ask(Map *map, TypesKept *k, Look const *look, Memory *memory
     k->first_ms = k->first_ms ? k->first_ms : t0;
     k->said_ms = answered ? k->begun_ms : k->said_ms;
     k->missed = !answered && !k->working;
+    if (k->end && !k->working)
+        k->end = answered ? MapEnd_Read : MapEnd_Kept;
     if (!answered && said.never.size && !k->never.size)
         k->never = Str8Copy(map->keep, said.never);
     if (answered) {
@@ -546,13 +559,32 @@ internal String8 types_waited(TypesKept const *k) {
                    "read. It is tried again at each look");
 }
 
-internal String8 types_old(TypesKept const *k, Look const *look, Arena *arena) {
-    u64 old = k->now_ms - Min(k->now_ms, k->said_ms);
-    if (old < OLD_MS)
+/* how old what is shown is, "12 s ago"; empty: it isn't old */
+internal String8 types_old(TypesKept *k, Look const *look, Arena *arena) {
+    if (!look->held && look->alive) {
+        u64 old = k->now_ms - Min(k->now_ms, k->said_ms);
+        return old < OLD_MS ? Str8(0, 0) : Str8F(arena, "%llu s ago", (unsigned long long)(old / 1000));
+    }
+    if (k->end == MapEnd_Read)
         return Str8(0, 0);
-    b32 ended = look->held || !look->alive;
-    return Str8F(arena, ", as it was %llu s %s%s", (unsigned long long)(old / 1000), ended ? "before it ended" : "ago",
-                 k->missed && !ended ? ": its memory changes too fast to be read just now" : "");
+    /* it ended between the last look at it and the first that saw it so */
+    k->ended_ms = k->ended_ms ? k->ended_ms : Map_Clock();
+    u64 least = k->now_ms - Min(k->now_ms, k->said_ms), most = k->ended_ms - Min(k->ended_ms, k->said_ms);
+    b32 unsure = most - least > 2000;
+    if (most < 2000 || (!unsure && least < 1000))
+        return Str8Lit("just before it ended");
+    return Str8F(arena, "%s%llu s before it ended", unsure ? "up to " : "",
+                 (unsigned long long)((unsure ? most : least) / 1000));
+}
+
+/* and that behind the program's name */
+internal String8 types_old_text(TypesKept const *k, String8 old, b32 alive, Arena *arena) {
+    if (!old.size)
+        return Str8(0, 0);
+    String8 more = k->end == MapEnd_Reading        ? Str8F(arena, ". Its end is being read: %u %%", k->working)
+                   : k->missed && alive && !k->end ? Str8Lit(": its memory changes too fast to be read just now")
+                                                   : Str8(0, 0);
+    return Str8F(arena, ", as it was %.*s%.*s", Str8Expand(old), Str8Expand(more));
 }
 
 /* ---- the tree ---- */
@@ -1803,16 +1835,18 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
     }
     {
         String8 elsewhere = k->of_malloc ? Source_Elsewhere(look, aside.arena) : Str8(0, 0);
+        b->old = k->answered ? types_old(k, look, arena) : Str8(0, 0);
+        String8 old = types_old_text(k, b->old, look->alive, arena);
         String8 how = look->held ? Str8Lit(", ended") : look->alive ? Str8(0, 0) : Str8Lit(", gone");
-        tree.items[0].name = Str8F(
-            arena, "%.*s (pid %d%.*s)  %.*s", Str8Expand(look->name), look->pid, Str8Expand(how),
-            Str8Expand(k->never.size    ? k->never
-                       : elsewhere.size ? elsewhere
-                       : !k->answered
-                           ? (k->working ? Str8F(arena, "its heap is being read: %u %%", k->working) : types_waited(k))
-                       : !b->resident ? Str8F(arena, "by type%.*s", Str8Expand(types_old(k, look, arena)))
-                                      : Str8F(arena, "%.*s in memory%.*s", Str8Expand(size_text(arena, b->resident)),
-                                              Str8Expand(types_old(k, look, arena)))));
+        tree.items[0].name =
+            Str8F(arena, "%.*s (pid %d%.*s)  %.*s", Str8Expand(look->name), look->pid, Str8Expand(how),
+                  Str8Expand(k->never.size    ? k->never
+                             : elsewhere.size ? elsewhere
+                             : !k->answered   ? (k->working ? Str8F(arena, "its heap is being read: %u %%", k->working)
+                                                            : types_waited(k))
+                             : !b->resident   ? Str8F(arena, "by type%.*s", Str8Expand(old))
+                                              : Str8F(arena, "%.*s in memory%.*s",
+                                                      Str8Expand(size_text(arena, b->resident)), Str8Expand(old))));
         if (look->left_out.size)
             tree.items[0].name = Str8F(arena, "%.*s; %.*s", Str8Expand(tree.items[0].name), Str8Expand(look->left_out));
         /* (how the boxes are to be read, once for all of them) */
@@ -2330,6 +2364,18 @@ String8 Types_Size(Arena *arena, u64 bytes) {
 }
 String8 Types_Number(Arena *arena, u64 n) {
     return number_text(arena, n);
+}
+
+MapEnd Map_TypesEnd(Map const *map) {
+    return map->types && map->builds[map->cur].by_type ? map->types->end : MapEnd_None;
+}
+
+b32 Map_TypesRead(Map const *map) {
+    return map->types && map->types->answered && map->builds[map->cur].by_type;
+}
+
+String8 Map_TypesOld(Map const *map) {
+    return map->builds[map->cur].old;
 }
 
 String8 Types_Tight(Arena *arena, Spread const *s, b32 moves) {

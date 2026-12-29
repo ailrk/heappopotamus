@@ -230,6 +230,15 @@ internal b32 knows_a_struct(Census const *c) {
     return b_false;
 }
 
+b32 Dwarf_HeapAnew(Proc *p) {
+    HeapKept *kept = heap_kept(p);
+    if (!kept->going)
+        return b_false;
+    Census_Free(kept->going);
+    kept->going = 0;
+    return b_true;
+}
+
 b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out, Spread **tight) {
     Proc *p = heap->p;
     HeapKept *kept = heap_kept(p);

@@ -443,7 +443,14 @@ point to which.
 
 Reading a heap by type takes a while (seconds, for a million objects), so it is
 done again only when ten times as long has passed. When what you see is five
-seconds old or more, the program's box says so: `as it was 12 s ago`.
+seconds old or more, the program's box says so, and the window's panel:
+`as it was 12 s ago`.
+
+A C, C++ or Rust program that ends is read once more, with all its threads
+standing still: then the map shows just what was never freed. A language with
+a runtime may clear its heap up as it ends, so there the last whole reading
+stays, `as it was 3 s before it ended`. So it does for a program that is killed
+or calls `_exit`, and for one you attached to: nothing of it is left to read.
 
 **Java**: the program's own are the classes from a folder, from the jar it
 was started with, and from jars named after that one (`shop.jar`,

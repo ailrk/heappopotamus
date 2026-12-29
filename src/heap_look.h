@@ -211,6 +211,9 @@ b32 Source_Debug(Proc *p, Mappings maps);
 b32 Source_Types(TypeSource const *s, Arena *arena, HeapTypes *out, struct Spread **tight);
 /* the block an object lies in, as SameLook.block has it (heap_same.h) */
 u64 Source_Block(TypeSource const *s, HeapObject const *of);
+/* a reading of debug info's that is under way is let go: the next begins anew. A runtime's goes on; false then, and if there is
+ * none */
+b32 Source_Anew(TypeSource const *s);
 u32 Source_Values(TypeSource const *s, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out);
 /* only those one place made (HeapPlace.id; 0: of which none is known) */
 u32 Source_ValuesMade(TypeSource const *s, Arena *arena, String8 key, u64 place, u64 skip, u32 max, HeapObject *out);
