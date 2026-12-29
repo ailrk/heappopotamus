@@ -74,6 +74,20 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   200,911 chunks are copies of another: 10222 KB of 27 MB, 36 %.` That is jq with a file
   of 15 MB: each object has its keys' names for itself. Chunks of zeros alone are said
   beside. What a runtime keeps in a heap of its own isn't counted.
+- **By type, one object has the editor its type has**: its bytes, and beside them its
+  fields and who holds it; in C, C++ and Rust also what its bytes can be read as and
+  where it was allocated. What can be changed at its type can be changed there. Before,
+  it had one page, with its bytes at the very end.
+- **By type, an object you choose shows its own lines**: what its fields lead to, and who
+  holds it, each to the very box of that object where it has one, else to its thousand or
+  its type. The lines follow as the program changes them. Who holds it comes a moment
+  later than the rest, since all of the heap is gone through for that; 60 are drawn at most.
+- Python by type: pages, and looks with an object chosen, come faster (0.05 s of 0.25 with
+  300,000 objects): the program's code is only read where it is asked who made what.
+- Go by type: an array says what is in it and how much of it its slice uses,
+  `1 used of 4: [Person "person-0"]`, instead of `room for 4`. Where no slice was found that
+  leads to it: `4 places`. In C++ and Rust a block of which nobody knows what is
+  filled says so.
 
 ### Fixed
 
@@ -115,22 +129,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - **Attached to a C or C++ program, a plain buffer is no longer taken for a row of structs**
   because its size happens to fit: 30,000 bytes were 1,250 `Elem`. What its function made
   before you attached isn't known, so it has no type, unless a pointer says one.
-- **By type, one object has the editor its type has**: its bytes, and beside them its
-  fields and who holds it; in C, C++ and Rust also what its bytes can be read as and
-  where it was allocated. What can be changed at its type can be changed there. Before,
-  it had one page, with its bytes at the very end.
-- **By type, an object you choose shows its own lines**: what its fields lead to, and who
-  holds it, each to the very box of that object where it has one, else to its thousand or
-  its type. The lines follow as the program changes them. Who holds it comes a moment
-  later than the rest, since all of the heap is gone through for that; 60 are drawn at most.
-- Python by type: pages, and looks with an object chosen, come faster (0.05 s of 0.25 with
-  300,000 objects): the program's code is only read where it is asked who made what.
 - By type, an object you follow lies in its own place among the others of its type. Of a
   type with more than 5,000 it lay across the boxes of its thousands.
-- Go by type: an array says what is in it and how much of it its slice uses,
-  `1 used of 4: [Person "person-0"]`, instead of `room for 4`. Where no slice was found that
-  leads to it: `4 places`. In C++ and Rust a block of which nobody knows what is
-  filled says so.
 
 ## 0.5.1
 
