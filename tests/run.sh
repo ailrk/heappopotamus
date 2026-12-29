@@ -2204,6 +2204,15 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
         check "attach: the program's own mappings too (mmap, probed: $(grep -o "mapped by .*" "$t/mapsidx" | tr '\n' ';'))" 'grep -q "${tab}mapped by pool_new" "$t/mapsidx"'
         kill "$mapping" 2> /dev/null
     fi
+    # halted, as one opened with the tap is (the cache's program is built further up)
+    if [ "$(printf '5.17\n%s\n' "$(uname -r)" | sort -V | head -1)" != 5.17 ]; then
+        skip "attach: halted at what happens in memory (needs Linux 5.17)"
+    elif command -v python3 > /dev/null && [ -x "$t/cache" ]; then
+        out=$(timeout -s INT 300 python3 tests/halts.py "$att" "$t/cache" attached 2>&1 || echo "it ended with $?")
+        check "attach: halted at what happens in memory, too ($out)" '[ -z "$out" ]'
+    else
+        skip "attach: halted at what happens in memory (no python3, or no compiler)"
+    fi
     # other allocators: started with probes on theirs, as their specs say (the toy, its malloc taken over)
     for lib in "${HEAPPOPOTAMUS_TEST_MIMALLOC:-}" "${HEAPPOPOTAMUS_TEST_JEMALLOC:-}"; do
         [ -n "$lib" ] && [ -f "$lib" ] || continue

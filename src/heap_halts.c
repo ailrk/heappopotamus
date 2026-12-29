@@ -13,7 +13,7 @@
 typedef struct {
     b32 on;
     WhenKind kind;
-    u64 addr, most;
+    u64 addr, born_ns, most;
     u64 high; /* When_MoreLive: so many live were told */
     u32 id_len;
     u8 id[512]; /* the box */
@@ -78,8 +78,9 @@ internal u32 calls_to_site(Look const *look, Proc *p, Arena *arena, Stack const 
 }
 
 /* the calls that lead to a box's blocks. *live, if asked for: how many there are now, as they will be counted: with those whose type
- * nobody knows yet */
-internal CallPath *paths_of(Look *look, Proc *p, Arena *arena, String8 id, u32 *count, u64 *live, u32 *unsure) {
+ * nobody knows yet. *before: how many were there before the program was attached to, and aren't */
+internal CallPath *paths_of(Look *look, Proc *p, Arena *arena, String8 id, u32 *count, u64 *live, u32 *unsure,
+                            u32 *before) {
     enum {
         SIZES = 32,
         ASKED_MOST = 1 << 16 /* chunks whose type is asked for: of one site and size there may be millions */
@@ -89,7 +90,7 @@ internal CallPath *paths_of(Look *look, Proc *p, Arena *arena, String8 id, u32 *
     /* 1: it is the box's; 2: nobody knows whose it is, which speaks neither for its calls nor against them. (A type is often known
      * only some looks after the chunk was made, as soon as a pointer leads to it) */
     u8 *is = PushArray(t.arena, u8, look->count + 1);
-    *count = *unsure = 0;
+    *count = *unsure = *before = 0;
     TypeSource from;
     if (type && Source_Of(look, p, t.arena, &from)) {
         u32 *its, n = Source_Chunks(&from, look, t.arena, Str8Skip(id, 5), &its), asked = 0;
@@ -127,6 +128,10 @@ internal CallPath *paths_of(Look *look, Proc *p, Arena *arena, String8 id, u32 *
         Chunk const *c = &look->chunks[i];
         if (c->allocator) /* (malloc's alone are seen by the tap) */
             continue;
+        if (c->born_ns == BORN_BEFORE) { /* (attached: who made it isn't known) */
+            *before += is[i] == 1;
+            continue;
+        }
         if (!stacks[c->stack]) {
             Stack *s = PushArrayNoZero(t.arena, Stack, 1);
             *s = Model_Stack(look->model, c->stack);
@@ -140,7 +145,7 @@ internal CallPath *paths_of(Look *look, Proc *p, Arena *arena, String8 id, u32 *
     if (live) {
         When *w = When_Make(&(WhenCond){ .kind = When_MoreLive, .paths = paths, .path_count = *count }, 1);
         for (u32 i = 0; i < look->count; i++)
-            if (!look->chunks[i].allocator)
+            if (!look->chunks[i].allocator && look->chunks[i].born_ns != BORN_BEFORE)
                 When_There(w, stacks[look->chunks[i].stack], look->chunks[i].size);
         *live = When_Live(w, 0);
         When_Release(w);
@@ -199,10 +204,16 @@ void Halts_Arm(Halts *h, Look *look, Proc *p) {
         if (!a->on)
             continue;
         WhenCond *c = &conds[n++];
-        *c = (WhenCond){ .kind = a->kind, .tag = i, .addr = a->addr, .most = a->most, .high = a->high };
+        *c = (WhenCond){ .kind = a->kind,
+                         .tag = i,
+                         .addr = a->addr,
+                         .born_ns = a->born_ns,
+                         .most = a->most,
+                         .high = a->high,
+                         .seen_only = Proc_Attached(p) };
         if (a->kind == When_Allocated || a->kind == When_MoreLive) {
-            u32 unsure, count;
-            CallPath *paths = paths_of(look, p, t.arena, Str8(a->id, a->id_len), &count, 0, &unsure);
+            u32 unsure, before, count;
+            CallPath *paths = paths_of(look, p, t.arena, Str8(a->id, a->id_len), &count, 0, &unsure, &before);
             paths_keep(a, paths, count);
             c->paths = a->paths;
             c->path_count = a->path_count;
@@ -232,9 +243,9 @@ HaltRow *Halts_Rows(Halts *h, Look *look, Proc *p, Arena *arena, String8 id, u32
     } else if (Str8HasPrefix(id, Str8Lit("0x"))) {
         rows[n++] = row_of(h, arena, When_Freed, id, "it is freed");
     } else if (is_group(id)) {
-        u32 path_count, unsure;
+        u32 path_count, unsure, before;
         u64 live;
-        (void)paths_of(look, p, arena, id, &path_count, &live, &unsure);
+        (void)paths_of(look, p, arena, id, &path_count, &live, &unsure, &before);
         rows[n++] = row_of(h, arena, When_Allocated, id, "one more is allocated");
         rows[n] = row_of(h, arena, When_MoreLive, id, "more than so many live");
         rows[n].beside =
@@ -244,6 +255,9 @@ HaltRow *Halts_Rows(Halts *h, Look *look, Proc *p, Arena *arena, String8 id, u32
         if (unsure)
             rows[n].beside = Str8F(arena, "%.*s; %.*s of them are made in the same place as others, and don't count",
                                    Str8Expand(rows[n].beside), Str8Expand(Types_Number(arena, unsure)));
+        if (before)
+            rows[n].beside = Str8F(arena, "%.*s; %.*s were there before you attached, and don't count",
+                                   Str8Expand(rows[n].beside), Str8Expand(Types_Number(arena, before)));
         n++;
     }
     *count = n;
@@ -277,7 +291,7 @@ b32 Halts_Set(Halts *h, Look *look, Arena *arena, String8 edit, String8 text, St
         *message = Str8Lit("`yes` or `no`");
         return b_false;
     }
-    u64 addr = 0;
+    u64 addr = 0, born_ns = 0;
     if (kind == When_Freed) {
         addr = Str8ToU64(Str8Skip(id, 2), 16);
         i64 at = Look_ChunkAt(look->chunks, look->count, addr);
@@ -285,6 +299,7 @@ b32 Halts_Set(Halts *h, Look *look, Arena *arena, String8 edit, String8 text, St
             *message = Str8Lit("it isn't there any more, or isn't malloc's");
             return b_false;
         }
+        born_ns = at < 0 ? 0 : look->chunks[at].born_ns;
     }
     Asked *a = asked_of(h, kind, id);
     String8 before = !a                      ? Str8Lit("no")
@@ -300,7 +315,8 @@ b32 Halts_Set(Halts *h, Look *look, Arena *arena, String8 edit, String8 text, St
     if (a) {
         if (a->kept)
             ArenaRelease(a->kept);
-        *a = (Asked){ .on = !off, .kind = kind, .addr = addr, .most = most, .id_len = (u32)id.size };
+        *a =
+            (Asked){ .on = !off, .kind = kind, .addr = addr, .born_ns = born_ns, .most = most, .id_len = (u32)id.size };
         MemCopy(a->id, id.str, id.size);
     }
     h->changed = b_true;
@@ -327,6 +343,15 @@ Stack Halts_Calls(Look const *look, Proc *p, Stack const *stack) {
     Stack out = { .nframes = stack->nframes - from };
     MemCopy(out.frames, stack->frames + from, out.nframes * sizeof(u64));
     return out;
+}
+
+String8 Halts_Unset(Halts *h, u32 tag, Arena *arena) {
+    Asked *a = tag < WHEN_MOST && h->asked[tag].on ? &h->asked[tag] : 0;
+    if (!a)
+        return Str8(0, 0);
+    a->on = b_false;
+    h->changed = b_true;
+    return Str8Copy(arena, Str8(a->id, a->id_len));
 }
 
 void Halts_Met(Halts *h, WhenMet const *met, Arena *arena, String8 *why, String8 *place) {

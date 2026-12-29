@@ -317,6 +317,7 @@ typedef struct {
     WhenMet met;
     u8 met_why[256], met_at[512]; /* a sentence, and the box */
     b32 met_tried;                /* that was done, and what came of it is: */
+    u8 met_not[256];              /* why its threads couldn't be held, if so */
     Halt *met_held;               /* all its threads, taken by the model's thread as soon as it stood (met_hold) */
     b32 moved;                    /* and as it was later than that: only pages were kept of then (look_whole) */
     u8 moved_to[16];              /* the grain chosen at that moment, in the menu's words */
@@ -937,7 +938,7 @@ internal void halt_begin(Session *s, Arena *arena) {
     u64 until = OS_NowMs() + HALT_TRY_MS;
     do {
         String8 error = Str8(0, 0);
-        s->halt = Halt_Begin(Proc_Pid(s->proc), !Proc_Attached(s->proc), HALT_ANSWER_MS, arena, &error);
+        s->halt = Halt_Begin(Proc_Pid(s->proc), 0, !Proc_Attached(s->proc), HALT_ANSWER_MS, arena, &error);
         if (!s->halt) {
             halt_why(s, error);
             return;
@@ -964,19 +965,32 @@ internal void met_hold(void *of) {
     Session *s = of;
     Arena *arena = ArenaAlloc(MB(1));
     Halt *held = 0;
+    /* (attached to, its call waits for 20 ms at most, and with thousands of threads it takes longer to have them all) */
+    u32 first = 0;
+    Model_Halted(s->model, 0, &first);
+    String8 error = Str8(0, 0);
     /* (It may have been let go a moment ago, and not every thread yet. A thread that can't be stopped takes a second at each try, and
      * meanwhile nobody reads what the program tells: that once) */
     for (u64 begun = OS_NowMs(); !held && OS_NowMs() - begun < 100;) {
-        String8 error;
-        held = Halt_Begin(Proc_Pid(s->proc), !Proc_Attached(s->proc), HALT_ASKED_MS, arena, &error);
+        held = Halt_Begin(Proc_Pid(s->proc), (i32)first, !Proc_Attached(s->proc), HALT_ASKED_MS, arena, &error);
         struct timespec ts = { 0, 5000000 };
         if (!held)
             nanosleep(&ts, 0);
     }
     /* (not to be held, by gdb say: whoever allocates stands all the same) */
     s->met_held = held;
+    snprintf((char *)s->met_not, sizeof(s->met_not), "%.*s", Str8Expand(error));
     __atomic_store_n(&s->met_tried, b_true, __ATOMIC_RELEASE);
     ArenaRelease(arena);
+}
+
+/* a program was opened, and its map made: it can be halted, if the model can let its calls wait */
+internal void met_begin(Session *s) {
+    if (!Model_CanHalt(s->model))
+        return;
+    s->halts = Halts_Make();
+    Map_SetHalts(s->map, b_true);
+    Model_OnHalt(s->model, met_hold, s);
 }
 
 /* what the model's thread holds is ours from now on; it is on its way as soon as the program stands, and takes a second at most */
@@ -1026,9 +1040,30 @@ internal void met_see(Session *s, Arena *arena) {
         s->halt = held;
     if (s->halt)
         Halt_OnLeave(s->halt, met_left, s);
-    halt_shared(s, arena);
+    /* (nobody asked for so long that it went on by itself, before we were told of its end) */
+    if (s->bpf && s->halt && !Halt_Holding(s->halt)) {
+        met_end(s);
+        String8 block = now.kind == When_Freed ? Halts_Unset(s->halts, now.tag, arena) : Str8(0, 0);
+        if (block.size)
+            say(s, Str8Lit("."),
+                Str8F(arena,
+                      "the program stood still as the block at %.*s was about to be freed, but nobody asked for %u s: "
+                      "it runs on",
+                      Str8Expand(block), HALT_ASKED_MS / 1000));
+        return;
+    }
     String8 why, place;
     Halts_Met(s->halts, &s->met, arena, &why, &place);
+    if (!s->halt && s->bpf) { /* (nothing of ours is in the program that it could stand in) */
+        met_end(s);
+        Halts_Unset(s->halts, s->met.tag, arena); /* (each try holds the others for up to a second) */
+        Halts_Arm(s->halts, s->look, s->proc);
+        say(s, place,
+            Str8F(arena, "%.*s, but the program couldn't be halted there: %s. It isn't waited for any more",
+                  Str8Expand(why), (char const *)s->met_not));
+        return;
+    }
+    halt_shared(s, arena);
     if (s->look) {
         s->met.stack = Halts_Calls(s->look, s->proc, &s->met.stack);
         s->met.before = Halts_Calls(s->look, s->proc, &s->met.before);
@@ -1039,6 +1074,19 @@ internal void met_see(Session *s, Arena *arena) {
     if (!s->window_halts)
         say(s, place,
             Str8F(arena, "**the program stands still**: %.*s. Press Space twice and it runs on", Str8Expand(why)));
+}
+
+/* blocks that were waited for, and gone before the program could be halted */
+internal void met_missed(Session *s, Arena *arena) {
+    u32 tag;
+    while (s->halts && Model_Missed(s->model, &tag)) {
+        String8 block = Halts_Unset(s->halts, tag, arena);
+        if (block.size)
+            say(s, Str8Lit("."),
+                Str8F(arena,
+                      "the block at %.*s was freed before the program could be halted. It isn't waited for any more",
+                      Str8Expand(block)));
+    }
 }
 
 /* the end of a refresh's first line: that it stands, why and where */
@@ -1188,6 +1236,7 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
                   Str8Expand(Proc_Name(s->proc)), Proc_Pid(s->proc), Str8Expand(had), Str8Expand(swap)));
         ScratchRelease(t);
         s->map = Map_Make();
+        met_begin(s);
         s->watch = Watch_Make(s->proc, s->model);
         s->live = Memory_Live(s->proc);
         Map_SetRelative(s->map, b_true);
@@ -1238,11 +1287,7 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
     s->watch = Watch_Make(s->proc, s->model);
     s->live = Memory_Live(s->proc);
     Map_SetRelative(s->map, b_true);
-    if (!s->bpf && Proc_Ring(s->proc)) {
-        s->halts = Halts_Make();
-        Map_SetHalts(s->map, b_true);
-        Model_OnHalt(s->model, met_hold, s);
-    }
+    met_begin(s);
     /* let it get going, so the first map is not empty: until its allocations pause, a second at most */
     u64 last = ~0ull;
     for (u32 quiet = 0, i = 0; quiet < 3 && i < 20; i++) {
@@ -1923,6 +1968,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         return Str8Lit("no");
     }
     met_see(s, arena);
+    met_missed(s, arena);
     if (Str8Match(word, Str8Lit("refresh"))) {
         /* refresh [FLAGS \n VIEW]: CHANGED MS PARSED [HALT] (PARSED: the chunks whose memory was read, those shown), then
          * what there is to tell, a line each. Asked every look, the view with it when that changed: built

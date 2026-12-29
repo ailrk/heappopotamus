@@ -29,6 +29,8 @@ b32 Halts_Set(Halts *h, Look *look, Arena *arena, String8 edit, String8 text, St
 void Halts_Arm(Halts *h, Look *look, Proc *p);
 /* it stands: why, in a sentence, and at which box. Once for each halt */
 void Halts_Met(Halts *h, WhenMet const *met, Arena *arena, String8 *why, String8 *place);
+/* that isn't asked for any more (WhenCond.tag). Its box; empty: it wasn't */
+String8 Halts_Unset(Halts *h, u32 tag, Arena *arena);
 
 /* the program's own calls of a stack: without the tap's, which come first */
 Stack Halts_Calls(Look const *look, Proc *p, Stack const *stack);
