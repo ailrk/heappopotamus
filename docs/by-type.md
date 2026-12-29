@@ -7,7 +7,7 @@ How far each language is: [by-type-status.md](by-type-status.md).
 Haskell's is in `runtimes/ghc.c`; `tests/by_type_rt.c` is a made-up one that
 says what a test wants.
 
-There are eight functions. Only the first is needed.
+There are nine functions. Only the first is needed.
 
 | function | the question | left out (0) |
 |---|---|---|
@@ -16,6 +16,7 @@ There are eight functions. Only the first is needed.
 | `value_at` | one of them once more | nothing stands beside a row, and an object can't be followed |
 | `held_by` | what points to this object? | the part `held by` says that nothing was found |
 | `value_whole` | a value of which a field shows only the beginning | the beginning is all there is to read |
+| `objects_at` | whose are these addresses? | what the search in memory finds is told by its box, not by its object |
 | `places` | where in the source are objects of this type made? And with an empty key: of all types | the part `source` doesn't say it; by call site all of the runtime's memory is one box |
 | `values_made` | the objects of a type that one of those places made | by call site a line's box has only the tab `made`, no objects |
 | `refs` | which words of these chunks are references? | by call site, by address and in `shape` any word that is an address in a chunk counts as a pointer |
@@ -123,6 +124,12 @@ Other languages leave them alone.
 - **`full`** is how long a value is of which `says` is only the beginning: a
   text's letters, a list's items, a buffer's bytes. If you don't know (a lazy
   list may be endless), leave it 0 and end `says` in `...`.
+- **`objects_at`** is asked for many addresses at once, up to 128, of one
+  reading: the search in memory has found something there and wants to
+  say in which object, and in which field of it. An address may lie
+  anywhere in the object, also in what the language keeps before its
+  beginning. Leave empty what you can't tell; never guess. Say `Life_Dead`
+  only if the collector says so already.
 - **`value_whole`** is asked for one value, when somebody stands on it, and
   not for a page. A text comes as it is, with its line ends, at most as many
   letters as asked for, never cut within one; of a list or a map the first

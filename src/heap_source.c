@@ -159,6 +159,33 @@ b32 Source_ObjectAt(TypeSource const *s, Arena *arena, u64 addr, HeapObject *out
     return !s->rt && Dwarf_HeapObjectAt(&s->debug, arena, addr, out);
 }
 
+internal void nobodys(Object *out, Field *field_of, ObjectLife *life, u32 count) {
+    MemZero(out, sizeof(*out) * count);
+    MemZero(field_of, sizeof(*field_of) * count);
+    MemZero(life, sizeof(*life) * count);
+}
+
+b32 Source_ObjectsAt(TypeSource const *s, Arena *arena, u64 const *addrs, u32 count, Object *out, Field *field_of,
+                     ObjectLife *life) {
+    nobodys(out, field_of, life, count);
+    if (count > RUNTIME_ADDRS || (s->rt && !s->rt->objects_at))
+        return b_false;
+    if (s->rt) {
+        b32 said = s->rt->objects_at(s->p, s->chunks, s->count, arena, addrs, count, out, field_of, life);
+        if (!said) /* (it may have noticed half way: a collection ran) */
+            nobodys(out, field_of, life, count);
+        return said;
+    }
+    b32 any = b_false;
+    for (u32 i = 0; i < count; i++) {
+        if (Dwarf_HeapObjectAt(&s->debug, arena, addrs[i], &out[i]))
+            any = b_true;
+        else
+            out[i] = (Object){ 0 };
+    }
+    return any || !count;
+}
+
 b32 Source_InUnion(TypeSource const *s, Arena *arena, u64 addr, String8 *around) {
     *around = Str8(0, 0);
     return !s->rt && Dwarf_HeapInUnion(&s->debug, arena, addr, around);
