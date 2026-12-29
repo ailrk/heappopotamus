@@ -332,6 +332,8 @@ void Model_Feed(Model *m, TapEvent const *events, u32 count, i32 last_waits);
 u32 Model_Seed(Model *m, Chunk const *chunks, u32 count, u64 left_out);
 /* so many events were lost on their way, in all, says who feeds it */
 void Model_Lost(Model *m, u64 lost);
+/* between what was fed so far and what comes next, some were lost: a block may have been made anew unseen */
+void Model_Gap(Model *m);
 void Model_Stop(Model *m);
 /* what is live now, sorted by address, in `arena` */
 Chunk *Model_Snapshot(Model *m, Arena *arena, u32 *count, ModelStats *stats);

@@ -6,7 +6,7 @@
 #define FREED_KEPT (1u << 16)
 
 typedef struct {
-    u64 addr;
+    u64 addr, era; /* in the same as When.era, or it is forgotten */
     Stack by;
 } Freed;
 
@@ -29,7 +29,9 @@ struct When {
     u64 sizes[TAP_ASK_SIZES]; /* all sizes the paths are of */
     u32 size_count;
     b32 any_size;
-    Freed *freed; /* by address: each new one in the place of the one before */
+    Freed *freed;       /* by address: each new one in the place of the one before */
+    Arena *freed_arena; /* its own, as it goes from one When to the next */
+    u64 era;            /* one more each time that all of it is forgotten (When_Forget) */
 };
 
 internal u64 mixed(u64 h, u64 x) {
@@ -169,14 +171,36 @@ When *When_Make(WhenCond const *conds, u32 count) {
             *path_slot(w, key) = key;
             size_add(w, path->size);
         }
-    if (twice)
-        w->freed = PushArray(arena, Freed, FREED_KEPT);
+    if (twice) {
+        w->freed_arena = ArenaAlloc(FREED_KEPT * sizeof(Freed) + KB(64));
+        w->freed = PushArray(w->freed_arena, Freed, FREED_KEPT);
+    }
     return w;
 }
 
 void When_Release(When *w) {
-    if (w)
-        ArenaRelease(w->arena);
+    if (!w)
+        return;
+    if (w->freed_arena)
+        ArenaRelease(w->freed_arena);
+    ArenaRelease(w->arena);
+}
+
+void When_Remembers(When *w, When *before) {
+    if (!w->freed || !before->freed)
+        return;
+    Arena *arena = w->freed_arena;
+    Freed *freed = w->freed;
+    w->freed_arena = before->freed_arena;
+    w->freed = before->freed;
+    w->era = before->era;
+    before->freed_arena = arena;
+    before->freed = freed;
+}
+
+void When_Forget(When *w) {
+    if (w->freed)
+        w->era++; /* (emptied for each of many losses, the reader would lose more) */
 }
 
 internal b32 of_paths(When const *w, u32 cond, Stack const *stack, u64 size) {
@@ -198,6 +222,10 @@ void When_There(When *w, Stack const *stack, u64 size) {
 
 internal Freed *freed_slot(When const *w, u64 addr) {
     return &w->freed[mixed(0, addr) & (FREED_KEPT - 1)];
+}
+internal b32 is_freed(When const *w, u64 addr) {
+    Freed const *f = freed_slot(w, addr);
+    return f->addr == addr && f->era == w->era;
 }
 
 /* the first that is met is told; the others go on counting */
@@ -227,7 +255,7 @@ b32 When_Alloc(When *w, u64 addr, u64 size, b32 stands, Stack const *stack, When
         met_by(w, i, addr, size, stack, met, &any);
     }
     /* (given out anew: whoever frees it now frees this one) */
-    if (w->freed && freed_slot(w, addr)->addr == addr)
+    if (w->freed && is_freed(w, addr))
         freed_slot(w, addr)->addr = 0;
     return any;
 }
@@ -244,20 +272,19 @@ b32 When_Free(When *w, u64 addr, b32 stands, Stack const *by, Stack const *made,
             else
                 c->missed = b_true;
             c->over = b_true;
-        } else if (c->kind == When_FreedTwice && stands && !made &&
-                   (!c->seen_only || freed_slot(w, addr)->addr == addr)) {
+        } else if (c->kind == When_FreedTwice && stands && !made && (!c->seen_only || is_freed(w, addr))) {
             met_by(w, i, addr, 0, by, met, &any);
         }
     }
     if (!w->freed)
         return any;
     Freed *f = freed_slot(w, addr);
-    if (any && met->kind == When_FreedTwice && f->addr == addr) {
+    if (any && met->kind == When_FreedTwice && is_freed(w, addr)) {
         met->freed_before = b_true;
         met->before = f->by;
     }
     if (made)
-        *f = (Freed){ addr, *by };
+        *f = (Freed){ addr, w->era, *by };
     return any;
 }
 
@@ -279,7 +306,7 @@ u64 When_Live(When const *w, u32 cond) {
     return cond < w->count ? w->conds[cond].live : 0;
 }
 
-void When_Asks(When const *w, TapAsk *ask) {
+b32 When_Asks(When const *w, TapAsk *ask) {
     MemZero(ask, sizeof(*ask));
     u32 frees = 0, all_frees = 0;
     for (u32 i = 0; i < w->count; i++) {
@@ -301,4 +328,5 @@ void When_Asks(When const *w, TapAsk *ask) {
         ask->addr = 0;
     ask->size_count = w->any_size ? 0 : w->size_count;
     MemCopy(ask->sizes, w->sizes, sizeof(ask->sizes));
+    return all_frees > 0;
 }

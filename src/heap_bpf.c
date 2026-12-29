@@ -46,6 +46,7 @@ typedef struct {
     u32 kind, nframes;
     u64 addr, size, time_ns;
     u64 frames[FRAMES];
+    u64 lost;
     u64 waits;
 } BpfEvent;
 
@@ -84,9 +85,13 @@ struct Bpf {
     b32 stop;
     pthread_mutex_t poll_lock; /* the ring is read by one at a time: the thread, or who asks (take_up_to_now) */
     b32 multi;                 /* the probes are uprobe multi links (else perf events) */
+    i32 pid;
+    char *libc_path;    /* the C library, by the name that its probes were put in with; 0: none were */
+    b32 free_return_in; /* there is a probe on free's return */
     TapEvent batch[BATCH];
     u32 batched;
-    u64 until; /* an event later than this ends the reading of the ring */
+    u64 lost_before; /* the last event's */
+    u64 until;       /* an event later than this ends the reading of the ring */
 };
 
 internal int quiet_print(enum libbpf_print_level level, char const *fmt, va_list args) {
@@ -115,6 +120,13 @@ internal int on_event(void *ctx, void *data, size_t size) {
     if (size < sizeof(BpfEvent))
         return 0;
     BpfEvent const *e = (BpfEvent const *)data;
+    /* some were lost just before this one. (Each event says so itself: when we hear of a loss, what lies in the ring may be from
+     * before it, and from after it) */
+    if (e->lost != b->lost_before) {
+        flush(b, 0);
+        Model_Gap(b->model);
+        b->lost_before = e->lost;
+    }
     TapEvent *t = &b->batch[b->batched++];
     MemZero(t, sizeof(*t));
     t->kind = e->kind;
@@ -176,10 +188,30 @@ internal void *bpf_main(void *arg) {
     return 0;
 }
 
+internal struct bpf_link *attach_one(struct bpf_program *prog, i32 pid, char const *path, char const *func, u64 cookie,
+                                     b32 ret, b32 multi);
+
+/* What is freed twice is told from a free that begins anew (heap_bpf.bpf.c) by its return: a probe there costs each free something,
+ * so it goes in when that is asked for first. It stays then */
+internal b32 free_return_in(Bpf *b) {
+    if (b->free_return_in || !b->libc_path)
+        return b_true;
+    struct bpf_program *prog = bpf_object__find_program_by_name(b->obj, "free_out");
+    struct bpf_link *link =
+        prog && b->link_count < LINKS ? attach_one(prog, b->pid, b->libc_path, "free", 0, b_true, b->multi) : 0;
+    if (!link)
+        return b_false;
+    b->links[b->link_count++] = link;
+    u32 at = 4;
+    u64 on = 1;
+    b->free_return_in = bpf_map_update_elem(b->config_fd, &at, &on, BPF_ANY) == 0;
+    return b->free_return_in;
+}
+
 /* (`kinds` last: what is read of the rest while it is written says nothing) */
-internal b32 ask(void *ctx, TapAsk const *what) {
+internal b32 ask(void *ctx, TapAsk const *what, b32 freed_twice) {
     Bpf *b = (Bpf *)ctx;
-    if (b->asked_fd < 0)
+    if (b->asked_fd < 0 || (freed_twice && !free_return_in(b)))
         return b_false;
     u32 zero = 0;
     TapAsk none = *what;
@@ -231,9 +263,6 @@ global Probe const g_probes[] = {
     { "sbrk", "sbrk_in", "sbrk_out", b_false },
     { "brk", "brk_in", "brk_out", b_false },
 };
-
-internal struct bpf_link *attach_one(struct bpf_program *prog, i32 pid, char const *path, char const *func, u64 cookie,
-                                     b32 ret, b32 multi);
 
 /* the ring read from now on; false, with *error, if it can't be */
 internal b32 reader_in(Bpf *b, Arena *arena, String8 *error) {
@@ -332,7 +361,8 @@ internal b32 probes_in(Bpf *b, Proc *p, String8 const *paths, u32 path_count, b3
     char *cpath = 0;
     String8 tried = Str8(0, 0);
     for (u32 i = 0; i < ArrayCount(g_probes) && path_count; i++) {
-        for (u32 ret = 0; ret < 2; ret++) {
+        /* (the return first: a call seen to begin is always seen to end) */
+        for (u32 ret = 2; ret--;) {
             char const *name = ret ? g_probes[i].out : g_probes[i].in;
             if (!name)
                 continue;
@@ -361,6 +391,8 @@ internal b32 probes_in(Bpf *b, Proc *p, String8 const *paths, u32 path_count, b3
                 b->links[b->link_count++] = link;
         }
     }
+    b->libc_path = cpath ? Str8CStr(b->arena, Str8C(cpath)) : 0;
+    b->pid = Proc_Pid(p);
     return b_true;
 }
 

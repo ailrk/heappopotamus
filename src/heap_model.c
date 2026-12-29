@@ -60,7 +60,7 @@ struct Model {
     u64 lost_told;                /* events lost, in all, as last told (Model_Lost) */
     void (*up_to_now)(void *ctx); /* no ring: how whoever feeds it takes all the program has done (Model_FedBy) */
     void *fed_ctx;
-    b32 (*ask)(void *ctx, TapAsk const *what); /* no ring: which calls are to wait (Model_AskedBy) */
+    b32 (*ask)(void *ctx, TapAsk const *what, b32 freed_twice); /* no ring: which calls are to wait (Model_AskedBy) */
     void *ask_ctx;
     When *when; /* what the program is to be halted at; 0: nothing */
     WhenMet met;
@@ -290,10 +290,10 @@ internal void model_halt(Model *m, WhenMet const *met) {
 }
 
 /* which calls wait from now on (the lock is held). In a ring `kinds` is 0 while the rest is written */
-internal b32 model_ask(Model *m, TapAsk const *ask) {
+internal b32 model_ask(Model *m, TapAsk const *ask, b32 freed_twice) {
     TapRing *r = m->ring;
     if (!r)
-        return m->ask && m->ask(m->ask_ctx, ask);
+        return m->ask && m->ask(m->ask_ctx, ask, freed_twice);
     __atomic_store_n(&r->ask.kinds, 0, __ATOMIC_SEQ_CST);
     MemCopy((u8 *)&r->ask + sizeof(ask->kinds), (u8 *)ask + sizeof(ask->kinds), sizeof(*ask) - sizeof(ask->kinds));
     __atomic_store_n(&r->ask.kinds, ask->kinds, __ATOMIC_SEQ_CST);
@@ -304,7 +304,7 @@ internal b32 model_ask(Model *m, TapAsk const *ask) {
  * says nothing here */
 internal void model_unasked(Model *m) {
     if (m->when)
-        model_ask(m, &(TapAsk){ 0 });
+        model_ask(m, &(TapAsk){ 0 }, b_false);
     When_Release(m->when);
     m->when = 0;
     m->to_free = 0;
@@ -571,6 +571,13 @@ void Model_Lost(Model *m, u64 lost) {
     pthread_mutex_unlock(&m->lock);
 }
 
+void Model_Gap(Model *m) {
+    pthread_mutex_lock(&m->lock);
+    if (m->when)
+        When_Forget(m->when);
+    pthread_mutex_unlock(&m->lock);
+}
+
 b32 Model_HaltWhen(Model *m, WhenCond const *conds, u32 count) {
     if (!Model_CanHalt(m))
         return b_false;
@@ -578,7 +585,7 @@ b32 Model_HaltWhen(Model *m, WhenCond const *conds, u32 count) {
     TapAsk ask = { 0 };
     pthread_mutex_lock(&m->lock);
     /* (first the tap, then what lives: what comes between waits for the lock with the reader) */
-    b32 can = model_ask(m, &ask);
+    b32 can = model_ask(m, &ask, b_false), twice = b_false;
     if (w) {
         for (u32 i = 0; i < m->chunks.count; i++)
             When_There(w, &m->stacks.stacks[m->chunks.chunks[i].stack], m->chunks.chunks[i].size);
@@ -588,11 +595,13 @@ b32 Model_HaltWhen(Model *m, WhenCond const *conds, u32 count) {
             if (conds[i].kind == When_Freed && conds[i].born_ns && (!there || there->born_ns != conds[i].born_ns))
                 When_Miss(w, i);
         }
-        When_Asks(w, &ask);
+        twice = When_Asks(w, &ask);
     }
     was = m->when;
+    if (w && was)
+        When_Remembers(w, was);
     m->when = w;
-    can = can && (!w || model_ask(m, &ask));
+    can = can && (!w || model_ask(m, &ask, twice));
     pthread_mutex_unlock(&m->lock);
     When_Release(was);
     return can;
@@ -609,7 +618,7 @@ b32 Model_Missed(Model *m, u32 *tag) {
     return missed;
 }
 
-void Model_AskedBy(Model *m, b32 (*ask)(void *ctx, TapAsk const *what), void *ctx) {
+void Model_AskedBy(Model *m, b32 (*ask)(void *ctx, TapAsk const *what, b32 freed_twice), void *ctx) {
     pthread_mutex_lock(&m->lock);
     m->ask = ask;
     m->ask_ctx = ctx;
