@@ -231,8 +231,9 @@ internal V8 *v8_ctx(Proc *p) {
     v->odd_null = v8k(v, "OddballNull", 3);
     v->odd_undefined = v8k(v, "OddballUndefined", 4);
     v->f_context = v8k(v, "class_JSFunction__context__Context", 32);
-    v->f_initial = v8k(v, "class_JSFunction__prototype_or_initial_map__Tagged_UnionOf_JSPrototype_Map_Hole_",
-                       v8k(v, "class_JSFunction__prototype_or_initial_map__Tagged_HeapObject_", -1));
+    v->f_initial = v8k(v, "class_JSFunction__prototype_or_initial_map__Tagged_UnionOf_JSPrototype_Map_TheHole_",
+                       v8k(v, "class_JSFunction__prototype_or_initial_map__Tagged_UnionOf_JSPrototype_Map_Hole_",
+                           v8k(v, "class_JSFunction__prototype_or_initial_map__Tagged_HeapObject_", -1)));
     v->sfi_script = v8k(v, "class_SharedFunctionInfo__script__Tagged_HeapObject_",
                         v8k(v, "class_SharedFunctionInfo__script__Tagged_Object_", -1));
     v->script_name = v8k(v, "class_Script__name__Object", 16);
