@@ -50,7 +50,7 @@
 #define THOUSANDS_MOST 4000  /* so many groups of a thousand are shown of a type */
 #define ASK_REST       10    /* the runtime is asked again after so many times what the last answer cost */
 #define STARTING_MS    10000 /* so long a program without an answer is taken to be starting */
-#define OLD_MS         5000  /* an answer older than this, with none since though asked, is said to be old */
+#define OLD_MS         5000  /* an answer older than this, is said to be old */
 
 /* A type once seen: kept as long as the map is. They stand in the order they came: the biggest first in the first answer,
  * new ones after */
@@ -102,8 +102,11 @@ typedef struct TypesKept {
     b32 values_made;  /* those of one line, too */
     String8 language; /* whose types they are, `Python`; of malloc's empty */
     u64 asked_ms, cost_ms, serial;
-    u64 first_ms, said_ms; /* when it was asked first, and when it answered last */
-    b32 missed;            /* asked since then, and there was no answer */
+    u64 first_ms; /* when it was asked first */
+    /* When the reading that is made now was begun, and the one that is shown: that is how old it is, however long it took */
+    u64 begun_ms, said_ms;
+    u64 now_ms; /* the last look at the program as it runs: in a pause, and after its end, no time goes by */
+    b32 missed; /* asked since the last answer, and there was none */
     Resident resident;
     u64 c_bytes;
     u32 c_chunks;
@@ -477,6 +480,7 @@ internal void modules_weigh(Map *map, TypesKept *k) {
 internal void types_ask(Map *map, TypesKept *k, Look const *look, Memory *memory) {
     if (!memory->live || k->serial == look->serial + 1 || !look->alive || k->never.size)
         return;
+    k->now_ms = look->held ? k->now_ms : Map_Clock();
     /* (one that is at it is let go on: it rests after, by what all of it took) */
     if (k->answered && !k->working && Map_Clock() - k->asked_ms < k->cost_ms * ASK_REST)
         return;
@@ -503,11 +507,12 @@ internal void types_ask(Map *map, TypesKept *k, Look const *look, Memory *memory
     Spread *tight;
     b32 answered = Source_Types(&from, arena, &said, &tight);
     k->serial = look->serial + 1;
+    k->begun_ms = k->working ? k->begun_ms : t0;
     k->asked_ms = Map_Clock();
     k->cost_ms = k->asked_ms - t0 + (k->working ? k->cost_ms : 0);
     k->working = answered ? 0 : Min(said.working, 99u);
     k->first_ms = k->first_ms ? k->first_ms : t0;
-    k->said_ms = answered ? t0 : k->said_ms;
+    k->said_ms = answered ? k->begun_ms : k->said_ms;
     k->missed = !answered && !k->working;
     if (!answered && said.never.size && !k->never.size)
         k->never = Str8Copy(map->keep, said.never);
@@ -542,11 +547,12 @@ internal String8 types_waited(TypesKept const *k) {
 }
 
 internal String8 types_old(TypesKept const *k, Look const *look, Arena *arena) {
-    u64 old = k->missed && look->alive && !look->held ? Map_Clock() - k->said_ms : 0;
+    u64 old = k->now_ms - Min(k->now_ms, k->said_ms);
     if (old < OLD_MS)
         return Str8(0, 0);
-    return Str8F(arena, ", as it was %llu s ago: its memory changes too fast to be read just now",
-                 (unsigned long long)(old / 1000));
+    b32 ended = look->held || !look->alive;
+    return Str8F(arena, ", as it was %llu s %s%s", (unsigned long long)(old / 1000), ended ? "before it ended" : "ago",
+                 k->missed && !ended ? ": its memory changes too fast to be read just now" : "");
 }
 
 /* ---- the tree ---- */
