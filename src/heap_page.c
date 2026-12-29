@@ -511,6 +511,55 @@ b32 None_Left(Map *map, Arena *arena, String8 id, u64 k, u64 page, b32 bytes, St
     return b_true;
 }
 
+/* bytes of one chunk or mapping, read now */
+internal u8 *page_bytes(Proc *p, Arena *arena, u64 addr, u32 len, u32 *got) {
+    u8 *bytes = PushArray(arena, u8, len + 8);
+    *got = 0;
+    Proc_ReadOwn(p, &addr, &bytes, &len, got, 1);
+    return bytes;
+}
+
+b32 Page_Part(Pen *pen, Map *map, Proc *p, b32 paused, i64 chunk, u64 off, u64 size, u64 k) {
+    Build *b = &map->builds[map->cur];
+    Look *look = b->look;
+    Arena *arena = pen->arena;
+    Chunk const *c = &look->chunks[chunk];
+    size = off < c->size ? Min(size, c->size - off) : 0;
+    u64 from = off + (k - 1) * PAGE_BYTES;
+    if (!k || from >= off + size)
+        return b_false;
+    u32 len = (u32)Min((u64)PAGE_BYTES, off + size - from), got;
+    u8 *bytes = page_bytes(p, arena, c->addr + from, len, &got);
+    /* (what was read may be another's by now) */
+    if (!Look_Lives(look, (u32)chunk)) {
+        Pen_Line(pen, Str8Lit("this one is gone: the program freed it since the last look"), Paint_Comment);
+        return b_true;
+    }
+    Site const *site = &look->sites[look->site[chunk]];
+    Paged of = { chunk, c->addr, c->size, site->name };
+    PageFields said = Page_FieldsOf(map, p, arena, c, site->pc, c->addr, c->addr + c->size, from, bytes, got);
+    Pen_Put(pen,
+            Str8F(arena, "%.*s, %.*s at 0x%llx%s%.*s", Str8Expand(said.type.size ? said.type : site->name),
+                  Str8Expand(Map_SizeText(arena, size)), (unsigned long long)(c->addr + off),
+                  paused ? "; read now, not at the pause" : "",
+                  Str8Expand(Edit_Said(arena, p, b, chunk, c->addr + off))),
+            Paint_Comment);
+    Pen_Newline(pen);
+    int digits = Offset_Digits(c->size);
+    if (got)
+        Page_Ruler(pen, digits);
+    Page_Rows(pen, map, p,
+              &(PageRows){ .of = &of,
+                           .said = &said,
+                           .off0 = from,
+                           .bytes = bytes,
+                           .got = got,
+                           .len = len,
+                           .tab = b_true,
+                           .digits = digits });
+    return b_true;
+}
+
 internal b32 block_page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32 tab, String8 *text,
                         String8 *spans) {
     enum {
@@ -656,10 +705,8 @@ b32 Map_Page(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, b32
         return b_false;
     u64 off0 = (k - 1) * PAGE_BYTES;
     u32 len = (u32)Min((u64)PAGE_BYTES, size - off0);
-    u8 *bytes = PushArray(arena, u8, len + 8);
-    u64 src = addr + off0;
-    u32 got = 0;
-    Proc_ReadOwn(p, &src, &bytes, &len, &got, 1);
+    u32 got;
+    u8 *bytes = page_bytes(p, arena, addr + off0, len, &got);
     /* what its bytes are, field by field: its runtime's say, then pointers and code anyone's are */
     PageFields said =
         Page_FieldsOf(map, p, arena, ci >= 0 ? &b->look->chunks[ci] : 0,

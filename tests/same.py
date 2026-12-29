@@ -161,7 +161,7 @@ def talk_with(hp, grain):
             led += read(node, of[node], 8)
         for node in some([i for i in dict.fromkeys(led) if i.startswith("object/")], 25):
             said.append(f"==== type: {node}")
-            said.append(ask("files", T.join([escape(node), "1", "value"])))
+            said.append(ask("files", T.join([escape(node), "1", "bytes", "panel", ""])))
         p.stdin.close()
         p.wait(20)
         return settled(said)

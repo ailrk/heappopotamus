@@ -58,7 +58,7 @@ for kind in ("apple", "brick", "coin", "drum", "apple", "coin"):
         if seen.setdefault(i, says) != says:
             wrong.append(f"{i} was {seen[i]}, and is {says}")
 first = next((i for i in seen if "apple" in i), "")
-if not wrong and "gone" not in ask("files", f"{first}\t1\tvalue") and "show" not in ask("files", f"{first}\t1\tvalue"):
+if not wrong and "gone" not in ask("files", f"{first}\t1\tbytes\tpanel\t") and "show" not in ask("files", f"{first}\t1\tbytes\tpanel\t"):
     wrong.append("the page of a box that isn't there any more doesn't say so")
 serve.stdin.close()
 serve.wait(20)

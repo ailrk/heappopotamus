@@ -50,7 +50,7 @@ class Near:
         return {i: n[1] for i, n in self.look(self.view)[0].items() if i.startswith("box/")}
 
     def page(self, box):
-        return unescape(self.ask("files", f"{box}\t1\tvalue"))
+        return unescape(self.ask("files", f"{box}\t1\tbytes\tpanel\t"))
 
     def end(self):
         self.serve.stdin.close()

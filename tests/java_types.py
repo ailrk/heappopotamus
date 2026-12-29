@@ -235,9 +235,9 @@ def at_work():
     row = next((f[4] for f in (l.split(T) for l in spans.split(NL)) if len(f) > 4 and f[4].startswith("o@")), "")
     way = next((unescape(x) for l in unescape(s.ask("files", T.join([SHOP + "Busy$Product", "1", "values", "panel", row])).split(T)[3]).split(NL)
                 for x in l.split(T) if x.startswith("object/")), "")  # (the first way there leads to itself)
-    first = s.files(way, "1", "value") if way else ""
+    first = s.files(way, "1", "bytes", "panel", "") if way else ""
     time.sleep(4)
-    then = s.files(way, "1", "value") if way else ""
+    then = s.files(way, "1", "bytes", "panel", "") if way else ""
     number = lambda text: re.search(r"^ *id +\S+ +\S+ +\S+ +(\d+)$", text, re.M)
     expect("a product that is followed is the same one after collections", way and number(first) and number(then) and number(first)[1] == number(then)[1],
            (way, first[:300], then[:300]))
@@ -275,7 +275,7 @@ def odd():
         spans = unescape(s.ask("files", T.join([SHOP + "Odd$All", "1", "values", "panel", row])).split(T)[3])
         way = next((x for l in spans.split(NL) if l.split(T)[0] == str(line) for x in map(unescape, l.split(T)) if x.startswith("object/")), "")
         # (what is no field of its own has no offset)
-        its = re.findall(r"^ +(\S+) {5,}(?!0x)[A-Z]\S* +(.*?) *$", (s.files(way, "1", "value") if way else "").split("held by")[0], re.M)
+        its = re.findall(r"^ +(\S+) {5,}(?!0x)[A-Z]\S* +(.*?) *$", (s.files(way, "1", "bytes", "panel", "") if way else "").split("held by")[0], re.M)
         its = [v if k[0] == "[" else f"{k}={v}" for k, v in its]
         expect(f"the items of `{field}`", (sorted(its) if field == "pairs" else its) == items, (its, way))
     label = s.nodes.get(SHOP + "Odd$Shelf", "")
