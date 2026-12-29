@@ -89,6 +89,8 @@ typedef struct {
         mirror_at;  /* where it says that it has a heap, and how big a class' object is: 0 as long as it begins */
     b32 learned;    /* all this is known, or won't be */
     u32 no_table;   /* so many looks found that it says nothing of itself */
+    u32 no_sense;   /* and so many, a number that can't be right; */
+    b32 senseless;  /* it stayed so */
     b32 counted;    /* its heap was, once */
     u32 none_there; /* before that: so many looks found no objects at all */
     /* what the program holds its objects by (0: not told) */
@@ -409,7 +411,11 @@ internal b32 jvm_is_up(Proc *p, Jvm const *j) {
 /* what this JVM says of itself, once it has begun (`learned`); before that nothing of it is known, and it is asked again */
 internal Jvm *jvm_of(Proc *p) {
     enum {
-        LOOKS = 10
+        LOOKS = 10,
+        OOP_SHIFT_MOST = 8, /* (objects begin at multiples of 256 at the most) */
+        KLASS_SHIFT_MOST = 10,
+        GRAIN_LEAST = 20, /* (a region of G1's has 1 MB to 512; one step of room) */
+        GRAIN_MOST = 30
     };
     b32 fresh, f, all = b_true, ok;
     Jvm *j = Rt_Kept(p, "jvm", sizeof(Jvm), &fresh);
@@ -444,10 +450,10 @@ internal Jvm *jvm_of(Proc *p) {
     STATIC(j->oop_base, "CompressedOops::_base", "CompressedOops::_narrow_oop._base");
     u64 shift;
     STATIC(shift, "CompressedOops::_shift", "CompressedOops::_narrow_oop._shift");
-    j->oop_shift = (u32)shift & 0xff;
+    j->oop_shift = j->narrow_oop ? (u32)shift : 0;
     STATIC(j->klass_base, "CompressedKlassPointers::_base", "CompressedKlassPointers::_narrow_klass._base");
     STATIC(shift, "CompressedKlassPointers::_shift", "CompressedKlassPointers::_narrow_klass._shift");
-    j->klass_shift = (u32)shift & 0xff;
+    j->klass_shift = j->wide_klass ? 0 : (u32)shift;
     j->mark_klass_shift = (u32)vm_constant(&v, "markWord::klass_shift", 42);
     if (!j->compact)
         FIELD(j->klass_at, "oopDesc::_compressed_klass", "oopDesc::_metadata._compressed_klass");
@@ -499,8 +505,21 @@ internal Jvm *jvm_of(Proc *p) {
     FIELD(j->array_u1_data, "Array<u1>::_data");
 #undef FIELD
 #undef STATIC
-    j->klasses = Rt_CacheMake(Rt_KeptArena(p), 1 << 17);
     jvm_typed_of(p, j, &v, heap);
+    /* Read as the program writes, a number may be any. By one that can't be the shift it is, nothing is read: it is asked again,
+     * and if it stays so, that is told (jvm_unread) */
+    b32 shifts = j->oop_shift <= OOP_SHIFT_MOST && j->klass_shift <= KLASS_SHIFT_MOST && j->mark_klass_shift < 64;
+    b32 grains = j->log_grain >= GRAIN_LEAST && j->log_grain <= GRAIN_MOST && j->shift_by >= GRAIN_LEAST &&
+                 j->shift_by <= GRAIN_MOST;
+    if (!shifts || (g1 && log_at && j->collector == Gc_G1 && !grains)) {
+        j->oop_shift = j->klass_shift = j->mark_klass_shift = j->shift_by = j->log_grain = 0;
+        j->typed = b_false;
+        j->senseless = j->learned = ++j->no_sense >= LOOKS;
+        return j;
+    }
+    if (!grains) /* (another collector's heap has no such regions, and what is read in their place is anything) */
+        j->shift_by = j->log_grain = 0;
+    j->klasses = Rt_CacheMake(Rt_KeptArena(p), 1 << 17);
     j->typed = j->typed && all && j->heap_hi > j->heap_lo && j->cp_size;
     j->ok = all && g1 && j->heap_hi > j->heap_lo && j->biased_base && j->log_grain && j->cp_size;
     return j;
@@ -1855,6 +1874,9 @@ internal b32 jvm_unread(Jvm *j, HeapTypes *out) {
     out->never =
         j && j->described && j->collector == Gc_Unread
             ? Str8Lit("this collector's heap is not read by type; those of G1, Serial, Parallel and Shenandoah are")
+        : j && j->senseless
+            ? Str8Lit(
+                  "this JVM's heap is not read by type: what the JVM says of how its addresses are kept can't be right")
             : Str8Lit("this JVM doesn't say how its heap is laid out; OpenJDK's HotSpot does (17, 21, 25 and 27 were "
                       "tried)");
     return b_false;

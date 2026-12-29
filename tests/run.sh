@@ -436,6 +436,10 @@ if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x 
         out=$(python3 tests/java_types.py "$hp" "$jbin/java" "$t/shop" "$t/tills.jar" $flags 2>&1)
         check "jvm${flags:+ ($flags)}: by type: each class's number, whose it is, its fields, what holds what, a leak ($out)" '[ -z "$out" ]'
     done
+    if ${CC:-cc} -std=c11 -O1 -fPIC -shared tests/badreads.c -ldl -o "$t/badgrain.so" 2> "$t/badgrain.err"; then
+        out=$(python3 tests/jvm_shift.py "$hp" "$t/badgrain.so" "$jbin/java" -XX:+UseG1GC -cp "$t/java" Toy 2>&1)
+        check "jvm: a size of its regions that can't be is asked for again; if it stays so, the map says why its heap isn't read ($out)" '[ -z "$out" ]'
+    fi
     out=$(python3 tests/moves.py "$hp" "Java heap" "$jbin/java" -cp "$t/java" Toy 2>&1)
     check "jvm: nothing in a heap that moves its objects can be changed, and that is said ($out)" '[ -z "$out" ]'
 else

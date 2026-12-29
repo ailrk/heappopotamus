@@ -7,6 +7,8 @@
  *   keys            of what may be the names that a Python class' objects share, how many bits their index has is 73
  *   fields          a list of bytes that is read after its length has a number of 28 bits in it (Java's fields)
  *   type            of what may be V8's maps every third has a type there is none of
+ *   grain, grains   two reads of 4 bytes that bring the same number of 20 to 30 (the size of G1's regions): the second brings
+ *                   one that can't be, the first two times, or each time
  *   pattern         the third of three reads, each 8 bytes before the last, the first below 0, brings nothing (.NET's pointers)
  *
  * The last read it spoilt is written to the file BAD_LAST, over the one before
@@ -114,6 +116,18 @@ static int one_place(unsigned char *b, size_t len, uint64_t at) {
             b[i + 8] = 0;
             spoilt("a type is another", at + i + 12, 2);
         }
+    } else if (!strcmp(way, "grain") || !strcmp(way, "grains")) {
+        static uint32_t was, times;
+        uint32_t is = 0;
+        if (len == 4)
+            memcpy(&is, b, 4);
+        if (is >= 20 && is <= 30 && is == was && (way[5] || times < 2)) {
+            is = 3959695152u;
+            memcpy(b, &is, 4);
+            times++;
+            spoilt("a shift is another", at, 4);
+        }
+        was = is;
     } else if (!strcmp(way, "pattern")) {
         int64_t many = 0;
         if (len == 8)
