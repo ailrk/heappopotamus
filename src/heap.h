@@ -138,6 +138,15 @@ b32 Proc_Attached(Proc *p);
  * Proc_Resume: only what Proc_Pause stopped is started again */
 b32 Proc_Pause(Proc *p);
 void Proc_Resume(Proc *p);
+
+/* A program held, every thread of it, until it is let go: heap_halt.c. It goes on by itself if heappopotamus ends, however
+ * that happens, and `for_ms` after it was last said that it is still wanted (Halt_Longer). 0, with *error: it couldn't be
+ * held, and runs. Its children run on. ours: it is a child of heappopotamus' own */
+typedef struct Halt Halt;
+Halt *Halt_Begin(i32 pid, b32 ours, u64 for_ms, Arena *arena, String8 *error);
+b32 Halt_Holding(Halt *h); /* false: it went on by itself, or h is 0 */
+void Halt_Longer(Halt *h, u64 for_ms);
+void Halt_End(Halt *h); /* it goes on; h is gone */
 i32 Proc_Pid(Proc *p);
 TapRing *Proc_Ring(Proc *p); /* 0 when attached */
 b32 Proc_Alive(Proc *p);     /* not exited (held at its end still counts: its memory is there) */

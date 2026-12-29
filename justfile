@@ -24,6 +24,7 @@ srcs   := base + " " + archs + " \
            src/heap_names.c \
            src/heap_runtime.c \
            src/heap_helper.c \
+           src/heap_halt.c \
            src/heap_bpf.c \
            src/heap_lines.c \
            src/heap_unwind.c \
