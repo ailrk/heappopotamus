@@ -110,7 +110,7 @@ if not pears:
     t.end()
     sys.exit(1)
 pear = pears[0]
-expect("the tab, its pages and its panel", unescape(t.tabs[pear]) == "bytes\t1\t\tpanel tint parts aside", t.tabs[pear])
+expect("the tab, its pages and its panel", unescape(t.tabs[pear]) == "bytes\t1\t\tpanel tint parts aside\nhalt when\t1\t\ttint", t.tabs[pear])
 
 # what it says
 text, spans, asked = t.panel(pear, "fc")
@@ -397,7 +397,7 @@ for _ in range(10):
     if tabs:
         break
     time.sleep(0.3)
-expect("the small ones' tabs", tabs == ["bytes\t1\t\tpanel tint parts aside\nvalues\t3\t\tpanel tint parts"], tabs)
+expect("the small ones' tabs", tabs == ["bytes\t1\t\tpanel tint parts aside\nvalues\t3\t\tpanel tint parts\nhalt when\t1\t\ttint"], tabs)
 told = []
 for k in ["1", "2", "3"]:
     rows = re.findall(r"^0x([0-9a-f]+) ", t.text("site-small_new", k, "values")[0], re.M)

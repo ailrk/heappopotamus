@@ -1502,6 +1502,14 @@ if ${CC:-cc} -std=c11 -g -O1 -fno-omit-frame-pointer -Isrc -I"$dist" -DHEAP_VERS
 else
     skip "halted in the call that meets a condition: the test did not build ($(grep error "$t/when.log" | head -1))"
 fi
+# and as it is set on the map: it stands, says why and by which calls, and goes on with the window
+if command -v python3 > /dev/null &&
+    ${CC:-cc} -std=c11 -D_GNU_SOURCE -g -O1 -fno-omit-frame-pointer -fno-optimize-sibling-calls -pthread toys/cache.c -o "$t/cache" 2> "$t/cache.err"; then
+    out=$(timeout 200 python3 tests/halts.py "$hp" "$t/cache" 2>&1 || echo "it ended with $?")
+    check "halted at what happens in memory, as it is set on the map: a type's 1,001st, a free, a second free ($out)" '[ -z "$out" ]'
+else
+    skip "halted at what happens in memory (no python3, or no compiler: $(head -1 "$t/cache.err" 2> /dev/null))"
+fi
 if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/globals.c $globals_srcs -rdynamic -ldl -lm \
     -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/globals" 2> "$t/globals.log"; then
     ${CC:-cc} -g -O1 tests/globals/a.c tests/globals/b.c -o "$t/globals-c"
