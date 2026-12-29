@@ -2267,7 +2267,8 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
         check "attach: the program's own mappings too (mmap, probed: $(grep -o "mapped by .*" "$t/mapsidx" | tr '\n' ';'))" 'grep -q "${tab}mapped by pool_new" "$t/mapsidx"'
         kill "$mapping" 2> /dev/null
     fi
-    # halted, as one opened with the tap is (the cache's program is built further up)
+    # halted, as one opened with the tap is. (The program is the part `halt`'s, which may be left out here or run on another machine)
+    [ -x "$t/cache" ] || ${CC:-cc} -std=c11 -D_GNU_SOURCE -g -O1 -fno-omit-frame-pointer -fno-optimize-sibling-calls -pthread toys/cache.c -o "$t/cache" 2> "$t/cache.err"
     if [ "$(printf '5.17\n%s\n' "$(uname -r)" | sort -V | head -1)" != 5.17 ]; then
         skip "attach: halted at what happens in memory (needs Linux 5.17)"
     elif command -v python3 > /dev/null && [ -x "$t/cache" ]; then
