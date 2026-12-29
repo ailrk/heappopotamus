@@ -796,7 +796,9 @@ else
     skip "stack: threads that begin after others have ended (no python3, or toys/threads_after.c did not build)"
 fi
 # what of the stacks is not read, as there is too much, is said: at the map's top, behind a thread's name, and where the types aren't known
-if ${CC:-cc} -g -O0 -fno-omit-frame-pointer -pthread -o "$t/stacks-cut" toys/stacks_cut.c 2> "$t/stack.log"; then
+# (Ubuntu's gcc 13.3 for arm64 checks a frame of 400 KB step by step and then says in its unwind tables that it is 16 bytes smaller:
+# backtrace(), which the tap calls, takes the stack protector's word for a return address, and the toy ends)
+if ${CC:-cc} -g -O0 -fno-omit-frame-pointer -fno-stack-clash-protection -pthread -o "$t/stacks-cut" toys/stacks_cut.c 2> "$t/stack.log"; then
     stacks_cut() { "$hp" index --after 1500 "$@" 2>/dev/null; }
     out=$(for n in 100 300; do stacks_cut "$t/stacks-cut" threads $n | awk -F"$tab" '$1 == "n" && $2 == "." { print $8 }' | grep -o "; of .* threads.*" || echo none; done | tr '\n' '|')
     check "stack: threads beyond 256 are not shown, and that is said (of 100 and of 300: $out)" '[ "$out" = "none|; of 301 threads the stacks of 45 are left out: there are too many|" ]'
