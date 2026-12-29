@@ -67,8 +67,12 @@ for level in ("-O0", "-O2"):
         text, spans = s.values(box)
         cell = next((x for x in spans if len(x) > 7 and x[7] and x[5].startswith(field + " = ")), None)
         done = s.ask("edit", T.join(["write", cell[7], "", value])) if cell else "nothing to write in"
-        time.sleep(0.4)
-        there = open(truth).read()
+        # (the program writes its file anew again and again, and may be slow)
+        for _ in range(50):
+            time.sleep(0.1)
+            there = open(truth).read()
+            if said + NL in there:
+                break
         expect(f"{field} of node {count} written", said + NL in there, (done, there))
         expect(f"{field} of node {count} read back", re.search(rf"^0x\S+ .*{re.escape(value)}", s.values(box)[0], re.M), s.values(box)[0])
     s.end()
