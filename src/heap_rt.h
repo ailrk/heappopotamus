@@ -100,7 +100,7 @@ String8 Rt_SizeText(Arena *arena, u64 n); /* bytes as the map writes them: 24 B,
  * of it at most. (A file in /proc says that it is empty: OS_FileRead believes it) */
 u64 Rt_MemoryFree(void);
 
-/* the chunks a walk finds, one added at a time */
+/* the chunks a walk finds, one added at a time (best with nothing else put into the arena meanwhile: it grows in place then) */
 typedef struct {
     Chunk *items;
     u32 count, cap;
