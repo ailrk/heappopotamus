@@ -1940,6 +1940,11 @@ EOF
         dwz -o "$t/apart/cpp/small" "$t/apart/cpp/whole" 2>> "$t/apart.err"
         check "debug info of C++ as a package has it is read ($(wc -l < "$t/apart/cpp.whole") types and functions; $(tail -1 "$t/apart.err"))" \
             'grep -q "Point.* in a list" "$t/apart/cpp.whole" && said "$t/apart/cpp/small" | cmp -s - "$t/apart/cpp.whole"'
+        # and with what two programs have in common in a file of its own
+        cp "$t/apart/cpp/whole" "$t/apart/cpp/one" && cp "$t/apart/cpp/whole" "$t/apart/cpp/two" &&
+            (cd "$t/apart/cpp" && dwz -m common -M "$t/apart/cpp/common" one two) 2>> "$t/apart.err"
+        check "debug info of C++ in a file that two programs share is read ($(tail -1 "$t/apart.err"))" \
+            '[ -s "$t/apart/cpp/common" ] && [ -s "$t/apart/cpp.whole" ] && said "$t/apart/cpp/one" | cmp -s - "$t/apart/cpp.whole"'
         rm -f "$t/apart/rpm/common"
         said "$t/apart/rpm/bank" > "$t/apart/left"
         check "without the file that has what is common no type is told as another ($(wc -l < "$t/apart/left") types and functions)" \
