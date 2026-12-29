@@ -98,7 +98,7 @@ typedef enum {
 /* Each thread asked for once; those not held are told to stop. All: every one that there was is held; New: some were taken, or gone
  * before they could be. Taken first and asked about after it: one that starts the next and ends lives for microseconds, less than it
  * takes to read of it. And by the option what it starts before it stops is held from its birth on, so that such a line ends */
-internal Round round_go(Halt *h, String8 *error) {
+internal Round round_ask(Halt *h, String8 *error) {
     ArenaTemp t = ScratchGet(&h->arena, 1);
     OS_DirEntries tasks = OS_DirListKinds(t.arena, Str8F(t.arena, "/proc/%d/task", h->pid));
     Round r = Round_All;
@@ -171,7 +171,7 @@ internal void *halt_main(void *of) {
     u32 clean = 0;
     Round r = Round_Some;
     while (clean < 2 && r != Round_Fails && OS_NowMs() < until) {
-        r = round_go(h, &error);
+        r = round_ask(h, &error);
         clean = r == Round_All ? clean + 1 : 0;
         if (r == Round_Some) {
             struct timespec ts = { 0, 200000 };
