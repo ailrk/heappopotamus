@@ -101,12 +101,25 @@ internal b32 has_segments(Chunk const *chunks, u32 n) {
 /* what the last walk saw of the heap as a whole */
 typedef struct {
     u64 mblocks; /* megablocks GHC has: in use or kept */
+    /* the collections there had been as it began (ghc_collections_of), and which chunks it gave (chunks_sum) */
+    u64 walked, big, sum;
 } GhcHeap;
+
+internal u64 ghc_collections_of(Proc *p, u64 *big);
+
+/* these chunks, and no others, whatever their order */
+internal u64 chunks_sum(Chunk const *chunks, u32 n) {
+    u64 sum = n;
+    for (u32 i = 0; i < n; i++)
+        sum += (chunks[i].addr ^ chunks[i].addr >> 29) * 0xff51afd7ed558ccdull;
+    return sum;
+}
 
 internal Chunk *ghc_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
     b32 fresh;
     GhcHeap *heap = Rt_Kept(p, "ghc heap", sizeof(GhcHeap), &fresh);
     heap->mblocks = 0;
+    heap->walked = ghc_collections_of(p, &heap->big);
     /* the megablocks: in the program's anonymous writable mappings, on 1 MB boundaries */
     RtChunks out = { 0 };
     ArenaTemp t = ScratchGet(&arena, 1);
@@ -157,6 +170,7 @@ internal Chunk *ghc_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u3
     }
     ScratchRelease(t);
     *count = out.count;
+    heap->sum = chunks_sum(out.items, out.count);
     return out.items;
 }
 
@@ -1801,6 +1815,13 @@ internal void moment_end(GhcMoment *m) {
     ScratchRelease(m->t);
 }
 
+/* the walk that gave these chunks; 0: it was another than the last one */
+internal GhcHeap const *walk_of(Proc *p, Chunk const *chunks, u32 n) {
+    b32 fresh;
+    GhcHeap const *heap = Rt_Kept(p, "ghc heap", sizeof(GhcHeap), &fresh);
+    return heap->sum == chunks_sum(chunks, n) ? heap : 0;
+}
+
 /* The heap at one moment: no collection came while it was read. If they come too often for that, only what is kept: that stays where
  * it is till a big one, so what it says of others that are kept is so; all that moves at every collection is then not
  * known. false: it is too big to be held, or collected all the time */
@@ -1829,12 +1850,22 @@ internal b32 moment_begin(GhcMoment *m, Proc *p, Chunk const *chunks, u32 n, Are
             m->constants = Rt_CacheMake(m->t.arena, 1 << 13);
             m->reading = reading_begin(p, m->t.arena, chunks, n);
             m->when = m->reading.when;
-            if (m->reading.total <= MB(512) && m->reading.read.blocks <= (1u << 24)) {
+            /* A collection of all since the blocks were listed has put its objects into others, and some of those on the list are in
+             * use again: that would look like all of it. A small one has added some, too */
+            GhcHeap const *walk = walk_of(p, chunks, n);
+            b32 listed = !m->when || (walk && walk->walked == m->when),
+                kept = !m->when || (walk && walk->big == m->reading.big);
+            if (kept && m->reading.total <= MB(512) && m->reading.read.blocks <= (1u << 24)) {
                 m->data = ArenaAlloc(m->reading.total + (u64)n * 24 + GB(1));
                 reading_old(&m->reading, m->data);
                 u64 big, now = ghc_collections_of(p, &big);
-                b32 whole = reading_holds(&m->reading, b_true) && now == m->when;
-                if (!whole && OS_NowMs() - begun >= STRICT_MS && now && m->when && big == m->reading.big &&
+                /* (a collection that just begins takes the marks off its blocks one by one, and is counted when it ends: a few of
+                 * them lost, and a few hundred objects would be missing without a word. Only if it won't do otherwise) */
+                u64 took = OS_NowMs() - begun;
+                b32 kept_all = !m->reading.lost || took >= 2 * STRICT_MS;
+                b32 whole = listed && reading_holds(&m->reading, b_true) && now == m->when &&
+                            ((!m->reading.lost && !m->reading.lost_passing) || took >= STRICT_MS);
+                if (!whole && took >= STRICT_MS && kept_all && now && m->when && big == m->reading.big &&
                     reading_holds(&m->reading, b_false) && !has_segments(chunks, n)) {
                     reading_drop(&m->reading, m->reading.passing, 2);
                     reading_index(&m->reading, m->t.arena);

@@ -345,6 +345,10 @@ if [ -x dist/toy-hs ]; then
         ghc -O -threaded -rtsopts -outputdir "$t/hs-orders" -o "$t/toy-hs-orders" toys/hs/Orders.hs > "$t/hs-orders.log" 2>&1; then
         out=$(python3 tests/boxes.py "$hp" Main.Order 12 "$t/toy-hs-orders" 2> "$t/boxes.seen")
         check "ghc: near a type a box for each object, which stays with it wherever it is moved ($(cat "$t/boxes.seen") $out)" '[ -z "$out" ]'
+        if ${CC:-cc} -O1 -fPIC -shared tests/slow_reads.c -o "$t/slow_reads.so" -ldl 2> "$t/slow_reads.err"; then
+            out=$(python3 tests/listed.py "$hp" "$t/slow_reads.so" "$t/toy-hs-orders" +RTS -I0.002 2> "$t/listed.seen")
+            check "ghc: its blocks are listed and read between the same two collections ($(cat "$t/listed.seen") $out)" '[ -z "$out" ]'
+        fi
     fi
     # its heap by type: so many of each, as many as there are known to be
     if [ -x dist/toy-hs-types-map ] && command -v python3 > /dev/null; then
