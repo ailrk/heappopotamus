@@ -62,15 +62,17 @@ Map *Map_Make(void) {
     return map;
 }
 
+void Build_LetGo(Build *b) {
+    Arena *arena = b->arena;
+    Look_Release(b->look);
+    ArenaClear(arena);
+    MemZero(b, sizeof(*b));
+    b->arena = arena;
+}
+
 void Map_Forget(Map *map) {
-    for (u32 i = 0; i < 2; i++) {
-        Build *b = &map->builds[i];
-        Arena *arena = b->arena;
-        Look_Release(b->look);
-        ArenaClear(arena);
-        MemZero(b, sizeof(*b));
-        b->arena = arena;
-    }
+    for (u32 i = 0; i < 2; i++)
+        Build_LetGo(&map->builds[i]);
     MemZero(&map->last, sizeof(map->last));
 }
 
@@ -2128,12 +2130,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     Build *prev = &map->builds[map->cur];
     map->cur ^= 1;
     Build *b = &map->builds[map->cur];
-    Arena *arena = b->arena;
-    ArenaClear(arena);
-    Arena *a_keep = b->arena;
-    Look_Release(b->look); /* the one of two builds ago */
-    MemZero(b, sizeof(*b));
-    b->arena = a_keep;
+    Arena *arena = b->arena; /* (empty: let go at the end of the build before) */
     b->look = Look_Keep(look);
 
     u32 n = look->count;
@@ -2142,8 +2139,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     Mappings maps = look->maps;
     u32 const *site = look->site;
     /* What is said of every chunk only while the map is built (where it is on the map, how many lines it
-     * has) is made aside and given back when the build is done: a build is kept until the one after the
-     * next, and a heap of a million chunks kept 20 MB of this for each of the two */
+     * has) is made aside and given back when the build is done, which itself is kept until after the next */
     ArenaTemp aside = ScratchGet(&arena, 1);
     ChunkInfo *info = PushArray(aside.arena, ChunkInfo, n + 1);
     u32 *lines = PushArrayNoZero(aside.arena, u32, n + 1); /* each chunk's, as known */
@@ -2988,6 +2984,7 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
     map->last = h;
     prof("hash, rest");
     ScratchRelease(aside);
+    Build_LetGo(prev);
     map->last_ms = Map_Clock() - t0;
     return changed;
 }
