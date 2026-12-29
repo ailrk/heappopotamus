@@ -103,6 +103,10 @@ ElfFile Dw_Open(Arena *arena, Proc *p, String8 path) {
     return file;
 }
 
+ElfFile Dw_OpenCommon(Arena *arena, Proc *p, ElfFile const *file) {
+    return Proc_FileCommon(p, arena, file);
+}
+
 DwFile *Dw_File(Proc *p, DwState *s, String8 path) {
     for (u32 i = 0; i < s->file_count; i++)
         if (Str8Match(s->files[i].path, path))
@@ -135,7 +139,7 @@ internal LineSections const *dw_lines(Proc *p, DwFile *df, Unit const *unit) {
         ElfFile f = Dw_Open(t.arena, p, df->path);
         df->lines.line = Elf_Section(kept, &f, ".debug_line");
         df->lines.line_str = Elf_Section(kept, &f, ".debug_line_str");
-        ElfFile common = Elf_Common(t.arena, &f);
+        ElfFile common = Dw_OpenCommon(t.arena, p, &f);
         df->lines_common.line = Elf_Section(kept, &common, ".debug_line");
         df->lines_common.line_str = Elf_Section(kept, &common, ".debug_line_str");
         Elf_Close(&common);

@@ -242,6 +242,8 @@ Symbol Proc_SymbolAfter(Proc *p, Mappings maps, u64 addr, Arena *arena);
 int Proc_OpenFile(Proc *p, Mapping const *m);
 /* the debug info and symbols that were taken out of it, if they are on this machine (Elf_Beside) */
 ElfFile Proc_FileBeside(Proc *p, Arena *arena, ElfFile const *file, String8 path);
+/* and what that has in common with others (Elf_Common) */
+ElfFile Proc_FileCommon(Proc *p, Arena *arena, ElfFile const *file);
 /* where an address of the program's is in its file: the file's path and the address the file gives it
  * (its symbols', its debug info's); false if in no file */
 b32 Proc_FileAddress(Proc *p, Mappings maps, u64 addr, String8 *path, u64 *vaddr);

@@ -1136,6 +1136,11 @@ ElfFile Proc_FileBeside(Proc *p, Arena *arena, ElfFile const *file, String8 path
     return beside.there ? beside : Elf_Beside(arena, file, Str8Lit(""), path);
 }
 
+ElfFile Proc_FileCommon(Proc *p, Arena *arena, ElfFile const *file) {
+    ElfFile common = Elf_Common(arena, file, Str8F(arena, "/proc/%d/root", p->pid));
+    return common.there ? common : Elf_Common(arena, file, Str8Lit(""));
+}
+
 /* the functions of an ELF file, from .symtab, else .dynsym; its PT_LOAD segments. names: the file that has its symbols, itself or one
  * beside it */
 internal void module_read(Arena *a, Module *mod, ElfFile const *file, ElfFile const *names) {
