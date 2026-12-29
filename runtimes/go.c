@@ -865,7 +865,7 @@ enum {
     GO_TINY_BLOCK = 16,
     GO_SLOTS_MOST = 1 << 14, /* pointers of a type that are followed */
     GO_CARRIED = 1 << 21,    /* places in the middle of objects, or outside of the heap, that are followed */
-    GO_LINKS = 1 << 16,
+    GO_LINKS = HEAP_LINKS_MOST,
 };
 #define GO_PER_OBJECT                                                                                                  \
     200                /* bytes that are kept of each while it is counted, the walk and what grows with it included */

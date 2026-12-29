@@ -1917,7 +1917,7 @@ internal void py_moment_done(void) {
 
 internal b32 py_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTypes *out) {
     enum {
-        LINKS = 1 << 16
+        LINKS = HEAP_LINKS_MOST
     };
     py_moment_end();
     Arena *aside = ArenaAlloc(GB(64));

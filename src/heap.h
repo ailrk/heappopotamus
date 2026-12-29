@@ -451,6 +451,9 @@ typedef struct {
     u32 from, to;
     u64 count;
 } HeapTypeLink;
+
+/* so many pairs of types at most does a runtime count what leads to what of: that there are more the map says */
+#define HEAP_LINKS_MOST (1u << 16)
 /* a place in the source that makes objects of a type */
 typedef struct {
     String8 key;    /* the type it makes */
