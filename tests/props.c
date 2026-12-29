@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -1145,50 +1146,104 @@ internal b32 over_another(void) {
     return ok;
 }
 
-/* A signal that ends heappopotamus while a program stands still for it (a write, the walk at attach):
- * the program runs again. Here: a child that sleeps; another that stops it as heappopotamus does and
- * is then ended by SIGTERM, before it has started it again */
-internal b32 let_go_on_term(void) {
+/* the state letter of a process; ?: it is gone */
+internal char state_of(pid_t pid) {
+    char path[64], buf[256];
+    snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+    FILE *f = fopen(path, "r");
+    usize got = f ? fread(buf, 1, sizeof buf - 1, f) : 0;
+    if (f)
+        fclose(f);
+    buf[got] = 0;
+    char *close = strrchr(buf, ')');
+    return close && close[1] ? close[2] : '?';
+}
+
+/* A program that stands still for heappopotamus runs again when heappopotamus lets it go, is ended or is killed; and its
+ * parent, as a shell is that has it in front, is never told that it stopped: it would put it in the background */
+internal b32 stands_unheard(void) {
+    enum {
+        Lets_Go,
+        By_Term,
+        By_Kill,
+        Ways
+    };
+    char held[Ways], after[Ways];
+    b32 heard = b_false;
+    for (int way = 0; way < Ways; way++) {
+        int ready[2], stands[2];
+        if (pipe(ready) != 0 || pipe(stands) != 0)
+            return b_false;
+        pid_t target = fork();
+        if (target == 0) {
+            prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY); /* (the one who holds it isn't its parent) */
+            (void)!write(ready[1], "r", 1);
+            for (;;)
+                pause();
+        }
+        char r;
+        (void)!read(ready[0], &r, 1);
+        pid_t holder = fork();
+        if (holder == 0) {
+            Arena *arena = ArenaAlloc(MB(8));
+            String8 error = { 0 };
+            Proc *p = Proc_Attach(target, arena, &error);
+            b32 paused = p && Proc_Pause(p);
+            (void)!write(stands[1], paused ? "y" : "n", 1);
+            struct timespec ts = { 0, 100 * 1000000 };
+            nanosleep(&ts, 0);
+            if (way == By_Term || way == By_Kill)
+                raise(way == By_Term ? SIGTERM : SIGKILL);
+            Proc_Resume(p);
+            _exit(0);
+        }
+        (void)!read(stands[0], &r, 1);
+        held[way] = r == 'y' ? state_of(target) : 'n';
+        int status = 0;
+        heard |= waitpid(target, &status, WNOHANG | WUNTRACED | WCONTINUED) != 0;
+        waitpid(holder, &status, 0);
+        for (u32 i = 0; i < 100 && (after[way] = state_of(target)) != 'S'; i++) {
+            struct timespec ts = { 0, 5 * 1000000 }; /* (a moment for the kernel to let go) */
+            nanosleep(&ts, 0);
+        }
+        heard |= waitpid(target, &status, WNOHANG | WUNTRACED | WCONTINUED) != 0;
+        kill(target, SIGKILL);
+        waitpid(target, 0, 0);
+        close(ready[0]), close(ready[1]), close(stands[0]), close(stands[1]);
+    }
+    b32 ok = !heard;
+    for (int way = 0; way < Ways; way++)
+        ok = ok && held[way] == 't' && after[way] == 'S';
+    printf("%s  pause: a program stands still for us and runs again, let go (%c %c), when we are ended (%c %c) and "
+           "when we "
+           "are killed (%c %c); its parent hears of no stop (heard: %s)\n",
+           ok ? "ok  " : "FAIL", held[0], after[0], held[1], after[1], held[2], after[2], heard ? "yes" : "no");
+    return ok;
+}
+
+/* a write while a longer pause holds the program (heap_halt.c): it finds it held, and leaves it so */
+internal b32 pause_in_pause(void) {
     pid_t target = fork();
-    if (target == 0) {
+    if (target == 0)
         for (;;)
             pause();
-    }
-    pid_t holder = fork();
-    if (holder == 0) {
-        Arena *arena = ArenaAlloc(MB(8));
-        String8 error = { 0 };
-        Proc *p = Proc_Attach(target, arena, &error);
-        if (!p || !Proc_Pause(p))
-            _exit(3);
-        raise(SIGTERM);
-        _exit(4); /* (not reached: the signal ends it) */
-    }
-    int status = 0;
-    waitpid(holder, &status, 0);
-    b32 by_term = WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM;
-    char state = '?';
-    for (u32 i = 0; i < 100; i++) { /* (a moment for the kernel to start it) */
-        char path[64], buf[256];
-        snprintf(path, sizeof path, "/proc/%d/stat", (int)target);
-        FILE *f = fopen(path, "r");
-        usize got = f ? fread(buf, 1, sizeof buf - 1, f) : 0;
-        if (f)
-            fclose(f);
-        buf[got] = 0;
-        char *close = strrchr(buf, ')');
-        state = close && close[1] ? close[2] : '?';
-        if (state != 'T')
-            break;
-        struct timespec ts = { 0, 5 * 1000000 };
-        nanosleep(&ts, 0);
-    }
+    Arena *arena = ArenaAlloc(MB(8));
+    String8 error = { 0 };
+    Proc *p = Proc_Attach(target, arena, &error);
+    Halt *halt = Halt_Begin(target, b_true, 10000, arena, &error);
+    b32 paused = halt && Proc_Pause(p);
+    char in = state_of(target);
+    Proc_Resume(p);
+    char still = state_of(target);
+    b32 holds = Halt_Holding(halt);
+    Halt_End(halt);
+    char after = state_of(target);
     kill(target, SIGKILL);
     waitpid(target, 0, 0);
-    b32 ok = by_term && state != 'T' && state != '?';
-    printf("%s  let go: ended by SIGTERM while a program stood still for it, the program runs again (ended by the "
-           "signal: %s, its state after: %c)\n",
-           ok ? "ok  " : "FAIL", by_term ? "yes" : "no", state);
+    ArenaRelease(arena);
+    b32 ok = paused && holds && in == 't' && still == 't' && after == 'S';
+    printf("%s  pause: one within a longer pause leaves that as it is (in it: %c, after it: %c, let go: %c)\n",
+           ok ? "ok  " : "FAIL", in, still, after);
     return ok;
 }
 
@@ -1771,11 +1826,13 @@ int main(int argc, char **argv) {
         g_props_failed = 1;
     if ((!getenv("PROP_ONLY") || strstr("over", getenv("PROP_ONLY"))) && !over_another())
         g_props_failed = 1;
-    if ((!getenv("PROP_ONLY") || strstr("letgo", getenv("PROP_ONLY"))) && !let_go_on_term())
+    if ((!getenv("PROP_ONLY") || strstr("letgo", getenv("PROP_ONLY"))) && !stands_unheard())
         g_props_failed = 1;
     if ((!getenv("PROP_ONLY") || strstr("stopkept", getenv("PROP_ONLY"))) && !stop_is_kept())
         g_props_failed = 1;
     if ((!getenv("PROP_ONLY") || strstr("objectsat", getenv("PROP_ONLY"))) && !objects_by_address())
+        g_props_failed = 1;
+    if ((!getenv("PROP_ONLY") || strstr("inpause", getenv("PROP_ONLY"))) && !pause_in_pause())
         g_props_failed = 1;
     return g_props_failed ? 1 : 0;
 }
