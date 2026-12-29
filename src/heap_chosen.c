@@ -24,6 +24,28 @@ internal void end_add(LineEnds *to, Arena *arena, LineEnd const *one) {
     new->key = Str8Copy(arena, one->key);
 }
 
+internal LineEnds ends_copy(Arena *arena, LineEnds const *of) {
+    LineEnds own = { PushArray(arena, LineEnd, of->count + 1), of->count };
+    for (u32 i = 0; i < of->count; i++) {
+        own.ends[i] = of->ends[i];
+        own.ends[i].key = Str8Copy(arena, of->ends[i].key);
+    }
+    return own;
+}
+
+/* which thousand one is in is known from before, until it is asked again */
+internal void ends_placed_as(LineEnds *now, LineEnds const *was) {
+    for (u32 i = 0; i < now->count; i++)
+        for (u32 q = 0; q < was->count; q++) {
+            LineEnd *to = &now->ends[i];
+            LineEnd const *had = &was->ends[q];
+            if (had->addr != to->addr || had->when != to->when || !Str8Match(had->key, to->key))
+                continue;
+            to->group = had->group;
+            to->placed = had->placed;
+        }
+}
+
 void Chosen_None(Chosen *c) {
     c->hash = c->look = c->held_look = 0;
     c->out.count = c->held.count = 0;
@@ -43,28 +65,18 @@ b32 Chosen_Read(Chosen *c, TypeSource const *from, u64 hash, LineEnd const *of, 
     b32 there = from->value_at && Source_ValueAt(from, t.arena, of->key, of->addr, of->mark, of->when, &it) && it.addr;
     if (there) {
         Arena *arena = c->in[0];
-        /* (which thousand one is in stays known, as long as it stands where it was) */
-        LineEnds was = { PushArray(t.arena, LineEnd, c->out.count + 1), c->out.count };
-        for (u32 i = 0; i < was.count; i++) {
-            was.ends[i] = c->out.ends[i];
-            was.ends[i].key = Str8Copy(t.arena, was.ends[i].key);
-        }
+        LineEnds was = ends_copy(t.arena, &c->out);
         ArenaClear(arena);
         c->hash = hash;
         c->look = look + 1;
-        c->it = (LineEnd){ it.addr, it.mark, it.when, it.place, Str8Copy(arena, of->key), 0, 1 };
+        c->it = (LineEnd){ it.addr, it.mark, it.when, it.place, Str8Copy(arena, of->key), 0, 1, 0 };
         c->out = (LineEnds){ PushArray(arena, LineEnd, it.field_count + 1), 0 };
         for (u32 i = 0; i < it.field_count; i++) {
             ObjectField const *f = &it.fields[i];
             if (f->to)
-                end_add(&c->out, arena, &(LineEnd){ f->to, f->to_mark, it.when, f->to_place, f->to_key, 0, 1 });
+                end_add(&c->out, arena, &(LineEnd){ f->to, f->to_mark, it.when, f->to_place, f->to_key, 0, 1, 0 });
         }
-        for (u32 i = 0; i < c->out.count; i++)
-            for (u32 q = 0; q < was.count; q++) {
-                LineEnd *to = &c->out.ends[i];
-                if (was.ends[q].addr == to->addr && was.ends[q].when == to->when && Str8Match(was.ends[q].key, to->key))
-                    to->group = was.ends[q].group;
-            }
+        ends_placed_as(&c->out, &was);
     }
     ScratchRelease(t);
     c->read_ms = Map_Clock();
@@ -91,15 +103,28 @@ void Chosen_AskHeld(Chosen *c, TypeSource const *from, u64 look) {
     c->held_look = look + 1;
     if (same) {
         Arena *arena = c->in[1];
+        LineEnds was = ends_copy(t.arena, &c->held);
         ArenaClear(arena);
         c->held = (LineEnds){ PushArray(arena, LineEnd, HOLDERS), 0 };
         for (u32 i = 0; i < Min(found, (u32)HOLDERS); i++) {
             HeapObject const *h = &holders[i];
-            end_add(&c->held, arena, &(LineEnd){ h->addr, h->mark, h->when, h->place, h->key, 0, 1 });
+            end_add(&c->held, arena, &(LineEnd){ h->addr, h->mark, h->when, h->place, h->key, 0, 1, 0 });
         }
+        ends_placed_as(&c->held, &was);
         c->fresh = b_true;
     }
     ScratchRelease(t);
+}
+
+LineEnd *Chosen_ToPlace(Chosen *c, u64 look) {
+    LineEnd *oldest = 0;
+    for (u32 way = 0; way < 2; way++) {
+        LineEnds *ends = way ? &c->held : &c->out;
+        for (u32 i = 0; i < ends->count; i++)
+            if (ends->ends[i].placed != look + 1 && (!oldest || ends->ends[i].placed < oldest->placed))
+                oldest = &ends->ends[i];
+    }
+    return oldest;
 }
 
 void Chosen_Release(Chosen *c) {
