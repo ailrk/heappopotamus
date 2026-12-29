@@ -52,4 +52,6 @@ String8 Objects_Id(Arena *arena, OpenType const *of, u64 serial);
 /* are the objects shown of which a box's id says it is one? */
 b32 Objects_Open(OpenTypes const *open, String8 id);
 ObjectBox const *Objects_Find(OpenTypes const *open, String8 id, OpenType const **in);
+/* is what was read just now at a box's place still its object? Another may have come there since the last look */
+b32 Objects_Still(OpenType const *of, ObjectBox const *box, HeapObject const *now, u64 block);
 void Objects_Release(OpenTypes *open);

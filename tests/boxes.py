@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """boxes.py HEAPPOPOTAMUS TYPE LOOKS PROGRAM [ARG...]: near a type (its id has TYPE in it) whose objects each say a number of their own of
-six digits, and come and go (toys/orders.c, toys/hs/Orders.hs): each object has a box, a box stays with its object and in its place, and
+six digits, and come and go (toys/orders.c, toys/orders.py, toys/hs/Orders.hs): each object has a box, a box stays with its object and in its place, and
 what is told as new or as gone is that. Prints what isn't so; to stderr what was seen."""
 import os, re, subprocess, sys, tempfile, time
 
@@ -65,11 +65,14 @@ while up:
     x, y, up = x + places[up][0], y + places[up][1], nodes[up][0]
 near = [x, y, x + w, y + h, 1200 / w, "", 150]
 
-said = look(near)
-nodes, places = records(said)
-was = {i: n[1] for i, n in nodes.items() if i.startswith("box/")}
+was, till = {}, time.time() + 10
+while len(was) < 3000 and time.time() < till: # (a slow machine is still making them)
+    time.sleep(0.2)
+    said = look(near)
+    nodes, places = records(said)
+    was = {i: n[1] for i, n in nodes.items() if i.startswith("box/")}
 place = {i: places[i] for i in was}
-if len(was) < 3000:
+if len(was) < 2900: # (and there some are gone again before all are read)
     wrong.append(f"{len(was)} boxes for 3,000 orders")
     end()
 for i, (px, py, pw, ph) in place.items():
@@ -120,12 +123,18 @@ if new < 5 * int(looks) // 2:
     wrong.append(f"only {new} told as new")
 
 # a click on one: its page is of that object; and that of one that is gone says so
-one = next(iter(was))
+one = max(was, key=lambda i: number(was[i])) # (the oldest are gone soon)
 near[5] = one
 look(near)
 page = unescape(ask("files", f"{one}\t1\tvalue"))
 if str(number(was[one])) not in page:
     wrong.append(f"the page of {was[one]}: {page[:200]}")
+# the oldest go first, and their places to others at once: a page is of its box's object, or says that it isn't there
+for i, s in sorted(was.items(), key=lambda x: number(x[1]))[:15]:
+    page = unescape(ask("files", f"{i}\t1\tvalue"))
+    if str(number(s)) not in page and "gone" not in page and "can't be told" not in page:
+        wrong.append(f"the page of {s} is another's: {page[:200]}")
+    time.sleep(0.1)
 if a_gone and "gone" not in ask("files", f"{a_gone}\t1\tvalue"):
     wrong.append("the page of one that is gone doesn't say so")
 end()

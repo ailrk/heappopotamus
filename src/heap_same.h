@@ -46,4 +46,7 @@ typedef struct {
 /* blocks: SameLook.block; 0: of none is it known */
 SameLook Same_Look(Arena *arena, HeapObject const *objects, u64 const *blocks, u32 count);
 
+/* Where nothing moves: is what one says now (a look of one) still said by the one that was `at` there? By the same rules */
+b32 Same_Still(Arena *arena, SameLook const *look, u32 at, SameLook const *one);
+
 SameSaid Same_Tell(Arena *arena, SameLook const *before, SameLook const *now, SameLearnt *learnt);

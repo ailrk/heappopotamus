@@ -2288,6 +2288,12 @@ b32 Types_BoxOf(Map *map, String8 id, ObjectId *out, b32 *gone, b32 *closed) {
     return box != 0;
 }
 
+b32 Types_BoxStill(Map *map, String8 id, TypeSource const *from, HeapObject const *now) {
+    OpenType const *in = 0;
+    ObjectBox const *box = Objects_Find(&map->types->open, id, &in);
+    return box && Objects_Still(in, box, now, Source_Block(from, now));
+}
+
 u32 Types_Places(Map *map, TypeSource const *from, String8 key, HeapPlace const **out, String8 *told) {
     TypesKept *kept = map->types;
     *told = Str8(0, 0);

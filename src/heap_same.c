@@ -182,6 +182,26 @@ internal void by_place(Arena *arena, SameLook const *before, SameLook const *now
     }
 }
 
+b32 Same_Still(Arena *arena, SameLook const *look, u32 at, SameLook const *one) {
+    u64 lay = look->block[at], lies = one->block[0];
+    if (lay && lies && (lay != lies || lies > SAME_BEFORE))
+        return lay == lies;
+    u64 const *before = &look->said[(usize)at * look->columns], *now = one->said;
+    /* (a look has as many columns as the one with the most fields: this one may have fewer) */
+    u32 same = 0, other = 0, last = Min(look->columns, one->columns) - 1;
+    for (u32 c = 0; c < last; c++) {
+        u32 n, own;
+        if (before[c] < 2 || now[c] < 2)
+            continue;
+        ArenaTemp t = ArenaTempBegin(arena);
+        column_of(arena, look, c, &n, &own);
+        ArenaTempEnd(t);
+        if ((u64)own * 100 >= (u64)n * TELLING)
+            *(before[c] == now[c] ? &same : &other) += 1;
+    }
+    return same > other || (!other && before[look->columns - 1] == now[one->columns - 1]);
+}
+
 /* Where nothing moves */
 internal void tell_unmoved(Arena *arena, SameLook const *before, SameLook const *now, SameLearnt *learnt, SameSaid *out,
                            i32 *to) {

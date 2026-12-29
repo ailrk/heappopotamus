@@ -1340,6 +1340,12 @@ if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g toy
 else
     skip "C by type: a box for each object (no python3 or no compiler)"
 fi
+if command -v python3 > /dev/null; then
+    out=$(python3 tests/boxes.py "$hp" .Order 10 python3 toys/orders.py 2> "$t/boxes.seen")
+    check "python: near a type a box for each object, whose page is never another's that has its place now ($(cat "$t/boxes.seen") $out)" '[ -z "$out" ]'
+else
+    skip "python: a box for each object (no python3)"
+fi
 if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g toys/fruits.c -o "$t/fruits" 2> "$t/fruits.err"; then
     out=$(python3 tests/ids.py "$hp" "$t/fruits" 2>&1)
     check "C by type: an object's id is never another's, however many types were looked at between ($out)" '[ -z "$out" ]'

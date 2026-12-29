@@ -3468,6 +3468,9 @@ internal void object_fields(Unfolding *u, Arena *arena, HeapObject const *of, St
     }
 }
 
+#define BOX_GONE                                                                                                       \
+    "this one is gone, or it can't be told any more which one it is: nothing in it tells it from others for sure"
+
 b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, String8 key, String8 *text,
                String8 *spans) {
     enum {
@@ -3480,8 +3483,7 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
         Pen pen = { .arena = arena, .out = OutMake(), .line = 1, .col = 1 };
         pen_line(&pen,
                  closed ? Str8Lit("its type doesn't show its objects now: move near it, and choose one again")
-                        : Str8Lit("this one is gone, or it can't be told any more which one it is: nothing in it tells "
-                                  "it from others for sure"),
+                        : Str8Lit(BOX_GONE),
                  Paint_Comment);
         *text = Str8Copy(arena, OutString(&pen.out));
         *spans = spans_text(arena, &pen.spans);
@@ -3529,9 +3531,12 @@ b32 Map_Object(Map *map, Proc *p, b32 paused, Arena *arena, String8 id, u64 k, S
     String8 tail = panel ? Str8Skip(key, Str8FindByte(key, '@')) : Str8(0, 0);
     HeapObject it = { 0 };
     String8 name = key_name(map, arena, of.key);
-    if (!Source_ValueAt(&from, arena, of.key, of.addr, of.mark, of.when, &it)) {
+    b32 there = Source_ValueAt(&from, arena, of.key, of.addr, of.mark, of.when, &it);
+    b32 other = there && boxed && !Types_BoxStill(map, id, &from, &it);
+    if (!there || other) {
         pen_topic(&pen, name,
-                  of.mark
+                  other ? Str8Lit(BOX_GONE)
+                  : of.mark
                       ? Str8Lit("this one is gone, can't be read just now, or there are now several that say the same")
                   : !map->builds[map->cur].look->alive
                       ? Str8Lit("the program has ended, and this one wasn't read before")
