@@ -38,6 +38,12 @@ internal void *lives(usize size) {
     return block;
 }
 
+internal void lives_at(usize align, usize size) {
+    void *block;
+    if (posix_memalign(&block, align, size) == 0)
+        g_made->live[__atomic_fetch_add(&g_made->live_count, 1, __ATOMIC_RELAXED)] = (u64)(usize)block;
+}
+
 /* some that malloc keeps to give out again: more of a size than its first list takes, for the second */
 internal void frees_some(void) {
     enum {
@@ -169,6 +175,9 @@ internal void program(Kind kind) {
         lives(MB(600));
         lives(MB(600));
         lives(MB(5000));
+        for (usize align = 32; align <= MB(4);
+             align *= 2) /* (each is found at its own address, not at its mapping's beginning) */
+            lives_at(align, 200000 + align);
         break;
     }
 }

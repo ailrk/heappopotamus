@@ -420,6 +420,38 @@ internal b32 walk_thread_heap(Walk *w, Proc *p, u64 lo, u64 size, u64 *tcache) {
     return b_false;
 }
 
+/* A big chunk that was asked for with an alignment (posix_memalign) begins further on in its mapping: there is a header again, of
+ * what is left from there, and before it how much was passed over. The first one, at `at`, stays as it was. The one the program has;
+ * the first if there is no other */
+internal Raw big_chunk(Proc *p, u64 at, u64 csize) {
+    enum {
+        ALIGNS = 40
+    };
+    u64 src[ALIGNS];
+    u8 heads[ALIGNS][16];
+    u8 *dst[ALIGNS];
+    u32 want[ALIGNS], got[ALIGNS], n = 0;
+    /* (at + 16 is a page's beginning and a header; for 32 there are two: older glibc leaves room for a whole chunk before it) */
+    for (u64 align = 16; align < csize && n < ALIGNS; align *= 2) {
+        u64 to = align == 16 ? at + 16 : at + 48;
+        if (align > 32)
+            to = AlignUpPow2(at + 16, align) - 16;
+        if (to + 32 > at + csize || (n && src[n - 1] == to))
+            continue;
+        src[n] = to;
+        dst[n] = heads[n];
+        want[n] = 16;
+        got[n++] = 0;
+    }
+    Proc_ReadMany(p, src, dst, want, got, n);
+    for (u32 i = 0; i < n; i++) {
+        u64 passed = src[i] - at;
+        if (got[i] == 16 && GetLE(heads[i], 8) == passed && GetLE(heads[i] + 8, 8) == ((csize - passed) | IS_MMAPPED))
+            return (Raw){ src[i], csize - passed, b_true, b_true };
+    }
+    return (Raw){ at, csize, b_true, b_true };
+}
+
 /* Big chunks, each a mapping of its own. The kernel merges neighbouring anonymous mappings,
  * so one can be anywhere in [lo, hi) (where it lands differs by machine): every page's start
  * is looked at, a batch of headers a read, and a chunk found is skipped whole. Not all that reads
@@ -465,7 +497,7 @@ internal void big_chunks(Walk *w, Proc *p, u64 lo, u64 hi, b32 chained, WalkStat
                 continue;
             if (whole - src[k] <= MMAPPED_LEAST && src[k] != behind)
                 continue;
-            raw_push(w, (Raw){ src[k] + prev, csize, b_true, b_true });
+            raw_push(w, big_chunk(p, src[k] + prev, csize));
             stats->mmapped++;
             found++;
             page = behind = whole;

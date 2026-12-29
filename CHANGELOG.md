@@ -187,6 +187,9 @@ Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.
   64 MB, a single block over 1 GB. The threads' heaps are read now, up to 1 GB more
   of all together, and such blocks are found; of what is still not read the top says
   how much it is.
+- Attached: a big block from `posix_memalign` or `aligned_alloc` that was there
+  before stood at a wrong address, a little before its own, and stayed on the map
+  when it was freed.
 - What `posix_memalign` gives out is seen with jemalloc, mimalloc, tcmalloc,
   TBB's and musl's allocators, too: its answer 0 was taken for a failure.
 - **Attaching to a program with several threads could bring the kernel down,
