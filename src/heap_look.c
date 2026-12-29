@@ -276,9 +276,17 @@ internal Chunk *walked_in(Watch *map, Look *look, Mappings maps, Arena *list, u3
         ArenaTemp aside = ScratchGet(&list, 1);
         Chunk *walked = (its_pages ? rt->walk_pages : rt->walk)(p, maps, id, aside.arena, &got);
         u64 left_out = Rt_LeftOutTaken(p);
+        RtStacksCut *stacks = Rt_StacksCut(p);
+        String8 said = look->left_out;
         if (left_out)
             look->left_out = Str8F(look->arena, "%.*s of its %s heap are left out: it is too big to be read whole",
                                    Str8Expand(Rt_SizeText(look->arena, left_out)), rt->language);
+        else if (stacks->threads)
+            look->left_out = Str8F(look->arena, "of %u threads the stacks of %u are left out: there are too many",
+                                   stacks->of, stacks->threads);
+        stacks->threads = 0; /* (said once: the next runtime's walk says nothing of it) */
+        if (said.size && look->left_out.str != said.str)
+            look->left_out = Str8F(look->arena, "%.*s; %.*s", Str8Expand(said), Str8Expand(look->left_out));
         /* the walk's with what the events knew of each (its stack, its birth); by address, as the rest
          * are: sorted only if its runtime did not give them so, then the two merged */
         b32 sorted = b_true;

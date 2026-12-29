@@ -65,7 +65,7 @@ typedef struct {
 } St;
 
 /* the threads' names, by their place in St.tids: for the regions' names (asked without the program) */
-global char g_stack_names[ST_THREADS_MAX][64];
+global char g_stack_names[ST_THREADS_MAX][112];
 
 internal St *st_ctx(Proc *p) {
     b32 fresh;
@@ -113,6 +113,22 @@ internal u32 st_slot_ended(St const *s, ProcThread const *threads, u32 count) {
     return ST_THREADS_MAX;
 }
 
+/* what is shown of a thread's stack, if not all: behind its name */
+internal void st_name_more(u32 slot, String8 shown) {
+    char *name = g_stack_names[slot];
+    usize size = Str8C(name).size;
+    snprintf(name + size, sizeof(g_stack_names[slot]) - size, ", only its %.*s", Str8Expand(shown));
+}
+
+/* does the stack go on where it wasn't read any more: is there a frame's record at `at`, which leads on or is the last? */
+internal b32 st_goes_on(Proc *p, Mappings maps, u64 at, u64 hi) {
+    b32 ok, ok2;
+    if (at & 7 || at + ST_RECORD > hi)
+        return b_false;
+    u64 up = Rt_ReadWord(p, at, &ok), ret = Arch_ReturnAddress(Arch_Here(), Rt_ReadWord(p, at + 8, &ok2));
+    return ok && ok2 && st_code(maps, ret) && (!up || (up > at && up < hi));
+}
+
 internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32 *count) {
     *count = 0;
     St *s = st_ctx(p);
@@ -124,6 +140,8 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
     b32 fresh;
     RtFrames *roots = Rt_Kept(p, "frames", sizeof(RtFrames), &fresh);
     roots->count = 0;
+    RtStacksCut *cut = Rt_StacksCut(p);
+    MemZero(cut, sizeof(*cut));
     u32 nthreads = 0;
     ProcThread *threads = Proc_Threads(p, arena, &nthreads);
     b32 none_ended = b_false; /* of those that have a place: not asked again for each of thousands */
@@ -136,8 +154,10 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
         if (slot == s->thread_count) {
             if (slot == ST_THREADS_MAX && !none_ended)
                 slot = st_slot_ended(s, threads, nthreads), none_ended = slot == ST_THREADS_MAX;
-            if (slot == ST_THREADS_MAX)
+            if (slot == ST_THREADS_MAX) {
+                cut->threads++;
                 continue;
+            }
             s->thread_count = Max(s->thread_count, slot + 1);
             s->tids[slot] = th->tid;
             s->sps[slot] = 0;
@@ -172,15 +192,21 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
         /* By the unwind tables, for debug info alone (a program without frame pointers has its frames there); what they
          * don't reach is taken from the frame pointers, below */
         u32 const by_tables = roots->count;
-        b32 whole =
-            th->sp && th->pc && !(th->sp & 7) && Dwarf_Frames(p, maps, th->pc, sp, b, len, ST_FRAMES_MAX, roots);
-        u32 const tables_end = roots->count;
+        FramesRead by_them = th->sp && th->pc && !(th->sp & 7)
+                                 ? Dwarf_Frames(p, maps, th->pc, sp, b, len, ST_FRAMES_MAX, roots)
+                                 : Frames_Some;
+        b32 whole = by_them == Frames_All;
+        u32 const tables_end = roots->count, begun = nf;
+        cut->cut |= by_them == Frames_Past;
+        b32 more = b_false; /* the stack goes on, and that isn't shown */
 #define ST_ADD(lo_, hi_, kind_, pc_, fp_)                                                                              \
     do {                                                                                                               \
         if ((hi_) > (lo_) && nf < cap) {                                                                               \
             Rt_ChunkAdd(&out, arena, (Chunk){ (lo_), (hi_) - (lo_), BORN_BEFORE, 0, (u16)allocator, cls, 0 });         \
             frame_at[nf] = (lo_);                                                                                      \
             frames[nf++] = (StFrame){ (pc_), (fp_), (kind_) };                                                         \
+        } else if ((hi_) > (lo_)) {                                                                                    \
+            more = b_true;                                                                                             \
         }                                                                                                              \
     } while (0)
         /* the first frame pointer saved whose chain goes on: a record whose caller's is one too */
@@ -195,16 +221,25 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
         if (first == ~0ull) {
             if (own)
                 ST_ADD(sp, sp + len, ST_WHOLE, th->pc, 0);
+            cut->threads += more;
+            if (own && !more && len < hi - sp)
+                st_name_more(slot, Str8F(arena, "innermost %.*s", Str8Expand(Rt_SizeText(arena, len))));
             continue;
         }
         st_record(maps, b, len, sp, hi, first, &up);
         u64 from = st_frame_end(p, maps, th->pc, sp + first, up, sp + len); /* where the next frame begins */
         ST_ADD(sp, from, ST_INNERMOST, th->pc, sp + first);
         u64 at = first; /* the record under the frame being added */
-        for (u32 depth = 0; depth < ST_FRAMES_MAX; depth++) {
+        for (u32 depth = 0;; depth++) {
             u64 caller = GetLE(b + at, 8), ret = Arch_ReturnAddress(Arch_Here(), GetLE(b + at + 8, 8));
+            if (caller > sp + at && caller - sp + ST_RECORD > len)
+                more = more || st_goes_on(p, maps, caller, hi);
             if (!caller || caller - sp + ST_RECORD > len || !st_record(maps, b, len, sp, hi, caller - sp, &up))
                 break;
+            if (depth == ST_FRAMES_MAX) {
+                more = b_true;
+                break;
+            }
             /* the caller's frame, at the call it is back from */
             u64 end = st_frame_end(p, maps, ret - 1, caller, up, sp + len);
             ST_ADD(from, end, ST_FRAME, ret - 1, caller);
@@ -223,7 +258,13 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
         if (own)
             ST_ADD(from, sp + len, ST_ABOVE, 0, 0);
 #undef ST_ADD
+        cut->cut |= more;
+        cut->threads += more && nf == begun;
+        if (more && nf > begun) /* (not how many: that changes as the thread runs, and its name would each time) */
+            st_name_more(slot, Str8Lit("innermost calls"));
     }
+    cut->of = nthreads;
+    cut->cut |= cut->threads > 0;
     /* by where each starts, for what is asked of the chunks after */
     s->frame_at = PushArrayNoZero(s->walk_arena, u64, nf + 1);
     s->frames = PushArrayNoZero(s->walk_arena, StFrame, nf + 1);
