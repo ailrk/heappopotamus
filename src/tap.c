@@ -29,6 +29,7 @@
 #include <execinfo.h>
 #include <fcntl.h>
 #include <link.h>
+#include <linux/futex.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -67,6 +68,50 @@ internal u64 now_ns(void) {
     return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
 }
 
+/* may the reader want to halt the program in this call? */
+internal b32 is_asked(TapRing const *r, u32 kind, u64 addr, u64 size) {
+    u32 kinds = __atomic_load_n(&r->ask.kinds, __ATOMIC_ACQUIRE);
+    if (!(kinds >> kind & 1))
+        return b_false;
+    if (kind == Tap_Free)
+        return !r->ask.addr || r->ask.addr == addr;
+    u32 count = Min(r->ask.size_count, (u32)TAP_ASK_SIZES);
+    for (u32 i = 0; i < count; i++)
+        if (r->ask.sizes[i] == size)
+            return b_true;
+    return !count;
+}
+
+/* Until the reader has taken the event before number `until`, and as long as the program is halted. `mine`: it is this thread's,
+ * and waits for the answer. false: nobody reads any more */
+__attribute__((noinline)) internal b32 stand(TapRing *r, u64 until, b32 mine) {
+    int kept = errno; /* (free is to leave it alone, and so are we) */
+    b32 reads = b_true;
+    for (u32 n = 0;; n++) {
+        /* (in this order: what is halted at an event is said before it is taken) */
+        b32 taken = __atomic_load_n(&r->tail, __ATOMIC_ACQUIRE) >= until;
+        b32 halt = __atomic_load_n(&r->halt, __ATOMIC_ACQUIRE);
+        if (taken && !halt)
+            break;
+        if (halt && mine && __atomic_load_n(&r->halt_at, __ATOMIC_RELAXED) == until)
+            __atomic_store_n(&r->halt_tid, (u32)syscall(SYS_gettid), __ATOMIC_RELEASE);
+        if (now_ns() / 1000000 > __atomic_load_n(&r->beat_ms, __ATOMIC_RELAXED) + 3000) {
+            reads = b_false;
+            break;
+        }
+        if (!halt && __atomic_exchange_n(&r->asleep, 0, __ATOMIC_ACQ_REL))
+            syscall(SYS_futex, &r->asleep, FUTEX_WAKE, 1, 0, 0, 0);
+        if (n < 256 && !halt) {
+            sched_yield();
+        } else {
+            struct timespec ts = { 0, halt ? 1000000 : 50000 };
+            nanosleep(&ts, 0);
+        }
+    }
+    errno = kept;
+    return reads;
+}
+
 /* One call, into the ring. `caller` is the return address in the program,
  * for when the stack is not walked. */
 __attribute__((noinline)) internal void tap_record(u32 kind, void *addr, u64 size, void *caller) {
@@ -74,6 +119,11 @@ __attribute__((noinline)) internal void tap_record(u32 kind, void *addr, u64 siz
     if (!r || t_busy || !addr)
         return;
     t_busy = b_true;
+    if (__atomic_load_n(&r->halt, __ATOMIC_ACQUIRE) && !stand(r, 0, b_false)) {
+        g_ring = 0;
+        t_busy = b_false;
+        return;
+    }
 
     u64 frames[TAP_FRAMES];
     u32 n = 0;
@@ -105,7 +155,10 @@ __attribute__((noinline)) internal void tap_record(u32 kind, void *addr, u64 siz
     e->size = size;
     e->time_ns = now_ns();
     memcpy(e->frames, frames, n * sizeof(u64));
+    b32 asked = is_asked(r, kind, (u64)addr, size); /* (before it can be taken: it may be over by then) */
     __atomic_store_n(&e->seq, i + 1, __ATOMIC_RELEASE);
+    if (asked && !stand(r, i + 1, b_true))
+        g_ring = 0;
     t_busy = b_false;
 }
 
