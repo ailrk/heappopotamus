@@ -160,6 +160,8 @@ typedef struct {
     u64 untouched; /* and what they come to beyond it: given out, and never written into */
 } Build;
 
+void Build_LetGo(Build *b); /* all it has, and its look; it can be built in again */
+
 /* a site's (or a region's) bytes over the last GROW_TICKS steps of GROW_STEP ms, the least and the most of each:
  * what the layer `growing` is told from. A few kilobytes, whatever the heap */
 #define GROW_TICKS 13
@@ -184,7 +186,8 @@ struct Map {
     u32 grow_ticks;          /* how many of them there are */
     u64 grow_now;            /* when that look was first built (clock_ms) */
     u64 grow_serial; /* the look the last moment was taken of, by its serial + 1 (one look built again adds none) */
-    Build builds[2]; /* the last one and the one before */
+    Build
+        builds[2]; /* the last one, and room for the next: that is made with the last one beside it, which then goes */
     u32 cur;
     Hash last;
     u64 last_ms;

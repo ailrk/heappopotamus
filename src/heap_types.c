@@ -1809,10 +1809,6 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
     map->cur ^= 1;
     Build *b = &map->builds[map->cur];
     Arena *arena = b->arena;
-    ArenaClear(arena);
-    Look_Release(b->look);
-    MemZero(b, sizeof(*b));
-    b->arena = arena;
     b->look = Look_Keep(look);
     b->by_type = b_true;
     b->by_site = by_site;
@@ -2240,6 +2236,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
     map->last = h;
     map->last_ms = Map_Clock() - t0;
     ScratchRelease(aside);
+    Build_LetGo(prev);
     return changed;
 }
 
