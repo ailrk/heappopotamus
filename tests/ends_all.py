@@ -12,13 +12,18 @@ wrong = []
 folder = tempfile.mkdtemp()
 base = 100000 + os.getpid() % 100000 * 10  # (as seconds: whose sleep it is, by its argument)
 
+def stat_of(pid):
+    """state, parent (a program's name is cut to 15 bytes, maybe within a letter)"""
+    with open(f"/proc/{pid}/stat", errors="replace") as f:
+        return f.read().rsplit(")", 1)[1].split()[:2]
+
 def sleeping(k):
     """the pids of the sleeps of this length"""
     found = []
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
             args = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
-            state = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0]
+            state = stat_of(pid)[0]
         except OSError:
             continue
         if args[1:2] == [str(base + k).encode()] and state != "Z":
@@ -123,7 +128,7 @@ try:
     left = []
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
-            state, parent = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[:2]
+            state, parent = stat_of(pid)
         except OSError:
             continue
         if state == "Z" and int(parent) == p.pid:
