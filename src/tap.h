@@ -35,7 +35,7 @@
 #include "base_types.h"
 
 #define TAP_MAGIC   0x74707068u /* "hppt" */
-#define TAP_VERSION 5
+#define TAP_VERSION 6
 #define TAP_FRAMES  8 /* return addresses kept per event: the tap's own first */
 
 enum {
@@ -53,7 +53,8 @@ enum {
 
 /* an event's kind is in its low 8 bits; the allocator it came from above them (0: glibc's malloc,
  * the tap's and the C library's own; others: heap_alloc.c's, from eBPF) */
-#define TAP_KIND(k)      ((k) & 0xff)
+#define TAP_KIND(k)      ((k) & 0x7f)
+#define TAP_WAITS        0x80u /* beside the kind: its call waits for the reader's word (TapAsk). Without it that is over by now */
 #define TAP_ALLOCATOR(k) ((k) >> 8)
 
 typedef struct {

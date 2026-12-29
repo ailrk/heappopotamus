@@ -65,7 +65,7 @@ struct Model {
     When *when; /* what the program is to be halted at; 0: nothing */
     WhenMet met;
     b32 halted;        /* it stands, by `met` */
-    b32 passed;        /* the event that is taken is of a call that is over: no halt (Model_Feed) */
+    b32 passed;        /* the event that is taken is of a call that is over: no halt */
     u32 met_tid;       /* (no ring) in whose call it stands */
     i32 waits_tid;     /* the thread whose call the last of them is, if that waits */
     u64 halts;         /* so often */
@@ -455,6 +455,7 @@ internal void *model_main(void *arg) {
             TapEvent *e = &r->ev[tail & (r->cap - 1)];
             if (__atomic_load_n(&e->seq, __ATOMIC_ACQUIRE) != tail + 1)
                 break;
+            m->passed = !(e->kind & TAP_WAITS); /* (made just before it was asked for, say) */
             model_take(m, e);
             tail++;
             taken++;

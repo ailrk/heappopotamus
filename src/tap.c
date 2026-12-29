@@ -153,13 +153,13 @@ __attribute__((noinline)) internal void tap_record(u32 kind, void *addr, u64 siz
         sched_yield();
     }
     TapEvent *e = &r->ev[i & (r->cap - 1)];
-    e->kind = kind;
+    b32 asked = is_asked(r, kind, (u64)addr, size); /* (before it can be taken: it may be over by then) */
+    e->kind = kind | (asked ? TAP_WAITS : 0);
     e->nframes = n;
     e->addr = (u64)addr;
     e->size = size;
     e->time_ns = now_ns();
     memcpy(e->frames, frames, n * sizeof(u64));
-    b32 asked = is_asked(r, kind, (u64)addr, size); /* (before it can be taken: it may be over by then) */
     __atomic_store_n(&e->seq, i + 1, __ATOMIC_RELEASE);
     if (asked && !stand(r, i + 1, b_true))
         g_ring = 0;
