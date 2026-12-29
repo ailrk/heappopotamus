@@ -613,6 +613,8 @@ b32 Dwarf_Has(Proc *p, Mappings maps);
 /* tight, if not 0: how tight the chunks of each of out->types lie (heap_spread.h), counted from the chunks themselves */
 struct Spread;
 b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out, struct Spread **tight);
+/* what it is at is let go, and the next asking begins anew; false: it was at nothing */
+b32 Dwarf_HeapAnew(Proc *p);
 /* these go by the last whole answer of Dwarf_HeapTypes */
 /* is the object there in a block of malloc's that is known? before: made before anybody looked, its birth isn't known */
 b32 Dwarf_HeapBlock(DwHeap const *heap, u64 addr, b32 *before);
@@ -1029,6 +1031,17 @@ void Map_SetLit(Map *map, MapLit lit);
 /* the boxes right under the program's in the last build (call sites, or regions and mappings): their
  * ids, their names as the map shows them and their kinds; how many */
 u32 Map_Tops(Map *map, Arena *arena, String8 **ids, String8 **names, String8 **kinds);
+/* By type: the program has ended and is held. A runtime may have cleared its heap by then (Python, Haskell), so only what debug
+ * info says is read again */
+typedef enum {
+    MapEnd_None,    /* it runs, or the map isn't by type */
+    MapEnd_Reading, /* it is being read, a piece at each look */
+    MapEnd_Read,    /* the map is as the program left it */
+    MapEnd_Kept,    /* the map is as it was read last while the program ran */
+} MapEnd;
+MapEnd Map_TypesEnd(Map const *map);
+b32 Map_TypesRead(Map const *map);         /* it was read by type, and is shown so */
+String8 Map_TypesOld(Map const *map);      /* by type: how old the map is, "12 s ago"; empty: it isn't old */
 String8 Map_TypesNever(Map *map);          /* by type: why the runtime never can say it; else empty */
 String8 Map_SizeText(Arena *arena, u64 n); /* bytes as the map writes them: 24 B, 108 KB */
 u64 Map_LastMs(Map *map);

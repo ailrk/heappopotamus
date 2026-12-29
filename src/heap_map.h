@@ -144,6 +144,7 @@ typedef struct {
     u32 span_count;
     /* by type (heap_types.c): no buckets of chunks, but the tree of types; `promoted`: said, not in a closed box */
     b32 by_type;
+    String8 old; /* Map_TypesOld */
     b32 by_site; /* and it: the lines that made the objects, not their types */
     struct TNode *tree;
     u32 tree_count;
