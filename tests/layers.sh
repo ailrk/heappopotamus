@@ -19,7 +19,7 @@ dwarf runtime | Look_ Watch_ Map_ Types_
 dwarf_read | Proc_ Look_ Watch_ Map_ Types_ Runtime_
 dwarf_types dwarf_find dwarf_pick dwarf_say dwarf_heap dwarf_census dwarf_makers dwarf_short lang | Look_ Watch_ Map_ Types_ Runtime_
 pen | Proc_ Model_ Dwarf_ Dw_ Bpf_ Watch_ Look_ Map_ Types_ Source_ Runtime_
-groups text flow shown layers map types order objects | Proc_ Model_ Dwarf_ Dw_ Bpf_
+groups text flow shown layers map types order objects chosen | Proc_ Model_ Dwarf_ Dw_ Bpf_
 page page_write page_source page_read page_panel page_values page_types page_object page_search | Proc_ Dwarf_ Dw_ Bpf_ Watch_ Model_
 serve | Dwarf_ Dw_ Rt_
 runtimes | Look_ Watch_ Map_ Types_ Model_ Bpf_ Dw_

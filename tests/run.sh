@@ -1831,6 +1831,14 @@ else
     skip "c by type: a page with many links (no python3, or no compiler: $(head -1 "$t/many_links.err" 2> /dev/null))"
 fi
 
+# the lines of one object that is chosen
+if command -v python3 > /dev/null && ${CC:-cc} -g -O1 tests/chosen.c -o "$t/chosen" 2> "$t/chosen.err"; then
+    out=$(python3 tests/chosen.py "$hp" "$t/chosen" 2>&1)
+    check "c by type: a chosen object's lines, to what it leads to and from who holds it, as they are now ($out)" '[ -z "$out" ]'
+else
+    skip "c by type: a chosen object's lines (no python3, or no compiler: $(head -1 "$t/chosen.err" 2> /dev/null))"
+fi
+
 # chunks with the very same content, of a program that knows which it has
 if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer toys/copies.c -o "$t/copies" 2> "$t/copies.err"; then
     out=$(python3 tests/copies.py "$hp" "$t/copies" 2>&1)
@@ -2074,6 +2082,8 @@ if command -v python3 > /dev/null && python3 -c 'import sys; sys.exit(not (3, 12
     check "python by type: each class, how many, and what they hold ($out)" '[ -z "$out" ]'
     out=$(python3 tests/py_refs.py "$hp" "$(command -v python3)" 2>&1)
     check "python by address: a line is a reference, no letters, hashes or leftovers that read like an address ($out)" '[ -z "$out" ]'
+    out=$(python3 tests/chosen.py "$hp" "$(command -v python3)" tests/chosen_hub.py 2>&1)
+    check "python by type: a chosen object's lines, to what it leads to and from who holds it, as they are now ($out)" '[ -z "$out" ]'
     out=$(python3 tests/py_edit.py "$hp" "$(command -v python3)" 2>&1)
     check "python by type: what is changed on a page is seen at the next question ($out)" '[ -z "$out" ]'
     out=$(python3 tests/found_type.py "$hp" python "$(command -v python3)" toys/objects.py 2>&1)

@@ -66,6 +66,21 @@ internal b32 wire_fill(Wire *w) {
     return b_true;
 }
 
+/* Nothing was asked for a moment: what a window asks for one choice of the reader's comes in a row (the map, a page, what stands beside it) */
+internal b32 is_quiet(Wire const *w) {
+    enum {
+        TIMES = 10,
+        EACH_MS = 5
+    };
+    b32 quiet = w->at == w->len;
+    for (u32 i = 0; quiet && i <= TIMES; i++) {
+        if (i)
+            nanosleep(&(struct timespec){ .tv_nsec = EACH_MS * 1000000 }, 0);
+        quiet = !OS_ReadWaits(w->fd);
+    }
+    return quiet;
+}
+
 #define WIRE_MAX_MESSAGE GB(1) /* as lopan has it: no message is longer */
 
 internal b32 wire_read(Wire *w, Arena *arena, String8 *word, String8 *body) {
@@ -2217,6 +2232,8 @@ void Heap_Serve(void) {
     for (;;) {
         ArenaTemp t = ScratchGet(&arena, 1);
         String8 word, body;
+        if (s->proc && s->built && Map_Waits(s->map) && Proc_Execs(s->proc) == s->execs && is_quiet(in))
+            Map_Further(s->map, s->proc);
         if (!wire_read(in, t.arena, &word, &body) || Str8Match(word, Str8Lit("quit"))) {
             ScratchRelease(t);
             break;

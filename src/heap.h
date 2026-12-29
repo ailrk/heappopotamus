@@ -36,6 +36,7 @@
 #include "base_string.h"
 #include "base_hash.h"
 #include "base_sort.h"
+#include "heap_units.h"
 #include "heap_elf.h"
 #include "os.h"
 #include "tap.h"
@@ -1051,7 +1052,10 @@ void Map_Out(Map *map, i32 fd);
 b32 Map_ViewChanges(Map *map, Visible const *vis);
 void Map_SetRelative(Map *map, b32 relative); /* boxes from their parent's corner (lopan's boxes-relative) */
 u32 Map_Promoted(Map *map);                   /* chunks shown as nodes */
-b32 Map_Pending(Map *map);                    /* buckets the view would show still to come: build again soon */
+/* Has the map still something to find out that takes long? Then Map_Further does it, for when nobody waits for an answer */
+b32 Map_Waits(Map const *map);
+void Map_Further(Map *map, Proc *p);
+b32 Map_Pending(Map *map); /* buckets the view would show still to come: build again soon */
 /* did the node only come into or go out of sight in the last build (no change of its own)? */
 b32 Map_InSight(Map *map, String8 id);
 /* what kind of change the node had in the last build: "new", "removed", "written", "busy", "grew",

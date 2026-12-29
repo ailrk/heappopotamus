@@ -36,6 +36,7 @@
 #include <stdlib.h>
 
 #include "heap_map.h"
+#include "heap_chosen.h"
 #include "heap_objects.h"
 #include "heap_spread.h"
 
@@ -147,6 +148,7 @@ typedef struct TypesKept {
     } said_of[4];
     u32 said_of_next;
     OpenTypes open;   /* those whose objects have a box each now */
+    Chosen chosen;    /* the lines of the one that is chosen */
     Followed with[2]; /* the objects (`object/`) that are chosen, and read in the editor */
     u64 builds;
     u64 split[OPEN_TYPES];        /* the types (their keys' hash) that showed thousands at the last build */
@@ -1585,6 +1587,134 @@ internal void followed_find(TypesKept *k, TypeSource const *from, Visible const 
     }
 }
 
+/* ---- the lines of the chosen object (heap_chosen.c) ---- */
+
+/* the node that stands for a node now: itself, or the closed box it is in */
+internal u32 stands_for(Build const *b, u32 node) {
+    while (!b->tree[node].promoted)
+        node = b->tree[node].parent;
+    return node;
+}
+
+/* the one that is chosen, if it is one and has a box now, and what it leads to */
+internal void chosen_read(TypesKept *k, Build const *b, Look const *look, Memory *memory, Visible const *vis) {
+    k->chosen.drawn_of = vis && Map_OfOne(vis->sel) ? Str8Hash(vis->sel) : 0;
+    ObjectId of;
+    OpenType const *in = 0;
+    ObjectBox const *box = vis ? Objects_Find(&k->open, vis->sel, &in) : 0;
+    if (box)
+        of = (ObjectId){ box->addr, box->mark, box->when, 0, in->key };
+    if (!vis || (!box && !Types_ObjectOf(vis->sel, &of)) || node_find(b, vis->sel) == ~0u) {
+        Chosen_None(&k->chosen);
+        return;
+    }
+    u64 hash = Str8Hash(vis->sel);
+    if (k->chosen.hash == hash && k->chosen.look == look->serial + 1)
+        return;
+    ArenaTemp t = ScratchGet(0, 0);
+    TypeSource from;
+    b32 read = memory->live && look->alive && Source_Of(look, memory->live, t.arena, &from) &&
+               Chosen_Read(&k->chosen, &from, hash, &(LineEnd){ of.addr, of.mark, of.when, of.place, of.key, 0, 1 },
+                           look->serial);
+    if (!read && k->chosen.hash != hash)
+        Chosen_None(&k->chosen);
+    ScratchRelease(t);
+}
+
+/* the node a line's end stands at: its object's own box, else the thousand that it is in, else its type's, or the closed box around that */
+internal u32 end_node(TypesKept const *k, Build const *b, LineEnd const *end) {
+    ArenaTemp t = ScratchGet(0, 0);
+    u32 in = node_find(b, Types_ObjectId(t.arena, end->addr, end->mark, end->when, end->place, end->key)), at = in;
+    ScratchRelease(t);
+    if (in == ~0u)
+        return in;
+    for (u32 i = in + 1; i < b->tree_count && b->tree[in].opened; i++) {
+        TNode const *nd = &b->tree[i];
+        if (nd->kind == N_Thousand && nd->parent == in && end->group && nd->line0 == end->group)
+            at = i;
+        if (nd->kind != N_Box || nd->type != b->tree[in].type)
+            continue;
+        OpenType const *of = 0;
+        ObjectBox const *one = Objects_Find(&k->open, nd->id, &of);
+        if (one && one->addr == end->addr && one->when == end->when)
+            return i;
+    }
+    return stands_for(b, at);
+}
+
+internal void chosen_lines(TypesKept *k, Build const *b, Out *o, Visible const *vis) {
+    Chosen *c = &k->chosen;
+    c->fresh = b_false;
+    if (!c->hash || !vis)
+        return;
+    u32 it = 0;
+    while (it < b->tree_count && !Str8Match(b->tree[it].id, vis->sel))
+        it++;
+    if (it == b->tree_count)
+        return;
+    ArenaTemp t = ScratchGet(0, 0);
+    u32 *times[2] = { PushArray(t.arena, u32, b->tree_count), PushArray(t.arena, u32, b->tree_count) };
+    /* (it lies in these: from it to them there is no line) */
+    u8 *around = PushArray(t.arena, u8, b->tree_count);
+    for (u32 i = it; i != ~0u; i = b->tree[i].parent)
+        around[i] = 1;
+    for (u32 way = 0; way < 2; way++) {
+        LineEnds const *ends = way ? &c->held : &c->out;
+        for (u32 i = 0; i < ends->count; i++) {
+            u32 at = end_node(k, b, &ends->ends[i]);
+            if (at != ~0u && !around[at])
+                times[way][at] += ends->ends[i].times;
+        }
+        for (u32 i = 0; i < b->tree_count; i++) {
+            if (!times[way][i])
+                continue;
+            OutStr(o, Str8Lit("e\tholds\t"));
+            OutField(o, b->tree[way ? i : it].id);
+            OutStr(o, Str8Lit("\t"));
+            OutField(o, b->tree[way ? it : i].id);
+            OutF(o, "\t%u\tscan\n", times[way][i]);
+        }
+    }
+    ScratchRelease(t);
+}
+
+b32 Types_Further(Map const *map) {
+    return map->types && map->builds[map->cur].by_type && map->types->chosen.fresh;
+}
+
+b32 Map_Waits(Map const *map) {
+    Build const *b = &map->builds[map->cur];
+    return map->types && b->by_type && b->look && b->look->alive && Chosen_Waits(&map->types->chosen, b->look->serial);
+}
+
+void Map_Further(Map *map, Proc *p) {
+    enum {
+        PLACED = 16 /* so many ends are looked for in their type's thousands */
+    };
+    Build const *b = &map->builds[map->cur];
+    TypesKept *k = map->types;
+    if (!Map_Waits(map))
+        return;
+    ArenaTemp t = ScratchGet(0, 0);
+    TypeSource from;
+    if (Source_Of(b->look, p, t.arena, &from)) {
+        Chosen_AskHeld(&k->chosen, &from, b->look->serial);
+        u32 left = PLACED;
+        for (u32 way = 0; way < 2; way++) {
+            LineEnds *ends = way ? &k->chosen.held : &k->chosen.out;
+            for (u32 i = 0; i < ends->count && left; i++) {
+                u64 hash = Str8Hash(ends->ends[i].key);
+                HeapType const *is = row_known(k, hash) ? &k->rows[*row_slot(k, hash) - 1].is : 0;
+                if (!is || !splits(k, is) || ends->ends[i].group)
+                    continue;
+                ends->ends[i].group = thousand_of(&from, ends->ends[i].key, is->count, ends->ends[i].addr);
+                left--;
+            }
+        }
+    }
+    ScratchRelease(t);
+}
+
 /* the boxes that show their objects, and those objects */
 typedef struct {
     u32 node[OPEN_TYPES];
@@ -1758,6 +1888,8 @@ b32 Types_ViewChanges(Build const *b, Visible const *vis) {
         differs = said[i] != b->tree[i].promoted;
     }
     differs = differs || wanted != there || objects != there;
+    /* another object chosen: its lines are others */
+    differs = differs || (b->kept && b->kept->chosen.drawn_of != (Map_OfOne(vis->sel) ? Str8Hash(vis->sel) : 0));
     /* others near than those that show their objects? */
     u32 room = OPEN_TYPES; /* (for thousands, what the types leave of it) */
     for (u32 kind = N_Type; !differs; kind = N_Thousand) {
@@ -1775,13 +1907,6 @@ b32 Types_ViewChanges(Build const *b, Visible const *vis) {
     }
     ScratchRelease(t);
     return differs;
-}
-
-/* the node that stands for a node now: itself, or the closed box it is in */
-internal u32 stands_for(Build const *b, u32 node) {
-    while (!b->tree[node].promoted)
-        node = b->tree[node].parent;
-    return node;
 }
 
 /* ---- the build ---- */
@@ -2329,6 +2454,8 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
         OutField(&o, nodes[(u32)pair].id);
         OutF(&o, "\t%llu\tscan\n", (unsigned long long)sum);
     }
+    chosen_read(k, b, look, memory, vis);
+    chosen_lines(k, b, &o, vis);
     Build_Say(b, o);
     Sort(b->regions, b->region_count, sizeof(MapRegion), region_most, 0);
     b->nodes = count;
@@ -2618,6 +2745,7 @@ void Types_Release(Map *map) {
     ArenaRelease(map->types->said_in[0]);
     ArenaRelease(map->types->said_in[1]);
     Objects_Release(&map->types->open);
+    Chosen_Release(&map->types->chosen);
     if (map->types->made.in)
         ArenaRelease(map->types->made.in);
     if (map->types->all_made.in)
