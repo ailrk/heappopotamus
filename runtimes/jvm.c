@@ -1,8 +1,10 @@
 #define _GNU_SOURCE
 #include "heap_rt.h"
+#include "read_threads.h"
 
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 /* ================================================================== */
 /* the JVM (HotSpot)                                                   */
@@ -79,6 +81,8 @@ typedef struct {
     b32 described;   /* its classes are, whatever its collector */
     u64 heap;        /* the CollectedHeap */
     u32 collections; /* CollectedHeap::_total_collections: raised when one begins */
+    u32 seen;        /* how many there were at the last look, + 1 */
+    b32 often;       /* and between the last two looks there was one */
     u32 running;     /* and whether one is, a byte; 0: not told */
     u32 k_mirror, k_loader, k_vtable, ik_itable, ik_oop_maps, ik_size, cld_loader, cld_klasses, k_next, element_klass;
     u32 mirror_size, mirror_klass,
@@ -1888,7 +1892,8 @@ internal void type_count(JvmCensus *c, u32 of, u64 size, b32 young) {
     *(young ? &type->young_bytes : &type->bytes) += size;
 }
 
-#define JVM_HELD MB(512) /* a heap up to this is held whole while it is looked at */
+#define JVM_HELD MB(512)                /* a heap up to this is held whole while it is looked at */
+#define JVM_ROOM (JVM_HELD * 4 + GB(4)) /* reserved for that, not used */
 
 /* The end of each thread's buffer that isn't used yet. A buffer isn't cleared when it is handed out: what stood there before
  * the last collection still does, and looks like objects */
@@ -1930,12 +1935,15 @@ internal void gaps_clear(JvmGaps g, u64 lo, u8 *bytes, u64 size) {
     }
 }
 
-/* All of the heap as it is now, and what of it is in use; false: a collection came between, or it is too big to be held.
- * (All is read before any is looked at: the less time between, the less moves.) data: the reader's to let go */
-internal b32 heap_read(Proc *p, Jvm *j, JvmSpaceList spaces, u32 collections, Arena *data, JvmRead *r) {
-    enum {
-        STEP = 32 << 20
-    };
+/* where a heap's bytes go: the same for each try, so that the system needn't find memory while time counts */
+typedef struct {
+    u8 *bytes;
+    u64 size;
+} JvmRoom;
+
+/* All of the heap as it is now, and what of it is in use; false: a collection came between. (All is read before any is
+ * looked at: the less time between, the less moves.) data: the reader's to let go */
+internal b32 heap_read(Proc *p, Jvm *j, JvmSpaceList spaces, u32 collections, JvmRoom room, Arena *data, JvmRead *r) {
     if (jvm_collections(p, j) != collections || moves_now(p, j, data))
         return b_false;
     *r = (JvmRead){ .spaces = spaces.items, .count = spaces.count };
@@ -1943,17 +1951,32 @@ internal b32 heap_read(Proc *p, Jvm *j, JvmSpaceList spaces, u32 collections, Ar
     r->starts = PushArray(data, u64 *, spaces.count + 1);
     r->reached = PushArray(data, u64 *, spaces.count + 1);
     JvmGaps gaps = buffer_gaps(p, j, data);
+    u32 n = 0, most = r->count;
+    for (u32 i = 0; i < r->count; i++)
+        most += (u32)((r->spaces[i].top - r->spaces[i].lo) / READ_PIECE);
+    u64 *src = PushArrayNoZero(data, u64, most);
+    u8 **dst = PushArrayNoZero(data, u8 *, most);
+    u32 *want = PushArrayNoZero(data, u32, most), *got = PushArray(data, u32, most);
     for (u32 i = 0; i < r->count; i++) {
-        u64 lo = r->spaces[i].lo, size = r->spaces[i].top - lo;
-        r->bytes[i] = PushArrayNoZero(data, u8, size + 8);
-        for (u64 at = 0; at < size; at += STEP)
-            if (!read_to(p, lo + at, r->bytes[i] + at, (u32)Min((u64)STEP, size - at)))
-                r->bytes[i] = 0, at = size;
-        if (r->bytes[i])
-            gaps_clear(gaps, lo, r->bytes[i], size);
+        u64 size = r->spaces[i].top - r->spaces[i].lo, needs = (size + 15) & ~7ull;
+        r->bytes[i] = needs <= room.size ? room.bytes : PushArrayNoZero(data, u8, needs);
+        if (needs <= room.size)
+            room.bytes += needs, room.size -= needs;
+        n = read_pieces(r->spaces[i].lo, r->bytes[i], size, src, dst, want, n);
     }
+    read_threads(p, src, dst, want, got, n);
     if (jvm_collections(p, j) != collections || moves_now(p, j, data))
         return b_false;
+    for (u32 i = 0, k = 0; i < r->count; i++) {
+        u64 size = r->spaces[i].top - r->spaces[i].lo;
+        b32 all = b_true;
+        for (u64 at = 0; at < size; at += READ_PIECE, k++)
+            all = all && got[k] == want[k];
+        if (all)
+            gaps_clear(gaps, r->spaces[i].lo, r->bytes[i], size);
+        else
+            r->bytes[i] = 0;
+    }
     r->when = collections;
     if (!j->threads || !j->loaders)
         return b_true; /* (then all that is young may be garbage) */
@@ -1975,6 +1998,57 @@ internal u64 spaces_size(JvmSpaceList l) {
     for (u32 i = 0; i < l.count; i++)
         total += l.items[i].top - l.items[i].lo;
     return total;
+}
+
+/* Waits for the end of a collection: of the one that is at work, else of the next. Then the heap is as small as it gets, as
+ * what was new is just taken out of it, and the time to the next one is all there yet. Not for long: none may come */
+internal void wait_collected(Proc *p, Jvm *j, u64 until) {
+    enum {
+        LOOK_US = 60,
+        MOST_MS = 120
+    };
+    u64 most = Min(OS_NowMs() + MOST_MS, until);
+    u32 begun = jvm_collections(p, j);
+    ArenaTemp t = ScratchGet(0, 0);
+    for (b32 at_work = b_false; OS_NowMs() < most; usleep(LOOK_US)) {
+        b32 now = moves_now(p, j, t.arena);
+        if (!now && (at_work || jvm_collections(p, j) != begun))
+            break;
+        at_work = now;
+    }
+    ScratchRelease(t);
+}
+
+/* The heap held as it was at one moment between two collections: tried for so many ms. false: there was none, or (*much) it
+ * is too big. wait_small: if that is only by what is new, and a collection takes that out soon, it is waited for */
+internal b32 heap_held(Proc *p, Jvm *j, u64 ms, b32 wait_small, Arena *data, JvmRead *r, b32 *much) {
+    u64 until = OS_NowMs() + ms;
+    ArenaTemp about = ScratchGet(&data, 1);
+    u64 last = spaces_size(jvm_spaces(p, j, about.arena));
+    ScratchRelease(about);
+    /* (what is read right after a collection is little; and a try that comes too late has touched the rest) */
+    JvmRoom room = { .size = Min(last * 2, (u64)JVM_HELD) + MB(1) };
+    room.bytes = PushArrayNoZero(data, u8, room.size);
+    for (u64 k = 0; k < Min(last, (u64)MB(32)); k += 4096)
+        room.bytes[k] = 0;
+    *much = b_false;
+    for (u32 times = 0; times < 4 || OS_NowMs() < until; times++) {
+        ArenaTemp t = ArenaTempBegin(data);
+        u32 collections = jvm_collections(p, j); /* (before the spaces: they are of this moment, too) */
+        JvmSpaceList spaces = jvm_spaces(p, j, data);
+        last = spaces_size(spaces);
+        *much = last > JVM_HELD;
+        u64 kept = 0;
+        for (u32 i = 0; i < spaces.count; i++)
+            kept += spaces.items[i].young ? 0 : spaces.items[i].top - spaces.items[i].lo;
+        if (!last || (*much && !(wait_small && j->often && kept <= JVM_HELD / 2)))
+            return b_false; /* (nothing there: it only begins or ends, or its heap isn't where we think) */
+        if (!*much && heap_read(p, j, spaces, collections, room, data, r))
+            return b_true;
+        ArenaTempEnd(t);
+        wait_collected(p, j, until);
+    }
+    return b_false;
 }
 
 /* is an object of this space in use, as far as is known? */
@@ -2092,7 +2166,7 @@ internal void count_by_space(Proc *p, Jvm *j, JvmCensus *c, JvmSpaceList spaces,
     ScratchRelease(t);
 }
 
-/* one count; false: a collection came between, and what was read is half of one heap and half of another */
+/* one count; false: there was no moment between two collections that was long enough */
 internal b32 jvm_count(Proc *p, Jvm *j, Arena *arena, HeapTypes *out) {
     MemZero(out, sizeof(*out));
     ArenaTemp t = ScratchGet(&arena, 1);
@@ -2100,21 +2174,18 @@ internal b32 jvm_count(Proc *p, Jvm *j, Arena *arena, HeapTypes *out) {
     for (u32 i = 0; i < c->count; i++)
         c->types[i].count = c->types[i].bytes = c->types[i].young_count = c->types[i].young_bytes = c->types[i].holds =
             c->types[i].held = 0;
-    u32 collections = jvm_collections(p, j);
-    JvmSpaceList spaces = jvm_spaces(p, j, t.arena);
-    u64 total = spaces_size(spaces);
-    b32 whole = b_false;
-    if (!total) {
-        /* (a JVM that runs has objects: it only begins or ends, or its heap isn't where we think) */
-    } else if (total <= JVM_HELD) {
-        Arena *data = ArenaAlloc(total * 2 + GB(4));
-        JvmRead read;
-        whole = heap_read(p, j, spaces, collections, data, &read);
-        if (whole)
-            count_held(p, j, c, &read, arena, out);
-        ArenaRelease(data);
-    } else {
-        count_by_space(p, j, c, spaces, out);
+    Arena *data = ArenaAlloc(JVM_ROOM);
+    JvmRead read;
+    b32 much, whole = heap_held(p, j, 400, b_false, data, &read, &much);
+    if (whole)
+        count_held(p, j, c, &read, arena, out);
+    ArenaRelease(data);
+    for (u32 i = 0; much && !whole && i < 4; i++) {
+        for (u32 k = 0; i && k < c->count; k++)
+            c->types[k].count = c->types[k].bytes = c->types[k].young_count = c->types[k].young_bytes = 0;
+        out->unread = 0;
+        u32 collections = jvm_collections(p, j);
+        count_by_space(p, j, c, jvm_spaces(p, j, t.arena), out);
         whole = jvm_collections(p, j) == collections && !moves_now(p, j, arena);
     }
     ScratchRelease(t);
@@ -2135,11 +2206,13 @@ internal b32 jvm_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTy
         return b_false; /* it only begins */
     if (!j->typed || j->collector == Gc_Unread)
         return jvm_unread(j, out);
-    for (u32 i = 0; i < 4; i++)
-        if (jvm_count(p, j, arena, out)) {
-            j->counted = b_true;
-            return b_true;
-        }
+    u32 now = jvm_collections(p, j) + 1;
+    j->often = j->seen && j->seen != now;
+    j->seen = now;
+    if (jvm_count(p, j, arena, out)) {
+        j->counted = b_true;
+        return b_true;
+    }
     ArenaTemp t = ScratchGet(&arena, 1);
     b32 none = !j->counted && !spaces_size(jvm_spaces(p, j, t.arena));
     ScratchRelease(t);
@@ -2745,25 +2818,12 @@ internal b32 teller_open(Proc *p, Arena *arena, JvmTeller *t, Arena **data) {
     if (!j || !j->typed || j->collector == Gc_Unread)
         return b_false;
     *t = (JvmTeller){ .p = p, .j = j, .c = jvm_census(p, j), .arena = arena };
-    /* (a program that collects all the time leaves only the moments between: it is tried for half a second) */
-    u64 begun = OS_NowMs();
-    for (u32 i = 0; i < 4 || OS_NowMs() - begun < 500; i++) {
-        ArenaTemp scratch = ScratchGet(&arena, 1);
-        u32 collections = jvm_collections(p, j); /* (before the spaces: they are of this moment, too) */
-        JvmSpaceList now = jvm_spaces(p, j, scratch.arena);
-        u64 total = spaces_size(now);
-        if (total > JVM_HELD) {
-            ScratchRelease(scratch);
-            return b_false;
-        }
-        *data = ArenaAlloc(total * 2 + GB(4));
-        JvmSpaceList kept = { PushArrayNoZero(*data, JvmSpace, now.count + 1), now.count };
-        MemCopy(kept.items, now.items, now.count * sizeof(JvmSpace));
-        ScratchRelease(scratch);
-        if (heap_read(p, j, kept, collections, *data, &t->read))
-            return b_true;
-        ArenaRelease(*data);
-    }
+    /* (a program that collects all the time leaves only the moments between) */
+    b32 much;
+    *data = ArenaAlloc(JVM_ROOM);
+    if (heap_held(p, j, 500, b_true, *data, &t->read, &much))
+        return b_true;
+    ArenaRelease(*data);
     return b_false;
 }
 
