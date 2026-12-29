@@ -5,6 +5,25 @@
 # opened in a lopan window, without a screen.
 ulimit -c 0 # no cores from the programs crashed and killed here: they hold the runner's environment
 set -u
+# a part of it: `ONLY="go node" sh tests/run.sh dist` runs the lines from each `section=` of these names to the next, with those
+# before the first (tests/parts.py: which there are, and which a change touches)
+if [ -n "${ONLY:-}" ]; then
+    part=$(mktemp)
+    case " $ONLY " in *" window "*) ONLY="$ONLY index" ;; esac # (looks at the index made there)
+    case " $ONLY " in *" sites "*) ONLY="$ONLY allocators" ;; esac # (its helper)
+    awk -v only=" $ONLY " 'BEGIN { on = 1 }
+        /^section=/ { name = substr($0, 9); on = name == "start" || name == "end" || index(only, " " name " ") }
+        on' "$0" > "$part"
+    status=0
+    for name in $ONLY; do
+        grep -qx "section=$name" "$part" && continue
+        echo "no part is called $name; there are: $(sed -n 's/^section=//p' "$0" | grep -vx -e start -e end | sort -u | tr '\n' ' ')" >&2
+        status=2
+    done
+    [ "$status" != 0 ] || { echo "only a part of the suite: $ONLY" && ONLY='' sh "$part" "$@"; } || status=$?
+    rm -f "$part"
+    exit "$status"
+fi
 LC_ALL=C
 export LC_ALL
 dist=${1:-dist}
@@ -19,6 +38,8 @@ export XDG_STATE_HOME="$t/state"
 tab=$(printf '\t')
 nl='
 '
+# all of heappopotamus's own code, for the tests in C that are built with it
+globals_srcs=$(sed -n 's/^base *:= "\(.*\)"$/\1/p; s/^archs *:= "\(.*\)"$/\1/p' justfile; ls src/heap_*.c | grep -v bpf.bpf)
 fails=0
 failed=""
 checks=0
@@ -184,6 +205,13 @@ check "source: what differs by the machine is asked of arch.h alone ($out)" '[ -
 out=$(sh tests/layers.sh 2>&1)
 check "source: each part asks of the others what it may, and no more ($out)" '[ -z "$out" ]'
 
+if command -v python3 > /dev/null; then # (a runtime without one would never be asked for by a change to it)
+    out=$(for f in runtimes/*.c; do python3 tests/parts.py | grep -qw "$(basename "$f" .c)" || echo "$f"; done)
+    check "source: each runtime has a part of the suite with its name ($out)" '[ -z "$out" ]'
+    out=$({ python3 tests/parts.py | tr ' ' '\n'; for n in 1 2 3; do python3 tests/parts.py share $n 3; done | tr ' ' '\n' | sort -u; } | sort | uniq -c | grep -v '^ *2 ')
+    check "source: three shares of the suite are all of it ($out)" '[ -z "$out" ]'
+fi
+
 # the version, and the protocol it speaks: the number `hello` answers, not one of its own
 said=$(printf 'hello\t1\n3' | "$hp" serve 2> /dev/null | tail -1 | cut -f1)
 version=$("$hp" version)
@@ -315,6 +343,7 @@ check "runtimes: nor one built with structs of other sizes" \
 names=$("$hp" name _ZN2os6mallocEm8MEMFLAGSRK15NativeCallStack)\|$("$hp" name _ZN6AnyObjnwEm)\|$("$hp" name new_keys_object.isra.0)\|$("$hp" name _RNvCsg899DppFvEh_7___rustc12___rust_alloc)\|$("$hp" name _ZN4node10cares_wrap9QueryWrapINS0_10AaaaTraitsEE10ParseErrorEi)\|$("$hp" name _ZN12v8_inspector12V8DebuggerIdC2Ev)
 check "names: C++ and Rust demangled, the compiler's clones' suffixes dropped ($names)" \
     '[ "$names" = "os::malloc|AnyObj::operator new|new_keys_object|__rustc::__rust_alloc|node::cares_wrap::QueryWrap::ParseError|v8_inspector::V8DebuggerId::V8DebuggerId" ]'
+section=python
 if py=$(command -v python3); then
     # what its own allocator gives out lies in memory it maps, where nobody watches it (by which function, a Python
     # without all its symbols doesn't say: Ubuntu's)
@@ -336,6 +365,7 @@ if py=$(command -v python3); then
         check "python: a page says what each field is: refcount, type, values, items, a class's attributes by name ($out)" '[ -z "$out" ]'
     fi
 fi
+section=ghc
 if [ -x dist/toy-hs ]; then
     "$hp" index --after 1000 --texts dist/toy-hs > "$t/hs" 2>/dev/null
     check "ghc: its heap is walked, without probes: block groups, and the closures in them by constructor" \
@@ -419,6 +449,7 @@ if [ -x dist/toy-hs ]; then
 else
     skip "ghc: build dist/toy-hs first (just toy-hs)"
 fi
+section=ocaml
 if [ -x dist/toy-ml ]; then
     person='String "person-'
     "$hp" index --after 1500 --texts dist/toy-ml > "$t/ml" 2>/dev/null
@@ -479,6 +510,7 @@ if [ -x dist/toy-ml ]; then
 else
     skip "ocaml: build dist/toy-ml first (just toy-ml)"
 fi
+section=jvm
 java=${JAVA_HOME:+$JAVA_HOME/bin/java}
 [ -x "$java" ] || java=$(command -v java || true)
 if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x "$(dirname "$(readlink -f "$java")")/jcmd" ] &&
@@ -551,6 +583,7 @@ if [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] && [ -x 
 else
     [ -n "$java" ] && [ -x "$(dirname "$(readlink -f "$java")")/javac" ] || skip "jvm: no JDK with javac and jcmd"
 fi
+section=cpp
 if command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer -o "$t/toy-cpp" toys/toy.cpp 2> "$t/cpp.log"; then
     # C++ by its debug info: a class made with new (its type by where it was made), its base classes'
     # members (std::vector's), a char array's text. (Asked by name: the Bank is one chunk among five hundred)
@@ -600,6 +633,7 @@ if [ -x "$t/toy-cpp" ] && command -v python3 > /dev/null; then
 else
     skip "c++: by type (no C++ compiler, or no python3)"
 fi
+section=go
 if command -v go > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/toy-go" toy.go && go build -ldflags=-w -o "$t/toy-go-nodwarf" toy.go) 2> "$t/go.log"; then
     # Go's heap walked by its spans; what an object is by the type Go keeps with it (past 512 bytes, or a
     # span of its own), smaller ones by the program's debug info (compressed, as Go writes it)
@@ -659,6 +693,7 @@ if command -v go > /dev/null && (cd toys/go && GOFLAGS= go build -o "$t/toy-go" 
 else
     skip "go: no Go toolchain (or the toy did not build)"
 fi
+section=php
 php=${PHP:-php}
 if command -v "$php" > /dev/null && reads php "$("$php" -r 'echo PHP_VERSION;' 2>/dev/null | sed 's/^8\.//')" 3; then
     # Zend's heap walked by its chunks and pages (no probes); objects by their class's names, strings,
@@ -682,6 +717,7 @@ if command -v "$php" > /dev/null && reads php "$("$php" -r 'echo PHP_VERSION;' 2
 else
     skip "php: no php (PHP=path/to/php)"
 fi
+section=beam
 erl=${ERL:-erl}
 if command -v "$erl" > /dev/null && reads erlang "$("$erl" -noshell -eval 'io:format("~s", [erlang:system_info(otp_release)]), halt().' 2>/dev/null)" 27 &&
     "$(dirname "$(command -v "$erl")")/erlc" -o "$t" toys/erlang/toy.erl 2> "$t/erl.log"; then
@@ -717,6 +753,7 @@ if command -v "$erl" > /dev/null && reads erlang "$("$erl" -noshell -eval 'io:fo
 else
     skip "erlang: no erl (ERL=path/to/erl)"
 fi
+section=node
 node=${NODE:-node}
 if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null)" 22; then
     # V8's heap walked page by page; each object by its constructor's name, from V8's postmortem constants
@@ -758,6 +795,7 @@ if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null
 else
     skip "node: no node (NODE=path/to/node)"
 fi
+section=stack
 if ${CC:-cc} -g -O0 -fno-omit-frame-pointer -pthread -o "$t/toy-stack" toys/stack.c 2> "$t/stack.log"; then
     # a stack frame by frame: each function's a chunk, its variables by name from the debug info, its saved
     # frame pointer and where it returns to; and the heap typed from a variable in a frame (the list has no
@@ -811,6 +849,7 @@ if ${CC:-cc} -g -O0 -fno-omit-frame-pointer -fno-stack-clash-protection -pthread
 else
     skip "stack: toys/stacks_cut.c did not build"
 fi
+section=dotnet
 if command -v dotnet > /dev/null && reads dotnet "$(dotnet --list-runtimes 2>/dev/null | grep -o 'NETCore.App 8\.' | head -1 | grep -o 8 || dotnet --version 2>/dev/null)" 8 8 &&
     cp -r toys/dotnet "$t/dotnet" &&
     DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 dotnet build -c Release -o "$t/dotnet/out" "$t/dotnet" > "$t/dotnet.log" 2>&1; then
@@ -855,6 +894,7 @@ if command -v dotnet > /dev/null && reads dotnet "$(dotnet --list-runtimes 2>/de
 else
     skip "dotnet: no .NET SDK (or the toy did not build)"
 fi
+section=rust
 if command -v rustc > /dev/null; then
     printf 'fn main() { let v: Vec<String> = (0..100).map(|i| i.to_string()).collect(); println!("{}", v.len()); }\n' > "$t/toy.rs"
     rustc -o "$t/toy-rs" "$t/toy.rs" 2>/dev/null
@@ -1018,6 +1058,7 @@ else
     skip "rust: no rustc"
 fi
 
+section=index
 edges=$(field e | wc -l)
 check "index: pointers between chunks are edges (got $edges)" '[ "$edges" -gt 5000 ]'
 check "index: and mentions, marked as guesses" '[ "$(field r | grep -c "${tab}g$")" -gt 5000 ]'
@@ -1157,6 +1198,7 @@ awk "$owner"' FNR == 1 { next }
 tail -n +2 "$t/d5" | grep -v "^lopan$tab" | sort > "$t/whole"
 check "delta: the first with the delta applied is the whole index, line for line" 'cmp -s "$t/applied" "$t/whole"'
 
+section=views
 # deltas, applied as a window applies them, are the whole index after every look (a mark drops a node's
 # records: they must come along, or the node loses its box and is drawn anywhere)
 if command -v python3 > /dev/null; then
@@ -1316,6 +1358,7 @@ if command -v python3 > /dev/null; then
     check "fields: by its debug info, a chunk's type and its members: by where it was made, or a typed pointer ($out)" '[ -z "$out" ]'
 fi
 
+section=dwarf
 # line numbers from debug info, by themselves: as addr2line says them, for each address of the toy's code; and
 # tables that are broken, under the sanitizers
 if command -v addr2line > /dev/null && command -v objcopy > /dev/null && command -v objdump > /dev/null &&
@@ -1390,6 +1433,7 @@ else
     skip "unwind: no readelf and objcopy, no compiler with the sanitizers, or another machine"
 fi
 
+section=grains
 # the source describes itself: its grains, switched in place (the same program); news for the log
 {
     msg open "$toy${tab}address"
@@ -1444,8 +1488,8 @@ if [ -x dist/toy-go ]; then
         'grep -aq "^say${tab}\.${tab}shown \*\*by address\*\*" "$t/fwire" && ! grep -aq "^n${tab}site-" "$t/fwire"'
 fi
 
-# a program's variables and their types, as its debug info has them (Dwarf_Globals), for C and, if there is a go, for Go
-globals_srcs=$(sed -n 's/^base *:= "\(.*\)"$/\1/p; s/^archs *:= "\(.*\)"$/\1/p' justfile; ls src/heap_*.c | grep -v bpf.bpf)
+section=walked
+# what of a program's memory is read and found, each by itself
 if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/ends_attached.c $globals_srcs -rdynamic -ldl -lm \
     -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/ends-attached" 2> "$t/ends-attached.log"; then
     out=$("$t/ends-attached" 2>&1)
@@ -1482,6 +1526,7 @@ if heaps_built; then
 else
     skip "attach: heaps in several pieces: the test did not build ($(grep error "$t/heaps.log" | head -1))"
 fi
+section=halt
 # the program held, every thread of it, and let go (heap_halt.c); then as a window's pause asks for it
 if ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/halt.c $globals_srcs -rdynamic -ldl -lm \
     -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/halt" 2> "$t/halt.log"; then
@@ -1496,13 +1541,6 @@ if command -v python3 > /dev/null && ${CC:-cc} -g -O1 -o "$t/moving" toys/moving
     check "halt: a pause that asks for it holds the program; its map stays, a value can be written, it goes on ($out)" '[ -z "$out" ]'
 else
     skip "halt: over the protocol (no python3, or toys/moving.c did not build)"
-fi
-if ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/untouched.c $globals_srcs -rdynamic -ldl -lm \
-    -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/untouched" 2> "$t/untouched.log"; then
-    out=$("$t/untouched" 2>&1)
-    check "attach: a program stays as it is: no page tables for what it never touched, a guard page is no swap ($out)" '[ -z "$out" ]'
-else
-    skip "attach: what a program never touched: the test did not build ($(grep error "$t/untouched.log" | head -1))"
 fi
 # halted in the very call that meets a condition, before a free is done and before the program has a new block
 if ${CC:-cc} -std=c11 -g -O1 -fno-omit-frame-pointer -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/when.c $globals_srcs -rdynamic -ldl -lm -lpthread \
@@ -1520,6 +1558,16 @@ if command -v python3 > /dev/null &&
 else
     skip "halted at what happens in memory (no python3, or no compiler: $(head -1 "$t/cache.err" 2> /dev/null))"
 fi
+section=walked
+if ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/untouched.c $globals_srcs -rdynamic -ldl -lm \
+    -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/untouched" 2> "$t/untouched.log"; then
+    out=$("$t/untouched" 2>&1)
+    check "attach: a program stays as it is: no page tables for what it never touched, a guard page is no swap ($out)" '[ -z "$out" ]'
+else
+    skip "attach: what a program never touched: the test did not build ($(grep error "$t/untouched.log" | head -1))"
+fi
+section=dwarf
+# a program's variables and their types, as its debug info has them (Dwarf_Globals), for C and, if there is a go, for Go
 if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/globals.c $globals_srcs -rdynamic -ldl -lm \
     -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/globals" 2> "$t/globals.log"; then
     ${CC:-cc} -g -O1 tests/globals/a.c tests/globals/b.c -o "$t/globals-c"
@@ -1558,6 +1606,7 @@ else
     skip "globals: it could not be built ($(grep -m1 error "$t/globals.log"))"
 fi
 
+section=tight
 # how tight chunks lie (heap_spread.c): made-up groups against a slow count, and lists laid out on purpose, which say it themselves
 if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/spread.c $globals_srcs -rdynamic -ldl -lm \
     -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/spread" 2> "$t/spread.log" &&
@@ -1569,6 +1618,7 @@ else
     skip "spread: it could not be built ($(grep -m1 error "$t/spread.log"))"
 fi
 
+section=grains
 # the grain and the selection changed a hundred times at random: every answer comes, and it ends with 0
 # (under the sanitizers: nothing made for a grain or a selection leaks, or is used after the next)
 if command -v python3 > /dev/null; then
@@ -1578,6 +1628,7 @@ else
     skip "grains: changed at random (no python3)"
 fi
 
+section=index
 # `index` shows every chunk, and goes out as it is made: it takes some of what the map is long, and not many times that
 cat > "$t/many.c" << 'C'
 #include <stdio.h>
@@ -1610,6 +1661,7 @@ else
     skip "index: what it takes (no python3, or no compiler: $(head -1 "$t/many.err" 2> /dev/null))"
 fi
 
+section=types
 # an array of very many pointers is followed to its end, wherever it lies
 if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g toys/table.c -o "$t/table" 2> "$t/table.err"; then
     out=$("$hp" index --after 3000 --types "$t/table" 2> /dev/null | awk -F"$tab" '$1 == "type" && $9 == "item" { print $4 }')
@@ -1733,6 +1785,7 @@ else
     skip "texts: (no python3, or no compiler: $(head -1 "$t/texts.err" 2> /dev/null))"
 fi
 
+section=sites
 # without symbols a function has no name, but it is one all the same: two calls of malloc in it are one call site
 if command -v strip > /dev/null; then
     cat > "$t/two.c" << 'END'
@@ -1779,6 +1832,7 @@ if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -fno-omit-frame-pointer -o "$t/nofile" t
         'grep -q "^n${tab}site-nofile[.]dll+$(printf %x $((page + behind)))${tab}[.]${tab}.*  500 B, 5 chunks" "$t/nofile.index"'
 fi
 
+section=types
 # (its objects' shares are of what is on the map: malloc's live bytes are less than them, and every bar was full)
 {
     msg open "$(dirname "$toy")/toy-typed${tab}type"
@@ -1790,6 +1844,7 @@ fi
     END { print (n > 1 && most > 0 && sum <= 1.01 ? "fine" : "not") }' > "$t/shares"
 check "by type: the stats panel's shares are parts of one whole ($(tr '\n' ' ' < "$t/shares"))" 'grep -qx fine "$t/shares"'
 
+section=dwarf
 # debug info and symbols that were taken out of the program and stand in a file beside it are read as if they were in it, by its build
 # id or its checksum; a file that isn't the program's is not
 if command -v objcopy > /dev/null; then
@@ -1848,6 +1903,7 @@ else
     skip "debug info in a file beside the program (no objcopy)"
 fi
 
+section=grains
 # what is chosen in one grain is marked in the next; what can't be had says why
 if command -v python3 > /dev/null && ${CC:-cc} -O1 -g -fno-omit-frame-pointer toys/bank.c -o "$t/bank" 2> "$t/bank.err" &&
     ${CC:-cc} -O1 -fno-omit-frame-pointer toys/bank.c -o "$t/bank-plain"; then
@@ -1855,6 +1911,7 @@ if command -v python3 > /dev/null && ${CC:-cc} -O1 -g -fno-omit-frame-pointer to
     check "lit: what is chosen in one grain is marked in the next, and a grain that can't be had says what is missing ($out)" '[ -z "$out" ]'
 fi
 
+section=tight
 # how tight things lie: the map's numbers and words against the addresses
 if command -v python3 > /dev/null && ${CC:-cc} -O1 -g -fno-omit-frame-pointer toys/bank.c -o "$t/bank" 2> "$t/bank.err" &&
     ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer toys/shape.c -o "$t/tight-shape"; then
@@ -1862,6 +1919,7 @@ if command -v python3 > /dev/null && ${CC:-cc} -O1 -g -fno-omit-frame-pointer to
     check "tight: by type as by call site and as the addresses say, and how far a shape's links lead ($out)" '[ -z "$out" ]'
 fi
 
+section=ghc
 # which lines made a Haskell program's values, by GHC's table of places if it has one (`just toy-hs`)
 if [ -x "$dist/toy-hs-types-map" ] && command -v python3 > /dev/null &&
     ${CC:-cc} -std=c11 -fPIC -shared -fvisibility=hidden -Isrc tests/ghc_rt.c -o "$t/ghc-told.so" 2> "$t/ghc-told.err"; then
@@ -1881,6 +1939,7 @@ else
     skip "haskell: who made it (just toy-hs builds the programs)"
 fi
 
+section=badreads
 # every runtime that was there above, with reads that fail or bring something else, as of a program that ends or writes
 # meanwhile: heappopotamus comes to its end by itself, whatever it read
 if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -O1 -fPIC -shared tests/badreads.c -ldl -o "$t/badreads.so" 2> "$t/badreads.err"; then
@@ -1900,6 +1959,7 @@ else
     skip "reads that fail (no python3, or no compiler: $(head -1 "$t/badreads.err" 2> /dev/null))"
 fi
 
+section=python
 # a Python heap by type (3.12 to 3.14), against a program whose numbers are known
 if command -v python3 > /dev/null && python3 -c 'import sys; sys.exit(not (3, 12) <= sys.version_info < (3, 15))'; then
     out=$(python3 tests/py_types.py "$hp" "$(command -v python3)" 2>&1)
@@ -1935,6 +1995,7 @@ else
     skip "python by type (no python3 of 3.12 to 3.14)"
 fi
 
+section=refresh
 # refresh brings the view and answers with the news after its first line
 {
     msg open "$toy${tab}address"
@@ -2215,7 +2276,11 @@ else
     skip "lopan: the map in a window (LOPAN_APP=path/to/lopan-app)"
 fi
 
-echo "how long, in seconds, by section: $(awk -F"$tab" '{ s[$2] += $1; all += $1 } END { for (k in s) printf "%s %d, ", k, s[k]; print "all " all }' "$t/times")"
+section=end
+spent="how long, in seconds, by section: $(awk -F"$tab" '{ s[$2] += $1; all += $1 } END { for (k in s) printf "%s %d, ", k, s[k]; print "all " all }' "$t/times")"
+echo "$spent"
+# (a note on the run: that can be read without the log)
+[ -z "${GITHUB_ACTIONS:-}" ] || echo "::notice title=$(uname -m)::$spent"
 sort -rn "$t/times" | head -40 | cut -c1-150 | sed 's/^/  /'
 echo "$((checks - fails)) of $checks passed${skipped:+; not checked: $skipped}"
 [ "$fails" = 0 ] || echo "failed:$failed"

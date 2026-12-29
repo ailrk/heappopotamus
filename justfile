@@ -149,6 +149,7 @@ debug: (tap "-O0 -g") toy bpf (runtimes "-g -O0 -fsanitize=address,undefined -fn
 
 # end to end: the toy's map, and the protocol as lopan speaks it. dist/ is left as `just build` makes
 # it, passed or failed: what is looked at from there is never the sanitizers' build
+# (a part of it: `ONLY="go badreads" just test`; `python3 tests/parts.py BASE` names those that the changes since BASE touch)
 test: debug props search asked
     #!/bin/sh
     sh tests/run.sh dist
