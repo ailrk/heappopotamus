@@ -1324,7 +1324,7 @@ internal String8 v8_value(V8Say *s, u64 w) {
         String8 nm = v8_function_name(s, w);
         return Str8F(a, "function %.*s", Str8Expand(nm.size ? nm : Str8Lit("(anonymous)")));
     }
-    return v8_map_name(s, v8_word(s->p, v, w - 1, &ok) - 1);
+    return Str8Copy(a, v8_map_name(s, v8_word(s->p, v, w - 1, &ok) - 1)); /* (the names go with the pages) */
 }
 
 internal void v8_describe(Proc *p, Chunk const *chunks, u8 *const *bytes, u32 const *got, u32 n, Arena *arena,
@@ -2931,11 +2931,20 @@ internal Arena *v8_open(Proc *p, Arena *arena, V8Heap *h) {
         return 0;
     Arena *aside = ArenaAlloc(GB(64));
     if (!v8_heap_seen(p, v, aside, h)) {
+        v8_pages_forget(v);
         ArenaRelease(aside);
         return 0;
     }
     h->say.arena = arena;
     return aside;
+}
+
+/* All is told in the arena of who asked: the pages, as big as the heap, are let go */
+internal void v8_close(V8Heap const *h, Arena *aside) {
+    if (!aside)
+        return;
+    v8_pages_forget(h->v);
+    ArenaRelease(aside);
 }
 
 internal b32 v8_is_of(V8Heap const *h, u32 object, String8 key) {
@@ -2951,8 +2960,7 @@ internal u32 v8_values(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String
     for (u32 i = 0; aside && i < h.count && told < max; i++)
         if (v8_is_of(&h, i, key) && !(skip && skip--))
             out[told++] = v8_tell(&h, i, b_true);
-    if (aside)
-        ArenaRelease(aside);
+    v8_close(&h, aside);
     return told;
 }
 
@@ -2981,8 +2989,7 @@ internal b32 v8_value_at(Proc *p, Chunk const *chunks, u32 n, Arena *arena, Stri
     u32 at = aside ? v8_again(&h, key, addr, mark, when) : V8_NONE;
     if (at != V8_NONE)
         *out = v8_tell(&h, at, b_true);
-    if (aside)
-        ArenaRelease(aside);
+    v8_close(&h, aside);
     return at != V8_NONE;
 }
 
@@ -3022,8 +3029,7 @@ internal String8 v8_value_whole(Proc *p, Chunk const *chunks, u32 n, Arena *aren
             OutRelease(&o);
         }
     }
-    if (aside)
-        ArenaRelease(aside);
+    v8_close(&h, aside);
     return text;
 }
 
@@ -3077,7 +3083,7 @@ internal u32 v8_held_by(Proc *p, Chunk const *chunks, u32 n, Arena *arena, u64 a
         }
         found++;
     }
-    ArenaRelease(aside);
+    v8_close(&h, aside);
     return found;
 }
 
@@ -3105,6 +3111,7 @@ internal b32 v8_types(Proc *p, Chunk const *chunks, u32 n, Arena *arena, HeapTyp
     if (!v8_heap_seen(p, v, aside, &h) || v->cut) {
         if (v->cut)
             out->never = Str8Lit("its heap has more than 1 GB, and that is not read by type yet");
+        v8_pages_forget(v);
         ArenaRelease(aside);
         return b_false;
     }
