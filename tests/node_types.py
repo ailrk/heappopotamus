@@ -165,6 +165,28 @@ def held():
     expect(f"held.js: 300 of each of {len(classes)} classes", len(classes) > 9 and not off, off)
 
 
+def threads():
+    """what each thread that runs JavaScript has, new as it is: each has a heap of its own"""
+    for turn in range(3):
+        out = subprocess.run([hp, "index", "--after", "3000", "--types", node, "workers.js"], cwd=shop, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                             errors="replace", env=dict(os.environ, XDG_STATE_HOME=state, XDG_CONFIG_HOME=state)).stdout
+        ours = {f[10]: (int(f[3]), int(f[5])) for f in (l.split(T) for l in out.split(NL)) if f[0] == "type" and len(f) == 11}
+        got = {c: ours.get(f"workers.js:{c}") for c in ("InMain", "InWorker")}
+        expect(f"workers.js: what is kept in two threads, turn {turn}", set(got.values()) == {(4000, 0)}, got)
+
+
+def many_shapes():
+    """any number of shapes of plain objects takes no room from the classes that come after them"""
+    s = Session("shapes.js")
+    for _ in range(20):
+        time.sleep(0.7)
+        s.look()
+        if "type/shapes.js:Late" in s.nodes:
+            break
+    expect("shapes.js: a class that came after 40,000 shapes", "  x5,000  " in s.nodes.get("type/shapes.js:Late", ""), [l for l in s.nodes.values() if "  x" in l][:8])
+    s.end()
+
+
 def beside_much():
     """whose a plain object is doesn't go by how much else there is: the program's own beside a package of 20,000 functions, and one of
     many files"""
@@ -257,6 +279,8 @@ values()
 gaps()
 after_collections()
 held()
+threads()
+many_shapes()
 beside_much()
 for_long()
 of_a_cache(0)
