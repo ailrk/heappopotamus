@@ -23,6 +23,11 @@
  * allocation after it came out, so an address is always freed in the ring
  * before it is given out again, whichever threads did it.
  *
+ * It can be halted in a call (TapAsk): the tap decides nothing. A call that may be the one looked for waits, once its event
+ * is written, until the reader has taken it (`tail` is past it); and if `halt` is set by then, it waits on, and so does
+ * every other thread at its next call, before it writes anything. So no block comes or goes from there on. A free waits
+ * before the memory goes back, an allocation before the program has the address.
+ *
  * $HEAPPOPOTAMUS_FD is the ring's descriptor, and what else the tap is told
  * (tap.c); it takes the variable out before the program begins.
  */
@@ -30,7 +35,7 @@
 #include "base_types.h"
 
 #define TAP_MAGIC   0x74707068u /* "hppt" */
-#define TAP_VERSION 4
+#define TAP_VERSION 5
 #define TAP_FRAMES  8 /* return addresses kept per event: the tap's own first */
 
 enum {
@@ -60,6 +65,15 @@ typedef struct {
     u64 frames[TAP_FRAMES];
 } TapEvent;
 
+/* which calls wait for the reader's word. Changed while the program runs: `kinds` is 0 while the rest is written */
+#define TAP_ASK_SIZES 16
+typedef struct {
+    u32 kinds;      /* a bit for each of Tap_Alloc and Tap_Free; 0: none waits */
+    u32 size_count; /* an allocation of one of `sizes`; 0: of any */
+    u64 sizes[TAP_ASK_SIZES];
+    u64 addr; /* the free of this one; 0: of any */
+} TapAsk;
+
 typedef struct {
     u32 magic, version;
     u64 cap;      /* events in the ring: a power of two */
@@ -70,7 +84,12 @@ typedef struct {
     u64 waits;  /* how often a writer found the ring full */
     u32 others; /* how many times it went on in another program (Tap_Another): counted once that is in the ring */
     u32 meant;  /* the process that was started, whatever program runs in it: no other's tap takes the ring */
-    u8 pad0[56];
+    TapAsk ask;
+    u32 halt;     /* 1: nobody goes on, by the reader's word */
+    u32 halt_tid; /* the thread whose call it was; 0: it hasn't said so yet */
+    u64 halt_at;  /* that event's number + 1 */
+    u32 asleep;   /* the reader sleeps: whoever waits for it wakes it (a futex) */
+    u8 pad0[60];
     u64 head; /* the next slot to take (writers) */
     u8 pad1[56];
     u64 tail; /* the next slot to read (the reader) */

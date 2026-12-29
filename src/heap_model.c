@@ -15,9 +15,14 @@
 #define _GNU_SOURCE
 #include "arch.h"
 #include "heap.h"
+#include "heap_when.h"
 
+#include <linux/futex.h>
 #include <pthread.h>
+#include <sched.h>
+#include <sys/syscall.h>
 #include <time.h>
+#include <unistd.h>
 
 /* The chunks one after another, in no order, and where each is by its address: open addressing, linear probing. (A slot is of
  * 8 bytes, not a chunk's 40: three to seven in ten are free) */
@@ -55,6 +60,9 @@ struct Model {
     u64 lost_told;                /* events lost, in all, as last told (Model_Lost) */
     void (*up_to_now)(void *ctx); /* no ring: how whoever feeds it takes all the program has done (Model_FedBy) */
     void *fed_ctx;
+    When *when; /* what the program is to be halted at; 0: nothing */
+    WhenMet met;
+    b32 halted; /* it stands, by `met` */
     ChunkTable chunks;
     StackTable stacks;
     Arena *mapped_arena; /* the program's own mappings, one after another: addr, size, born, stack */
@@ -252,6 +260,18 @@ internal void mapped_cut(Model *m, u64 addr, u64 len) {
     }
 }
 
+/* (the lock is held, and the event isn't given back to the tap yet: whoever made it waits there) */
+internal void model_halt(Model *m, WhenMet const *met) {
+    TapRing *r = m->ring;
+    if (m->halted) /* (one thread was told before; this one stands at its next call) */
+        return;
+    m->halted = b_true;
+    m->met = *met;
+    __atomic_store_n(&r->halt_tid, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&r->halt_at, r->tail + 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&r->halt, 1, __ATOMIC_RELEASE);
+}
+
 /* (the lock is held) */
 internal void model_forget(Model *m) {
     chunks_forget(&m->chunks);
@@ -275,6 +295,10 @@ internal void model_take(Model *m, TapEvent *e) {
     if (kind == Tap_Another) {
         model_forget(m);
         m->others++;
+        /* (its functions lie elsewhere, and its blocks: what was asked for the one before says nothing here) */
+        __atomic_store_n(&m->ring->ask.kinds, 0, __ATOMIC_RELEASE);
+        When_Release(m->when);
+        m->when = 0;
         return;
     }
     st->events++;
@@ -329,11 +353,22 @@ internal void model_take(Model *m, TapEvent *e) {
             st->live_bytes -= was.size;
         }
         chunks_put(&m->chunks, c);
+        WhenMet met;
+        if (m->when && When_Alloc(m->when, c.addr, c.size, &s, &met))
+            model_halt(m, &met);
         st->allocs++;
         st->live++;
         st->live_bytes += c.size;
     } else if (kind == Tap_Free) {
         Chunk was = chunks_take(&m->chunks, e->addr);
+        if (m->when) {
+            WhenMet met;
+            Stack here = { .nframes = Min(e->nframes, (u32)TAP_FRAMES) };
+            MemCopy(here.frames, e->frames, here.nframes * sizeof(u64));
+            Stack const *made = was.addr ? &m->stacks.stacks[was.stack] : 0;
+            if (When_Free(m->when, e->addr, &here, made, was.size, &met))
+                model_halt(m, &met);
+        }
         st->frees++;
         if (was.addr) {
             st->live--;
@@ -344,9 +379,28 @@ internal void model_take(Model *m, TapEvent *e) {
     }
 }
 
+/* Nothing to be taken: for a millisecond. While calls wait for our word (TapAsk) they wake us, and for a moment after the
+ * last event it isn't even slept */
+internal void nap(TapRing *r, u64 tail, u64 *idle) {
+    struct timespec ts = { 0, 1000000 };
+    if (!__atomic_load_n(&r->ask.kinds, __ATOMIC_RELAXED)) {
+        nanosleep(&ts, 0);
+        return;
+    }
+    if (++*idle < 400) {
+        sched_yield();
+        return;
+    }
+    __atomic_store_n(&r->asleep, 1, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&r->ev[tail & (r->cap - 1)].seq, __ATOMIC_SEQ_CST) != tail + 1)
+        syscall(SYS_futex, &r->asleep, FUTEX_WAIT, 1, &ts, 0, 0);
+    __atomic_store_n(&r->asleep, 0, __ATOMIC_RELAXED);
+}
+
 internal void *model_main(void *arg) {
     Model *m = (Model *)arg;
     TapRing *r = m->ring;
+    u64 idle = 0;
     while (!__atomic_load_n(&m->stop, __ATOMIC_ACQUIRE)) {
         __atomic_store_n(&r->beat_ms, now_ms(), __ATOMIC_RELAXED);
         u32 taken = 0;
@@ -365,10 +419,10 @@ internal void *model_main(void *arg) {
             m->stats.version++;
         m->stats.waits = __atomic_load_n(&r->waits, __ATOMIC_RELAXED);
         pthread_mutex_unlock(&m->lock);
-        if (!taken) {
-            struct timespec ts = { 0, 1000000 }; /* a millisecond */
-            nanosleep(&ts, 0);
-        }
+        if (taken)
+            idle = 0;
+        else
+            nap(r, tail, &idle);
     }
     return 0;
 }
@@ -454,9 +508,63 @@ void Model_Lost(Model *m, u64 lost) {
     pthread_mutex_unlock(&m->lock);
 }
 
+b32 Model_HaltWhen(Model *m, WhenCond const *conds, u32 count) {
+    TapRing *r = m->ring;
+    if (!r || !m->threaded)
+        return b_false;
+    When *w = count ? When_Make(conds, count) : 0, *was;
+    TapAsk ask = { 0 };
+    pthread_mutex_lock(&m->lock);
+    /* (first the tap, then what lives: what comes between waits for the lock with the reader) */
+    __atomic_store_n(&r->ask.kinds, 0, __ATOMIC_SEQ_CST);
+    if (w) {
+        for (u32 i = 0; i < m->chunks.count; i++)
+            When_There(w, &m->stacks.stacks[m->chunks.chunks[i].stack], m->chunks.chunks[i].size);
+        When_Asks(w, &ask);
+        MemCopy((u8 *)&r->ask + sizeof(ask.kinds), (u8 *)&ask + sizeof(ask.kinds), sizeof(ask) - sizeof(ask.kinds));
+    }
+    was = m->when;
+    m->when = w;
+    __atomic_store_n(&r->ask.kinds, ask.kinds, __ATOMIC_SEQ_CST);
+    pthread_mutex_unlock(&m->lock);
+    When_Release(was);
+    return b_true;
+}
+
+b32 Model_Halted(Model *m, WhenMet *met, u32 *tid) {
+    pthread_mutex_lock(&m->lock);
+    b32 halted = m->halted;
+    if (halted && met)
+        *met = m->met;
+    if (tid)
+        *tid = halted ? __atomic_load_n(&m->ring->halt_tid, __ATOMIC_ACQUIRE) : 0;
+    pthread_mutex_unlock(&m->lock);
+    return halted;
+}
+
+void Model_GoOn(Model *m) {
+    pthread_mutex_lock(&m->lock);
+    if (m->halted) {
+        m->halted = b_false;
+        __atomic_store_n(&m->ring->halt, 0, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&m->lock);
+}
+
+u64 Model_WhenLive(Model *m, u32 cond) {
+    pthread_mutex_lock(&m->lock);
+    u64 live = m->when ? When_Live(m->when, cond) : 0;
+    pthread_mutex_unlock(&m->lock);
+    return live;
+}
+
 void Model_Stop(Model *m) {
     if (!m)
         return;
+    if (m->ring && m->threaded) { /* (nobody is to wait for a word that doesn't come) */
+        Model_HaltWhen(m, 0, 0);
+        Model_GoOn(m);
+    }
     __atomic_store_n(&m->stop, b_true, __ATOMIC_RELEASE);
     if (m->threaded)
         pthread_join(m->thread, 0);

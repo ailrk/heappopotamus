@@ -12,7 +12,7 @@ proc hold halt model walk bpf alloc names helper unwind lines out elf | Source_ 
 copies | Proc_ Model_ Source_ Look_ Watch_ Map_ Types_ Dwarf_ Runtime_
 look memory held shape spread whose | Map_ Types_ Dwarf_ Source_
 search | Source_ Look_ Watch_ Map_ Types_ Dwarf_ Runtime_
-same | Proc_ Model_ Bpf_ Source_ Look_ Watch_ Map_ Types_ Dwarf_ Dw_ Runtime_ Rt_
+same when | Proc_ Model_ Bpf_ Source_ Look_ Watch_ Map_ Types_ Dwarf_ Dw_ Runtime_ Rt_
 source | Map_ Types_ Proc_ Model_ Dw_ Watch_
 dwarf runtime | Look_ Watch_ Map_ Types_
 dwarf_read | Proc_ Look_ Watch_ Map_ Types_ Runtime_
