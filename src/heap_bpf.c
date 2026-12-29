@@ -539,7 +539,8 @@ Bpf *Bpf_Begin(Proc *p, Model *m, Arena *arena, WalkStats *walked, String8 *erro
         return 0;
     ArenaTemp t = ScratchGet(&arena, 1);
     if (!Proc_Pause(p)) {
-        *error = Str8F(arena, "process %d could not be paused to read its heap", Proc_Pid(p));
+        *error = Str8F(arena, "process %d could not be paused to read its heap: %.*s", Proc_Pid(p),
+                       Str8Expand(Proc_WhyNotPaused(p)));
         ScratchRelease(t);
         Bpf_Detach(b);
         return 0;

@@ -133,11 +133,12 @@ Proc *Proc_Attach(i32 pid, Arena *arena, String8 *error);
  * called Proc_Start, the first: they wait for that one's children */
 void Proc_Stop(Proc *p);
 b32 Proc_Attached(Proc *p);
-/* stopped (SIGSTOP, every thread), and going again: for a look that must not change under it. False if it
- * would not stop. One its user had stopped already (Ctrl-Z, a debugger beside it) is left stopped by
- * Proc_Resume: only what Proc_Pause stopped is started again */
+/* held (Halt_Begin, every thread), and going again: for a look that must not change under it. False if it would not stop:
+ * Proc_WhyNotPaused. One that stood still already (its user's Ctrl-Z, a debugger beside it, a longer pause) is left so by
+ * Proc_Resume: only what Proc_Pause stopped goes on */
 b32 Proc_Pause(Proc *p);
 void Proc_Resume(Proc *p);
+String8 Proc_WhyNotPaused(Proc *p);
 
 /* A program held, every thread of it, until it is let go: heap_halt.c. It goes on by itself if heappopotamus ends, however
  * that happens, and `for_ms` after it was last said that it is still wanted (Halt_Longer). 0, with *error: it couldn't be

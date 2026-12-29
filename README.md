@@ -135,17 +135,15 @@ Know this before you attach to a server that is at work. What the system
 has moved to swap stays there, but for the pages with small chunks: each has
 malloc's own notes in it, so they come back once, as you attach, and
 heappopotamus says how much that was. `by type`, `shape` and a runtime's own
-heap bring back what they read. A program
-running in a terminal is stopped as Ctrl-Z would stop it, so its shell
-may put it in the background, where Ctrl-C no longer reaches it and it
-waits if it reads the terminal: `fg` there brings it back. The same
-happens, for a moment, when you change a value. If
-heappopotamus is ended in between it starts the program again first;
-only a `kill -9` of heappopotamus can leave it stopped (`kill -CONT
-PID` starts it). A stop and a start are signals to the program: a wait
-of its own (`epoll_wait`, `read`, `sleep`) may end early with `EINTR`,
-and a handler it has for `SIGCONT` runs. Programs are written to take
-that; one that treats `EINTR` as a fault may give up.
+heap bring back what they read. It stands
+still as under a debugger, not as after Ctrl-Z, so its shell notices
+nothing and the program stays in the foreground. The same happens, for a
+moment, when you change a value. If heappopotamus ends in between, however
+that happens, the program goes on. A program that runs under a debugger or
+`strace` can't be held a second time: heappopotamus says who has it, and
+doesn't attach or write. A wait of the program's own (`epoll_wait`)
+may end early with `EINTR`. Programs are written to take that; one that
+treats `EINTR` as a fault may give up.
 
 Attaching slows down programs that allocate a lot: each `malloc` and
 `free` pair costs about 3 µs while the map is open (190 million pairs a
