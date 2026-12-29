@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "heap_rt.h"
 #include "arch.h"
+#include "read_threads.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -1567,21 +1568,42 @@ internal u64 heap_stamp(Proc *p, Dn *d) {
     return stamp | 1;
 }
 
+/* Waits for the end of a collection: of the one that is at work, else of the next. Then the heap is as small as it gets, as
+ * what is new is just taken out of it, and the time to the next one is all there yet. Not for long: none may come */
+internal void wait_collected(Proc *p, Dn *d, u64 until) {
+    enum {
+        LOOK_US = 60,
+        MOST_MS = 120
+    };
+    u64 most = Min(OS_NowMs() + MOST_MS, until), begun = collection_number(p, d) >> 2;
+    for (b32 at_work = b_false; !is_late(most); usleep(LOOK_US)) {
+        b32 now = !heap_stamp(p, d);
+        if (!now && (at_work || collection_number(p, d) >> 2 != begun))
+            return;
+        at_work = now;
+    }
+}
+
 /* All of the heap's bytes as they were at one moment, as far as that can be had of a program that runs: read, and read again
  * if a collection came between. false: they can't be had now; or, *much then its size, there are too many */
 #define ROOM_MOST (512ull << 20) /* of a bigger heap no two copies are held */
 internal b32 heap_copy(Proc *p, Dn *d, DnHeap *h, Arena *arena, u64 *much) {
     /* (with its objects' places and what each is held by it comes to some half more) */
-    u64 most = Min(memory_free() / 3 * 2, (u64)DN_MOST), until = OS_NowMs() + 200;
+    u64 most = Min(memory_free() / 3 * 2, (u64)DN_MOST), until = OS_NowMs() + 400;
     u8 *room =
         0; /* where the bytes go: the same for each try, so that the system needn't find memory while time counts */
     u64 room_size = 0, last = 0;
-    for (u32 times = 0; times < 12 || !is_late(until); times++) {
+    MemZero(h, sizeof(*h));
+    if (read_segments(p, d, h, arena)) /* (about: it may be changing) */
+        for (u32 i = 0; i < h->seg_count; i++)
+            last += h->segs[i].end - h->segs[i].at + 8;
+    for (u32 times = 0, at_once = 0; (!d->counts && times < 12) || !times || !is_late(until); times++) {
         /* as much as there was at the last try, and some more: it grows as it is read */
         if (last > room_size && last < ROOM_MOST) {
             room_size = last + last / 2;
             room = PushArrayNoZero(arena, u8, room_size);
-            for (u64 k = 0; k < room_size; k += 4096)
+            /* (what is read right after a collection is little; and a try that comes too late has touched the rest) */
+            for (u64 k = 0; k < Min(room_size, (u64)MB(32)); k += 4096)
                 room[k] = 0;
         }
         ArenaTemp t = ArenaTempBegin(arena);
@@ -1599,27 +1621,33 @@ internal b32 heap_copy(Proc *p, Dn *d, DnHeap *h, Arena *arena, u64 *much) {
         }
         if (ok) {
             /* all at once: between two collections there may be a millisecond */
-            u32 n = h->seg_count;
-            u64 *src = PushArrayNoZero(arena, u64, n), at = 0;
-            u8 **dst = PushArrayNoZero(arena, u8 *, n);
-            u32 *want = PushArrayNoZero(arena, u32, n), *got = PushArray(arena, u32, n);
-            u8 *to = all + n * 8 <= room_size ? room : PushArrayNoZero(arena, u8, all + n * 8);
-            for (u32 i = 0; i < n; i++) {
-                src[i] = h->segs[i].at;
-                want[i] = (u32)(h->segs[i].end - h->segs[i].at);
-                dst[i] = to + at;
-                h->segs[i].bytes = dst[i];
-                at += want[i];
+            u32 n = 0, most_pieces = h->seg_count + (u32)(all / READ_PIECE);
+            u64 *src = PushArrayNoZero(arena, u64, most_pieces);
+            u8 **dst = PushArrayNoZero(arena, u8 *, most_pieces);
+            u32 *want = PushArrayNoZero(arena, u32, most_pieces), *got = PushArray(arena, u32, most_pieces);
+            u8 *to = last <= room_size ? room : PushArrayNoZero(arena, u8, last);
+            for (u32 i = 0; i < h->seg_count; i++) {
+                u64 size = h->segs[i].end - h->segs[i].at;
+                h->segs[i].bytes = to;
+                n = read_pieces(h->segs[i].at, to, size, src, dst, want, n);
+                to += size;
             }
-            Proc_ReadMany(p, src, dst, want, got, n);
+            read_threads(p, src, dst, want, got, n);
             for (u32 i = 0; i < n; i++)
                 ok = ok && got[i] == want[i];
         }
         if (ok && read_segments(p, d, &after, arena) && same_segments(h, &after) &&
             (!d->counts || heap_stamp(p, d) == stamp))
             return b_true;
+        /* (just ended, it is still writing its records: nothing was moved, and there is no better time) */
+        b32 settles = stamp && ok && d->counts && collection_number(p, d) == h->when;
         ArenaTempEnd(t);
-        if (times >= 6)
+        at_once = settles ? at_once + 1 : 0;
+        if (d->counts && (!at_once || at_once > 3))
+            wait_collected(p, d, until);
+        else if (d->counts)
+            continue;
+        else if (times >= 6)
             usleep(Min(times - 5, 6u) * 1500 + times * 7);
     }
     return b_false;

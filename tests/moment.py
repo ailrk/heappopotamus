@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """moment.py HEAPPOPOTAMUS SECONDS PROGRAM [ARGS]: a program whose threads replace objects without a pause (toys/churn.py,
-toys/go/churn.go): no row of a type's page may mix two objects, or be of another type. All that an object here has in it says
+toys/go/churn.go, toys/java/churn, toys/dotnet-churn): no row of a type's page may mix two objects, or be of another type. All that an object here has in it says
 its number, and its name the type, too. Prints what is wrong, then how many values were right."""
 import os, random, re, subprocess, sys, tempfile, time
 
@@ -24,7 +24,7 @@ def boxes():
     """the classes' boxes, those the map has by now"""
     ask("refresh", "\n" + "\t".join(["0", "0", "300000", "300000", "9", "", "150"]))
     said = [line.split("\t") for line in ask("index-delta", "0").split("\n")]
-    return {c: f[1] for f in said for c in CLASSES if f[0] == "n" and unescape(f[1]).startswith("type/") and re.search(r"(^|[:/])[\w.:]*[.]" + c + "$", unescape(f[1]))}
+    return {c: f[1] for f in said for c in CLASSES if f[0] == "n" and unescape(f[1]).startswith("type/") and re.search(r"(^|[:/])[\w.:!]*[.]" + c + "$", unescape(f[1]))}
 
 
 ask("open", "\t".join([program[0], "type", *program[1:]]))
