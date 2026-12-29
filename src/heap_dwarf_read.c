@@ -386,6 +386,66 @@ internal int fn_cmp(void const *a, void const *b, void *ctx) {
     return x < y ? -1 : x > y;
 }
 
+/* What several units have in common stands in one of its own (T_partial_unit, as dwz writes it), which may not say its language:
+ * it is that of the units which import it */
+#define LANG_UNSAID 0xffu
+typedef struct {
+    u32 lang;  /* or LANG_UNSAID */
+    u32 first; /* its entries begin there, in DwFile.dies */
+} UnitLang;
+typedef struct {
+    u32 unit, off; /* that unit imports the one at `off` */
+} Import;
+typedef struct {
+    u32 die, of; /* a struct in a unit without a language, and the type whose table of functions it would be */
+} OfTable;
+typedef struct {
+    Arena *arena;
+    UnitLang *units; /* as DwFile.units */
+    Import *imports;
+    OfTable *tables;
+    u32 unit_count, unit_cap, import_count, import_cap, table_count, table_cap;
+} Common;
+
+/* room for one more in a growing array */
+#define COMMON_ADD(c, items, n, cap, Type)                                                                             \
+    ((c)->n == (c)->cap ? ((c)->items = common_grown((c)->arena, (c)->items, sizeof(Type), &(c)->cap)) : (c)->items,   \
+     &(c)->items[(c)->n++])
+internal void *common_grown(Arena *arena, void const *items, usize size, u32 *cap) {
+    u32 more = *cap ? *cap * 2 : 64;
+    u8 *out = PushArrayNoZero(arena, u8, more * size);
+    if (*cap)
+        MemCopy(out, items, *cap * size);
+    *cap = more;
+    return out;
+}
+
+/* which languages the units have that say none. C goes first: what it shares with another language it declared, too */
+internal void common_told(Common *c, DwFile *df) {
+    for (u32 only_c = 1; only_c + 1; only_c--)
+        for (b32 more = b_true; more;) {
+            more = b_false;
+            for (u32 i = 0; i < c->import_count; i++) {
+                u32 lang = c->units[c->imports[i].unit].lang;
+                u32 after = lang == LANG_UNSAID || (only_c && lang)
+                                ? 0
+                                : SortedAfter(df->units, df->unit_count, off, c->imports[i].off);
+                if (!after || c->units[after - 1].lang != LANG_UNSAID)
+                    continue;
+                c->units[after - 1].lang = lang;
+                more = b_true;
+                for (u32 k = c->units[after - 1].first; k < (after < c->unit_count ? c->units[after].first : df->count);
+                     k++) {
+                    df->dies[k].lang = (u8)lang;
+                    df->dies[k].c = !lang;
+                }
+            }
+        }
+    for (u32 i = 0; i < c->table_count; i++)
+        if (Lang_Of(&df->dies[c->tables[i].die])->tables)
+            df->dies[c->tables[i].die].origin = c->tables[i].of;
+}
+
 b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
     MemZero(df, sizeof(*df));
     df->path = path;
@@ -409,6 +469,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
         Abbrev *abbrevs = PushArrayNoZero(t.arena, Abbrev, 1 << 16);
         AbbrevAttr *attrs = PushArrayNoZero(t.arena, AbbrevAttr, 1 << 18);
         u32 unit_cap = 0;
+        Common shared = { .arena = t.arena };
         for (u64 at = 0; ok && at + 11 <= sec.info.size;) {
             u64 cu_at = at, len = GetLE(sec.info.str + at, 4);
             if (len >= 0xfffffff0)
@@ -491,6 +552,9 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
             /* its DIEs; its language, C if it says none */
             u32 depth = 0;
             u32 lang = 0;
+            b32 partial = b_false, lang_said = b_false;
+            UnitLang *its = COMMON_ADD(&shared, units, unit_count, unit_cap, UnitLang);
+            its->first = n;
             for (u64 q = at; q < end;) {
                 u64 die_at = q;
                 u32 code = (u32)uleb(sec.info.str, end, &q);
@@ -508,7 +572,8 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                     .off = (u32)die_at, .tag = (u16)ab->tag, .depth = (u8)Min(depth, 255u), .size = ~0ull, .value = -1
                 };
                 b32 high_offset = b_false, bad = b_false;
-                u32 holder = 0;
+                u32 holder = 0, imports = 0;
+                partial = partial || ab->tag == T_partial_unit;
                 u32 pieces_at = df->piece_count;
                 for (u32 k = 0; k < ab->count && !bad; k++) {
                     AbbrevAttr *aa = &attrs[ab->first + k];
@@ -638,6 +703,9 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                         if (d.value < 0)
                             d.value = (i64)v.u + 1;
                         break;
+                    case 0x18: /* import */
+                        imports = (u32)v.u;
+                        break;
                     case 0x1c: /* const_value (an enumerator's) */
                         d.value = (i64)v.u;
                         break;
@@ -657,6 +725,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                         break;
                     case 0x13: /* language, a unit's */
                         lang = Lang_OfUnit(v.u);
+                        lang_said = b_true;
                         break;
                     }
                 }
@@ -676,10 +745,14 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                 }
                 d.c = !lang;
                 d.lang = (u8)lang;
-                if (Lang_At(lang)->tables && ab->tag == T_struct && holder)
+                b32 of_table = ab->tag == T_struct && holder;
+                if (of_table && Lang_At(lang)->tables)
                     d.origin = holder;
                 if (ab->children)
                     depth++;
+                if (ab->tag == T_imported_unit && imports)
+                    *COMMON_ADD(&shared, imports, import_count, import_cap, Import) =
+                        (Import){ shared.unit_count - 1, imports };
                 if (!tag_kept(ab->tag))
                     continue;
                 if (n == cap) {
@@ -693,12 +766,16 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                 }
                 if (d.name.size)
                     d.name = Str8Copy(a, d.name);
+                if (of_table && partial && !lang_said)
+                    *COMMON_ADD(&shared, tables, table_count, table_cap, OfTable) = (OfTable){ n, holder };
                 dies[n++] = d;
             }
+            its->lang = partial && !lang_said ? LANG_UNSAID : lang;
             at = end;
         }
         df->dies = dies;
         df->count = n;
+        common_told(&shared, df);
         ok = ok && n > 0;
         /* the functions by their start, the globals */
         if (ok) {

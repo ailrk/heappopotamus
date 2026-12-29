@@ -589,13 +589,13 @@ internal String8 library_said(Emit *e, i64 core, u64 off, u64 size) {
 }
 
 /* what lies in room that has no name of its own: `_M_storage.first` is `first`. False: its type isn't known */
-internal b32 emit_room(Emit *e, i64 type, u64 off, String8 path, u32 depth) {
+internal b32 emit_room(Emit *e, Language const *lang, i64 type, u64 off, String8 path, u32 depth) {
     DwFile *df = e->df;
     i64 is = Dw_Strip(df, type);
     if (is < 0)
         return b_false;
     b32 members = (df->dies[is].tag == T_struct || df->dies[is].tag == T_class) && !Lang_IsWhole(df, is);
-    path = Lang_Path(Lang_Of(&df->dies[is]), path);
+    path = Lang_Path(lang, path);
     Dw_EmitType(e, type, off, members && Str8Match(path, Str8Lit("value")) ? Str8(0, 0) : path, depth + 1);
     return b_true;
 }
@@ -647,7 +647,7 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
         if (d->tag == T_struct && (emit_variant(e, t, core, off, path, depth) || emit_go(e, core, off, path)))
             break;
         i64 room_for = Lang_RoomFor(df, core);
-        if (room_for >= 0 && emit_room(e, room_for, off, path, depth))
+        if (room_for >= 0 && emit_room(e, Lang_Of(d), room_for, off, path, depth))
             break;
         if (emit_one_of(e, core, off, path, depth))
             break;
@@ -705,7 +705,7 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
                 continue;
             }
             if (of_member >= 0) {
-                emit_room(e, of_member, off + (u64)place, its_path, depth);
+                emit_room(e, Lang_Of(d), of_member, off + (u64)place, its_path, depth);
                 continue;
             }
             Dw_EmitType(e, Dw_At(df, m->type), off + (u64)place, its_path, depth + 1);
