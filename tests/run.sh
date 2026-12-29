@@ -1505,9 +1505,9 @@ else
 fi
 
 # a heap that takes a while to read by type: the map says how old it is
-if command -v python3 > /dev/null && ${CC:-cc} -g -O1 tests/aged.c -o "$t/aged" 2> "$t/aged.err"; then
+if command -v python3 > /dev/null && ${CC:-cc} -g -O1 -pthread tests/aged.c -o "$t/aged" 2> "$t/aged.err"; then
     out=$(python3 tests/types_age.py "$hp" "$t/aged" 2>&1)
-    check "by type: a map that is old says how old, and nothing goes by in a pause ($out)" '[ -z "$out" ]'
+    check "by type: a map that is old says how old, and a program that ends is read once more, standing still ($out)" '[ -z "$out" ]'
 else
     skip "by type: how old the map is (no python3, or no compiler: $(head -1 "$t/aged.err" 2> /dev/null))"
 fi

@@ -276,6 +276,8 @@ typedef struct {
     b32 marks_told;           /* what changed in the map as it is now, told: asked again, nothing did */
     u64 rate_events, rate_ms; /* events taken and when, at the last stats: events a second since */
     b32 ended_told;           /* the program's end, told */
+    b32 end_read;             /* and that it is being read by type: it is told when that is through */
+    b32 ended_still;          /* it has ended, and its other threads were stopped, for good */
     /* index-delta: what the window was sent last */
     Arena *owners_arena;
     Owners owners;
@@ -861,7 +863,7 @@ internal void session_close(Session *s) {
     MemZero(&s->owners, sizeof(s->owners));
     s->version = 0; /* another program: the next index is whole */
     s->lost_told = 0;
-    s->ended_told = b_false;
+    s->ended_told = s->end_read = s->ended_still = b_false;
     s->kinds_told = b_false;
     MemZero(&s->vis, sizeof(s->vis));
     s->view_new = b_false;
@@ -1034,6 +1036,15 @@ internal b32 session_refresh(Session *s) {
         another_say(s);
         Look_Release(s->look);
         s->look = Look_Take(s->watch);
+        if (s->look->held && s->look->alive && !s->ended_still) {
+            /* Only the thread that ended it waits: the others would run on, and what they get would be taken for what it left.
+             * They stand from here on, as they would have ended then, and what they did so far is taken */
+            s->ended_still = b_true;
+            Proc_Pause(s->proc);
+            Model_Settle(s->model);
+            Look_Release(s->look);
+            s->look = Look_Take(s->watch);
+        }
         unheld_say(s);
     }
     /* By site says most at first sight: who allocated what. But chunks found by walking (a program
@@ -1080,7 +1091,7 @@ internal b32 session_refresh(Session *s) {
     /* asked for by type (as the reader had it last time), and there is nobody to say the types: an empty map says nothing */
     b32 has = b_true;
     if (s->look->count && (s->types_wanted || (s->view == View_Type && !s->types_chosen)))
-        has = Source_Has(s->look, s->proc);
+        has = Source_Has(s->look, s->proc) || (!s->look->alive && Map_TypesRead(s->map)); /* (gone: as it last was) */
     if (s->view == View_Type && !s->types_chosen && s->look->count && (!has || elsewhere.size)) {
         s->types_wanted = b_true;
         s->types_elsewhere = has;
@@ -1159,12 +1170,25 @@ internal b32 session_refresh(Session *s) {
             s->lost_told = lost;
         }
     }
+    MapEnd end = Map_TypesEnd(s->map);
     if (!s->ended_told && (Proc_Held(s->proc) || !Proc_Alive(s->proc))) {
         say(s, Str8Lit("."),
-            Proc_Held(s->proc) ? Str8Lit("the program has ended and waits, its memory as it left it: what is still on "
-                                         "the map was never freed")
-                               : Str8Lit("the program is gone: the map is as it last was"));
+            !Proc_Held(s->proc) ? Str8Lit("the program is gone: the map is as it last was")
+            : end == MapEnd_Reading
+                ? Str8Lit("the program has ended and waits, its memory as it left it, which is read "
+                          "by type once more now. You can close the map meanwhile")
+            : end == MapEnd_Kept ? Str8Lit("the program has ended and waits. By type the map is as it was read last "
+                                           "while the program ran: a language may clear its memory up as it ends")
+                                 : Str8Lit("the program has ended and waits, its memory as it left it: what is "
+                                           "still on the map was never freed"));
         s->ended_told = b_true;
+        s->end_read = end == MapEnd_Reading;
+    } else if (s->end_read && end != MapEnd_Reading && end != MapEnd_None) {
+        s->end_read = b_false;
+        say(s, Str8Lit("."),
+            end == MapEnd_Read ? Str8Lit("its end is read: what is still on the map was never freed")
+                               : Str8Lit("its end could not be read by type: the map is as it was read last while the "
+                                         "program ran"));
     }
     ScratchRelease(t);
     s->built = b_true;
@@ -1177,7 +1201,8 @@ internal b32 session_refresh(Session *s) {
 
 /* something new: events came, or a second has passed while it runs (memory written in place shows only so) */
 internal b32 session_changed(Session *s) {
-    if (!s->built || s->view_new || Map_Pending(s->map) || Proc_Execs(s->proc) != s->execs)
+    if (!s->built || s->view_new || Map_Pending(s->map) || Map_TypesEnd(s->map) == MapEnd_Reading ||
+        Proc_Execs(s->proc) != s->execs)
         return b_true;
     ModelStats st = Model_Stats(s->model);
     if (st.version != s->built_version)
@@ -1281,6 +1306,10 @@ internal void stats_of(Session *s, Arena *arena, Out *o) {
     if (s->bpf)
         stat_row(o, heap, Str8Lit("lost"), Str8F(arena, "%llu", (unsigned long long)Bpf_Lost(s->bpf)), -1, Str8(0, 0),
                  Str8Lit("events the probes' ring had no room for"));
+    String8 old = Map_TypesOld(s->map);
+    if (old.size)
+        stat_row(o, heap, Str8Lit("as it was"), old, -1, Str8Lit("."),
+                 Str8Lit("by type a big heap is read only now and then: so old is what the map shows"));
     /* by type: what all of its memory is made of */
     u32 part_count = 0;
     u64 resident = 0;
@@ -1641,7 +1670,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
                 done = Map_PageWrite(s->map, s->proc, s->model, arena, op[1], op[3], &undo, &message);
             else
                 message = Str8Lit("the program could not be stopped for the write: nothing was written");
-            if (stopped)
+            if (stopped && !s->ended_still)
                 Proc_Resume(s->proc);
         }
         if (done)

@@ -107,6 +107,10 @@ b32 Source_Types(TypeSource const *s, Arena *arena, HeapTypes *out, struct Sprea
     return s->rt ? s->rt->types(s->p, s->chunks, s->count, arena, out) : Dwarf_HeapTypes(&s->debug, arena, out, tight);
 }
 
+b32 Source_Anew(TypeSource const *s) {
+    return !s->rt && Dwarf_HeapAnew(s->p);
+}
+
 u32 Source_Values(TypeSource const *s, Arena *arena, String8 key, u64 skip, u32 max, HeapObject *out) {
     if (!s->values)
         return 0;
