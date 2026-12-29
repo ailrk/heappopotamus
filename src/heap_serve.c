@@ -2159,7 +2159,12 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
                 message = Str8Lit("only a program that is opened with the tap can be halted so");
             } else {
                 done = Halts_Set(s->halts, s->look, arena, op[1], op[3], &undo, &message);
-                Halts_Arm(s->halts, s->look, s->proc);
+                if (!Halts_Arm(s->halts, s->look, s->proc) && done) {
+                    done = b_false;
+                    undo = Str8(0, 0);
+                    message = Str8Lit("what is freed twice can't be told of this program: the kernel let no probe in "
+                                      "where free returns");
+                }
             }
         } else if (Map_IsChoice(op[1]))
             /* (what a chunk is read as: nothing is written into the program) */

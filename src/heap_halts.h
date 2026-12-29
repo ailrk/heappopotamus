@@ -25,8 +25,9 @@ b32 Halts_For(String8 id);
 HaltRow *Halts_Rows(Halts *h, Look *look, Proc *p, Arena *arena, String8 id, u32 *count);
 b32 Halts_IsEdit(String8 edit);
 b32 Halts_Set(Halts *h, Look *look, Arena *arena, String8 edit, String8 text, String8 *undo, String8 *message);
-/* after a look: by which calls the boxes' chunks are known may be known better now. look: 0 as soon as nothing is asked */
-void Halts_Arm(Halts *h, Look *look, Proc *p);
+/* after a look: by which calls the boxes' chunks are known may be known better now. look: 0 as soon as nothing is asked.
+ * b_false: what is freed twice can't be told of this program: that isn't asked for any more, the others are */
+b32 Halts_Arm(Halts *h, Look *look, Proc *p);
 /* it stands: why, in a sentence, and at which box. Once for each halt */
 void Halts_Met(Halts *h, WhenMet const *met, Arena *arena, String8 *why, String8 *place);
 /* that isn't asked for any more (WhenCond.tag). Its box; empty: it wasn't */

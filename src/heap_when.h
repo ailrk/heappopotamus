@@ -65,6 +65,10 @@ typedef struct {
 typedef struct When When;
 When *When_Make(WhenCond const *conds, u32 count);
 void When_Release(When *w);
+/* what the one before knows of blocks that were freed goes over to this one, if both are asked for what is freed twice */
+void When_Remembers(When *w, When *before);
+/* events were lost: what was freed may have been made anew since, and nothing of it is known any more */
+void When_Forget(When *w);
 /* a chunk that lives as the conditions are set: it counts among the living */
 void When_There(When *w, Stack const *stack, u64 size);
 /* what happens, in order. b_true: a condition is met (the first of them, if several are). stands: it can be halted in this call; if
@@ -76,16 +80,16 @@ b32 When_Free(When *w, u64 addr, b32 stands, Stack const *by, Stack const *made,
 void When_Miss(When *w, u32 cond);
 b32 When_Missed(When *w, u32 *tag);
 u64 When_Live(When const *w, u32 cond); /* so many live now of a When_MoreLive's */
-/* which calls may meet one, for the tap: all others needn't wait */
-void When_Asks(When const *w, TapAsk *ask);
+/* which calls may meet one, for the tap: all others needn't wait. b_true: what is freed twice is among it */
+b32 When_Asks(When const *w, TapAsk *ask);
 
 /* A program opened with the tap is halted when one of these is met, in that very call; 0 of them: never. In place of those
- * before. false: nothing can wait there (Model_CanHalt) */
+ * before. false: nothing can wait there (Model_CanHalt), or what is freed twice can't be told there: none is asked for then */
 b32 Model_HaltWhen(Model *m, WhenCond const *conds, u32 count);
 /* Who feeds it (Model_Feed) can let calls wait: `ask` is told which, under the model's lock; false: it couldn't. A call that waits is
  * fed as soon as it is made, and goes on when Model_Feed has returned: by then whoever is told (Model_OnHalt) holds the program,
  * as here nothing else does. 0: it can't */
-void Model_AskedBy(Model *m, b32 (*ask)(void *ctx, TapAsk const *what), void *ctx);
+void Model_AskedBy(Model *m, b32 (*ask)(void *ctx, TapAsk const *what, b32 freed_twice), void *ctx);
 b32 Model_CanHalt(Model *m); /* by one or the other */
 /* Does it stand, and by what? *tid: the thread in whose call that was; 0: it hasn't told yet. Its other threads stand from
  * their next malloc or free on. No other condition is told before it goes on */

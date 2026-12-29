@@ -79,6 +79,7 @@ struct event {
     u32 kind, nframes;
     u64 addr, size, time_ns;
     u64 frames[FRAMES];
+    u64 lost;  /* so many events had found no room before this one */
     u64 waits; /* the thread that waits for the reader's word; 0: none does */
 };
 
@@ -86,6 +87,7 @@ struct pending {
     u64 size, arg; /* realloc: the old pointer; posix_memalign: where the pointer is to be written;
                       mremap: the old address; sbrk: the increment; brk: the address */
     u64 arg2;      /* mremap: the old length */
+    u64 sp;        /* the stack pointer as it began */
     u32 nframes, pad;
     u64 frames[FRAMES];
 };
@@ -144,10 +146,10 @@ struct {
 } pending SEC(".maps");
 
 /* [0]: the process watched (its tgid); [1]: events the ring had no room for;
- * [2], [3]: where its C library is (lo, hi) */
+ * [2], [3]: where its C library is (lo, hi); [4]: is there a probe on free's return (free_out)? */
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
-    __uint(max_entries, 4);
+    __uint(max_entries, 5);
     __type(key, u32);
     __type(value, u64);
 } config SEC(".maps");
@@ -304,6 +306,9 @@ static __always_inline struct event *event_of(u32 kind, u64 addr, u64 size) {
     e->addr = addr;
     e->size = size;
     e->time_ns = bpf_ktime_get_ns();
+    u32 k = 1;
+    u64 *lost = bpf_map_lookup_elem(&config, &k);
+    e->lost = lost ? *lost : 0;
     e->waits = 0;
     return e;
 }
@@ -353,6 +358,52 @@ static __always_inline int from_libc(u64 caller) {
     return lo && hi && caller >= *lo && caller < *hi;
 }
 
+/* ---- the C library enters its own functions again ----
+ *
+ * A thread's first free sets up its cache and then jumps to its own beginning (seen in glibc 2.44); realloc(0, n) goes on
+ * in malloc, and realloc(p, 0) in free. That is one call: told twice, a block is taken for one that was freed twice */
+#define NEAR 4096 /* so far down the stack at most */
+
+static __always_inline int inside(struct pt_regs *ctx, u64 began_sp) {
+    u64 sp = PT_REGS_SP(ctx);
+    return sp <= began_sp && began_sp - sp < NEAR;
+}
+
+/* is this thread in a call to fn already, which has not returned? (The probe on fn's return is there before the one on its entry:
+ * who is here comes by there. Where the kernel couldn't take over that return, for want of memory or 64 calls deep, what this thread
+ * does just below stays unseen until its next realloc) */
+static __noinline int is_in(struct pt_regs *ctx, u64 fn) {
+    struct key k = { bpf_get_current_pid_tgid(), fn };
+    struct pending *p = bpf_map_lookup_elem(&pending, &k);
+    return p && inside(ctx, p->sp);
+}
+
+/* the frees that go on, by thread, as long as their return is seen, too (config [4]) */
+struct freeing {
+    u64 addr, sp;
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 1 << 14);
+    __type(key, u64);
+    __type(value, struct freeing);
+} freeing SEC(".maps");
+
+/* the same free, entered again? If not, it begins */
+static __noinline int is_freeing(struct pt_regs *ctx) {
+    u32 k = 4;
+    u64 *seen = bpf_map_lookup_elem(&config, &k);
+    if (!seen || !*seen)
+        return 0;
+    u64 tid = bpf_get_current_pid_tgid();
+    struct freeing *was = bpf_map_lookup_elem(&freeing, &tid);
+    if (was && was->addr == PT_REGS_PARM1(ctx) && inside(ctx, was->sp))
+        return 1;
+    struct freeing now = { PT_REGS_PARM1(ctx), PT_REGS_SP(ctx) };
+    bpf_map_update_elem(&freeing, &tid, &now, BPF_ANY);
+    return 0;
+}
+
 /* what a new entry of a map begins as (it lies in the program's own constants, not on the stack) */
 static const struct pending no_call;
 static const struct saved no_saved;
@@ -369,6 +420,7 @@ static __always_inline struct pending *begin(struct pt_regs *ctx, u64 fn, u64 si
     p->size = size;
     p->arg = arg;
     p->arg2 = arg2;
+    p->sp = PT_REGS_SP(ctx);
     p->nframes = stack_of(ctx, p->frames);
     return p;
 }
@@ -422,6 +474,8 @@ static __always_inline int leave(struct pt_regs *ctx, u64 fn) {
 
 SEC("uprobe")
 int malloc_in(struct pt_regs *ctx) {
+    if (is_in(ctx, F_Realloc))
+        return 0;
     return enter(ctx, F_Malloc, PT_REGS_PARM1(ctx), 0);
 }
 SEC("uretprobe")
@@ -478,10 +532,20 @@ int free_in(struct pt_regs *ctx) {
     if (!ours())
         return 0;
     u64 ptr = PT_REGS_PARM1(ctx);
-    if (ptr && is_asked(Free, ptr, 0)) /* (who frees it is asked for, too) */
+    if (!ptr || is_in(ctx, F_Realloc) || is_freeing(ctx))
+        return 0;
+    if (is_asked(Free, ptr, 0)) /* (who frees it is asked for, too) */
         emit_here(ctx, Free, ptr, 0, 1);
-    else if (ptr)
+    else
         emit(Free, ptr, 0, 0);
+    return 0;
+}
+/* (only put in when someone asks for what is freed twice: heap_bpf.c) */
+SEC("uretprobe")
+int free_out(struct pt_regs *ctx) {
+    u64 tid = bpf_get_current_pid_tgid();
+    if (ours())
+        bpf_map_delete_elem(&freeing, &tid);
     return 0;
 }
 
