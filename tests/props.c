@@ -28,6 +28,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <zlib.h>
+#include <zstd.h>
 
 #include "prop.h"
 
@@ -920,19 +921,22 @@ internal b32 prop_names(Rng *r, u32 size, Why *why) {
 
 #define ELF_SECTIONS 6
 
-/* a small ELF file: a section `.plain`, one `.packed` with zlib, one of no bytes in it, their names, and symbols that borrow
+/* a small ELF file: a section `.plain`, one `.packed` with zlib or zstd, one of no bytes in it, their names, and symbols that borrow
  * these: a function, a variable, one without a name; and a segment */
-internal String8 elf_make(Arena *arena, String8 plain, u64 plain_at) {
+internal String8 elf_make(Arena *arena, String8 plain, u64 plain_at, b32 zstd) {
     static char const names[] = "\0.plain\0.packed\0.nobits\0.names\0.symtab";
     static Elf64_Sym const syms[] = { { 0 },
                                       { .st_name = 1, .st_info = STT_FUNC, .st_value = 16, .st_size = 4 },
                                       { .st_name = 8, .st_info = STT_OBJECT, .st_value = 32 },
                                       { .st_info = STT_FUNC, .st_value = 48 } };
     Elf64_Phdr ph = { .p_type = PT_LOAD, .p_vaddr = plain_at, .p_memsz = plain.size };
-    uLongf packed = compressBound(plain.size);
+    uLongf packed = Max(compressBound(plain.size), ZSTD_compressBound(plain.size));
     u8 *z = PushArrayNoZero(arena, u8, sizeof(Elf64_Chdr) + packed);
-    compress(z + sizeof(Elf64_Chdr), &packed, plain.str, plain.size);
-    Elf64_Chdr ch = { .ch_type = ELFCOMPRESS_ZLIB, .ch_size = plain.size, .ch_addralign = 1 };
+    if (zstd)
+        packed = ZSTD_compress(z + sizeof(Elf64_Chdr), packed, plain.str, plain.size, 1);
+    else
+        compress(z + sizeof(Elf64_Chdr), &packed, plain.str, plain.size);
+    Elf64_Chdr ch = { .ch_type = zstd ? ELFCOMPRESS_ZSTD : ELFCOMPRESS_ZLIB, .ch_size = plain.size, .ch_addralign = 1 };
     MemCopy(z, &ch, sizeof(ch));
     u64 zsize = sizeof(ch) + packed, at = sizeof(Elf64_Ehdr);
     Elf64_Shdr sh[ELF_SECTIONS] = {
@@ -972,7 +976,7 @@ internal b32 prop_elf(Rng *r, u32 size, Why *why) {
     String8 plain = Str8(PushArray(t.arena, u8, size * 50 + 1), rng_below(r, size * 50 + 1));
     for (usize i = 0; i < plain.size; i++)
         plain.str[i] = (u8)rng_below(r, 9);
-    String8 bytes = elf_make(t.arena, plain, 0x4000);
+    String8 bytes = elf_make(t.arena, plain, 0x4000, rng_chance(r, 50));
     b32 sound = rng_chance(r, 20);
     if (!sound) {
         for (u32 hurts = rng_between(r, 1, 3); hurts-- && bytes.size > sizeof(Elf64_Ehdr);) {

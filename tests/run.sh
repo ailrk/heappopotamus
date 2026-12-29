@@ -873,7 +873,7 @@ if command -v dotnet > /dev/null && reads dotnet "$(dotnet --list-runtimes 2>/de
         DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 dotnet build -c Release -o "$t/dotnet-types/out" "$t/dotnet-types" > "$t/dotnet.log" 2>&1 &&
         mkdir -p "$t/objects-rt" &&
         ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/objects.c $objects_srcs -rdynamic -ldl -lm \
-            -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/objects" 2> "$t/objects.log" &&
+            -lpthread -lz -lzstd $(pkg-config --cflags --libs libbpf) -o "$t/objects" 2> "$t/objects.log" &&
         ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -fPIC -shared runtimes/dotnet.c -o "$t/objects-rt/dotnet.so" 2>> "$t/objects.log"; then
         out=$(OBJECTS_RUNTIMES="$t/objects-rt" python3 tests/types_dotnet.py "$hp" "$t/objects" "$(command -v dotnet)" "$t/dotnet-types/out/Types.dll" "$t/dotnet-types.log" 2>&1)
         check "dotnet: its heap by type, each counted, and the fields of single objects ($out)" '[ -z "$out" ]'
@@ -1498,21 +1498,21 @@ fi
 section=walked
 # what of a program's memory is read and found, each by itself
 if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/ends_attached.c $globals_srcs -rdynamic -ldl -lm \
-    -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/ends-attached" 2> "$t/ends-attached.log"; then
+    -lpthread -lz -lzstd $(pkg-config --cflags --libs libbpf) -o "$t/ends-attached" 2> "$t/ends-attached.log"; then
     out=$("$t/ends-attached" 2>&1)
     check "ends: a program attached to runs on, and its child ($out)" '[ -z "$out" ]'
 else
     unbuilt "$t/ends-attached.log" "ends: attached"
 fi
 if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/zeroed.c $globals_srcs -rdynamic -ldl -lm \
-    -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/zeroed" 2> "$t/zeroed.log"; then
+    -lpthread -lz -lzstd $(pkg-config --cflags --libs libbpf) -o "$t/zeroed" 2> "$t/zeroed.log"; then
     out=$("$t/zeroed" 2>&1)
     check "zeroed data is its file's, also where the system calls it [heap]; the heap behind it is not ($out)" '[ -z "$out" ]'
 else
     unbuilt "$t/zeroed.log" "zeroed data"
 fi
 if ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/walked.c $globals_srcs -rdynamic -ldl -lm \
-    -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/walked" 2> "$t/walked.log"; then
+    -lpthread -lz -lzstd $(pkg-config --cflags --libs libbpf) -o "$t/walked" 2> "$t/walked.log"; then
     out=$("$t/walked" 2>&1)
     check "attach: malloc's big blocks are found, and what only looks like one isn't taken for one ($out)" '[ -z "$out" ]'
 else
@@ -1521,7 +1521,7 @@ fi
 # heaps too big to be read, or in several pieces: every block is found, or lies in what is said to be left out
 heaps_built() {
     ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' "$@" tests/heaps.c $globals_srcs -rdynamic -ldl -lm \
-        -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/heaps" 2> "$t/heaps.log"
+        -lpthread -lz -lzstd $(pkg-config --cflags --libs libbpf) -o "$t/heaps" 2> "$t/heaps.log"
 }
 if heaps_built; then
     out=$("$t/heaps" all 2>&1)
@@ -1536,7 +1536,7 @@ fi
 section=halt
 # the program held, every thread of it, and let go (heap_halt.c); then as a window's pause asks for it
 if ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/halt.c $globals_srcs -rdynamic -ldl -lm \
-    -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/halt" 2> "$t/halt.log"; then
+    -lpthread -lz -lzstd $(pkg-config --cflags --libs libbpf) -o "$t/halt" 2> "$t/halt.log"; then
     out=$("$t/halt" 10 2> /dev/null)
     check "halt: held, nothing in it moves, and it goes on, whoever ends; no signal is lost ($out)" '[ -z "$out" ]'
 else
@@ -1551,7 +1551,7 @@ else
 fi
 # halted in the very call that meets a condition, before a free is done and before the program has a new block
 if ${CC:-cc} -std=c11 -g -O1 -fno-omit-frame-pointer -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/when.c $globals_srcs -rdynamic -ldl -lm -lpthread \
-    -lz $(pkg-config --cflags --libs libbpf) -o "$t/when" 2> "$t/when.log"; then
+    -lz -lzstd $(pkg-config --cflags --libs libbpf) -o "$t/when" 2> "$t/when.log"; then
     out=$(HEAPPOPOTAMUS_TAP=$(realpath "$dist/libheappopotamus.so") timeout 120 "$t/when" 2>&1 || echo "it ended with $?")
     check "halted in the call that meets a condition, and goes on ($out)" '[ -z "$out" ]'
 else
@@ -1567,7 +1567,7 @@ else
 fi
 section=walked
 if ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/untouched.c $globals_srcs -rdynamic -ldl -lm \
-    -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/untouched" 2> "$t/untouched.log"; then
+    -lpthread -lz -lzstd $(pkg-config --cflags --libs libbpf) -o "$t/untouched" 2> "$t/untouched.log"; then
     out=$("$t/untouched" 2>&1)
     check "attach: a program stays as it is: no page tables for what it never touched, a guard page is no swap ($out)" '[ -z "$out" ]'
 else
@@ -1576,7 +1576,7 @@ fi
 section=dwarf
 # a program's variables and their types, as its debug info has them (Dwarf_Globals), for C and, if there is a go, for Go
 if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/globals.c $globals_srcs -rdynamic -ldl -lm \
-    -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/globals" 2> "$t/globals.log"; then
+    -lpthread -lz -lzstd $(pkg-config --cflags --libs libbpf) -o "$t/globals" 2> "$t/globals.log"; then
     ${CC:-cc} -g -O1 tests/globals/a.c tests/globals/b.c -o "$t/globals-c"
     # (gcc calls a short a `short int`)
     "$t/globals" "$t/globals-c" 2> "$t/globals.err" | sed "s/\(short\|long\) int/\1/g" > "$t/globals.out"
@@ -1590,7 +1590,7 @@ if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP
     # where debug packages put them: by the build id, in a folder for all programs
     if command -v objcopy > /dev/null &&
         ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' -DDEBUG_ROOT="\"$t/packages\"" tests/globals.c $globals_srcs -rdynamic -ldl \
-            -lm -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/globals-apart" 2>> "$t/globals.log" &&
+            -lm -lpthread -lz -lzstd $(pkg-config --cflags --libs libbpf) -o "$t/globals-apart" 2>> "$t/globals.log" &&
         ${CC:-cc} -g -O1 -Wl,--build-id=0x0123456789abcdef tests/globals/a.c tests/globals/b.c -o "$t/globals-id"; then
         mkdir -p "$t/packages/.build-id/01" && objcopy --only-keep-debug "$t/globals-id" "$t/packages/.build-id/01/23456789abcdef.debug" &&
             objcopy --strip-all "$t/globals-id" "$t/globals-stripped"
@@ -1616,7 +1616,7 @@ fi
 section=tight
 # how tight chunks lie (heap_spread.c): made-up groups against a slow count, and lists laid out on purpose, which say it themselves
 if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/spread.c $globals_srcs -rdynamic -ldl -lm \
-    -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/spread" 2> "$t/spread.log" &&
+    -lpthread -lz -lzstd $(pkg-config --cflags --libs libbpf) -o "$t/spread" 2> "$t/spread.log" &&
     ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer toys/spread.c -o "$t/toy-spread"; then
     out=$(HEAPPOPOTAMUS_TAP="$(cd "$dist" && pwd)/libheappopotamus.so" ASAN_OPTIONS=detect_leaks=0 "$t/spread" "$t/toy-spread" 2>&1)
     check "spread: lines and steps are what a slow count and the program itself say ($(echo "$out" | grep ', not \|WRONG\|ERROR' | head -3))" \
@@ -1876,6 +1876,14 @@ if command -v objcopy > /dev/null; then
     rm "$t/apart/id/.debug/bank.debug" && cp "$t/apart/other/bank.debug" "$t/apart/id/.debug/"
     check "debug info of another build isn't, by its sum or its id" \
         '[ -x "$t/apart/other/bank" ] && ! { said "$t/apart/other/bank"; said "$t/apart/id/bank"; } | grep -qxF "$(echo "$whole" | grep "  x" | head -1)"'
+    # in the program itself, compressed as a compiler does it that is asked to
+    for how in zlib zstd; do
+        if objcopy --compress-debug-sections=$how "$t/apart/id/whole" "$t/apart/id/$how" 2>> "$t/apart.err"; then
+            check "debug info compressed with $how is read" '[ "$(said "$t/apart/id/$how")" = "$whole" ]'
+        else
+            skip "debug info compressed with $how (this objcopy can't)"
+        fi
+    done
     # one that seems to be a terabyte isn't read through for its checksum
     mkdir -p "$t/apart/huge" && cp "$t/apart/sum/whole" "$t/apart/huge/whole" && apart huge . 2>> "$t/apart.err" &&
         python3 -c 'import os, sys; os.truncate(sys.argv[1], 1 << 40)' "$t/apart/huge/bank.debug" 2>> "$t/apart.err"
