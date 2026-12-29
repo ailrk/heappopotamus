@@ -47,7 +47,8 @@ typedef struct {
 } HeldBy;
 
 struct Look {
-    Arena *arena; /* all of it is in here; released with the last Look_Release */
+    Arena *arena;       /* all of it is in here; released with the last Look_Release */
+    Arena *chunk_arena; /* but its chunks: they have one of their own. 0: in `arena`, too (a shape's) */
     u32 refs;
     u64 serial; /* another for each look taken: two builds of one Look have nothing to compare */
 
