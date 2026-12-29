@@ -91,10 +91,13 @@ internal String8 name_of(Arena *arena, i32 pid) {
 typedef enum {
     Round_All,
     Round_Some,
+    Round_New,
     Round_Fails
 } Round;
 
-/* Each thread asked for once; those not held are told to stop. All: every one that there was is held */
+/* Each thread asked for once; those not held are told to stop. All: every one that there was is held; New: some were taken, or gone
+ * before they could be. Taken first and asked about after it: one that starts the next and ends lives for microseconds, less than it
+ * takes to read of it. And by the option what it starts before it stops is held from its birth on, so that such a line ends */
 internal Round round_go(Halt *h, String8 *error) {
     ArenaTemp t = ScratchGet(&h->arena, 1);
     OS_DirEntries tasks = OS_DirListKinds(t.arena, Str8F(t.arena, "/proc/%d/task", h->pid));
@@ -106,29 +109,34 @@ internal Round round_go(Halt *h, String8 *error) {
     }
     for (u32 i = 0; i < tasks.count && r != Round_Fails; i++) {
         i32 tid = (i32)Str8ToU64(tasks.names[i], 10);
-        ThreadIs is = tid ? thread_is(t.arena, h->pid, tid) : (ThreadIs){ 0 };
+        if (!tid)
+            continue;
+        if (ptrace(PTRACE_SEIZE, tid, 0, PTRACE_O_TRACECLONE) == 0) {
+            ptrace(PTRACE_INTERRUPT, tid, 0, 0);
+            r = Round_New;
+            continue;
+        }
+        b32 forbidden = errno != ESRCH;
+        ThreadIs is = thread_is(t.arena, h->pid, tid);
         if (!is.state) { /* (it ended since; the next round has it no more) */
-            r = Round_Some;
+            r = Round_New;
             continue;
         }
         there++;
         said = is.threads;
         if (is.state == 'Z' || is.state == 'X' || (is.state == 't' && is.tracer == h->tracer))
             continue;
-        r = Round_Some;
-        if (is.tracer && is.tracer != h->tracer) {
+        if (r == Round_All)
+            r = Round_Some;
+        if (is.tracer == h->tracer) {
+            ptrace(PTRACE_INTERRUPT, tid, 0, 0);
+        } else if (is.tracer) {
             *error =
                 Str8F(h->arena, "%.*s (pid %d) holds it already", Str8Expand(name_of(t.arena, is.tracer)), is.tracer);
             r = Round_Fails;
-        } else if (!is.tracer && ptrace(PTRACE_SEIZE, tid, 0, 0) != 0 && errno != ESRCH) {
-            /* (EPERM is also said of one that is just ending, and of one somebody took a moment ago: asked anew) */
-            is = thread_is(t.arena, h->pid, tid);
-            if (is.state && is.state != 'Z' && is.state != 'X' && !is.tracer) {
-                *error = Str8Lit("the system doesn't allow it to be held (`just caps`, or run as its user)");
-                r = Round_Fails;
-            }
-        } else {
-            ptrace(PTRACE_INTERRUPT, tid, 0, 0);
+        } else if (forbidden) {
+            *error = Str8Lit("the system doesn't allow it to be held (`just caps`, or run as its user)");
+            r = Round_Fails;
         }
     }
     if (r == Round_All && there != said)
@@ -143,9 +151,8 @@ internal Round round_go(Halt *h, String8 *error) {
 internal void ended_reap(Halt *h) {
     int const mine = WNOHANG | __WALL | __WNOTHREAD;
     siginfo_t of = { 0 };
-    /* (first the stops, each told once: they hide what has ended) */
-    while (waitid(P_ALL, 0, &of, WSTOPPED | mine) == 0 && of.si_pid)
-        of.si_pid = 0;
+    /* (only what has ended. Of a stop nothing may be waited for: the kernel forgets with it the signal that the thread was stopped
+     * with, and that would be lost) */
     for (;;) {
         of.si_pid = 0;
         if (waitid(P_ALL, 0, &of, WEXITED | WNOWAIT | mine) != 0 || !of.si_pid || (h->ours && of.si_pid == h->pid))
@@ -172,8 +179,8 @@ internal void *halt_main(void *of) {
         }
     }
     if (clean < 2 && !error.size)
-        error = Str8Lit(
-            "one of its threads can't be stopped just now (it waits for a disk, or for a child it has just started)");
+        error = Str8Lit("one of its threads can't be stopped just now (it waits for a disk, or for a child, or they "
+                        "start others all the time)");
     pthread_mutex_lock(&h->lock);
     h->error = error;
     h->state = clean == 2 ? Halt_Holds : Halt_Fails;

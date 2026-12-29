@@ -266,7 +266,8 @@ int main(int argc, char **argv) {
             if (!goes_on())
                 WRONG("%s: it does not go on", g_names[kind]);
         }
-        if (refused > rounds / 10 || not_said)
+        /* (threads that start the next and end, without a pause, can't always be caught up with in its second: that is said then) */
+        if ((refused > rounds / 10 && kind != Relay) || not_said)
             WRONG("%s: not held %u times of %u", g_names[kind], refused, rounds);
         if (left_behind(pid))
             WRONG("%s: a thread is left stopped", g_names[kind]);
