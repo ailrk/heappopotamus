@@ -155,6 +155,31 @@ def held():
     expect(f"held.js: 300 of each of {len(classes)} classes", len(classes) > 9 and not off, off)
 
 
+def beside_much():
+    """whose a plain object is doesn't go by how much else there is: the program's own beside a package of 20,000 functions, and one of
+    many files"""
+    there = os.path.join(state, "beside")
+    for name in "big", "files":
+        os.makedirs(os.path.join(there, "node_modules", name))
+    with open(os.path.join(there, "node_modules/big/index.js"), "w") as f:
+        f.write("exports.f = [];\n" + "".join(f"exports.f.push(function f{i}() {{ return {i}; }});\n" for i in range(20000)))
+    # (compiled as files are, and quicker: a script of its own each, more than the reader keeps in mind)
+    with open(os.path.join(there, "node_modules/files/index.js"), "w") as f:
+        f.write("const vm = require('vm');\nexports.f = [];\nfor (let i = 0; i < 20000; i++)\n"
+                "    exports.f.push(vm.runInThisContext(`(function g${i}() { return ${i}; })`, { filename: `${__dirname}/file${i}.js` }));\n")
+    with open(os.path.join(there, "mine.js"), "w") as f:
+        f.write("globalThis.its = require(process.argv[2]);\nconst mine = [];\nfor (let i = 0; i < 1000; i++) mine.push({ colour: 'c' + i, weight: i, mineAlone: i });\n"
+                "globalThis.mine = mine;\nsetInterval(() => {}, 1e9);\n")
+    for name in "big", "files":
+        out = subprocess.run([hp, "index", "--after", "5000", "--types", node, "mine.js", name], cwd=there, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             text=True, errors="replace", env=dict(os.environ, XDG_STATE_HOME=state, XDG_CONFIG_HOME=state)).stdout
+        ours = {f[10]: (f[1], int(f[3])) for f in (l.split(T) for l in out.split(NL)) if f[0] == "type" and len(f) == 11}
+        functions = sum(n for k, (_, n) in ours.items() if k.startswith(name + ":") and k.endswith("()"))
+        expect(f"beside the package `{name}`: its functions are its own", functions >= 20000, functions)
+        expect(f"beside the package `{name}`: the program's objects are the program's", ours.get("{colour, weight, mineAlone}") == ("own", 1000),
+               ours.get("{colour, weight, mineAlone}"))
+
+
 def for_long():
     """a plain object's type is there in each look, not only in the first ones"""
     s = Session("shop.js")
@@ -221,6 +246,7 @@ counts()
 values()
 after_collections()
 held()
+beside_much()
 for_long()
 of_a_cache(0)
 of_a_cache(20)
