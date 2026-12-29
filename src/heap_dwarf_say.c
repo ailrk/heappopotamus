@@ -176,51 +176,24 @@ String8 Dw_BaseSaid(Arena *arena, Die const *d, u8 const *b) {
     return Str8F(arena, "0x%llx", (unsigned long long)GetLE(b, (u32)Min(size, 8ull)));
 }
 
-/* Go's strings and slices, as its debug info has them (a struct "string" of str and len, a struct "[]T"
- * of array, len and cap): a string's text, a slice's length and room, as Go's runtime types say them */
-internal b32 emit_go(Emit *e, i64 core, u64 off, String8 path) {
-    DwFile *df = e->df;
-    Die *d = &df->dies[core];
-    if (d->c || !d->name.size)
+/* a struct that its language says in parts of its own: a text, a list. False: it is none */
+internal b32 emit_parts(Emit *e, i64 core, u64 off, String8 path) {
+    Language const *lang = Lang_Of(&e->df->dies[core]);
+    Part parts[PARTS];
+    u64 size = Dw_Size(e->df, core);
+    if (!lang->parts || !lang->parts(e->p, e->df, core, 0, e->arena, parts))
         return b_false;
-    if (Str8Match(d->name, Str8Lit("string")) && d->size == 16 && Dw_Member(df, core, "str") >= 0 &&
-        Dw_Member(df, core, "len") >= 0) {
-        if (!emit_in(e, off, 16) || emit_skips(e, off, 16))
-            return b_true;
-        u8 const *b = Rt_PageAt(e->pg, off);
-        u64 ptr = GetLE(b, 8), len = GetLE(b + 8, 8);
-        u32 want = (u32)Min(len, 80ull);
-        u8 *text = ptr && want ? Rt_ReadBytes(e->p, e->arena, ptr, want) : 0;
-        if (e->typed)
-            emit_part(e, Value_Other, off, 16, path,
-                      Str8F(e->arena, "\"%.*s\"%s",
-                            Str8Expand(text ? Rt_Text(e->arena, text, want, want) : Str8Lit("")),
-                            len > want ? "..." : ""),
-                      Str8F(e->arena, "string, %llu bytes", (unsigned long long)len));
-        Dw_EmitAdd(e, off, 16,
-                   Str8F(e->arena, "%.*s = \"%.*s\"%s (string, %llu bytes)", Str8Expand(path),
-                         Str8Expand(text ? Rt_Text(e->arena, text, want, want) : Str8Lit("")), len > want ? "..." : "",
-                         (unsigned long long)len));
+    if (!emit_in(e, off, size) || emit_skips(e, off, size))
         return b_true;
+    u32 count = lang->parts(e->p, e->df, core, Rt_PageAt(e->pg, off), e->arena, parts);
+    for (u32 i = 0; i < count; i++) {
+        Part const *part = &parts[i];
+        if (e->typed && part->type.size)
+            emit_part(e, part->pointer ? Value_Pointer : Value_Other, off + part->off, part->len, path, part->value,
+                      part->type);
+        Dw_EmitAdd(e, off + part->off, part->len, Str8Cat2(e->arena, path, part->note));
     }
-    if (Str8HasPrefix(d->name, Str8Lit("[]")) && d->size == 24 && Dw_Member(df, core, "array") >= 0 &&
-        Dw_Member(df, core, "len") >= 0 && Dw_Member(df, core, "cap") >= 0) {
-        if (!emit_in(e, off, 24) || emit_skips(e, off, 24))
-            return b_true;
-        u8 const *b = Rt_PageAt(e->pg, off);
-        u64 len = GetLE(b + 8, 8), cap = GetLE(b + 16, 8);
-        if (e->typed)
-            emit_part(e, Value_Pointer, off, 8, path, Str8(0, 0),
-                      Str8F(e->arena, "%.*s, len %llu, cap %llu", Str8Expand(d->name), (unsigned long long)len,
-                            (unsigned long long)cap));
-        Dw_EmitAdd(e, off, 8,
-                   Str8F(e->arena, "%.*s (%.*s, len %llu, cap %llu) ->", Str8Expand(path), Str8Expand(d->name),
-                         (unsigned long long)len, (unsigned long long)cap));
-        Dw_EmitAdd(e, off + 8, 8, Str8F(e->arena, "%.*s: len %llu", Str8Expand(path), (unsigned long long)len));
-        Dw_EmitAdd(e, off + 16, 8, Str8F(e->arena, "%.*s: cap %llu", Str8Expand(path), (unsigned long long)cap));
-        return b_true;
-    }
-    return b_false;
+    return b_true;
 }
 
 /* a field of a base type, in parts */
@@ -644,7 +617,7 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
     case T_struct:
     case T_class:
     case T_union:
-        if (d->tag == T_struct && (emit_variant(e, t, core, off, path, depth) || emit_go(e, core, off, path)))
+        if (d->tag == T_struct && (emit_variant(e, t, core, off, path, depth) || emit_parts(e, core, off, path)))
             break;
         i64 room_for = Lang_RoomFor(df, core);
         if (room_for >= 0 && emit_room(e, Lang_Of(d), room_for, off, path, depth))
@@ -652,6 +625,7 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
         if (emit_one_of(e, core, off, path, depth))
             break;
         u32 variants = d->tag == T_union && (!e->typed || e->alone) ? Lang_VariantsOf(df, core, 0, 0) : 0;
+        String8 own = variants ? Str8C(Lang_Of(d)->variants) : Str8(0, 0); /* (what its union is made for) */
         if (!variants && e->typed && e->alone && !d->c && d->tag == T_union)
             variants = one_of_members(df, core);
         if (variants) { /* (its first is all that would be shown, whatever is there) */
@@ -659,7 +633,7 @@ void Dw_EmitType(Emit *e, i64 t, u64 off, String8 path, u32 depth) {
                 break;
             String8 said = Str8F(e->arena, "one of %u, not read", variants);
             if (e->typed)
-                emit_part(e, Value_Other, off, (u32)size, path, said, Str8Lit("std::variant"));
+                emit_part(e, Value_Other, off, (u32)size, path, said, own.size ? own : Dw_Name(e->arena, df, t));
             Dw_EmitAdd(e, off, (u32)size, Str8F(e->arena, "%.*s: %.*s", Str8Expand(path), Str8Expand(said)));
             break;
         }

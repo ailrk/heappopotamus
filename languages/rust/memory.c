@@ -5,7 +5,7 @@
  * (Dw_Scopes). A pointer says less: a list has its items as one to letters, whatever they are.
  */
 
-#include "heap_lang_rust.h"
+#include "rust.h"
 
 /* what is kept while a census lasts */
 typedef struct {
@@ -693,3 +693,4 @@ Language const Language_Rust = {
     .pointers = Rust_Pointers,
     .made_at = Rust_MadeAt,
 };
+HEAP_LANGUAGE_EXPORT(Language_Rust);

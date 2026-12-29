@@ -40,6 +40,7 @@
             install -Dm755 dist/libheappopotamus.so $out/lib/libheappopotamus.so
             install -Dm755 -t $out/libexec/heappopotamus helpers/*
             install -Dm755 -t $out/lib/heappopotamus/runtimes dist/runtimes/*.so
+            install -Dm755 -t $out/lib/heappopotamus/runtimes/lang dist/runtimes/lang/*.so
             install -Dm644 -t $out/include/heappopotamus src/*.h
           '';
           # the names stay (the tap's stacks need them); the debugging records go, and with them

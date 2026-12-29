@@ -1,12 +1,12 @@
-#ifndef HEAP_LANG_CPP_H
-#define HEAP_LANG_CPP_H
+#ifndef CPP_H
+#define CPP_H
 
-/* What the three files share that know C++'s library: heap_dwarf_cpp.c (its memory), heap_dwarf_cpp_short.c (its values),
- * heap_dwarf_libcxx.c (clang's) */
+/* What the three files share that know C++'s library: memory.c (its memory), values.c (its values),
+ * clang.c (clang's) */
 
 #include "heap_lang.h"
 
-extern Language const Language_Cpp;
+extern __attribute__((visibility("hidden"))) Language const Language_Cpp;
 /* a map's entry, `long -> Person`; empty: it is no pair of a key and a value */
 String8 Cpp_Entry(Arena *arena, DwFile *df, i64 pair);
 /* GCC's: a queue's owner, from its pointer to the list of its blocks on */
@@ -45,7 +45,7 @@ typedef struct {
     u64 before, next;
 } Line;
 
-/* ---- clang's library of C++ (heap_dwarf_libcxx.c) ---- */
+/* ---- clang's library of C++ (clang.c) ---- */
 
 /* the same for what is only a part of a struct: clang's library has it so */
 i64 Libcxx_RoomFor(DwFile *df, i64 i);

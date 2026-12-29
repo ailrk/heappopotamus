@@ -4,6 +4,7 @@
 allocator wrappers
 title wrappers
 # C++'s operator new and delete, where a program has them itself (static libstdc++)
+runtime module libstdc++*
 runtime function _Znwm _Znam _ZnwmRKSt9nothrow_t _ZnamRKSt9nothrow_t _ZnwmSt11align_val_t _ZnamSt11align_val_t _ZdlPv _ZdaPv _ZdlPvm _ZdaPvm
 # the C++ library's containers and strings, by their names as read: the site is who used them
 runtime function std::__new_allocator* std::allocator* std::vector* std::__cxx11::basic_string* std::basic_string* std::_Hashtable* std::_Rb_tree* std::deque* std::__detail::* std::_Vector_base* std::__shared_count* std::make_shared* std::__allocated_ptr*

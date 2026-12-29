@@ -4,7 +4,7 @@
  * are looked for by name and kind, and what isn't found is left to be told by its members.
  */
 
-#include "heap_lang_rust.h"
+#include "rust.h"
 
 /* a struct's member by name, or (name 0) the first that has a size: its type, and *off more by where it is; -1: none */
 internal i64 member(DwFile *df, i64 t, char const *name, u64 *off) {

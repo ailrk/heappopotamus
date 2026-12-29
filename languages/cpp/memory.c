@@ -10,7 +10,7 @@
  * other only as what they begin with, and the owner's type says what is in them.
  */
 
-#include "heap_lang_cpp.h"
+#include "cpp.h"
 
 /* the tables that objects of the heap lead to */
 typedef struct {
@@ -604,6 +604,7 @@ internal u32 Cpp_MadeAt(Census *c, DwState *s, DwHeap const *heap, u32 chunk, Ro
 Language const Language_Cpp = {
     .name = "C++",
     .units = { 0x04, 0x19, 0x1a, 0x21, 0x2a, 0x2b, 0x3a }, /* (any, of 2003, 2011, 2014, 2017, 2020, 2023) */
+    .others = b_true,
     .bases = b_true,
     .short_name = Cpp_ShortName,
     .in_short = Cpp_Short,
@@ -613,6 +614,7 @@ Language const Language_Cpp = {
     .member_type = Libcxx_MemberType,
     .one_of = Cpp_OneOf,
     .variants_of = Cpp_VariantsOf,
+    .variants = "std::variant",
     .is_node = Cpp_IsNode,
     .node_name = Cpp_NodeName,
     .is_node_base = Cpp_IsNodeBase,
@@ -622,3 +624,4 @@ Language const Language_Cpp = {
     .made_at = Cpp_MadeAt,
     .say_themselves = Cpp_SayThemselves,
 };
+HEAP_LANGUAGE_EXPORT(Language_Cpp);
