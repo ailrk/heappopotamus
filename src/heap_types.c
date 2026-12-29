@@ -1810,6 +1810,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
     Build *b = &map->builds[map->cur];
     Arena *arena = b->arena;
     b->look = Look_Keep(look);
+    Build_LetIndexGo(prev);
     b->by_type = b_true;
     b->by_site = by_site;
     b->live_bytes = look->stats.live_bytes;
@@ -2226,8 +2227,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
         OutField(&o, nodes[(u32)pair].id);
         OutF(&o, "\t%llu\tscan\n", (unsigned long long)sum);
     }
-    b->index = Str8Copy(arena, OutString(&o));
-    OutRelease(&o);
+    Build_Say(b, o);
     Sort(b->regions, b->region_count, sizeof(MapRegion), region_most, 0);
     b->nodes = count;
 
