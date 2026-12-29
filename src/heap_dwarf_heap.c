@@ -68,6 +68,14 @@ internal b32 is_c(Census const *c, DwState const *s, Kind const *kind) {
     return s->files[kind->file].dies[c->trees[kind->file].die_of[kind->type]].c;
 }
 
+/* As many bytes as were asked of malloc for a chunk, if it is one object: of one that was there before, only malloc's own size is
+ * known, and its type says better (a C++ object of 32 bytes, for which malloc has 40) */
+internal u64 asked_for(Known const *x, Kind const *is) {
+    b32 one = x->many == 1 && !x->off && !x->slots && !x->marked && !is->row && !is->open_end;
+    b32 rounded = x->born == BORN_BEFORE && x->size > is->size && x->size - is->size < ROUNDED_BY;
+    return one && rounded ? is->size : x->size;
+}
+
 /* how tight the chunks of each type lie: they are by address. of_kind, of_name: the type each kind became, and each function of
  * those not known */
 internal Spread *census_tight(Census const *c, Arena *arena, u32 const *of_kind, u32 const *of_name, u32 types) {
@@ -78,7 +86,7 @@ internal Spread *census_tight(Census const *c, Arena *arena, u32 const *of_kind,
         Known const *x = &c->all[i];
         u32 of = x->kind == NO_KIND ? of_name[x->name] : of_kind[x->kind];
         if (of < types)
-            Spread_Add(&all[of], units, x->addr, x->size);
+            Spread_Add(&all[of], units, x->addr, x->kind != NO_KIND ? asked_for(x, &c->kinds[x->kind]) : x->size);
     }
     Spread *out = PushArray(arena, Spread, types + 1);
     for (u32 i = 0; i < types; i++)
