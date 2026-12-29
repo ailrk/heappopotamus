@@ -1075,6 +1075,8 @@ b32 Map_OfObjects(Map *map); /* are its boxes of objects, and not of chunks? */
  * so far, and read by whoever steps the search. One of them (key) stands beside: itself whole, and its places, by a search for
  * them of its own (places; 0: not begun). *of: the one the key means, for that */
 #define TAB_TEXTS "texts"
+/* the tab of a box, a chunk or the program with what the program is to be halted at (heap_halts.h) */
+#define TAB_HALT "halt when"
 /* What was looked for in the program's memory, and where it stands: a tab beside that, once something was. As a text and, if it
  * is one, as a number (0: it is none). A key (`h` and the address) says which place stands beside */
 #define TAB_FOUND  "found"
@@ -1111,6 +1113,8 @@ struct HeapSearch;
 struct SearchText;
 u32 Map_TextsPages(Map const *map); /* the tab has so many pages; 0: there is no such tab, as at first */
 void Map_SetTextsPages(Map *map, u32 pages);
+void Map_SetHalts(Map *map,
+                  b32 can); /* the program can be halted at what it allocates and frees: boxes have the tab TAB_HALT */
 b32 Map_Texts(Map *map, struct HeapSearch *texts, struct Whose *whose, Arena *arena, u64 k, String8 *text,
               String8 *spans);
 b32 Map_TextOf(struct HeapSearch *texts, Arena *arena, u64 k, String8 key, struct SearchText *of);

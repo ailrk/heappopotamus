@@ -56,7 +56,7 @@ class Session:
 s = Session("")
 expect("a program with debug info opens on its types, and they are the first grain", "type site address shape" in s.opened and s.box("Cat").startswith("type/"), (s.opened, list(s.nodes)[:9]))
 cat = s.box("Cat")
-expect("its tabs are those of a box of chunks, with as many pages", s.a.get((cat, "tabs")) == "bytes\t3\t\tpanel tint parts aside\nvalues\t3\t\tpanel tint parts\ntype\t1\t\ttint", (s.nodes.get(cat), s.a.get((cat, "tabs"))))
+expect("its tabs are those of a box of chunks, with as many pages", s.a.get((cat, "tabs")) == "bytes\t3\t\tpanel tint parts aside\nvalues\t3\t\tpanel tint parts\ntype\t1\t\ttint\nhalt when\t1\t\ttint", (s.nodes.get(cat), s.a.get((cat, "tabs"))))
 text, spans = s.files(cat, "1", "bytes")
 expect("its bytes, each chunk under its type", text.startswith("250 chunks, by address") and text.count(NL + "Cat  0x") > 90, text[:200])
 expect("to be changed there", len([x for x in spans if len(x) > 7 and x[7]]) > 1000, len(spans))

@@ -62,7 +62,13 @@ struct Model {
     void *fed_ctx;
     When *when; /* what the program is to be halted at; 0: nothing */
     WhenMet met;
-    b32 halted; /* it stands, by `met` */
+    b32 halted;        /* it stands, by `met` */
+    u64 halts;         /* so often */
+    u64 halt_until_ms; /* then it goes on by itself */
+    b32 halt_new;      /* and nobody was told so yet: */
+    void (*on_halt)(void *ctx);
+    void *halt_ctx;
+    u64 to_free; /* the block whose free it stands in: that is done when it goes on; 0: none */
     ChunkTable chunks;
     StackTable stacks;
     Arena *mapped_arena; /* the program's own mappings, one after another: addr, size, born, stack */
@@ -265,8 +271,10 @@ internal void model_halt(Model *m, WhenMet const *met) {
     TapRing *r = m->ring;
     if (m->halted) /* (one thread was told before; this one stands at its next call) */
         return;
-    m->halted = b_true;
+    m->halted = m->halt_new = b_true;
+    m->halt_until_ms = now_ms() + HALT_FOR_MS;
     m->met = *met;
+    m->met.nth = ++m->halts;
     __atomic_store_n(&r->halt_tid, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&r->halt_at, r->tail + 1, __ATOMIC_RELAXED);
     __atomic_store_n(&r->halt, 1, __ATOMIC_RELEASE);
@@ -287,6 +295,18 @@ internal void model_forget(Model *m) {
     m->stats.version++;
 }
 
+internal void model_freed(Model *m, u64 addr) {
+    ModelStats *st = &m->stats;
+    Chunk was = chunks_take(&m->chunks, addr);
+    st->frees++;
+    if (was.addr) {
+        st->live--;
+        st->live_bytes -= was.size;
+    } else {
+        st->unknown_frees++;
+    }
+}
+
 internal void model_take(Model *m, TapEvent *e) {
     ModelStats *st = &m->stats;
     u32 kind = TAP_KIND(e->kind);
@@ -299,6 +319,7 @@ internal void model_take(Model *m, TapEvent *e) {
         __atomic_store_n(&m->ring->ask.kinds, 0, __ATOMIC_RELEASE);
         When_Release(m->when);
         m->when = 0;
+        m->to_free = 0;
         return;
     }
     st->events++;
@@ -360,22 +381,20 @@ internal void model_take(Model *m, TapEvent *e) {
         st->live++;
         st->live_bytes += c.size;
     } else if (kind == Tap_Free) {
-        Chunk was = chunks_take(&m->chunks, e->addr);
+        Chunk const *there = m->when ? chunks_at(&m->chunks, e->addr) : 0;
         if (m->when) {
             WhenMet met;
             Stack here = { .nframes = Min(e->nframes, (u32)TAP_FRAMES) };
             MemCopy(here.frames, e->frames, here.nframes * sizeof(u64));
-            Stack const *made = was.addr ? &m->stacks.stacks[was.stack] : 0;
-            if (When_Free(m->when, e->addr, &here, made, was.size, &met))
+            Stack const *made = there ? &m->stacks.stacks[there->stack] : 0;
+            if (When_Free(m->when, e->addr, &here, made, there ? there->size : 0, &met) && !m->halted) {
                 model_halt(m, &met);
+                m->to_free = there ? e->addr : 0;
+            }
+            if (m->to_free && m->to_free == e->addr)
+                return;
         }
-        st->frees++;
-        if (was.addr) {
-            st->live--;
-            st->live_bytes -= was.size;
-        } else {
-            st->unknown_frees++;
-        }
+        model_freed(m, e->addr);
     }
 }
 
@@ -418,7 +437,17 @@ internal void *model_main(void *arg) {
         if (taken)
             m->stats.version++;
         m->stats.waits = __atomic_load_n(&r->waits, __ATOMIC_RELAXED);
+        void (*on_halt)(void *) = m->halt_new ? m->on_halt : 0;
+        void *halt_ctx = m->halt_ctx;
+        b32 over = m->halted && now_ms() > m->halt_until_ms;
+        m->halt_new = b_false;
         pthread_mutex_unlock(&m->lock);
+        if (on_halt) {
+            __atomic_store_n(&r->beat_ms, now_ms(), __ATOMIC_RELAXED);
+            on_halt(halt_ctx);
+        }
+        if (over)
+            Model_GoOn(m, 0);
         if (taken)
             idle = 0;
         else
@@ -542,10 +571,28 @@ b32 Model_Halted(Model *m, WhenMet *met, u32 *tid) {
     return halted;
 }
 
-void Model_GoOn(Model *m) {
+void Model_OnHalt(Model *m, void (*told)(void *ctx), void *ctx) {
     pthread_mutex_lock(&m->lock);
-    if (m->halted) {
+    m->on_halt = told;
+    m->halt_ctx = ctx;
+    pthread_mutex_unlock(&m->lock);
+}
+
+void Model_HaltFor(Model *m, u64 ms) {
+    pthread_mutex_lock(&m->lock);
+    m->halt_until_ms = now_ms() + ms;
+    pthread_mutex_unlock(&m->lock);
+}
+
+void Model_GoOn(Model *m, u64 nth) {
+    pthread_mutex_lock(&m->lock);
+    if (m->halted && (!nth || nth == m->met.nth)) {
         m->halted = b_false;
+        if (m->to_free) {
+            model_freed(m, m->to_free);
+            m->to_free = 0;
+            m->stats.version++;
+        }
         __atomic_store_n(&m->ring->halt, 0, __ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&m->lock);
@@ -563,7 +610,7 @@ void Model_Stop(Model *m) {
         return;
     if (m->ring && m->threaded) { /* (nobody is to wait for a word that doesn't come) */
         Model_HaltWhen(m, 0, 0);
-        Model_GoOn(m);
+        Model_GoOn(m, 0);
     }
     __atomic_store_n(&m->stop, b_true, __ATOMIC_RELEASE);
     if (m->threaded)

@@ -254,6 +254,34 @@ the program (pid 1234)  560 KB, 11503 chunks
   address randomization, as gdb does (`HEAPPOPOTAMUS_ASLR=1` keeps it).
   So a chunk's id, its place on the map and your pins hold across runs.
 
+### Halted when something happens
+
+A program that you open can be halted at what it does with its memory: in the
+very call, so that you see who does it and what stood on the map then. Open a
+box with `o` and take its tab `halt when`; `e` on a value changes it, `no`
+takes it away.
+
+| on | halt when |
+|---|---|
+| a type or a call site | one more is allocated |
+| | more than so many live: the cache that is to have 1000 at most. After that at each new high |
+| a chunk | it is freed: before it is |
+| the program | a block is freed twice, or one that malloc never gave out |
+
+The program then stands still, the map goes there, and the tab says by which
+calls. With lopan up to 0.11 the log says it, and you press Space twice to let
+it go on.
+
+- Which chunks are a box's is known by the calls that made them, as far as
+  such were seen until then. Where one line makes several types of the same
+  size, they can't be told apart as they are made; the tab says how many
+  don't count for that.
+- Only for programs opened with the tap: not attached to, nor seen by probes.
+  Where a language frees nothing itself (Java, Go) there is nothing to halt at.
+- Meanwhile a `malloc` and a `free` that may be the one looked for wait for
+  heappopotamus: 0.7 µs more for the two, on top of 1.2 µs as always; all others
+  0.1 µs. (Measured once, with a program that does nothing else.)
+
 ### Finding a chunk
 
 lopan's search (`/`) also finds what is not on the map yet. Type an
@@ -1019,6 +1047,8 @@ src/
   heap_out.c           the output buffer all of it is written through
   heap_names.c         a function's name as people read it: C++ and Rust demangled
   heap_walk.c          the chunks a running program already had, read from its heap
+  heap_when.c          conditions on what is allocated and freed, judged event by event
+  heap_halts.c         what the program is to be halted at, as it is set on the map
   heap_bpf.bpf.c       the probes (eBPF) for attaching to a running program
   heap_bpf.c           putting them in, and taking their events
   heap_alloc.c         the allocators' specs, and which a program has

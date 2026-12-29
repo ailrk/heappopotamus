@@ -36,6 +36,7 @@
 #include <stdlib.h>
 #include <time.h>
 
+#include "heap_halts.h"
 #include "heap_map.h"
 #include "heap_spread.h"
 #include "heap_rt.h"
@@ -1498,6 +1499,10 @@ void Map_SetFoundPages(Map *map, u32 pages) {
     map->found_pages = pages;
 }
 
+void Map_SetHalts(Map *map, b32 can) {
+    map->halts = can;
+}
+
 void Map_SetTextsPages(Map *map, u32 pages) {
     map->texts_pages = pages;
 }
@@ -1532,12 +1537,13 @@ void Map_RootTabs(Map const *map, Out *o) {
     OutStr(o, Str8Lit("a\t.\ttabs\t"));
     if (map->found_pages) /* (first: who has just looked for something opens on it) */
         OutF(o, TAB_FOUND "\\t%u\\t\\tpanel parts\\n", map->found_pages);
-    OutF(o, TAB_TEXTS "\\t%u\\t\\tpanel parts\n", map->texts_pages);
+    OutF(o, TAB_TEXTS "\\t%u\\t\\tpanel parts%s\n", map->texts_pages,
+         map->halts ? "\\n" TAB_HALT "\\t1\\t\\ttint" : "");
 }
 
 /* a node's bytes can be read a page at a time: in a tab of the editor's, with a panel beside it; and as
  * `pages`, for a lopan from before there were tabs. A box of chunks has their values, too */
-internal void pages_say(Out *o, String8 id, u64 bytes, u32 chunks) {
+internal void pages_say(Out *o, String8 id, u64 bytes, u32 chunks, b32 halts) {
     unsigned long long pages = (bytes + PAGE_BYTES - 1) / PAGE_BYTES;
     OutStr(o, Str8Lit("a\t"));
     OutField(o, id);
@@ -1548,6 +1554,8 @@ internal void pages_say(Out *o, String8 id, u64 bytes, u32 chunks) {
     OutF(o, "\ttabs\t" TAB_BYTES "\\t%llu\\t\\tpanel tint parts aside", pages);
     if (chunks)
         OutF(o, "\\n" TAB_VALUES "\\t%u\\t\\tpanel tint parts", (chunks + VALUES_ROWS - 1) / VALUES_ROWS);
+    if (halts)
+        OutStr(o, Str8Lit("\\n" TAB_HALT "\\t1\\t\\ttint"));
     OutStr(o, Str8Lit("\n"));
 }
 
@@ -2834,14 +2842,14 @@ b32 Map_Build(Map *map, Look *look, Memory *memory, ViewKind view, Visible const
              * small chunk has its page too, though its box shows all of it */
             u64 size = chunks[nd->chunk].size;
             if (size) {
-                pages_say(&o, nd->id, size, 0);
+                pages_say(&o, nd->id, size, 0, map->halts && !chunks[nd->chunk].allocator);
             }
         }
         /* a block's or a region's: its chunks' bytes, one after another (a chunk of none takes one: Block) */
         if ((nd->kind == N_Bucket || nd->kind == N_Group) && held[i])
-            pages_say(&o, nd->id, held[i], held_chunks[i]);
+            pages_say(&o, nd->id, held[i], held_chunks[i], map->halts && nd->kind == N_Group && Halts_For(nd->id));
         if (nd->kind == N_Mapping && nd->bytes) {
-            pages_say(&o, nd->id, nd->bytes, 0);
+            pages_say(&o, nd->id, nd->bytes, 0, b_false);
         }
         b32 leaf = nd->kind == N_Chunk || nd->kind == N_Mapping || (nd->kind == N_Bucket && !nd->promoted);
         /* a summary is a leaf without text, a box with its name; so is a chunk while too far to read */
