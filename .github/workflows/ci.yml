@@ -1,5 +1,5 @@
 # heappopotamus built and tested on every push and pull request.
-#   tested      a push to master of a commit that another branch had green already: nothing below is run again
+#   tested      a push to master of what another branch had green already, but for words and pictures: nothing below is run again
 #   format      the C code is as `just fmt` leaves it
 #   nix         nix build: the programs, then tests/run.sh as the package's check,
 #               on x86_64 and aarch64
@@ -32,6 +32,8 @@ jobs:
       already: ${{ steps.ask.outputs.already }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 9 # (the last commits, to see what changed since one that was tested)
       - id: ask
         name: did another branch have it green?
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
