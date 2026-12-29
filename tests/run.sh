@@ -1435,6 +1435,13 @@ if heaps_built; then
 else
     skip "attach: heaps in several pieces: the test did not build ($(grep error "$t/heaps.log" | head -1))"
 fi
+if ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/untouched.c $globals_srcs -rdynamic -ldl -lm \
+    -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/untouched" 2> "$t/untouched.log"; then
+    out=$("$t/untouched" 2>&1)
+    check "attach: a program stays as it is: no page tables for what it never touched, a guard page is no swap ($out)" '[ -z "$out" ]'
+else
+    skip "attach: what a program never touched: the test did not build ($(grep error "$t/untouched.log" | head -1))"
+fi
 if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/globals.c $globals_srcs -rdynamic -ldl -lm \
     -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/globals" 2> "$t/globals.log"; then
     ${CC:-cc} -g -O1 tests/globals/a.c tests/globals/b.c -o "$t/globals-c"
