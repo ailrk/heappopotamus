@@ -194,7 +194,10 @@ HaltRow *Halts_Rows(Halts *h, Look *look, Proc *p, Arena *arena, String8 id, u32
         (void)paths_of(look, p, arena, id, &path_count, &live, &unsure);
         rows[n++] = row_of(h, arena, When_Allocated, id, "one more is allocated");
         rows[n] = row_of(h, arena, When_MoreLive, id, "more than so many live");
-        rows[n].beside = Str8F(arena, "now %.*s", Str8Expand(Types_Number(arena, live)));
+        rows[n].beside =
+            path_count || unsure
+                ? Str8F(arena, "now %.*s", Str8Expand(Types_Number(arena, live)))
+                : Str8Lit("who makes them isn't known yet: they are replaced faster than they can be read");
         if (unsure)
             rows[n].beside = Str8F(arena, "%.*s; %.*s of them are made in the same place as others, and don't count",
                                    Str8Expand(rows[n].beside), Str8Expand(Types_Number(arena, unsure)));
