@@ -1457,6 +1457,21 @@ if heaps_built; then
 else
     skip "attach: heaps in several pieces: the test did not build ($(grep error "$t/heaps.log" | head -1))"
 fi
+# the program held, every thread of it, and let go (heap_halt.c); then as a window's pause asks for it
+if ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/halt.c $globals_srcs -rdynamic -ldl -lm \
+    -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/halt" 2> "$t/halt.log"; then
+    out=$("$t/halt" 10 2> /dev/null)
+    check "halt: held, nothing in it moves, and it goes on, whoever ends; no signal is lost ($out)" '[ -z "$out" ]'
+else
+    skip "halt: the test did not build ($(grep error "$t/halt.log" | head -1))"
+fi
+if command -v python3 > /dev/null && ${CC:-cc} -g -O1 -o "$t/moving" toys/moving.c -lpthread 2> "$t/moving.log"; then
+    mkdir -p "$t/halted"
+    out=$(python3 tests/halt.py "$hp" "$t/moving" "$t/halted" 3 2> /dev/null)
+    check "halt: a pause that asks for it holds the program; its map stays, a value can be written, it goes on ($out)" '[ -z "$out" ]'
+else
+    skip "halt: over the protocol (no python3, or toys/moving.c did not build)"
+fi
 if ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/untouched.c $globals_srcs -rdynamic -ldl -lm \
     -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/untouched" 2> "$t/untouched.log"; then
     out=$("$t/untouched" 2>&1)

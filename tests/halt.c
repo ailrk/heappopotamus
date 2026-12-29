@@ -108,6 +108,7 @@ internal void start(void *(*run)(void *), usize of) {
 }
 
 internal void program(Kind kind) {
+    prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY); /* (who holds it is not always its parent) */
     switch (kind) {
     case Busy:
         for (usize i = 0; i < 4; i++)
@@ -296,7 +297,6 @@ int main(int argc, char **argv) {
                     Halt_End(h);
                 }
             }
-            prctl(PR_SET_PTRACER, holder, 0, 0, 0);
             nap((u64)(rand() % 12000));
             ended(holder);
             if (left_behind(pid) || !goes_on())
