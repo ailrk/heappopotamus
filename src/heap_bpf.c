@@ -141,25 +141,27 @@ internal String8 caps_in_effect(Arena *arena) {
     return out;
 }
 
-/* each function: its probe on entry and on return; the first two must be there */
+/* each function: its probe on entry and on return; `needed`: without it none is put in */
 typedef struct {
     char const *func, *in, *out;
     b32 needed;
 } Probe;
+/* In the order they go into a program that runs, each some milliseconds after the one before: what frees before what allocates, so that
+ * no block is seen born whose end isn't seen, as it would be shown as living from then on. realloc does both, and frees first */
 global Probe const g_probes[] = {
-    { "malloc", "malloc_in", "malloc_out", b_true },
     { "free", "free_in", 0, b_true },
-    { "calloc", "calloc_in", "calloc_out", b_false },
+    { "munmap", "munmap_in", 0, b_false },
     { "realloc", "realloc_in", "realloc_out", b_false },
+    { "mremap", "mremap_in", "mremap_out", b_false },
+    { "malloc", "malloc_in", "malloc_out", b_true },
+    { "calloc", "calloc_in", "calloc_out", b_false },
     { "memalign", "memalign_in", "memalign_out", b_false },
     { "aligned_alloc", "memalign_in", "memalign_out", b_false },
     { "posix_memalign", "posix_memalign_in", "posix_memalign_out", b_false },
     { "valloc", "valloc_in", "valloc_out", b_false },
     { "pvalloc", "valloc_in", "valloc_out", b_false },
-    /* memory the program maps for itself */
+    /* memory the program maps for itself (and munmap, mremap) */
     { "mmap", "mmap_in", "mmap_out", b_false },
-    { "munmap", "munmap_in", 0, b_false },
-    { "mremap", "mremap_in", "mremap_out", b_false },
     { "sbrk", "sbrk_in", "sbrk_out", b_false },
     { "brk", "brk_in", "brk_out", b_false },
 };
@@ -298,8 +300,12 @@ internal void spec_probes_in(Bpf *b, Proc *p, String8 const *files, u32 nfiles, 
             continue;
         Allocator const *a = Alloc_Get(id);
         u32 before = b->spec_probes;
-        for (u32 k = 0; k < a->probe_count && cookie < 512; k++) {
-            AllocProbe const *pr = &a->probes[k];
+        /* (as g_probes: what frees, then what does both, then what allocates) */
+        u8 const order[] = { Probe_Free, Probe_Realloc, Probe_Alloc };
+        for (u32 all = 0; all < a->probe_count * ArrayCount(order) && cookie < 512; all++) {
+            AllocProbe const *pr = &a->probes[all % a->probe_count];
+            if (pr->kind != order[all / a->probe_count])
+                continue;
             BpfSpec spec = { pr->kind, id, pr->size, pr->addr, pr->old };
             b32 used = b_false;
             for (u32 nm = 0; nm < pr->name_count; nm++) {
