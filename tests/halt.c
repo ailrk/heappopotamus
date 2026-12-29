@@ -244,7 +244,9 @@ int main(int argc, char **argv) {
         u64 longest = 0, sum = 0;
         u32 held = 0, refused = 0, not_said = 0;
         String8 error = Str8(0, 0);
-        for (u32 r = 0; r < rounds && g_wrong < 10; r++) {
+        /* (one in exec and we could wait for each other: rarely, and then for ever) */
+        u32 times = kind == Execs ? rounds * 25 : rounds;
+        for (u32 r = 0; r < times && g_wrong < 10; r++) {
             ArenaClear(arena);
             u64 t0 = now_us();
             Halt *h = Halt_Begin(pid, b_true, 60000, arena, &error);
@@ -259,7 +261,7 @@ int main(int argc, char **argv) {
                 sum += took;
                 longest = Max(longest, took);
                 u64 was = moved();
-                nap(r % 10 ? 2000 : 100000);
+                nap(r % 10 ? kind == Execs ? 100 : 2000 : kind == Execs ? 5000 : 100000);
                 if (moved() != was)
                     WRONG("%s: it moved while held (%llu)", g_names[kind], (unsigned long long)(moved() - was));
                 Halt_End(h);
@@ -268,8 +270,8 @@ int main(int argc, char **argv) {
                 WRONG("%s: it does not go on", g_names[kind]);
         }
         /* (threads that start the next and end, without a pause, can't always be caught up with in its second: that is said then) */
-        if ((refused > rounds / 10 && kind != Relay) || not_said)
-            WRONG("%s: not held %u times of %u", g_names[kind], refused, rounds);
+        if ((refused > times / 10 && kind != Relay) || not_said)
+            WRONG("%s: not held %u times of %u", g_names[kind], refused, times);
         if (left_behind(pid))
             WRONG("%s: a thread is left stopped", g_names[kind]);
         if (kind == Signals) { /* (what it sent is met before it sends the next) */
@@ -283,7 +285,7 @@ int main(int argc, char **argv) {
             if (sent > seen + 1)
                 WRONG("signals: %llu sent, %llu met", (unsigned long long)sent, (unsigned long long)seen);
         }
-        fprintf(stderr, "%s: held %u of %u, middle %llu us, longest %llu\n", g_names[kind], held, rounds,
+        fprintf(stderr, "%s: held %u of %u, middle %llu us, longest %llu\n", g_names[kind], held, times,
                 (unsigned long long)(held ? sum / held : 0), (unsigned long long)longest);
 
         /* whoever holds it is killed, at any moment: while it goes round, while it holds, while it lets go */

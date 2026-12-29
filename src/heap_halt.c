@@ -15,6 +15,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <string.h>
@@ -24,8 +25,10 @@
 #include <time.h>
 #include <unistd.h>
 
-#define HALT_MS 1000 /* a thread that hasn't stopped by then: none is held */
-#define REAP_MS 50   /* so often it is asked whether one that is held has ended */
+#define HALT_MS   1000 /* a thread that hasn't stopped by then: none is held */
+#define BESIDE_MS 20   /* what takes longer to hold may be stuck (ended_reap_beside) */
+#define WATCH_MS  10   /* so often whether something is to be read (Halt_Watch) */
+#define REAP_MS   50   /* so often it is asked whether one that is held has ended */
 
 struct Halt {
     Arena *arena;
@@ -43,6 +46,10 @@ struct Halt {
     b32 ours;      /* a child of heappopotamus' own */
     b32 wanted;    /* until it is to be let go */
     u64 until_ms;  /* let go then, if nobody has said more */
+    i32 fd;        /* or when there is something to read here; -1: nowhere */
+    b32 was_asked; /* that was why */
+    void (*on_leave)(void *ctx);
+    void *leave_ctx;
     String8 error; /* why it couldn't be held */
 };
 
@@ -161,6 +168,30 @@ internal void ended_reap(Halt *h) {
     }
 }
 
+/* A thread that starts another program (exec) waits in the kernel until every other has ended, and one that is traced hasn't before
+ * its tracer has waited for it. If that is just then asking for the one in exec, it waits in the kernel, too, for that: both for
+ * ever, and the user's program with them. So another thread of ours waits for the ended ones as long as this goes on. (Not for the
+ * first thread: the kernel sees to that one, and whose child it is learns of it) */
+internal void ended_reap_beside(Halt *h) {
+    ArenaTemp t = ScratchGet(&h->arena, 1);
+    OS_DirEntries tasks = OS_DirListKinds(t.arena, Str8F(t.arena, "/proc/%d/task", h->pid));
+    for (u32 i = 0; i < tasks.count; i++) {
+        i32 tid = (i32)Str8ToU64(tasks.names[i], 10);
+        if (!tid || tid == h->pid || thread_is(t.arena, h->pid, tid).state != 'Z')
+            continue;
+        siginfo_t of = { 0 };
+        waitid(P_PID, (id_t)tid, &of, WEXITED | WNOHANG | __WALL); /* (nobody's but ours: it says so then) */
+    }
+    ScratchRelease(t);
+}
+
+internal void at_in(struct timespec *at, u64 ms) {
+    clock_gettime(CLOCK_MONOTONIC, at);
+    u64 ns = (u64)at->tv_nsec + ms * 1000000ull;
+    at->tv_sec += (time_t)(ns / 1000000000ull);
+    at->tv_nsec = (long)(ns % 1000000000ull);
+}
+
 internal void *halt_main(void *of) {
     Halt *h = of;
     h->tracer = (i32)syscall(SYS_gettid);
@@ -172,6 +203,7 @@ internal void *halt_main(void *of) {
     Round r = Round_Some;
     while (clean < 2 && r != Round_Fails && OS_NowMs() < until) {
         r = round_ask(h, &error);
+        ended_reap(h);
         clean = r == Round_All ? clean + 1 : 0;
         if (r == Round_Some) {
             struct timespec ts = { 0, 200000 };
@@ -187,14 +219,16 @@ internal void *halt_main(void *of) {
     pthread_cond_broadcast(&h->moved);
     while (h->state == Halt_Holds && h->wanted) {
         u64 now = OS_NowMs();
-        if (now >= h->until_ms)
+        struct pollfd input = { .fd = h->fd, .events = POLLIN };
+        h->was_asked = h->fd >= 0 && poll(&input, 1, 0) > 0; /* (its end, too: the window is gone) */
+        if (now >= h->until_ms || h->was_asked) {
+            if (h->on_leave)
+                h->on_leave(h->leave_ctx);
             break;
+        }
         ended_reap(h);
         struct timespec at;
-        clock_gettime(CLOCK_MONOTONIC, &at);
-        u64 ns = (u64)at.tv_nsec + Min(h->until_ms - now, (u64)REAP_MS) * 1000000ull;
-        at.tv_sec += (time_t)(ns / 1000000000ull);
-        at.tv_nsec = (long)(ns % 1000000000ull);
+        at_in(&at, Min(h->until_ms - now, (u64)(h->fd >= 0 ? WATCH_MS : REAP_MS)));
         pthread_cond_timedwait(&h->moved, &h->lock, &at);
     }
     if (h->state == Halt_Holds)
@@ -240,6 +274,7 @@ Halt *Halt_Begin(i32 pid, b32 ours, u64 for_ms, Arena *arena, String8 *error) {
     h->pid = pid;
     h->ours = ours;
     h->wanted = b_true;
+    h->fd = -1;
     h->until_ms = OS_NowMs() + HALT_MS + for_ms;
     pthread_mutex_init(&h->lock, 0);
     pthread_condattr_t clock;
@@ -261,8 +296,15 @@ Halt *Halt_Begin(i32 pid, b32 ours, u64 for_ms, Arena *arena, String8 *error) {
         return 0;
     }
     pthread_mutex_lock(&h->lock);
-    while (h->state == Halt_Begins)
-        pthread_cond_wait(&h->moved, &h->lock);
+    while (h->state == Halt_Begins) {
+        struct timespec at;
+        at_in(&at, BESIDE_MS);
+        if (pthread_cond_timedwait(&h->moved, &h->lock, &at) != ETIMEDOUT)
+            continue;
+        pthread_mutex_unlock(&h->lock);
+        ended_reap_beside(h);
+        pthread_mutex_lock(&h->lock);
+    }
     b32 holds = h->state != Halt_Fails;
     pthread_mutex_unlock(&h->lock);
     if (holds)
@@ -285,5 +327,26 @@ void Halt_Longer(Halt *h, u64 for_ms) {
     pthread_mutex_lock(&h->lock);
     h->until_ms = OS_NowMs() + for_ms;
     pthread_cond_broadcast(&h->moved);
+    pthread_mutex_unlock(&h->lock);
+}
+
+void Halt_Watch(Halt *h, i32 fd) {
+    pthread_mutex_lock(&h->lock);
+    h->fd = fd;
+    pthread_cond_broadcast(&h->moved);
+    pthread_mutex_unlock(&h->lock);
+}
+
+b32 Halt_WasAsked(Halt *h) {
+    pthread_mutex_lock(&h->lock);
+    b32 asked = h->was_asked;
+    pthread_mutex_unlock(&h->lock);
+    return asked;
+}
+
+void Halt_OnLeave(Halt *h, void (*told)(void *ctx), void *ctx) {
+    pthread_mutex_lock(&h->lock);
+    h->on_leave = told;
+    h->leave_ctx = ctx;
     pthread_mutex_unlock(&h->lock);
 }
