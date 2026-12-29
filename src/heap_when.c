@@ -14,8 +14,10 @@ typedef struct {
     WhenKind kind;
     u32 tag;
     u64 addr, most, live;
-    u64 high; /* When_MoreLive: so many were told, or are no matter */
-    b32 over; /* When_Freed: it was */
+    u64 high;   /* When_MoreLive: so many were told, or are no matter */
+    b32 over;   /* When_Freed: it was, */
+    b32 missed; /* in a call that was over, and that wasn't told yet */
+    b32 seen_only;
 } Cond;
 
 struct When {
@@ -147,6 +149,7 @@ When *When_Make(WhenCond const *conds, u32 count) {
                               .tag = conds[i].tag,
                               .addr = conds[i].addr,
                               .most = conds[i].most,
+                              .seen_only = conds[i].seen_only,
                               .high = Max(conds[i].most, conds[i].high) };
         all += conds[i].path_count;
         twice = twice || conds[i].kind == When_FreedTwice;
@@ -210,14 +213,15 @@ internal void met_by(When const *w, u32 cond, u64 addr, u64 size, Stack const *s
     *any = b_true;
 }
 
-b32 When_Alloc(When *w, u64 addr, u64 size, Stack const *stack, WhenMet *met) {
+b32 When_Alloc(When *w, u64 addr, u64 size, b32 stands, Stack const *stack, WhenMet *met) {
     b32 any = b_false;
     for (u32 i = 0; i < w->count; i++) {
         Cond *c = &w->conds[i];
         if ((c->kind != When_Allocated && c->kind != When_MoreLive) || !of_paths(w, i, stack, size))
             continue;
         c->live++;
-        if (c->kind == When_MoreLive && c->live <= c->high)
+        /* (`high` is what was told: the next that can be halted in is told of the limit, too) */
+        if (!stands || (c->kind == When_MoreLive && c->live <= c->high))
             continue;
         c->high = c->live;
         met_by(w, i, addr, size, stack, met, &any);
@@ -228,16 +232,20 @@ b32 When_Alloc(When *w, u64 addr, u64 size, Stack const *stack, WhenMet *met) {
     return any;
 }
 
-b32 When_Free(When *w, u64 addr, Stack const *by, Stack const *made, u64 size, WhenMet *met) {
+b32 When_Free(When *w, u64 addr, b32 stands, Stack const *by, Stack const *made, u64 size, WhenMet *met) {
     b32 any = b_false;
     for (u32 i = 0; i < w->count; i++) {
         Cond *c = &w->conds[i];
         if (c->kind == When_MoreLive && made && c->live && of_paths(w, i, made, size)) {
             c->live--;
         } else if (c->kind == When_Freed && !c->over && made && c->addr == addr) {
+            if (stands)
+                met_by(w, i, addr, size, by, met, &any);
+            else
+                c->missed = b_true;
             c->over = b_true;
-            met_by(w, i, addr, size, by, met, &any);
-        } else if (c->kind == When_FreedTwice && !made) {
+        } else if (c->kind == When_FreedTwice && stands && !made &&
+                   (!c->seen_only || freed_slot(w, addr)->addr == addr)) {
             met_by(w, i, addr, 0, by, met, &any);
         }
     }
@@ -253,6 +261,20 @@ b32 When_Free(When *w, u64 addr, Stack const *by, Stack const *made, u64 size, W
     return any;
 }
 
+void When_Miss(When *w, u32 cond) {
+    w->conds[cond].over = w->conds[cond].missed = b_true;
+}
+
+b32 When_Missed(When *w, u32 *tag) {
+    for (u32 i = 0; i < w->count; i++)
+        if (w->conds[i].missed) {
+            w->conds[i].missed = b_false;
+            *tag = w->conds[i].tag;
+            return b_true;
+        }
+    return b_false;
+}
+
 u64 When_Live(When const *w, u32 cond) {
     return cond < w->count ? w->conds[cond].live : 0;
 }
@@ -262,7 +284,8 @@ void When_Asks(When const *w, TapAsk *ask) {
     u32 frees = 0, all_frees = 0;
     for (u32 i = 0; i < w->count; i++) {
         Cond const *c = &w->conds[i];
-        if (c->kind == When_Allocated || c->kind == When_MoreLive)
+        /* (no size: nobody knows yet by which calls they are made, and none can be the one) */
+        if ((c->kind == When_Allocated || c->kind == When_MoreLive) && (w->any_size || w->size_count))
             ask->kinds |= 1u << Tap_Alloc;
         if (c->kind == When_Freed && !c->over) {
             ask->kinds |= 1u << Tap_Free;

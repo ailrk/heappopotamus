@@ -735,7 +735,7 @@ b32 Proc_Pause(Proc *p) {
     /* It stands still already: stopped by its user (Ctrl-Z, a debugger's stop), or held by a longer pause (Halt_Begin). It stays
      * so when this is over */
     if (!all_stopped(p)) {
-        p->halt = Halt_Begin(p->pid, !p->attached, PAUSE_MS, p->arena, &p->not_paused);
+        p->halt = Halt_Begin(p->pid, 0, !p->attached, PAUSE_MS, p->arena, &p->not_paused);
         if (!p->halt)
             return b_false;
     }

@@ -35,6 +35,11 @@
  * a call has to keep is built where it is kept, in its thread's own entry of
  * a map, or in the event itself. (The build says no to a larger stack:
  * justfile, `bpf`)
+ *
+ * The program can be halted in a call (heap_when.h): one that may be the one looked for (`asked`, tap.h's TapAsk) tells of itself
+ * and goes round in its probe until the reader has judged it. If it is, the reader has taken hold of the threads by then
+ * (ptrace), and as the probe ends the thread stands, before the next instruction of the program's own. Going round needs bpf_loop
+ * (Linux 5.17): these probes are built twice, with WAITS and without, and an older kernel never sees the first (heap_bpf.c)
  */
 
 #include <linux/bpf.h>
@@ -73,6 +78,7 @@ struct event {
     u32 kind, nframes;
     u64 addr, size, time_ns;
     u64 frames[FRAMES];
+    u64 waits; /* the thread that waits for the reader's word; 0: none does */
 };
 
 struct pending {
@@ -145,6 +151,121 @@ struct {
     __type(value, u64);
 } config SEC(".maps");
 
+/* ---- calls that wait ---- */
+
+#ifdef WAITS
+
+#define ASK_SIZES 16
+#define WAIT_NS   20000000 /* whatever comes of it */
+#define LEAST_NS  1000000  /* (the reader comes after 10 µs, on a slow machine after 300) */
+
+/* tap.h's TapAsk */
+struct ask {
+    u32 kinds, size_count;
+    u64 sizes[ASK_SIZES];
+    u64 addr;
+};
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, u32);
+    __type(value, struct ask);
+} asked SEC(".maps");
+
+/* When a call last gave up, as the reader hadn't taken it up. Where a probe is never interrupted, calls that wait on every processor
+ * keep the reader from its turn: so for a while after that the others wait less. One that comes seldom has all the time */
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, u32);
+    __type(value, u64);
+} given_up SEC(".maps");
+
+/* by thread: what becomes of its call, whose event had this time. (The time, as the word on a call that gave up waiting may come
+ * while the thread waits in its next) */
+enum {
+    WAITS_ALONE = 1, /* nobody has taken it up */
+    JUDGING,         /* the reader has: WAIT_NS at most, as it runs then */
+    JUDGED
+};
+struct wait {
+    u64 time_ns, state;
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 1 << 14);
+    __type(key, u64);
+    __type(value, struct wait);
+} waiting SEC(".maps");
+
+/* (functions of their own: each has less than 64 bytes of stack, and so have those that call them) */
+static __noinline int is_asked(u32 kind, u64 addr, u64 size) {
+    u32 k = 0;
+    struct ask *a = bpf_map_lookup_elem(&asked, &k);
+    if (!a || kind > Free || !(a->kinds >> kind & 1))
+        return 0;
+    if (kind == Free)
+        return !a->addr || a->addr == addr;
+    for (u32 i = 0; i < ASK_SIZES && i < a->size_count; i++)
+        if (a->sizes[i] == size)
+            return 1;
+    return !a->size_count;
+}
+
+static __noinline int wait_begins(u64 time_ns) {
+    u64 tid = bpf_get_current_pid_tgid();
+    struct wait w = { time_ns, WAITS_ALONE };
+    return bpf_map_update_elem(&waiting, &tid, &w, BPF_ANY) == 0;
+}
+
+struct until {
+    u64 time_ns, taken_up, judged;
+};
+
+static __always_inline u64 state_of(u64 time_ns) {
+    u64 tid = bpf_get_current_pid_tgid();
+    struct wait *w = bpf_map_lookup_elem(&waiting, &tid);
+    if (!w)
+        return JUDGED;
+    return w->time_ns == time_ns ? *(volatile u64 *)&w->state : WAITS_ALONE;
+}
+
+static long wait_goes(u32 i, struct until *u) {
+    u64 state = state_of(u->time_ns);
+    return state == JUDGED || bpf_ktime_get_ns() > (state == JUDGING ? u->judged : u->taken_up);
+}
+
+static __noinline int wait_ends(u64 time_ns) {
+    u32 k = 0;
+    u64 *last = bpf_map_lookup_elem(&given_up, &k), now = bpf_ktime_get_ns();
+    if (last) {
+        u64 most = now > *last ? (now - *last) / 4 : 0;
+        most = most < LEAST_NS ? LEAST_NS : most > WAIT_NS ? WAIT_NS : most;
+        struct until u = { time_ns, now + most, now + WAIT_NS };
+        bpf_loop(1 << 23, wait_goes, &u, 0);
+        if (state_of(time_ns) == WAITS_ALONE)
+            *last = bpf_ktime_get_ns();
+    }
+    u64 tid = bpf_get_current_pid_tgid();
+    bpf_map_delete_elem(&waiting, &tid);
+    return 0;
+}
+
+#else
+
+static __always_inline int is_asked(u32 kind, u64 addr, u64 size) {
+    return 0;
+}
+static __always_inline int wait_begins(u64 time_ns) {
+    return 0;
+}
+static __always_inline int wait_ends(u64 time_ns) {
+    return 0;
+}
+
+#endif
+
 static __always_inline int ours(void) {
     u32 k = 0;
     u64 *target = bpf_map_lookup_elem(&config, &k);
@@ -182,30 +303,44 @@ static __always_inline struct event *event_of(u32 kind, u64 addr, u64 size) {
     e->addr = addr;
     e->size = size;
     e->time_ns = bpf_ktime_get_ns();
+    e->waits = 0;
     return e;
 }
 
 /* with the stack as it was put aside on entry; frames 0: without one */
 static __always_inline void emit_with(u32 kind, u64 addr, u64 size, u32 nframes, u64 *frames) {
+    int waits = is_asked(kind, addr, size);
     struct event *e = event_of(kind, addr, size);
     if (!e)
         return;
     e->nframes = frames ? nframes : 0;
     for (int i = 0; i < FRAMES; i++)
         e->frames[i] = frames ? frames[i] : 0;
-    bpf_ringbuf_submit(e, 0);
+    u64 time_ns = e->time_ns;
+    waits = waits && wait_begins(time_ns);
+    if (waits)
+        e->waits = bpf_get_current_pid_tgid();
+    bpf_ringbuf_submit(e, waits ? BPF_RB_FORCE_WAKEUP : BPF_RB_NO_WAKEUP); /* (the others are read soon enough) */
+    if (waits)
+        wait_ends(time_ns);
 }
 static __always_inline void emit(u32 kind, u64 addr, u64 size, struct pending *p) {
     emit_with(kind, addr, size, p ? p->nframes : 0, p ? p->frames : 0);
 }
 
 /* with the stack as it is now */
-static __always_inline void emit_here(struct pt_regs *ctx, u32 kind, u64 addr, u64 size) {
+static __always_inline void emit_here(struct pt_regs *ctx, u32 kind, u64 addr, u64 size, int waits) {
     struct event *e = event_of(kind, addr, size);
     if (!e)
         return;
     e->nframes = stack_of(ctx, e->frames);
-    bpf_ringbuf_submit(e, 0);
+    u64 time_ns = e->time_ns;
+    waits = waits && wait_begins(time_ns);
+    if (waits)
+        e->waits = bpf_get_current_pid_tgid();
+    bpf_ringbuf_submit(e, waits ? BPF_RB_FORCE_WAKEUP : BPF_RB_NO_WAKEUP);
+    if (waits)
+        wait_ends(time_ns);
 }
 
 /* called from inside the C library (malloc mapping its chunks' memory) */
@@ -342,7 +477,9 @@ int free_in(struct pt_regs *ctx) {
     if (!ours())
         return 0;
     u64 ptr = PT_REGS_PARM1(ctx);
-    if (ptr)
+    if (ptr && is_asked(Free, ptr, 0)) /* (who frees it is asked for, too) */
+        emit_here(ctx, Free, ptr, 0, 1);
+    else if (ptr)
         emit(Free, ptr, 0, 0);
     return 0;
 }
@@ -371,7 +508,7 @@ int mmap_out(struct pt_regs *ctx) {
 SEC("uprobe")
 int munmap_in(struct pt_regs *ctx) {
     if (ours() && !from_libc(caller_of(ctx)))
-        emit_here(ctx, Unmap, PT_REGS_PARM1(ctx), PT_REGS_PARM2(ctx));
+        emit_here(ctx, Unmap, PT_REGS_PARM1(ctx), PT_REGS_PARM2(ctx), 0);
     return 0;
 }
 

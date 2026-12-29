@@ -249,7 +249,7 @@ int main(int argc, char **argv) {
         for (u32 r = 0; r < times && g_wrong < 10; r++) {
             ArenaClear(arena);
             u64 t0 = now_us();
-            Halt *h = Halt_Begin(pid, b_true, 60000, arena, &error);
+            Halt *h = Halt_Begin(pid, 0, b_true, 60000, arena, &error);
             u64 took = now_us() - t0;
             if (!h) {
                 refused++;
@@ -294,7 +294,7 @@ int main(int argc, char **argv) {
             pid_t holder = fork();
             if (holder == 0) {
                 for (;;) {
-                    Halt *h = Halt_Begin(pid, b_false, 60000, arena, &error);
+                    Halt *h = Halt_Begin(pid, 0, b_false, 60000, arena, &error);
                     nap(200);
                     Halt_End(h);
                 }
@@ -310,7 +310,7 @@ int main(int argc, char **argv) {
     /* by itself, after the time; and what somebody else holds is refused, and says who */
     pid_t pid = begun(Busy);
     String8 error = Str8(0, 0);
-    Halt *h = Halt_Begin(pid, b_true, 0, arena, &error); /* (what begins has a second) */
+    Halt *h = Halt_Begin(pid, 0, b_true, 0, arena, &error); /* (what begins has a second) */
     if (h)
         Halt_Longer(h, 100);
     nap(50000);
@@ -320,8 +320,8 @@ int main(int argc, char **argv) {
     if (Halt_Holding(h) || !goes_on())
         WRONG("held longer than its time");
     Halt_End(h);
-    h = Halt_Begin(pid, b_true, 60000, arena, &error);
-    Halt *second = Halt_Begin(pid, b_true, 60000, arena, &error);
+    h = Halt_Begin(pid, 0, b_true, 60000, arena, &error);
+    Halt *second = Halt_Begin(pid, 0, b_true, 60000, arena, &error);
     if (!h || second || Str8FindSubstr(error, Str8Lit("holds it already")) == STR8_NOT_FOUND)
         WRONG("held twice, or not said who holds it: %.*s", Str8Expand(error));
     if (h && (kill(pid, SIGKILL), waitpid(pid, 0, 0) != pid))
@@ -334,7 +334,7 @@ int main(int argc, char **argv) {
         return 2;
     pid_t holder = fork();
     if (holder == 0) {
-        h = Halt_Begin(pid, b_false, 60000, arena, &error);
+        h = Halt_Begin(pid, 0, b_false, 60000, arena, &error);
         char ok = h != 0;
         if (write(ends[1], &ok, 1) != 1)
             _exit(1);
@@ -357,7 +357,7 @@ int main(int argc, char **argv) {
     pid = begun(Busy);
     kill(pid, SIGSTOP);
     nap(20000);
-    h = Halt_Begin(pid, b_true, 60000, arena, &error);
+    h = Halt_Begin(pid, 0, b_true, 60000, arena, &error);
     if (!h)
         WRONG("stopped by its user, it can't be held: %.*s", Str8Expand(error));
     Halt_End(h);
@@ -369,7 +369,7 @@ int main(int argc, char **argv) {
     if (!goes_on())
         WRONG("SIGCONT after us: it does not go on");
     /* and one that comes while it is held */
-    h = Halt_Begin(pid, b_true, 60000, arena, &error);
+    h = Halt_Begin(pid, 0, b_true, 60000, arena, &error);
     kill(pid, SIGSTOP);
     Halt_End(h);
     nap(20000);

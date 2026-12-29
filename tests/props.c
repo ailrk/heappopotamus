@@ -16,6 +16,7 @@
 #include "heap_memory.h"
 #include "heap_rt.h"
 #include "heap_same.h"
+#include "heap_when.h"
 
 #include <elf.h>
 #include <signal.h>
@@ -1135,12 +1136,66 @@ internal b32 over_another(void) {
                         EVENT(Tap_Alloc, rust, 0x3000, 16), EVENT(Tap_Alloc, 0, 0x4000, 100),
                         EVENT(Tap_Alloc, glib, 0x4000, 50) };
 #undef EVENT
-    Model_Feed(m, both, ArrayCount(both));
+    Model_Feed(m, both, ArrayCount(both), 0);
     ModelStats st = Model_Stats(m);
     Chunk one = Model_At(m, 0x1000), gone = Model_At(m, 0x2000), own = Model_At(m, 0x3000), taken = Model_At(m, 0x4000);
     b32 ok = rust && glib && st.live == 3 && !st.unknown_frees && one.size == 64 && !one.allocator && !gone.size &&
              own.allocator == rust && taken.allocator == glib;
     printf("%s  over: a chunk that an allocator and the one below it report is there once, as the lower one's\n",
+           ok ? "ok" : "FAILED");
+    Model_Stop(m);
+    return ok;
+}
+
+internal b32 can_wait(void *ctx, TapAsk const *what) {
+    (void)ctx, (void)what;
+    return b_true;
+}
+
+/* one malloc (size) or free (0); does the program stand after it? Then it goes on. waits: the thread whose call waits; 0: it
+ * is over */
+internal b32 halts_in(Model *m, u64 addr, u64 size, u64 time_ns, i32 waits) {
+    TapEvent e = { .kind = size ? Tap_Alloc : Tap_Free,
+                   .addr = addr,
+                   .size = size,
+                   .time_ns = time_ns,
+                   .nframes = 1,
+                   .frames = { 0x1000 } };
+    Model_Feed(m, &e, 1, waits);
+    u32 by = 0;
+    b32 stands = Model_Halted(m, 0, &by) && by == (u32)waits;
+    Model_GoOn(m, 0);
+    return stands;
+}
+
+/* Attached to: a call that was over before anybody could wait for it halts nothing, and uses nothing up. The limit is told of at
+ * the next call that waits; a block that is gone isn't waited for any more, whoever has its address now */
+internal b32 halts_too_late(void) {
+    CallPath path = { .nframes = 1, .frames = { 0x1000 } };
+    b32 ok = b_true;
+    u32 tag = 0;
+    Model *m = Model_Make(0);
+    Model_AskedBy(m, can_wait, 0);
+    halts_in(m, 0x1000, 32, 1, 0);
+    halts_in(m, 0x2000, 32, 2, 0);
+    Model_HaltWhen(m, &(WhenCond){ .kind = When_MoreLive, .most = 2, .paths = &path, .path_count = 1 }, 1);
+    ok = ok && !halts_in(m, 0x3000, 32, 3, 0) && !halts_in(m, 0x3000, 0, 4, 9);
+    ok = ok && halts_in(m, 0x4000, 32, 5, 9) && !halts_in(m, 0x4000, 0, 6, 9) && !halts_in(m, 0x4000, 32, 7, 9);
+    /* freed in a call that was over */
+    WhenCond freed = { .kind = When_Freed, .tag = 7, .addr = 0x1000, .born_ns = 1 };
+    Model_HaltWhen(m, &freed, 1);
+    ok = ok && !Model_Missed(m, &tag) && !halts_in(m, 0x1000, 0, 8, 0) && Model_Missed(m, &tag) && tag == 7;
+    ok = ok && !Model_Missed(m, &tag) && !halts_in(m, 0x1000, 64, 9, 9) && !halts_in(m, 0x1000, 0, 10, 9);
+    /* gone, and its address another's, before it was asked for */
+    halts_in(m, 0x1000, 64, 11, 0);
+    Model_HaltWhen(m, &freed, 1);
+    ok = ok && Model_Missed(m, &tag) && !halts_in(m, 0x1000, 0, 12, 9);
+    /* and as it should be */
+    freed = (WhenCond){ .kind = When_Freed, .addr = 0x2000, .born_ns = 2 };
+    Model_HaltWhen(m, &freed, 1);
+    ok = ok && halts_in(m, 0x2000, 0, 13, 9) && !Model_Missed(m, &tag);
+    printf("%s  halts: a call that was over halts nothing, uses no limit up, and its block isn't taken for the next "
+           "one there\n",
            ok ? "ok" : "FAILED");
     Model_Stop(m);
     return ok;
@@ -1230,7 +1285,7 @@ internal b32 pause_in_pause(void) {
     Arena *arena = ArenaAlloc(MB(8));
     String8 error = { 0 };
     Proc *p = Proc_Attach(target, arena, &error);
-    Halt *halt = Halt_Begin(target, b_true, 10000, arena, &error);
+    Halt *halt = Halt_Begin(target, 0, b_true, 10000, arena, &error);
     b32 paused = halt && Proc_Pause(p);
     char in = state_of(target);
     Proc_Resume(p);
@@ -1825,6 +1880,8 @@ int main(int argc, char **argv) {
     if ((!getenv("PROP_ONLY") || strstr("same", getenv("PROP_ONLY"))) && !same_is_same())
         g_props_failed = 1;
     if ((!getenv("PROP_ONLY") || strstr("over", getenv("PROP_ONLY"))) && !over_another())
+        g_props_failed = 1;
+    if ((!getenv("PROP_ONLY") || strstr("halts", getenv("PROP_ONLY"))) && !halts_too_late())
         g_props_failed = 1;
     if ((!getenv("PROP_ONLY") || strstr("letgo", getenv("PROP_ONLY"))) && !stands_unheard())
         g_props_failed = 1;

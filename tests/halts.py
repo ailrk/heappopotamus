@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""halts.py HEAPPOPOTAMUS CACHE: a program is halted at what happens in its memory, as it is set on the map (the tab `halt when`):
+"""halts.py HEAPPOPOTAMUS CACHE [attached]: a program is halted at what happens in its memory, as it is set on the map (the tab `halt when`):
 at the 1,001st entry of a cache that is to have 1,000, as one more is allocated, as a block is freed, as one is freed twice. It stands
 then, the map is of that moment, it says why, where and by which calls, and it goes on when the window does. CACHE: toys/cache.c, built with
--g. Prints what is wrong; exits 1 if anything is."""
-import os, re, subprocess, sys, time
+-g. `attached`: to programs that run already (needs the rights). Prints what is wrong; exits 1 if anything is."""
+import atexit, ctypes, os, re, subprocess, sys, time
 
 hp, cache = sys.argv[1:3]
+attached = "attached" in sys.argv[3:]
 T, NL = "\t", "\n"
 wrong = []
+atexit.register(lambda: print("; ".join(dict.fromkeys(wrong)), end="", flush=True)) # (also if it ends early)
 
 def expect(what, ok, seen=""):
     if not ok:
@@ -20,8 +22,10 @@ class Source:
     def __init__(self, grain, *args, first="can-halt"):
         self.p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.view = ["0", "0", "30000", "30000", "1", "", ""]
-        said = self.ask("open", T.join([cache, grain, *args]))
-        self.pid = int(re.search(r"\(pid (\d+)\)", said)[1])
+        self.its = subprocess.Popen([cache, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) if attached else None
+        time.sleep(0.5 if attached else 0)
+        said = self.ask("open", T.join([str(self.its.pid), grain] if attached else [cache, grain, *args]))
+        self.pid = self.its.pid if attached else int(re.search(r"\(pid (\d+)\)", said)[1])
         self.look(first)
         time.sleep(0.5)
 
@@ -74,9 +78,17 @@ class Source:
                 out += f.read().rsplit(")", 1)[1].split()[0]
         return out
 
-    def end(self):
+    def end(self, aborts=False):
         self.p.stdin.close()
         self.p.wait()
+        if attached:
+            time.sleep(0.3)
+            if aborts: # (the C library ends it, as it would without us)
+                expect("a second free ends it as ever", self.its.wait(20) == -6, self.its.returncode)
+                return
+            expect("what was attached to lives on", self.its.poll() is None and not set(self.threads()) & set("tT"), (self.its.poll(), self.threads()))
+            self.its.kill()
+            self.its.wait()
 
 def stands(s, got, why, place):
     expect("halted", len(got) == 6 and got[3] == "halted", got)
@@ -107,16 +119,20 @@ expect("no number is refused", s.set(entry, 1, "many")[0] == "0")
 done, undo, _ = s.set(entry, 1, str(live + 2))
 expect("a limit is set, and can be taken back", done == "1" and undo.endswith(T + "no") and f"more than so many live  {live + 2:,}" in s.tab(entry)[0], (done, undo, s.tab(entry)[0]))
 got = s.until_halt()
-stands(s, got, rf"{live + 3:,} live: Entry, more than {live + 2:,}", entry)
+# (attached to, a call may give up waiting on a very busy machine: then it is the next one, which may be a harmless one)
+more = lambda n: r"[\d,]+" if attached else f"{live + n:,}"
+stands(s, got, rf"{more(3)} live: Entry, more than {live + 2:,}", entry)
 name = s.names().get(entry, "")
 # (by type a few more or fewer: the new one is known once a pointer leads to it, and an old pointer on a stack may lead to a block
 # that is another's by now)
 shown = int(re.search(r"x([\d,]+) ", name + "x0 ")[1].replace(",", ""))
 expect("the map is of that moment", live - 30 <= shown <= live + 30, (live, got, name))
 text = s.tab(entry)[0]
-expect("the calls that led there, the guilty one among them", re.search(r"cache\.c:\d+, in entry_new", text) and "in replace" in text and "request_timed_out" in text and "the program stands still" in text, text)
+expect("the calls that led there", re.search(r"cache\.c:\d+, in entry_new", text) and "in replace" in text and "the program stands still" in text, text)
+guilty = "request_timed_out" in text
 goes_on(s)
-stands(s, s.until_halt(), rf"{live + 4:,} live: Entry, more than {live + 2:,}", entry) # (at the next new high, not each time it is over the limit)
+stands(s, s.until_halt(), rf"{more(4)} live: Entry, more than {live + 2:,}", entry) # (at the next new high, not each time it is over the limit)
+expect("the guilty one among them", (guilty or attached) and (guilty or "request_timed_out" in s.tab(entry)[0]), text)
 goes_on(s)
 expect("nor asked any more", s.set(entry, 1, "no")[0] == "1" and " no " in s.tab(entry)[0])
 
@@ -145,17 +161,33 @@ expect("nobody asked for 30 s: it goes on by itself", not set(s.threads()) & set
 expect("and that is what the next look says", len(s.look("paused halt")) == 4 and "halted" not in s.look(), s.told[0])
 s.end()
 # closed as it stands, before anybody heard of it; and another opened on the same connection
-s = Source("site")
-s.set("site-entry_new", 0, "yes")
-time.sleep(0.5)
-pid = s.pid
-s.pid = int(re.search(r"\(pid (\d+)\)", s.ask("open", T.join([cache, "site"])))[1])
-s.look("can-halt")
-time.sleep(0.5)
-expect("the one before is gone", not os.path.exists(f"/proc/{pid}") or pid == s.pid)
-s.set("site-entry_new", 0, "yes")
-stands(s, s.until_halt(), r"one more is allocated: entry_new, 88 B", "site-entry_new")
-s.end()
+if attached:
+    s = Source("site")
+    s.set("site-entry_new", 0, "yes")
+    time.sleep(0.5)
+    s.end()
+    # nobody asks from before the halt on: it goes on by itself, and is never said to stand
+    s = Source("site")
+    s.set("site-entry_new", 0, "yes")
+    time.sleep(1)
+    expect("it stands, though nobody asked yet", set(s.threads()) == {"t"}, s.threads())
+    time.sleep(32)
+    expect("and goes on by itself", not set(s.threads()) & set("tT"), s.threads())
+    expect("it isn't said to stand", len(s.look()) == 3 and not any("stands still" in l for l in s.told), s.told)
+    stands(s, s.until_halt(), r"one more is allocated: entry_new, 88 B", "site-entry_new")
+    s.end()
+else:
+    s = Source("site")
+    s.set("site-entry_new", 0, "yes")
+    time.sleep(0.5)
+    pid = s.pid
+    s.pid = int(re.search(r"\(pid (\d+)\)", s.ask("open", T.join([cache, "site"])))[1])
+    s.look("can-halt")
+    time.sleep(0.5)
+    expect("the one before is gone", not os.path.exists(f"/proc/{pid}") or pid == s.pid)
+    s.set("site-entry_new", 0, "yes")
+    stands(s, s.until_halt(), r"one more is allocated: entry_new, 88 B", "site-entry_new")
+    s.end()
 
 # by call site, and a window that knows nothing of halts: it is told in words, and goes on after a pause
 s = Source("site", first="")
@@ -173,7 +205,27 @@ s.view[5] = next(i for i in names if i.startswith("site-entry_new/"))
 s.view[4] = "20"
 for _ in range(5):
     s.look()
-chunk = next((i for i, up in s.parents().items() if i.startswith("0x") and up.startswith("site-entry_new")), "")
+def a_chunk():
+    return next((i for i, up in s.parents().items() if i.startswith("0x") and up.startswith("site-entry_new")), "")
+# (each lives for some milliseconds. As the program runs, the one on the map is gone when it is asked for, and its address another's)
+gone = False
+for _ in range(10):
+    chunk = a_chunk()
+    if chunk and s.tab(chunk)[1] and s.set(chunk, 0, "yes")[0] == "1":
+        end = time.time() + 2
+        while time.time() < end and not gone and len(s.look()) == 3:
+            gone = any(f"{chunk} was freed before the program could be halted" in l for l in s.told)
+    if gone:
+        expect("and isn't waited for any more", not re.search(r"it is freed +yes", s.tab(chunk)[0]), s.tab(chunk)[0])
+        break
+    if chunk:
+        s.set(chunk, 0, "no")
+    s.look()
+expect("a block that is gone is said to be, and its address's next one isn't taken for it", gone, s.told)
+# in a pause it is there still
+for _ in range(3):
+    s.look("paused halt")
+chunk = a_chunk()
 expect("a block of its is on the map", chunk)
 if chunk:
     expect("as it is freed", s.set(chunk, 0, "yes")[0] == "1", s.tab(chunk)[0])
@@ -216,17 +268,37 @@ goes_on(s)
 s.end()
 
 # one of its threads can't be stopped (it waits for its child): those that allocate stand all the same, and are heard of after it
-s = Source("site", "child")
-s.set("site-entry_new", 0, "yes")
-for k in range(2):
-    got = s.until_halt()
-    expect("halted, too", len(got) == 6 and got[4] == "one more is allocated: entry_new, 88 B", (k, got))
-    there = lambda: re.search(r"[\d,]+ chunks", s.names().get("site-entry_new", "") + "0 chunks")[0]
-    was = there()
-    time.sleep(5)
-    expect("and stands", s.look("paused halt")[3:] == got[3:] and there() == was, (k, s.told[0], was, there()))
-    s.look()
-s.end()
+if not attached:
+    s = Source("site", "child")
+    s.set("site-entry_new", 0, "yes")
+    for k in range(2):
+        got = s.until_halt()
+        expect("halted, too", len(got) == 6 and got[4] == "one more is allocated: entry_new, 88 B", (k, got))
+        there = lambda: re.search(r"[\d,]+ chunks", s.names().get("site-entry_new", "") + "0 chunks")[0]
+        was = there()
+        time.sleep(5)
+        expect("and stands", s.look("paused halt")[3:] == got[3:] and there() == was, (k, s.told[0], was, there()))
+        s.look()
+    s.end()
+else: # (nothing of ours is in it that they could stand in: if somebody else has one of its threads, as gdb would, there is no halt)
+    ptrace = ctypes.CDLL(None, use_errno=True).ptrace
+    ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+    s = Source("site")
+    tid = max(map(int, os.listdir(f"/proc/{s.pid}/task")))
+    expect("we have a thread of it", ptrace(0x4206, tid, None, None) == 0, os.strerror(ctypes.get_errno())) # PTRACE_SEIZE
+    s.set("site-entry_new", 0, "yes")
+    end = time.time() + 20
+    while time.time() < end and not any("couldn't be halted there" in l for l in s.told):
+        time.sleep(0.1)
+        expect("not halted", len(s.look()) == 3, s.told[0])
+    expect("and why", any(re.search(r"couldn't be halted there: .*holds it", l) for l in s.told), s.told)
+    expect("nor asked any more", re.search(r"allocated +no", s.tab("site-entry_new")[0]), s.tab("site-entry_new")[0])
+    expect("it goes on", not set(s.threads()) & set("tT"), s.threads())
+    os.kill(s.pid, 9)
+    os.waitpid(tid, 0x40000000) # __WALL: as long as its tracer hasn't heard that the thread ended, the program isn't over
+    s.its.wait()
+    s.p.stdin.close()
+    s.p.wait()
 
 # freed twice
 s = Source("site", "twice")
@@ -234,6 +306,5 @@ expect("the program's own row", s.set(".", 0, "yes")[0] == "1", s.tab(".")[0])
 stands(s, s.until_halt(90), r"0x[0-9a-f]+ is freed a second time", ".")
 text = s.tab(".")[0]
 expect("who does, and who did before", text.count("in request_timed_out") == 2 and "it was freed before in" in text, text)
-s.end()
-print("; ".join(dict.fromkeys(wrong)), end="")
+s.end(aborts=True)
 sys.exit(1 if wrong else 0)
