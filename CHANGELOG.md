@@ -43,6 +43,11 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   still read all they show.
 - By call site, pick a block or a chunk, and a line from who holds it ends at that
   very one, not at its site.
+- **Chunks with the very same content**: the layer `copies` colours a call site by how
+  many of its bytes are copies of another chunk, and its card says it: `127,994 of its
+  200,911 chunks are copies of another: 10222 KB of 27 MB, 36 %.` That is jq with a file
+  of 15 MB: each object has its keys' names for itself. Chunks of zeros alone are said
+  beside. What a runtime keeps in a heap of its own isn't counted.
 
 ### Fixed
 
