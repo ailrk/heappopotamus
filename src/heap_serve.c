@@ -1015,9 +1015,8 @@ internal void another_say(Session *s) {
                     "while it runs"));
 }
 
-/* Only the thread that ended the program waits: the others would run on, and what they get would be taken for what it left. They
- * stand from here on, as they would have ended then, and what they did so far is taken. One that stands in the middle of telling
- * what it did would keep all that came after from being read: they are let go for a moment then, and stopped again */
+/* The program is stopped, and all that it did so far is taken. A thread that stands in the middle of telling what it did would keep
+ * all that came after from being read: they are let go for a moment then, and stopped again. false: it couldn't be, and runs */
 internal b32 stand_still(Session *s) {
     for (u32 i = 0; i < 50 && Proc_Pause(s->proc); i++) {
         if (Model_Settle(s->model))
@@ -1056,6 +1055,8 @@ internal b32 session_refresh(Session *s) {
         Look_Release(s->look);
         s->look = Look_Take(s->watch);
         if (s->look->held && s->look->alive && !s->ended_tried) {
+            /* Only the thread that ended it waits: the others would run on, and what they get would be taken for what it left.
+             * They stand from here on, as they would have ended then */
             s->ended_tried = b_true;
             s->ended_still = stand_still(s);
             Look_Release(s->look);
@@ -1679,11 +1680,9 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             /* The program stands still while it is asked and written: its events all taken first, so
              * that the chunk the write is meant for is known to be there still, and stays so until the
              * bytes are in. (Between two looks it may have freed it and got another at its address) */
-            b32 stopped = Proc_Pause(s->proc);
+            b32 stopped = s->bpf ? Proc_Pause(s->proc) : stand_still(s);
             if (s->bpf)
                 Bpf_Drain(s->bpf);
-            else
-                Model_Settle(s->model);
             /* (one that would not stop is not written: what is asked of it may be otherwise a moment
              * later. One that is gone has no memory to write, and is told so there) */
             if (stopped || !Proc_Alive(s->proc))
