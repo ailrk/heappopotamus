@@ -23,32 +23,6 @@ def unescape(s):
 argv = program.split()  # the program, then its arguments: each a field after the (empty) grain
 ask("open", T.join([argv[0], "address"] + argv[1:]))
 time.sleep(float(os.environ.get("FIELDS_WAIT", "3")))  # (more on a slow machine: an emulated one)
-_, index = ask("index-delta", "0")
-version = index.split(NL, 1)[0].split()[-1]
-# bucket after bucket, close up: the pages of the chunks each opens, until every pattern is in a note
-# boxes are relative to their parent's (boxes-relative): where each is, summed up its parents
-parent = {l.split(T)[1]: l.split(T)[2] for l in index.split(NL) if l.startswith("n" + T)}
-rel = {l.split(T)[1]: l.split(T) for l in index.split(NL) if l.startswith("b" + T)}
-
-def absolute(i):
-    x, y = 0.0, 0.0
-    while i in rel:
-        x, y, i = x + float(rel[i][2]), y + float(rel[i][3]), parent.get(i, "")
-    return x, y
-
-boxes = []
-for i, b in rel.items():
-    if "/" in i:
-        x, y = absolute(i)
-        boxes.append([b[0], i, str(x), str(y), b[4], b[5]])
-# round the groups (regions): each is looked into, the small ones too
-groups = {}
-for b in boxes:
-    groups.setdefault(b[1].split("/")[0], []).append(b)
-picks = [g if len(g) <= 200 else [g[j * len(g) // 80] for j in range(80)] for g in groups.values()]
-order = []
-for k in range(max(map(len, picks), default=0)):
-    order += [g[k] for g in picks if k < len(g)]
 notes, wrong, paged = set(), [], set()
 
 def page(i, k=1):
@@ -75,26 +49,64 @@ end = time.time() + float(os.environ.get("FIELDS_MOST", "180"))
 def done():
     return time.time() > end or len(wrong) > 3 or len(paged) > 4000 or all(any(re.search(pt, n) for n in notes) for pt in patterns)
 
-# the mappings without chunks first (a library, a stack, a runtime's own heap: a page every megabyte),
-# then the buckets
-for l in index.split(NL):
-    f = l.split(T)
-    if l.startswith("a" + T) and f[2:3] == ["pages"] and f[1].startswith("map-"):
-        for k in range(1, int(f[3]) + 1, 256):
-            if done():
-                break
-            page(f[1], k)
-for b in order[:600]:
-    if done():
-        break
-    x, y, w, h = map(float, b[2:6])
-    ask("refresh", NL + T.join(map(str, [x, y, x + w, y + h, 600 / max(w, h, 1), "", 150])))
-    _, delta = ask("index-delta", version)
-    version = delta.split(NL, 1)[0].split()[-1]
-    ids = [l.split(T)[1] for l in delta.split(NL) if l.startswith("a" + T) and l.split(T)[2:3] == ["pages"]]
-    for i in ids:
-        if i not in paged and not done():
-            page(i)
+def absolute(i, rel, parent):
+    x, y = 0.0, 0.0
+    while i in rel:
+        x, y, i = x + float(rel[i][2]), y + float(rel[i][3]), parent.get(i, "")
+    return x, y
+
+def sweep():
+    """the map as it is now, gone through once"""
+    _, index = ask("index-delta", "0")
+    version = index.split(NL, 1)[0].split()[-1]
+    # bucket after bucket, close up: the pages of the chunks each opens, until every pattern is in a note
+    # boxes are relative to their parent's (boxes-relative): where each is, summed up its parents
+    parent = {l.split(T)[1]: l.split(T)[2] for l in index.split(NL) if l.startswith("n" + T)}
+    rel = {l.split(T)[1]: l.split(T) for l in index.split(NL) if l.startswith("b" + T)}
+
+    boxes = []
+    for i, b in rel.items():
+        if "/" in i:
+            x, y = absolute(i, rel, parent)
+            boxes.append([b[0], i, str(x), str(y), b[4], b[5]])
+    # round the groups (regions): each is looked into, the small ones too
+    groups = {}
+    for b in boxes:
+        groups.setdefault(b[1].split("/")[0], []).append(b)
+    picks = [g if len(g) <= 200 else [g[j * len(g) // 80] for j in range(80)] for g in groups.values()]
+    order = []
+    for k in range(max(map(len, picks), default=0)):
+        order += [g[k] for g in picks if k < len(g)]
+    # the mappings without chunks first (a library, a stack, a runtime's own heap: a page every megabyte),
+    # then the buckets
+    for l in index.split(NL):
+        f = l.split(T)
+        if l.startswith("a" + T) and f[2:3] == ["pages"] and f[1].startswith("map-"):
+            for k in range(1, int(f[3]) + 1, 256):
+                if done():
+                    break
+                page(f[1], k)
+    for b in order[:600]:
+        if done():
+            break
+        x, y, w, h = map(float, b[2:6])
+        ask("refresh", NL + T.join(map(str, [x, y, x + w, y + h, 600 / max(w, h, 1), "", 150])))
+        _, delta = ask("index-delta", version)
+        version = delta.split(NL, 1)[0].split()[-1]
+        ids = [l.split(T)[1] for l in delta.split(NL) if l.startswith("a" + T) and l.split(T)[2:3] == ["pages"]]
+        for i in ids:
+            if i not in paged and not done():
+                page(i)
+
+# (a program that was only starting has little in its heap yet, and of a mapping only a page every megabyte is asked for: once
+# more then, with what has come since)
+for k in range(5):
+    if k and not done():
+        time.sleep(1)
+        paged.clear()
+        ask("refresh", NL)
+    if not done():
+        sweep()
 missing = [pt for pt in patterns if not any(re.search(pt, n) for n in notes)]
 if missing:
     wrong.append(f"no note says {missing} (of {len(notes)}{', the time was up' if time.time() > end else ''})")
