@@ -1,7 +1,7 @@
 /* A cache that is to hold at most 1000 entries, and four threads that ask it. Whoever replaces an entry frees it, but for one that
  * somebody holds: that is left to its last user, and one path forgets it. So once in a while there is an entry more than it knows of.
  * With `twice`: an entry is freed that was freed already. With `child`: one more thread, that can't be stopped, as it waits for a
- * child of vfork. (To be halted at: tests/halts.py) */
+ * child of vfork. With `letters`: one that has a block for 2 ms, and then none for 8. (To be halted at: tests/halts.py) */
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -94,6 +94,22 @@ static void *waits_for_child(void *arg) {
     return arg;
 }
 
+__attribute__((noinline)) static char *letter_new(void) {
+    char *letter = malloc(300);
+    letter[0] = 0;
+    return letter;
+}
+
+static void *writes_letters(void *arg) {
+    for (;;) {
+        char *volatile letter = letter_new();
+        usleep(2000);
+        free(letter);
+        usleep(8000);
+    }
+    return arg;
+}
+
 int main(int argc, char **argv) {
     twice = argc > 1 && !strcmp(argv[1], "twice");
     for (int i = 0; i < MOST; i++)
@@ -101,6 +117,8 @@ int main(int argc, char **argv) {
     pthread_t t[4], waits;
     if (argc > 1 && !strcmp(argv[1], "child"))
         pthread_create(&waits, 0, waits_for_child, 0);
+    if (argc > 1 && !strcmp(argv[1], "letters"))
+        pthread_create(&waits, 0, writes_letters, 0);
     for (long i = 0; i < 4; i++)
         pthread_create(&t[i], 0, worker, (void *)(i + 1));
     pthread_join(t[0], 0);
