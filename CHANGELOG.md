@@ -5,6 +5,12 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+### Mended
+
+- C by type: with very many objects (seen with 1.3 million) heappopotamus ended
+  at a page of a type's `values`, after taking gigabytes of memory. Such pages
+  also come much faster now.
+
 ## 0.5.0
 
 Speaks protocol 3, as lopan 0.9.0 does. The editor needs lopan 0.10.0 or newer.

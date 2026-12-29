@@ -585,6 +585,9 @@ typedef struct {
     b32 parted;       /* a part has begun: before the next a line stays empty */
     String8 box;      /* a panel's: the box it stands beside, */
     u64 box_at;       /* and where in its bytes the chunk begins that it is about */
+    TypeSource
+        *from; /* who says the heap by type, once a link has asked (chunk_link): it has a list of all chunks with it */
+    b32 from_asked;
 } Pen;
 
 /* how many places a text takes on its line */
@@ -1349,14 +1352,19 @@ internal void panel_declaration(Pen *pen, String8 text, u32 first, u32 marked) {
 }
 
 /* the way to a chunk; by type there are no boxes of chunks, and it leads to the object there, if its type is known */
-internal void chunk_link(Build *b, Proc *p, Arena *arena, Span *span, i64 chunk, u64 at) {
+internal void chunk_link(Pen *pen, Build *b, Proc *p, Span *span, i64 chunk, u64 at) {
+    Arena *arena = pen->arena;
     if (b->bucket_of) {
         span_link(b, arena, span, chunk, at);
         return;
     }
-    TypeSource from;
+    if (!pen->from_asked) {
+        TypeSource *from = PushStruct(arena, TypeSource);
+        pen->from = Source_Of(b->look, p, arena, from) ? from : 0;
+        pen->from_asked = b_true;
+    }
     HeapObject there;
-    if (Source_Of(b->look, p, arena, &from) && Source_ObjectAt(&from, arena, at, &there))
+    if (pen->from && Source_ObjectAt(pen->from, arena, at, &there))
         span->dst = Types_ObjectId(arena, there.addr, there.mark, there.when, there.place, there.key);
 }
 
@@ -1370,7 +1378,7 @@ internal Span *panel_pointer(Pen *pen, Map *map, Proc *p, u64 to, String8 edit) 
     if (to)
         span->note = word_says(map, p, pen->arena, to);
     if (chunk >= 0)
-        chunk_link(b, p, pen->arena, span, chunk, to);
+        chunk_link(pen, b, p, span, chunk, to);
     return span;
 }
 
@@ -1381,7 +1389,7 @@ internal void panel_chunk_link(Pen *pen, Build *b, Proc *p, i64 chunk) {
     u64 addr = b->look->chunks[chunk].addr;
     pen_put(pen, Str8Lit("its own box: "), Paint_Comment);
     Span *link = pen_put(pen, Str8F(pen->arena, "0x%llx", (unsigned long long)addr), Paint_Type);
-    chunk_link(b, p, pen->arena, link, chunk, addr);
+    chunk_link(pen, b, p, link, chunk, addr);
     pen_newline(pen);
 }
 
