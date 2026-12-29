@@ -2276,7 +2276,8 @@ section=end
 spent="how long, in seconds, by section: $(awk -F"$tab" '{ s[$2] += $1; all += $1 } END { for (k in s) printf "%s %d, ", k, s[k]; print "all " all }' "$t/times")"
 echo "$spent"
 # (a note on the run: that can be read without the log)
-[ -z "${GITHUB_ACTIONS:-}" ] || echo "::notice title=$(uname -m)::$spent"
+longest=$(sort -rn "$t/times" | head -8 | awk -F"$tab" '{ gsub(/%/, "%25", $3); printf "%s %d %s: %s", (NR == 1 ? ":" : ";"), $1, $2, substr($3, 1, 70) }')
+[ -z "${GITHUB_ACTIONS:-}" ] || echo "::notice title=$(uname -m)::$spent. The longest checks$longest"
 sort -rn "$t/times" | head -40 | cut -c1-150 | sed 's/^/  /'
 echo "$((checks - fails)) of $checks passed${skipped:+; not checked: $skipped}"
 [ "$fails" = 0 ] || echo "failed:$failed"
