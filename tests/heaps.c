@@ -81,10 +81,12 @@ typedef enum {
     Threads,
     Come_And_Go,
     Big_Blocks,
+    Areas,
     KINDS
 } Kind;
-global char const *const g_kinds[] = { "the main heap", "the main heap after a fork", "threads' heaps",
-                                       "threads' heaps that come and go", "big blocks" };
+global char const *const g_kinds[] = { "the main heap",  "the main heap after a fork",
+                                       "threads' heaps", "threads' heaps that come and go",
+                                       "big blocks",     "big areas of the program's own" };
 
 internal void program(Kind kind) {
     switch (kind) {
@@ -110,6 +112,14 @@ internal void program(Kind kind) {
             usleep(1000);
         for (u32 i = 0; i < 4; i++)
             lives(MB(30 + i));
+        break;
+    case Areas: /* no block of malloc's in them; and one that has to be found all the same */
+        for (u32 i = 0; i < 12; i++) {
+            u8 *area = mmap(0, GB(4) + MB(1), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            if (area != MAP_FAILED && mprotect(area, GB(4), PROT_READ | PROT_WRITE) == 0)
+                area[GB(1)] = 1;
+        }
+        lives(MB(1500));
         break;
     default:
         lives(MB(1500));
@@ -171,15 +181,20 @@ internal b32 looked_at(Kind kind, char const *want) {
         for (u32 i = 0; i < g_made->freed_count && kind != Come_And_Go; i++)
             back += has(all, count, g_made->freed[i]);
         if (getenv("HEAPS_SAID"))
-            fprintf(stderr, "%s: %u of %u found, %llu MB left out, %u heaps, %llu ms\n", g_kinds[kind], found,
-                    g_made->live_count, (unsigned long long)(stats.left_out >> 20), stats.heaps,
-                    (unsigned long long)took);
+            fprintf(stderr, "%s: %u of %u found, %llu MB left out, %u heaps, %llu pages, %llu ms\n", g_kinds[kind],
+                    found, g_made->live_count, (unsigned long long)(stats.left_out >> 20), stats.heaps,
+                    (unsigned long long)stats.looked, (unsigned long long)took);
         /* (of small blocks among them a few more) */
         b32 told = missing <= stats.left_out + MB(1), as_wanted = b_true;
         if (!strcmp(want, "all"))
             as_wanted = found == g_made->live_count && !stats.left_out;
-        else if (!strcmp(want, "some") && kind != Big_Blocks)
+        else if (!strcmp(want, "some") && kind < Big_Blocks)
             as_wanted = found < g_made->live_count && stats.left_out;
+        /* the program stands still for as long as pages are looked at: those of 4 GB, and a few */
+        if (stats.looked > GB(4) / 4096 + 2048) {
+            printf("%s: %llu pages looked at; ", g_kinds[kind], (unsigned long long)stats.looked);
+            wrong = b_true;
+        }
         if (!paused || !told || !as_wanted || back) {
             printf("%s: %u of %u blocks found, %llu MB left out, %u of %u freed ones found; ", g_kinds[kind], found,
                    g_made->live_count, (unsigned long long)(stats.left_out >> 20), back, g_made->freed_count);

@@ -819,7 +819,8 @@ typedef struct {
     u32 chunks;           /* live ones found */
     u32 cached;           /* free ones malloc keeps aside (tcache, fastbins), taken out */
     u32 mmapped;          /* big chunks with a mapping of their own */
-    u64 left_out;         /* bytes of the main heap that were not read: it is too big */
+    u64 left_out;         /* bytes of its heaps that were not read: too big */
+    u64 looked;           /* pages looked at for big chunks, in mappings over 1 GB */
     b32 found_main_arena; /* so its fastbins could be taken out too (glibc before 2.43: newer has none) */
 } WalkStats;
 /* The live chunks of glibc's heaps, from the headers malloc writes before

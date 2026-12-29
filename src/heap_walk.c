@@ -49,8 +49,11 @@
 #ifndef BESIDE_READ
 #define BESIDE_READ 0
 #endif
-#define BESIDE_MOST 1024  /* and so many */
-#define HEADS_READ  GB(4) /* of one mapping no more pages are looked at for big chunks */
+#define BESIDE_MOST 1024 /* and so many */
+/* of mappings over HEADS_ALL so many pages, of all together, are looked at for big chunks (a quarter of a second, in which the
+ * program stands still), and what lies at a mapping's beginning, one behind the other */
+#define HEADS_ALL  GB(1)
+#define HEADS_READ GB(4)
 
 /* a copy of some of its memory */
 typedef struct {
@@ -379,8 +382,9 @@ internal b32 walk_thread_heap(Walk *w, Proc *p, u64 lo, u64 size, u64 *tcache) {
  * is looked at, a batch of headers a read, and a chunk found is skipped whole. Not all that reads
  * like a header is one: what Python keeps before an object's fields does, and hid 64 KB of objects.
  * So the size must be of whole pages; and a small one, which malloc maps only if the program asked
- * for it, stands where the mapping begins or right behind another */
-internal void big_chunks(Walk *w, Proc *p, u64 lo, u64 hi, WalkStats *stats) {
+ * for it, stands where the mapping begins or right behind another. `chained`: so are they looked for first, one by one, and
+ * the rest only as far as HEADS_READ goes */
+internal void big_chunks(Walk *w, Proc *p, u64 lo, u64 hi, b32 chained, WalkStats *stats) {
     enum {
         BATCH = 1024
     };
@@ -388,10 +392,11 @@ internal void big_chunks(Walk *w, Proc *p, u64 lo, u64 hi, WalkStats *stats) {
     u8 heads[BATCH][16];
     u8 *dst[BATCH];
     u32 want[BATCH], got[BATCH], found = 0;
-    u64 page_size = Arch_PageSize(), behind = lo, looked = 0, page = lo;
-    while (page < hi && looked < HEADS_READ / page_size) {
-        u32 n = 0;
-        for (u64 at = page; at + 16 <= hi && n < BATCH; at += page_size, n++) {
+    u64 page_size = Arch_PageSize(), behind = lo, page = lo;
+    b32 of_budget = chained;
+    while (page < hi && (chained || !of_budget || stats->looked < HEADS_READ / page_size)) {
+        u32 n = 0, most = chained ? 1 : BATCH;
+        for (u64 at = page; at + 16 <= hi && n < most; at += page_size, n++) {
             src[n] = at;
             dst[n] = heads[n];
             want[n] = 16;
@@ -399,7 +404,7 @@ internal void big_chunks(Walk *w, Proc *p, u64 lo, u64 hi, WalkStats *stats) {
         }
         if (!n)
             break;
-        looked += n;
+        stats->looked += of_budget ? n : 0;
         Proc_ReadMany(p, src, dst, want, got, n);
         u64 next = page + (u64)n * page_size;
         for (u32 k = 0; k < n; k++) {
@@ -425,6 +430,7 @@ internal void big_chunks(Walk *w, Proc *p, u64 lo, u64 hi, WalkStats *stats) {
                 next = page;
         }
         page = next;
+        chained = chained && behind == page;
     }
     /* (one with none of malloc's in it may be anybody's) */
     if (found && page < hi)
@@ -483,7 +489,7 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
         /* threads' heaps, each at a multiple of HEAP_MAX: one that is full and the one beside it are one mapping to the
          * kernel, and big chunks may be in it, too */
         u64 at = Max(m->lo, taken);
-        b32 first = b_true;
+        b32 first = b_true, chained = m->hi - m->lo > HEADS_ALL;
         for (u64 lo = AlignUpPow2(at, HEAP_MAX); lo + 4096 <= m->hi; lo += HEAP_MAX) {
             u64 ar, size = thread_heap(p, lo, heap_end(maps, i), &ar);
             if (!size)
@@ -503,10 +509,10 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
             } else {
                 stats->left_out += size;
             }
-            big_chunks(&w, p, at, lo, stats);
+            big_chunks(&w, p, at, lo, chained, stats);
             at = taken = lo + size;
         }
-        big_chunks(&w, p, at, m->hi, stats);
+        big_chunks(&w, p, at, m->hi, chained, stats);
     }
     Sort(w.raw, w.raw_count, sizeof(Raw), raw_cmp, 0);
 
