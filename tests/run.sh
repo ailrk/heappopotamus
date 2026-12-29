@@ -1446,6 +1446,18 @@ if ${CC:-cc} -std=c11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP
     done
     check "globals: one inside a function, and nothing wrong ($(grep WRONG "$t/globals.out"; head -3 "$t/globals.err"))" \
         'grep -q "^turns long:number/8- = " "$t/globals.out" && ! grep -q "WRONG\|BEYOND" "$t/globals.out" && ! grep -q "ERROR\|runtime error" "$t/globals.err"'
+    # where debug packages put them: by the build id, in a folder for all programs
+    if command -v objcopy > /dev/null &&
+        ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' -DDEBUG_ROOT="\"$t/packages\"" tests/globals.c $globals_srcs -rdynamic -ldl \
+            -lm -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/globals-apart" 2>> "$t/globals.log" &&
+        ${CC:-cc} -g -O1 -Wl,--build-id=0x0123456789abcdef tests/globals/a.c tests/globals/b.c -o "$t/globals-id"; then
+        mkdir -p "$t/packages/.build-id/01" && objcopy --only-keep-debug "$t/globals-id" "$t/packages/.build-id/01/23456789abcdef.debug" &&
+            objcopy --strip-all "$t/globals-id" "$t/globals-stripped"
+        check "globals: from debug info that is found by the program's build id" \
+            '"$t/globals-apart" "$t/globals-stripped" 2>/dev/null | grep -q "^counted Count:number/8 = 4711"'
+    else
+        skip "globals: from debug info found by a build id (no objcopy, or the test did not build)"
+    fi
     if command -v go > /dev/null; then
         mkdir -p "$t/globals-go" && cp tests/globals/main.go "$t/globals-go/" && printf 'module toy\ngo 1.22\n' > "$t/globals-go/go.mod"
         (cd "$t/globals-go" && GOCACHE="$t/gocache" GOTELEMETRY=off go build -o ../globals-gotoy .) 2> "$t/go.log"
@@ -1683,6 +1695,53 @@ fi
     $1 == "stat" && $2 == "by type" { print $5; n++; sum += $5; if ($5 > most) most = $5 }
     END { print (n > 1 && most > 0 && sum <= 1.01 ? "fine" : "not") }' > "$t/shares"
 check "by type: the stats panel's shares are parts of one whole ($(tr '\n' ' ' < "$t/shares"))" 'grep -qx fine "$t/shares"'
+
+# debug info and symbols that were taken out of the program and stand in a file beside it are read as if they were in it, by its build
+# id or its checksum; a file that isn't the program's is not
+if command -v objcopy > /dev/null; then
+    apart() { # HOW FOLDER: a stripped bank in $t/apart/HOW, its debug info in FOLDER there
+        mkdir -p "$t/apart/$1/$2" && objcopy --only-keep-debug "$t/apart/$1/whole" "$t/apart/$1/$2/bank.debug" &&
+            objcopy --strip-all --add-gnu-debuglink="$t/apart/$1/$2/bank.debug" "$t/apart/$1/whole" "$t/apart/$1/bank"
+    }
+    mkdir -p "$t/apart/id" "$t/apart/sum" "$t/apart/other"
+    said() { # a program's types, and its call sites by their functions
+        "$hp" index --after 900 --by-type "$1" 2> /dev/null | awk -F"$tab" '$1 == "n" && $2 ~ /^type\// { print $8 }' | sort
+        "$hp" index --after 900 --site "$1" 2> /dev/null | awk -F"$tab" '$1 == "n" && $2 ~ /^site-/ { sub("  .*", "", $8); print $8 }' | sort -u
+    }
+    ${CC:-cc} -O1 -g -fno-omit-frame-pointer -Wl,--build-id=sha1 toys/bank.c -o "$t/apart/id/whole" 2> "$t/apart.err" &&
+        ${CC:-cc} -O1 -g -fno-omit-frame-pointer -Wl,--build-id=none toys/bank.c -o "$t/apart/sum/whole" 2>> "$t/apart.err" &&
+        cp "$t/apart/sum/whole" "$t/apart/other/whole" && apart id .debug 2>> "$t/apart.err" && apart sum . 2>> "$t/apart.err" &&
+        apart other . 2>> "$t/apart.err" && printf x >> "$t/apart/other/bank.debug"
+    whole=$(said "$t/apart/id/whole")
+    for how in id sum; do
+        check "debug info in a file beside the program is read, by its $how ($(echo "$whole" | wc -l) types and functions; $(head -1 "$t/apart.err"))" \
+            '[ "$(echo "$whole" | wc -l)" -gt 5 ] && [ "$(said "$t/apart/$how/bank")" = "$whole" ]'
+    done
+    rm "$t/apart/id/.debug/bank.debug" && cp "$t/apart/other/bank.debug" "$t/apart/id/.debug/"
+    check "debug info of another build isn't, by its sum or its id" \
+        '[ -x "$t/apart/other/bank" ] && ! { said "$t/apart/other/bank"; said "$t/apart/id/bank"; } | grep -qxF "$(echo "$whole" | grep "  x" | head -1)"'
+    # as distributions pack it: made smaller (Debian), and what several programs have in common in a file of its own (Fedora)
+    if command -v dwz > /dev/null; then
+        mkdir -p "$t/apart/deb" "$t/apart/rpm" # (DWARF 4: dwz doesn't read all that clang writes in 5)
+        for one in bank shape; do
+            ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -gdwarf-4 -fno-omit-frame-pointer -Wl,--build-id=sha1 toys/$one.c -o "$t/apart/rpm/$one" 2>> "$t/apart.err"
+        done
+        cp "$t/apart/rpm/bank" "$t/apart/deb/whole" && dwz "$t/apart/deb/whole" 2>> "$t/apart.err" && apart deb . 2>> "$t/apart.err"
+        (cd "$t/apart/rpm" && dwz -m common -M ../common bank shape) 2>> "$t/apart.err" && mv "$t/apart/rpm/bank" "$t/apart/rpm/whole" &&
+            apart rpm .debug 2>> "$t/apart.err"
+        for how in deb rpm; do
+            check "debug info as a package has it is read ($how; $(tail -1 "$t/apart.err"))" '[ "$(said "$t/apart/$how/bank")" = "$whole" ]'
+        done
+        rm -f "$t/apart/rpm/common"
+        said "$t/apart/rpm/bank" > "$t/apart/left"
+        check "without the file that has what is common no type is told as another ($(wc -l < "$t/apart/left") types and functions)" \
+            '[ -s "$t/apart/left" ] && ! grep -v "^_\|^[a-z_]*  x" "$t/apart/left" | grep "  x" | grep -qvxF "$whole"'
+    else
+        skip "debug info as a package has it (no dwz)"
+    fi
+else
+    skip "debug info in a file beside the program (no objcopy)"
+fi
 
 # what is chosen in one grain is marked in the next; what can't be had says why
 if command -v python3 > /dev/null && ${CC:-cc} -O1 -g -fno-omit-frame-pointer toys/bank.c -o "$t/bank" 2> "$t/bank.err" &&
