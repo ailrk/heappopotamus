@@ -471,8 +471,10 @@ internal u64 v8_size(Proc *p, V8 *v, u64 at, u64 info, u64 end) {
     u64 sizes[R_NONE] = {
         0, (u64)n, (u64)n * 8, 16 + (u64)n * 8, (16 + (u64)n + 7) & ~7ull, ((u64)v->bytecode_data + (u64)n + 7) & ~7ull
     };
-    if (v->rule[type] != R_UNKNOWN)
-        return v->rule[type] == R_NONE ? 0 : sizes[v->rule[type]];
+    if (v->rule[type] != R_UNKNOWN) { /* (what begins at no multiple of 8 is no object: such a size isn't one) */
+        u64 size = v->rule[type] == R_NONE ? 0 : sizes[v->rule[type]];
+        return size & 7 ? 0 : size;
+    }
     u32 weight = 1;
     for (u32 r = R_BYTES; r <= R_BYTE; r++)
         if (sizes[r] >= V8_NO_LUCK && at + sizes[r] == end)
