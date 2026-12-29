@@ -645,13 +645,32 @@ internal b32 v8_young_space(u32 cls) {
     return cls == 2 || cls == 8; /* the new space, and large objects that are new */
 }
 
-/* What is handed out from just now, a stretch of a young page and one of an old one: where it begins, how far it is used, where
- * it ends. What lies in the rest is what was there before the last collection, and looks like objects */
+/* a space that owns pages, as the word of a page's metadata says: its number, and whose it is. Each thread that runs JavaScript
+ * (a worker) has a heap of its own, with spaces of the same numbers */
 typedef struct {
+    u64 at, heap;
+    u32 id; /* ~0: it is no space */
+} V8Owner;
+
+typedef struct {
+    V8Owner *items;
+    u32 count, cap, last; /* last: the one asked for just before, as those of one space are often side by side */
+} V8Owners;
+
+/* What is handed out from just now in one heap, a stretch of a young page and one of an old one: where it begins, how far it is
+ * used, where it ends. What lies in the rest is what was there before the last collection, and looks like objects */
+typedef struct {
+    u64 heap;
     u64 at;                      /* where that is said; 0: not known */
     u64 young[3], old[3];        /* 0: none */
     u64 young_owner, young_page; /* the half of the young pages that is in use, by its owner; and the page it is in */
     b32 halves;                  /* there is another half */
+} V8Area;
+
+/* of each heap */
+typedef struct {
+    V8Area *items;
+    u32 count;
 } V8Areas;
 
 /* the pages, by address, before their objects are read */
@@ -682,76 +701,112 @@ internal u32 v8_area_page(V8 const *v, V8Heads const *h, u64 const w[3]) {
     return in ? lo - 1 : V8_PAGES_MAX;
 }
 
-internal u32 v8_owner_id(Proc *p, u64 owner) {
-    b32 ok;
-    u64 id = owner && !(owner & 7) ? Rt_ReadWord(p, owner + 16, &ok) & 0xffffffff : ~0u;
-    return id < 32 ? (u32)id + 1 : ~0u;
+internal V8Owner v8_owner(Proc *p, V8Owners *all, u64 at) {
+    if (all->last < all->count && all->items[all->last].at == at)
+        return all->items[all->last];
+    for (u32 i = 0; i < all->count; i++)
+        if (all->items[i].at == at) {
+            all->last = i;
+            return all->items[i];
+        }
+    V8Owner owner = { at, 0, ~0u };
+    u8 b[24], *to = b;
+    u32 len = sizeof(b), got = 0;
+    if (at && !(at & 7))
+        Proc_ReadMany(p, &at, &to, &len, &got, 1);
+    if (got == sizeof(b) && (u32)GetLE(b + 16, 4) < 32)
+        owner.heap = GetLE(b + 8, 8), owner.id = (u32)GetLE(b + 16, 4);
+    if (all->count < all->cap) {
+        all->last = all->count;
+        all->items[all->count++] = owner;
+    }
+    return owner;
+}
+
+internal V8Owner v8_head_owner(Proc *p, V8 const *v, V8Heads const *h, V8Owners *owners, u32 i) {
+    b32 page = v->md_owner >= 0 && h->got[i] == h->len && GetLE(h->md[i] + v->md_page, 8) == h->lo[i];
+    return page ? v8_owner(p, owners, GetLE(h->md[i] + v->md_owner, 8)) : (V8Owner){ 0, 0, ~0u };
+}
+
+internal V8Area const *v8_area_of(V8Areas const *all, u64 heap) {
+    for (u32 i = 0; i < all->count; i++)
+        if (all->items[i].heap == heap)
+            return &all->items[i];
+    return 0;
 }
 
 /* V8 says it in two stretches side by side, the young one's and the old one's, a little before its heap: found by what they are,
- * once, and only if nothing else there looks so */
-internal V8Areas v8_areas(Proc *p, V8 *v, V8Heads const *h, Arena *arena) {
+ * once, and only if nothing else there looks so. From one heap to another it is the same way */
+internal i64 v8_areas_find(Proc *p, V8 const *v, V8Heads const *h, V8Owners *owners, u64 heap, Arena *arena) {
     enum {
         BEFORE = 128 << 10,
         PIECE = 4096
     };
-    V8Areas a = { 0 };
-    u64 heap = 0;
-    b32 ok;
-    for (u32 i = 0; i < h->count && !heap && v->md_owner >= 0; i++) {
-        u64 owner = h->got[i] == h->len ? GetLE(h->md[i] + v->md_owner, 8) : 0;
-        if (GetLE(h->md[i] + v->md_page, 8) == h->lo[i] && v8_owner_id(p, owner) != ~0u)
-            heap = Rt_ReadWord(p, owner + 8, &ok);
-    }
+    i64 at_last = 0;
+    u32 found = 0;
     if (heap < BEFORE)
-        return a;
+        return 0;
+    ArenaTemp aside = ScratchGet(&arena, 1);
+    u8 *b = PushArray(aside.arena, u8, BEFORE);
+    for (u32 at = 0; at < BEFORE; at += PIECE) {
+        u8 *piece = Rt_ReadBytes(p, aside.arena, heap - BEFORE + at, PIECE);
+        if (piece)
+            MemCopy(b + at, piece, PIECE);
+    }
     u64 w[6];
-#define V8_IS_PAIR()                                                                                                   \
-    __extension__({                                                                                                    \
-        u32 y_ = v8_area_page(v, h, w), o_ = y_ < V8_PAGES_MAX ? v8_area_page(v, h, w + 3) : V8_PAGES_MAX;             \
-        o_ < V8_PAGES_MAX &&v8_owner_id(p, GetLE(h->md[y_] + v->md_owner, 8)) == 2 &&                                  \
-            v8_owner_id(p, GetLE(h->md[o_] + v->md_owner, 8)) == 3;                                                    \
-    })
-    if (!v->areas) {
-        u8 *b = PushArray(arena, u8, BEFORE);
-        for (u32 at = 0; at < BEFORE; at += PIECE) {
-            u8 *piece = Rt_ReadBytes(p, arena, heap - BEFORE + at, PIECE);
-            if (piece)
-                MemCopy(b + at, piece, PIECE);
-        }
-        u32 found = 0;
-        for (u32 at = 0; at + sizeof(w) <= BEFORE; at += 8) {
-            MemCopy(w, b + at, sizeof(w));
-            if (V8_IS_PAIR())
-                found++, v->areas = (i64)at - BEFORE;
-        }
-        if (found != 1)
-            v->areas = 0;
+    for (u32 at = 0; at + sizeof(w) <= BEFORE; at += 8) {
+        MemCopy(w, b + at, sizeof(w));
+        u32 young = v8_area_page(v, h, w), old = young < V8_PAGES_MAX ? v8_area_page(v, h, w + 3) : V8_PAGES_MAX;
+        if (old < V8_PAGES_MAX && v8_head_owner(p, v, h, owners, young).id == 1 &&
+            v8_head_owner(p, v, h, owners, old).id == 2)
+            found++, at_last = (i64)at - BEFORE;
     }
-#undef V8_IS_PAIR
-    u8 *said = v->areas ? Rt_ReadBytes(p, arena, heap + (u64)v->areas, sizeof(w)) : 0;
-    if (!said)
-        return a;
-    MemCopy(w, said, sizeof(w));
-    a.at = heap + (u64)v->areas;
-    u32 young = v8_area_page(v, h, w), old = v8_area_page(v, h, w + 3);
-    if (old < V8_PAGES_MAX)
-        MemCopy(a.old, w + 3, sizeof(a.old));
-    if (young == V8_PAGES_MAX)
-        return a;
-    MemCopy(a.young, w, sizeof(a.young));
-    a.young_page = h->lo[young];
-    a.young_owner = GetLE(h->md[young] + v->md_owner, 8);
-    for (u32 i = 0; i < h->count && !a.halves; i++) {
-        u64 owner = h->got[i] == h->len ? GetLE(h->md[i] + v->md_owner, 8) : 0;
-        a.halves = GetLE(h->md[i] + v->md_page, 8) == h->lo[i] && owner != a.young_owner && v8_owner_id(p, owner) == 2;
+    ScratchRelease(aside);
+    return found == 1 ? at_last : 0;
+}
+
+internal V8Areas v8_areas(Proc *p, V8 *v, V8Heads const *h, V8Owners *owners, Arena *arena) {
+    enum {
+        ASKED = 4 /* heaps, for where it is said */
+    };
+    V8Areas all = { 0 };
+    for (u32 i = 0; i < h->count; i++)
+        v8_head_owner(p, v, h, owners, i);
+    all.items = PushArray(arena, V8Area, owners->count + 1);
+    for (u32 i = 0; i < owners->count; i++)
+        if (owners->items[i].heap && !v8_area_of(&all, owners->items[i].heap))
+            all.items[all.count++].heap = owners->items[i].heap;
+    for (u32 i = 0; i < Min(all.count, (u32)ASKED) && !v->areas; i++)
+        v->areas = v8_areas_find(p, v, h, owners, all.items[i].heap, arena);
+    for (u32 i = 0; i < all.count && v->areas; i++) {
+        V8Area *a = &all.items[i];
+        u64 w[6];
+        u8 *said = Rt_ReadBytes(p, arena, a->heap + (u64)v->areas, sizeof(w));
+        if (!said)
+            continue;
+        MemCopy(w, said, sizeof(w));
+        a->at = a->heap + (u64)v->areas;
+        u32 young = v8_area_page(v, h, w);
+        if (v8_area_page(v, h, w + 3) < V8_PAGES_MAX)
+            MemCopy(a->old, w + 3, sizeof(a->old));
+        if (young == V8_PAGES_MAX)
+            continue;
+        MemCopy(a->young, w, sizeof(a->young));
+        a->young_page = h->lo[young];
+        a->young_owner = GetLE(h->md[young] + v->md_owner, 8);
     }
-    return a;
+    for (u32 i = 0; i < h->count; i++) {
+        V8Owner owner = v8_head_owner(p, v, h, owners, i);
+        V8Area *a = owner.id == 1 ? (V8Area *)v8_area_of(&all, owner.heap) : 0;
+        if (a && a->young[0] && owner.at != a->young_owner)
+            a->halves = b_true;
+    }
+    return all;
 }
 
 /* Where nothing was handed out yet there is 0 then, and no object; a young page of two halves ends there. The program ran on
  * while its pages were read: what it was given since is left out, and what isn't used of the old stretch it has by now, too */
-internal void v8_areas_clear(Proc *p, V8 *v, V8Areas const *a, Arena *arena) {
+internal void v8_area_clear(Proc *p, V8 *v, V8Area const *a, Arena *arena) {
     u64 old[2][3] = { { 0 } };
     MemCopy(old[0], a->old, sizeof(a->old));
     u8 *now = a->at ? Rt_ReadBytes(p, arena, a->at + 24, 24) : 0;
@@ -785,7 +840,7 @@ internal b32 v8_nearly_same(u8 const *was, u8 const *is, u32 len) {
 /* Are the pages as they were when they were read? Each collection makes the young pages that were filled the empty ones, and
  * says so in their heads. Two of them put the heads back: then the young ones begin with other objects. Not every one: those
  * that wait to be filled are, as the program runs on. Where it is known which one is filled just now, that one tells */
-internal b32 v8_pages_same(Proc *p, V8 *v, u16 const *space, V8Areas const *a, Arena *arena) {
+internal b32 v8_pages_same(Proc *p, V8 *v, u16 const *space, V8Owners *owners, V8Areas const *areas, Arena *arena) {
     enum {
         LOOKED = 1024
     };
@@ -799,7 +854,8 @@ internal b32 v8_pages_same(Proc *p, V8 *v, u16 const *space, V8Areas const *a, A
         from[3 * i + 2] = v->page_start[i];
         to[3 * i] = (u8 *)&now[2 * i], len[3 * i] = 8;
         to[3 * i + 1] = (u8 *)&now[2 * i + 1], len[3 * i + 1] = 8;
-        u64 upto = !a->young[0] ? v->page_hi[i] : v->page_lo[i] == a->young_page ? a->young[1] : 0;
+        V8Area const *a = v8_area_of(areas, v8_owner(p, owners, v->page_owner[i]).heap);
+        u64 upto = !a || !a->young[0] ? v->page_hi[i] : v->page_lo[i] == a->young_page ? a->young[1] : 0;
         b32 asked = v8_young_space(space[i]) && upto > v->page_start[i];
         len[3 * i + 2] = asked ? (u32)Min((u64)LOOKED, upto - v->page_start[i]) & ~7u : 0;
         to[3 * i + 2] = PushArrayNoZero(arena, u8, len[3 * i + 2] + 8);
@@ -919,6 +975,7 @@ internal void v8_pages_forget(V8 *v) {
     ArenaClear(v->walk_arena);
     v->map_info = Rt_CacheMake(v->walk_arena, 1 << 17);
     MemZero(v->near_map, sizeof(v->near_map));
+    v->near_info[0] = 0; /* (else no address, 0, is taken for the map that was here) */
     v->map_name = Rt_CacheMake(v->walk_arena, 1 << 15);
     v->functions = Rt_CacheMake(v->walk_arena, 1 << 17);
     v->scripts = Rt_CacheMake(v->walk_arena, 1 << 17);
@@ -933,10 +990,18 @@ internal void v8_pages_forget(V8 *v) {
 /* the pages, read, and the objects in them by address. only: the pages are found alone (v->page_lo, page_start, page_hi; their
  * spaces in *only), nothing in them is read */
 internal V8Object *v8_read(Proc *p, V8 *v, Mappings maps, Arena *arena, u32 *count, u16 **only) {
+    enum {
+        PLACES_MAX = 1 << 20, /* where a page may be: 256 GB of memory that has no file */
+        OWNERS = 1 << 12
+    };
     *count = 0;
     v8_pages_forget(v);
     /* the pages: at each 256 KB of the anonymous mappings, a header (flags, metadata) */
-    u32 ncand = 0, cap = 1 << 16;
+    u32 ncand = 0, cap = 1;
+    for (u32 i = 0; i < maps.count; i++)
+        if (maps.maps[i].readable && !maps.maps[i].path.size)
+            cap += (u32)Min((maps.maps[i].hi - maps.maps[i].lo) / V8_PAGE + 1,
+                            (u64)PLACES_MAX - Min(cap, (u32)PLACES_MAX));
     u64 *cand = PushArrayNoZero(arena, u64, cap);
     for (u32 i = 0; i < maps.count; i++) {
         Mapping *m = &maps.maps[i];
@@ -1038,7 +1103,8 @@ internal V8Object *v8_read(Proc *p, V8 *v, Mappings maps, Arena *arena, u32 *cou
             }
         }
     }
-    V8Areas areas = v8_areas(p, v, &(V8Heads){ cand, dst, got, nmd, MD }, arena);
+    V8Owners owners = { PushArrayNoZero(arena, V8Owner, OWNERS), 0, OWNERS, 0 };
+    V8Areas areas = v8_areas(p, v, &(V8Heads){ cand, dst, got, nmd, MD }, &owners, arena);
     u64 read = 0, skip_to = 0;
     for (u32 i = 0; i < nmd; i++) {
         u8 const *md = dst[i];
@@ -1050,7 +1116,9 @@ internal V8Object *v8_read(Proc *p, V8 *v, Mappings maps, Arena *arena, u32 *cou
             start >= cand[i] + 16384 || end > cand[i] + size || end <= start)
             continue;
         u64 owner = v->md_owner >= 0 ? GetLE(md + v->md_owner, 8) : 0;
-        if (areas.halves && owner != areas.young_owner && v8_owner_id(p, owner) == 2)
+        V8Owner const its = v8_owner(p, &owners, owner);
+        V8Area const *area = its.id == 1 ? v8_area_of(&areas, its.heap) : 0;
+        if (area && area->halves && owner != area->young_owner)
             continue; /* the young pages that wait for the next collection: what is in them was moved away */
         if (v->page_count == V8_PAGES_MAX || read + (end - cand[i]) > WALK_READ_MAX) {
             v->cut = b_true;
@@ -1085,11 +1153,15 @@ internal V8Object *v8_read(Proc *p, V8 *v, Mappings maps, Arena *arena, u32 *cou
     /* The program runs on while it is read. What is old first, then how far all is used by now, then what is young: so what an
      * old object points to is there. The page that was filled as it began is kept in mind: it tells of a collection */
     V8Areas const before = areas;
-    u32 const kept = (u32)Min(areas.young[1] - Min(areas.young[1], areas.young[0]), 1024ull) & ~7u;
-    u8 const *was = kept ? Rt_ReadBytes(p, arena, areas.young[1] - kept, kept) : 0;
+    u8 const **was = PushArray(arena, u8 const *, before.count + 1);
+#define V8_KEPT(a) ((u32)Min((a)->young[1] - (a)->young[0], 1024ull) & ~7u)
+    for (u32 i = 0; i < before.count; i++) {
+        u32 kept = V8_KEPT(&before.items[i]);
+        was[i] = kept ? Rt_ReadBytes(p, arena, before.items[i].young[1] - kept, kept) : 0;
+    }
     v8_pages_read(p, v, space, b_false);
-    if (before.at)
-        areas = v8_areas(p, v, &(V8Heads){ cand, dst, got, nmd, MD }, arena);
+    if (before.count) /* (the same heaps, in the same order) */
+        areas = v8_areas(p, v, &(V8Heads){ cand, dst, got, nmd, MD }, &owners, arena);
     v->stack = 0;
     for (u32 i = 0; i < maps.count && v->at_once; i++) {
         Mapping const *m = &maps.maps[i];
@@ -1103,14 +1175,20 @@ internal V8Object *v8_read(Proc *p, V8 *v, Mappings maps, Arena *arena, u32 *cou
     if (!v->page_count)
         return 0;
     if (v->at_once) {
-        u8 const *is = was ? Rt_ReadBytes(p, arena, before.young[1] - kept, kept) : 0;
-        v->torn = (was && !v8_nearly_same(was, is, kept)) ||
-                  (before.young[0] && areas.young_owner != before.young_owner) ||
-                  !v8_pages_same(p, v, space, &areas, arena);
+        for (u32 i = 0; i < before.count && !v->torn; i++) {
+            V8Area const *a = &before.items[i];
+            u32 kept = V8_KEPT(a);
+            u8 const *is = was[i] ? Rt_ReadBytes(p, arena, a->young[1] - kept, kept) : 0;
+            v->torn = (was[i] && !v8_nearly_same(was[i], is, kept)) ||
+                      (a->young[0] && areas.items[i].young_owner != a->young_owner);
+        }
+#undef V8_KEPT
+        v->torn = v->torn || !v8_pages_same(p, v, space, &owners, &areas, arena);
         if (v->torn)
             return 0;
     }
-    v8_areas_clear(p, v, &areas, arena);
+    for (u32 i = 0; i < areas.count; i++)
+        v8_area_clear(p, v, &areas.items[i], arena);
     v8_pages_index(v);
     /* the meta map: a page's first object's map's map, whose map is itself */
     if (!v->meta)
@@ -1544,6 +1622,7 @@ typedef struct V8Census {
     HeapType *types;
     u32 count, cap, shapes;
     RtCache by_key;
+    RtCache shape;        /* the plain objects' shapes that have a type of their own; and some that found no room */
     RtCache many;         /* functions that have a type of their own */
     RtCache lost;         /* what led to nothing in a reading (v8_lost_one) */
     u8 *undecided;        /* by type: whose it is goes by who is nearer */
@@ -1819,12 +1898,15 @@ internal u32 v8_type_by_map(V8Heap *h, u64 map) {
         String8 shape = v8_shape(h, map, &dict);
         String8 shown = Str8F(a, "{%.*s}", Str8Expand(shape));
         b32 found;
-        u64 *known = dict ? 0 : Rt_CacheSlot(&c->by_key, Str8Hash(shown) | 1, &found);
+        /* (not in by_key: a program may have any number of shapes, and the classes have to find room there) */
+        u64 *known =
+            dict || !v8_kind_is(v, type, "JSObject") ? 0 : Rt_CacheSlot(&c->shape, Str8Hash(shown) | 1, &found);
         b32 met = known && found && *known; /* (in this look or one before: it is none more) */
-        if (dict || !v8_kind_is(v, type, "JSObject") || (!met && c->shapes >= SHAPES))
+        if (!known || (!met && c->shapes >= SHAPES))
             return v8_census_named(h, Whose_Library, Type_Value,
                                    v8_kind_is(v, type, "JSObject") ? Str8Lit("Object") : v->type_name[type]);
         c->shapes += !met;
+        *known = 1;
         return v8_census_add(c, (HeapType){ .key = shown, .name = shown, .whose = Whose_Library, .kind = Type_Value },
                              b_true);
     }
@@ -1945,6 +2027,7 @@ internal b32 v8_heap_read(Proc *p, V8 *v, Arena *arena, u64 until, V8Heap *h) {
         c->types = PushArrayNoZero(c->arena, HeapType, c->cap);
         c->undecided = PushArray(c->arena, u8, c->cap);
         c->by_key = Rt_CacheMake(c->arena, 1 << 16);
+        c->shape = Rt_CacheMake(c->arena, 1 << 13);
         c->many = Rt_CacheMake(c->arena, 1 << 16);
         c->lost = Rt_CacheMake(c->arena, 1 << 16);
         char path[64], cwd[4096];
