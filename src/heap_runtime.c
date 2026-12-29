@@ -178,46 +178,49 @@ internal void languages_disagree(Arena *arena, Language const *const *all, u32 c
         }
 }
 
-u32 Runtime_Languages(Language const **out, u32 most) {
-    ArenaTemp t = ScratchGet(0, 0);
-    PluginFile *files = PushArray(t.arena, PluginFile, most);
+/* loaded, in the order they are asked: by name, and the one that takes the rest last, as what another's functions say of a chunk
+ * goes before. files[i] is where out[i] is from. A plugin loaded stays */
+internal u32 languages_load(Arena *arena, PluginFile *files, Language const **out, u32 most) {
     pthread_mutex_lock(&g_rt_lock);
     if (!g_rt_arena)
         g_rt_arena = ArenaAlloc(MB(1));
-    u32 found = language_files(t.arena, files, most), count = 0;
+    u32 found = language_files(arena, files, most), count = 0, to = 0;
+    Language const **by_file = PushArray(arena, Language const *, most);
+    PluginFile *of = PushArray(arena, PluginFile, most);
     for (u32 i = 0; i < found; i++) {
-        LanguagePlugin const *plug = plugin_open(t.arena, files[i].name, files[i].path, "heappopotamus_language",
+        LanguagePlugin const *plug = plugin_open(arena, files[i].name, files[i].path, "heappopotamus_language",
                                                  HEAP_LANGUAGE_ABI, HEAP_LANGUAGE_SIZES);
-        if (plug)
-            out[count++] = plug->language; /* (a plugin loaded stays) */
+        if (!plug)
+            continue;
+        by_file[count] = plug->language;
+        of[count++] = files[i];
     }
-    /* the one that takes the rest is asked last: what another's functions say of a chunk goes before */
-    u32 to = 0;
-    Language const **rest = PushArray(t.arena, Language const *, most);
-    u32 rest_count = 0;
-    for (u32 i = 0; i < count; i++) {
-        if (out[i]->others)
-            rest[rest_count++] = out[i];
-        else
-            out[to++] = out[i];
-    }
-    for (u32 i = 0; i < rest_count; i++)
-        out[to++] = rest[i];
-    languages_disagree(t.arena, out, count);
+    for (u32 others = 0; others < 2; others++)
+        for (u32 i = 0; i < count; i++)
+            if (!by_file[i]->others == !others) {
+                files[to] = of[i];
+                out[to++] = by_file[i];
+            }
+    languages_disagree(arena, out, count);
     pthread_mutex_unlock(&g_rt_lock);
+    return count;
+}
+
+u32 Runtime_Languages(Language const **out, u32 most) {
+    ArenaTemp t = ScratchGet(0, 0);
+    u32 count = languages_load(t.arena, PushArray(t.arena, PluginFile, most), out, most);
     ScratchRelease(t);
     return count;
 }
 
 String8 Runtime_LanguagesTold(Arena *arena) {
-    enum {
-        MOST = LANGUAGES - 1
-    };
-    PluginFile files[MOST];
+    PluginFile files[LANGUAGES];
+    Language const *all[LANGUAGES];
     String8 out = Str8(0, 0);
-    u32 count = language_files(arena, files, MOST);
+    u32 count = languages_load(arena, files, all, LANGUAGES - 1);
     for (u32 i = 0; i < count; i++)
-        out = Str8F(arena, "%.*s%-8.*s %.*s\n", Str8Expand(out), Str8Expand(files[i].name), Str8Expand(files[i].path));
+        out = Str8F(arena, "%.*s%-8.*s %-8s %.*s\n", Str8Expand(out), Str8Expand(files[i].name), all[i]->name,
+                    Str8Expand(files[i].path));
     return out;
 }
 

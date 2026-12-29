@@ -379,7 +379,8 @@ u32 Lang_OfUnit(u64 said);
 b32 Lang_IsC(u64 said);
 /* the numbers that units had and no plugin claimed, in a sentence; empty: none */
 String8 Lang_Missing(Arena *arena);
-/* (heap_runtime.c) loads them, into out[0...]: how many. And where each is, a line each */
+/* (heap_runtime.c) loads them, into out[0...] in the order they are asked: how many. And where each is, a line each, in that
+ * order */
 u32 Runtime_Languages(Language const **out, u32 most);
 String8 Runtime_LanguagesTold(Arena *arena);
 
