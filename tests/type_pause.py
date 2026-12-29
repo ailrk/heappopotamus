@@ -118,6 +118,8 @@ s.ask("grain", "type")
 s.look()
 said = s.look("paused")
 expect("paused: nothing said of another moment", told(said) == (0, []), said)
+found = s.ask("find", "5" + T + "0x10000000")
+expect("an address looked for in the pause is looked up now, and that is said", NL + "0x10000000" + T in found and "(as the program is now)" in found, found)
 lines, spans = s.page(c, "bytes")
 cells = [x for x in spans if len(x) > 7 and x[7].startswith("b")]
 undo = []
@@ -141,7 +143,8 @@ expect("the new moment: their bytes are of it, too", filled(now) == (["22"], Fal
 expect("the new moment is said, once, and in the stats", told(said) == (1, ["at by address"]), told(said))
 said = s.look("paused")
 expect("and stays said in the stats alone", told(said) == (0, ["at by address"]), told(said))
-expect("an object that is there is found", NL + "0x10000000" + T in s.ask("find", "5" + T + "0x10000000"))
+found = s.ask("find", "5" + T + "0x10000000")
+expect("an object that is there is found, in the map as it is", NL + "0x10000000" + T in found and "as the program is now" not in found, found)
 expect("one that is gone isn't", NL + "0x10001f80" + T not in s.ask("find", "5" + T + "0x10001f80"))
 expect("nor on the map", "0x10000000\t" in now and "0x10001f80\t" not in now)
 
