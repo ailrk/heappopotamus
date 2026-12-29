@@ -1315,9 +1315,9 @@ heaps_built() {
         -lpthread -lz $(pkg-config --cflags --libs libbpf) -o "$t/heaps" 2> "$t/heaps.log"
 }
 if heaps_built; then
-    out=$("$t/heaps" 2>&1)
-    check "attach: heaps in several pieces, threads' too: what isn't found is said to be left out ($out)" '[ -z "$out" ]'
-    out=$(heaps_built '-DWALK_MAX=MB(32)' && "$t/heaps" some 2>&1)
+    out=$("$t/heaps" all 2>&1)
+    check "attach: heaps in several pieces, threads' too: all their blocks are found, and none that was freed ($out)" '[ -z "$out" ]'
+    out=$(heaps_built '-DWALK_MAX=MB(32)' -DOLDER_READ=0 && "$t/heaps" some 1 2>&1)
     check "attach: and heaps over the limit ($out)" '[ -z "$out" ]'
 else
     skip "attach: heaps in several pieces: the test did not build ($(grep error "$t/heaps.log" | head -1))"

@@ -17,7 +17,9 @@
 
 #define BLOCK    100000 /* less than what malloc maps by itself */
 #define A_THREAD 1500   /* blocks: two heaps of 64 MB and a part of a third */
-#define MOST     (1 << 17)
+#define SMALL    1000
+#define SMALLS   170000
+#define MOST     (1 << 18)
 
 typedef struct {
     u32 live_count, freed_count, ready;
@@ -25,6 +27,7 @@ typedef struct {
 } Made;
 
 global Made *g_made; /* shared with the program looked at */
+global int g_made_fd;
 global u32 g_threads = 3;
 
 internal void *lives(usize size) {
@@ -75,18 +78,34 @@ internal void *thread_heaps(void *comes_and_goes) {
         pause();
 }
 
+/* two heaps full of them and more; at this size a word of malloc's own, in front of the first, reads like a block that ends where another
+ * begins */
+internal void *small_blocks(void *none) {
+    for (u32 i = 0; i < SMALLS; i++)
+        lives(SMALL);
+    is_ready();
+    for (;;)
+        pause();
+    return none;
+}
+
 typedef enum {
     One_Heap,
     Forked,
     Threads,
+    Small_Blocks,
     Come_And_Go,
     Big_Blocks,
     Areas,
     KINDS
 } Kind;
-global char const *const g_kinds[] = { "the main heap",  "the main heap after a fork",
-                                       "threads' heaps", "threads' heaps that come and go",
-                                       "big blocks",     "big areas of the program's own" };
+global char const *const g_kinds[] = { "the main heap",
+                                       "the main heap after a fork",
+                                       "threads' heaps",
+                                       "a thread's small blocks",
+                                       "threads' heaps that come and go",
+                                       "big blocks",
+                                       "big areas of the program's own" };
 
 internal void program(Kind kind) {
     switch (kind) {
@@ -101,6 +120,12 @@ internal void program(Kind kind) {
             lives(BLOCK);
         frees_some();
         break;
+    case Small_Blocks: {
+        pthread_t t;
+        pthread_create(&t, 0, small_blocks, 0);
+        while (!__atomic_load_n(&g_made->ready, __ATOMIC_ACQUIRE))
+            usleep(1000);
+    } break;
     case Threads:
     case Come_And_Go:
         lives(MB(40));
@@ -146,18 +171,21 @@ internal b32 looked_at(Kind kind, char const *want) {
         return b_true;
     pid_t pid = fork();
     if (pid == 0) {
+        /* (begun anew: of one that was only forked the kernel doesn't make neighbours one mapping) */
         prctl(PR_SET_PDEATHSIG, SIGKILL);
-        program(kind);
-        pid_t self = getpid();
-        if (write(ends[1], &self, sizeof(self)) != sizeof(self))
-            _exit(1);
-        for (;;)
-            pause();
+        char args[4][16];
+        int said[] = { (int)kind, (int)g_threads, g_made_fd, ends[1] };
+        for (u32 i = 0; i < 4; i++)
+            snprintf(args[i], sizeof(args[i]), "%d", said[i]);
+        execl("/proc/self/exe", "heaps", "program", args[0], args[1], args[2], args[3], (char *)0);
+        _exit(1);
     }
     pid_t whom = 0;
     Arena *arena = ArenaAlloc(GB(8));
     String8 error;
-    Proc *p = pid > 0 && read(ends[0], &whom, sizeof(whom)) == sizeof(whom) ? Proc_Attach(whom, arena, &error) : 0;
+    Proc *p = pid > 0 && read(ends[0], &whom, sizeof(whom)) == sizeof(whom) && whom > 0
+                  ? Proc_Attach(whom, arena, &error)
+                  : 0;
     b32 wrong = !p;
     for (u32 times = kind == Come_And_Go ? 15 : 1; p && times--;) {
         ArenaTemp t = ArenaTempBegin(arena);
@@ -176,7 +204,7 @@ internal b32 looked_at(Kind kind, char const *want) {
         for (u32 i = 0; i < g_made->live_count; i++) {
             b32 there = has(all, count, g_made->live[i]);
             found += there;
-            missing += there || i == 0 ? 0 : BLOCK;
+            missing += there || i == 0 ? 0 : kind == Small_Blocks ? SMALL : BLOCK;
         }
         for (u32 i = 0; i < g_made->freed_count && kind != Come_And_Go; i++)
             back += has(all, count, g_made->freed[i]);
@@ -186,7 +214,10 @@ internal b32 looked_at(Kind kind, char const *want) {
                     (unsigned long long)stats.looked, (unsigned long long)took);
         /* (of small blocks among them a few more) */
         b32 told = missing <= stats.left_out + MB(1), as_wanted = b_true;
-        if (!strcmp(want, "all"))
+        /* (threads that go on: one may be stopped in malloc, its heap as it can't be read. That is left out, and said) */
+        if (!strcmp(want, "all") && kind == Come_And_Go)
+            as_wanted = found == g_made->live_count || stats.left_out;
+        else if (!strcmp(want, "all"))
             as_wanted = found == g_made->live_count && !stats.left_out;
         else if (!strcmp(want, "some") && kind < Big_Blocks)
             as_wanted = found < g_made->live_count && stats.left_out;
@@ -215,12 +246,29 @@ internal b32 looked_at(Kind kind, char const *want) {
     return wrong;
 }
 
+internal Made *made_shared(int fd) {
+    void *shared = mmap(0, sizeof(Made), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    return shared == MAP_FAILED ? 0 : shared;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 6 && !strcmp(argv[1], "program")) {
+        g_threads = (u32)atoi(argv[3]);
+        g_made = made_shared(atoi(argv[4]));
+        pid_t self = 0;
+        if (g_made)
+            program((Kind)atoi(argv[2])), self = getpid();
+        if (write(atoi(argv[5]), &self, sizeof(self)) != sizeof(self))
+            return 1;
+        for (;;)
+            pause();
+    }
     char const *want = argc > 1 ? argv[1] : "";
     g_threads = argc > 2 ? (u32)atoi(argv[2]) : g_threads;
     prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0); /* (else a header makes 2 MB of memory) */
-    g_made = mmap(0, sizeof(Made), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    b32 wrong = g_made == MAP_FAILED;
+    g_made_fd = memfd_create("made", 0);
+    g_made = g_made_fd >= 0 && ftruncate(g_made_fd, sizeof(Made)) == 0 ? made_shared(g_made_fd) : 0;
+    b32 wrong = !g_made;
     for (u32 kind = 0; kind < KINDS && !wrong; kind++)
         wrong = looked_at(kind, want);
     return wrong;

@@ -30,6 +30,7 @@
 
 #include "arch.h"
 #include "heap.h"
+#include "heap_rt.h"
 
 #define PREV_INUSE 1ull
 #define IS_MMAPPED 2ull
@@ -45,11 +46,12 @@
 #ifndef WALK_MAX       /* (tests/run.sh builds it with less) */
 #define WALK_MAX GB(1) /* a heap bigger than this is not read */
 #endif
-/* of threads' heaps side by side in one mapping the first is read; of the others, of all mappings together, so many bytes */
-#ifndef BESIDE_READ
-#define BESIDE_READ 0
+/* a thread has several heaps when one is full: its newest is read always, and of the older ones, of all threads together, so many
+ * bytes (they are copied) */
+#ifndef OLDER_READ
+#define OLDER_READ GB(1)
 #endif
-#define BESIDE_MOST 1024 /* and so many */
+#define OLDER_MOST 1024 /* and so many */
 /* of mappings over HEADS_ALL so many pages, of all together, are looked at for big chunks (a quarter of a second, in which the
  * program stands still), and what lies at a mapping's beginning, one behind the other */
 #define HEADS_ALL  GB(1)
@@ -95,7 +97,7 @@ internal Region read_region(Proc *p, u64 lo, u64 len, Arena *arena) {
 
 /* the word at addr, from what has been read; 0 if it has not been */
 internal u64 word_at(Walk *w, u64 addr) {
-    for (u32 i = 0; i < w->region_count; i++) {
+    for (u32 i = w->region_count; i--;) { /* (the last one first: it is the one being walked) */
         Region *r = &w->regions[i];
         if (addr >= r->lo && addr + 8 <= r->lo + r->len)
             return GetLE(r->bytes + (addr - r->lo), 8);
@@ -131,10 +133,20 @@ internal u32 walk_heap(Walk *w, u64 start, u64 end, b32 exact, b32 push, u64 *to
     u64 c = start;
     u32 n = 0;
     u32 first = w->raw_count;
+    u64 last = 0;
     while (c + 16 <= end) {
         u64 size = word_at(w, c + 8) & ~SIZE_BITS;
         if (size == 0 && !exact && n > 0)
             break;
+        /* A thread's heap that was full ends in two headers of no chunk: 16, and then 0, in the last 32 bytes; what was
+         * left of its top is free. If that was next to nothing, it is a chunk of 32 with the first of them in it */
+        b32 marked = exact && n > 0 && word_at(w, end - 8) == PREV_INUSE;
+        if (marked && size == 16 && c + 32 == end)
+            return n;
+        if (marked && c + 16 == end && last == 32) {
+            w->raw_count -= push ? 1 : 0;
+            return n;
+        }
         if (size < 32 || (size & 15) || c + size > end) {
             w->raw_count = first;
             return 0;
@@ -152,6 +164,7 @@ internal u32 walk_heap(Walk *w, u64 start, u64 end, b32 exact, b32 push, u64 *to
         if (push)
             raw_push(w, (Raw){ c, size, (next & PREV_INUSE) != 0, b_false });
         n++;
+        last = size;
         c += size;
     }
     if (exact) {
@@ -361,17 +374,24 @@ internal u64 thread_heap(Proc *p, u64 lo, u64 end, u64 *ar) {
     return *ar && sane && size >= 4096 && size <= HEAP_MAX && lo + size <= end ? size : 0;
 }
 
-/* its chunks; *tcache: the header of the chunk with its thread's lists, if it is in there. false: they aren't to be made out */
+/* Its chunks; *tcache: the header of the chunk with its thread's lists, if it is in there. false: they aren't to be made out.
+ * The first is behind the arena (malloc_state), whose end says how much memory it has and the most it ever had; other words of
+ * it can read like a chunk's size that leads to one. Elsewhere it is looked for if there is none behind these */
 internal b32 walk_thread_heap(Walk *w, Proc *p, u64 lo, u64 size, u64 *tcache) {
     w->regions[w->region_count++] = read_region(p, lo, size, w->arena);
-    for (u64 s = lo + 32; s < lo + 8192; s += 16) {
-        u64 top = 0;
-        if (walk_heap(w, s, lo + size, b_true, b_false, &top)) {
-            u32 first = w->raw_count;
-            walk_heap(w, s, lo + size, b_true, b_true, &top);
-            if (w->raw_count > first && w->raw[first].csize == TCACHE_CHUNK)
-                *tcache = w->raw[first].addr;
-            return b_true;
+    b32 with_arena = !word_at(w, lo + 8);
+    for (u32 sure = with_arena; sure < 2; sure--) {
+        for (u64 s = lo + 32; s < lo + 8192; s += 16) {
+            u64 has = word_at(w, s - 16), most = word_at(w, s - 8), top = 0;
+            if (sure && ((has | most) & 4095 || has < size || most < has))
+                continue;
+            if (walk_heap(w, s, lo + size, b_true, b_false, &top)) {
+                u32 first = w->raw_count;
+                walk_heap(w, s, lo + size, b_true, b_true, &top);
+                if (w->raw_count > first && w->raw[first].csize == TCACHE_CHUNK)
+                    *tcache = w->raw[first].addr;
+                return b_true;
+            }
         }
     }
     return b_false;
@@ -441,15 +461,15 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
     MemZero(stats, sizeof(*stats));
     Walk w = { 0 };
     w.arena = arena;
-    u32 most = 2 * maps.count + BESIDE_MOST + 8;
+    u32 most = 2 * maps.count + OLDER_MOST + 8;
     w.regions = PushArray(arena, Region, most);
     u64 *tcaches = PushArray(arena, u64, most);
     u64 *arenas = PushArray(arena, u64, most);
     u32 tcache_count = 0, arena_count = 0;
     u64 main_top = 0, main_lo = 0, main_hi = 0;
     u64 taken = 0; /* so far threads' heaps go */
-    u64 beside = 0;
-    u32 beside_count = 0;
+    u64 older = 0;
+    u32 older_count = 0;
 
     for (u32 i = 0; i < maps.count; i++) {
         Mapping *m = &maps.maps[i];
@@ -486,20 +506,21 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u32 *count, WalkStats *st
         if (!m->anonymous) /* glibc may name its own mappings ([anon: glibc: malloc]) */
             continue;
 
-        /* threads' heaps, each at a multiple of HEAP_MAX: one that is full and the one beside it are one mapping to the
-         * kernel, and big chunks may be in it, too */
+        /* threads' heaps, each at a multiple of HEAP_MAX: neighbours may be one mapping to the kernel, and big chunks may be
+         * in it, too */
         u64 at = Max(m->lo, taken);
-        b32 first = b_true, chained = m->hi - m->lo > HEADS_ALL;
+        b32 chained = m->hi - m->lo > HEADS_ALL;
         for (u64 lo = AlignUpPow2(at, HEAP_MAX); lo + 4096 <= m->hi; lo += HEAP_MAX) {
             u64 ar, size = thread_heap(p, lo, heap_end(maps, i), &ar);
             if (!size)
                 continue;
-            b32 may = first || (beside + size <= BESIDE_READ && beside_count < BESIDE_MOST);
-            if (may && !first)
-                beside += size, beside_count++;
-            first = b_false;
+            /* the newest is where its arena's top is */
+            b32 known, newest = Rt_ReadWord(p, ar + ARENA_TOP, &known) - lo < size;
+            b32 may = (known && newest) || (older + size <= OLDER_READ && older_count < OLDER_MOST);
+            if (may && !(known && newest))
+                older += size, older_count++;
             u64 tcache = 0;
-            if (may && walk_thread_heap(&w, p, lo, size, &tcache)) {
+            if (may && w.region_count + maps.count < most && walk_thread_heap(&w, p, lo, size, &tcache)) {
                 stats->heaps++;
                 if (tcache)
                     tcaches[tcache_count++] = tcache;
