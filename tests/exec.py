@@ -101,9 +101,13 @@ ask("hello", "3")
 ask("open", T.join([wrapper, "address", fifo, answers]))
 to = open(fifo, "w")
 time.sleep(0.5)
-news = ask("refresh", view) + ask("refresh", view)
+# (said once the tap is in the new program: on a slow machine that may be later than the first looks)
+news, end = "", time.time() + 10
+while "started another in its place" not in news and time.time() < end:
+    news = ask("refresh", view)
+    time.sleep(0.05)
 if "started another in its place" not in news:
-    wrong.append(f"a wrapper's exec is not said: {news[:160]!r}")
+    wrong.append(f"a wrapper's exec is not said within 10 s: {news[:160]!r}")
 to.close()
 p.stdin.close()
 p.wait(20)
