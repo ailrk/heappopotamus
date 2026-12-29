@@ -1062,7 +1062,7 @@ void Proc_PagesClose(Pages *pages) {
     pages->fd = -1;
 }
 
-void Proc_ReadMany(Proc *p, u64 const *src, u8 **dst, u32 const *len, u32 *got, u32 n) {
+void Proc_ReadNow(Proc *p, u64 const *src, u8 **dst, u32 const *len, u32 *got, u32 n) {
     struct iovec local[1024], remote[1024];
     u32 i = 0;
     while (i < n) {

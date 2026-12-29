@@ -1885,16 +1885,19 @@ internal PyCensus *py_moment(Proc *p, Chunk const *chunks, u32 n) {
     };
     PyMoment *m = &Py_Moment;
     u64 now = OS_NowMs();
-    if (m->arena && m->p == p && now - m->used_ms < MOMENT_MS &&
-        now - m->at_ms < Max((u64)MOMENT_MS, m->took_ms * TIMES)) {
+    if (m->arena && m->p == p &&
+        (Proc_HoldAgain() ||
+         (now - m->used_ms < MOMENT_MS && now - m->at_ms < Max((u64)MOMENT_MS, m->took_ms * TIMES)))) {
         return m->whole ? &m->c : 0;
     }
     py_moment_end();
     m->p = p;
     m->arena = ArenaAlloc(GB(64));
+    Proc_HoldAside(b_true);
     m->whole = py_census(&m->c, p, m->arena, chunks, n);
     if (m->whole)
         py_whose(&m->c);
+    Proc_HoldAside(b_false);
     m->at_ms = now;
     m->used_ms = OS_NowMs();
     return m->whole ? &m->c : 0;
@@ -3291,6 +3294,7 @@ internal void py_places_called(PyPlaces *l, String8 key) {
 
 internal u32 py_places(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String8 key, u32 max, HeapPlace *out,
                        String8 *told) {
+    Proc_HoldAside(b_true); /* (of a type, and of the program's code: not of the object a page is of) */
     PyCensus *c = py_moment(p, chunks, n);
     PyPlaces l = { .arena = arena };
     u64 before = 0;
@@ -3332,6 +3336,7 @@ internal u32 py_places(Proc *p, Chunk const *chunks, u32 n, Arena *arena, String
         }
     }
     py_moment_done();
+    Proc_HoldAside(b_false);
     return l.count;
 }
 

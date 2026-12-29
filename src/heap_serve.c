@@ -1555,6 +1555,80 @@ internal void serve_index_delta(Session *s, String8 have, Out *o) {
     s->marks_told = b_true;
 }
 
+/* a page of a node's bytes, or what is said beside it of a cell: as the program is now */
+internal b32 page_made(Session *s, Arena *arena, String8 id, String8 tab, u64 k, b32 panel, String8 key, String8 *text,
+                       String8 *spans) {
+    b32 known = b_false, values = Str8Match(tab, Str8Lit(TAB_VALUES));
+    if (Proc_Execs(s->proc) != s->execs) {
+        /* until the next look the map is of the program before: its names over this one's bytes
+         * would be wrong */
+        known = b_true;
+        *text = s->paused ? Str8Lit("The program started another in its place (exec) since the pause began. "
+                                    "The map is of the one before until you go on.\n")
+                          : Str8Lit("The program started another in its place (exec) since the map was "
+                                    "made. It is read again at the next refresh.\n");
+        *spans = Str8(0, 0);
+    } else if (Str8Match(tab, Str8Lit(TAB_TEXTS)))
+        known = Str8Match(id, Str8Lit(".")) && texts_page(s, arena, k, panel, key, text, spans);
+    else if (Str8Match(tab, Str8Lit(TAB_FOUND)))
+        known = Str8Match(id, Str8Lit(".")) && found_page(s, arena, k, panel, key, text, spans);
+    else if (!tab.size)
+        known = Map_Page(s->map, s->proc, s->paused, arena, id, k, b_false, text, spans);
+    else if ((values || Str8Match(tab, Str8Lit(TAB_BYTES))) && !Map_OfChunks(s->map, arena, id))
+        known = panel     ? Map_Object(s->map, s->proc, s->paused, arena, id, k, key, text, spans)
+                : !values ? Map_ObjectsBytes(s->map, s->proc, s->paused, arena, id, k, text, spans)
+                          : Map_Objects(s->map, s->proc, s->paused, arena, id, k, text, spans);
+    else if (Str8Match(tab, Str8Lit(TAB_OBJECT)))
+        known = !panel && k == 1 && Map_Object(s->map, s->proc, s->paused, arena, id, k, Str8(0, 0), text, spans);
+    else if (Str8Match(tab, Str8Lit(TAB_LINE)))
+        known = !panel && Map_LinePage(s->map, arena, id, k, text, spans);
+    else if (Str8Match(tab, Str8Lit(TAB_TYPE)))
+        known = !panel && Map_TypePage(s->map, s->proc, arena, id, k, text, spans);
+    else if (!values && !Str8Match(tab, Str8Lit(TAB_BYTES)))
+        known = b_false; /* a tab no node has */
+    else if (panel)
+        known = Map_Panel(s->map, s->proc, s->model, arena, id, values, k, key, text, spans);
+    else if (values)
+        known = Map_Values(s->map, s->proc, s->paused, arena, id, k, text, spans);
+    else
+        known = Map_Page(s->map, s->proc, s->paused, arena, id, k, b_true, text, spans);
+    return known;
+}
+
+/* the same, all of it of one moment (heap_hold.c): made again until it is, and if it never is, that is said */
+internal b32 page_held(Session *s, Arena *arena, String8 id, String8 tab, u64 k, b32 panel, String8 key, String8 *text,
+                       String8 *spans) {
+    enum {
+        ROUNDS = 8,
+        HOLD_MS = 100
+    };
+    /* (the texts, what was found and a line of the program's source are read otherwise) */
+    b32 held = !tab.size || Str8Match(tab, Str8Lit(TAB_BYTES)) || Str8Match(tab, Str8Lit(TAB_VALUES)) ||
+               Str8Match(tab, Str8Lit(TAB_OBJECT));
+    if (!held || Proc_Held(s->proc) || Proc_Execs(s->proc) != s->execs || Map_PageMoves(s->map, arena, id))
+        return page_made(s, arena, id, tab, k, panel, key, text, spans);
+    u64 since = OS_NowMs();
+    String8 was = Str8(0, 0);
+    b32 known;
+    Proc_HoldBegin(s->proc);
+    for (u32 round = 0;; round++) {
+        known = page_made(s, arena, id, tab, k, panel, key, text, spans);
+        HoldIs is = known ? Proc_HoldRound() : Hold_Not;
+        /* (two that were made one after the other and say the same: what they say was so between them) */
+        if (is == Hold_Not || is == Hold_Still || (round && is == Hold_Moved && Str8Match(*text, was)))
+            break;
+        /* (what was asked for the first time is in the reading of the next: that one is made in any case) */
+        if (round + 1 == ROUNDS || (round > (is == Hold_Beyond) && OS_NowMs() - since >= HOLD_MS)) {
+            Map_ChangesMark(arena, was, is == Hold_Beyond, text, spans);
+            break;
+        }
+        was = *text;
+        Proc_HoldNext();
+    }
+    Proc_HoldEnd();
+    return known;
+}
+
 internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body, Out *o) {
     String8 f[2];
     if (Str8Match(word, Str8Lit("hello"))) {
@@ -1706,41 +1780,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
             OutField(o, id);
             OutStr(o, Str8Lit("\t"));
             if (line.size) {
-                b32 known = b_false, values = Str8Match(tab, Str8Lit(TAB_VALUES));
-                if (Proc_Execs(s->proc) != s->execs) {
-                    /* until the next look the map is of the program before: its names over this one's bytes
-                     * would be wrong */
-                    known = b_true;
-                    text = s->paused ? Str8Lit("The program started another in its place (exec) since the pause began. "
-                                               "The map is of the one before until you go on.\n")
-                                     : Str8Lit("The program started another in its place (exec) since the map was "
-                                               "made. It is read again at the next refresh.\n");
-                    spans = Str8(0, 0);
-                } else if (Str8Match(tab, Str8Lit(TAB_TEXTS)))
-                    known = Str8Match(id, Str8Lit(".")) && texts_page(s, arena, k, panel.size != 0, key, &text, &spans);
-                else if (Str8Match(tab, Str8Lit(TAB_FOUND)))
-                    known = Str8Match(id, Str8Lit(".")) && found_page(s, arena, k, panel.size != 0, key, &text, &spans);
-                else if (!tab.size)
-                    known = Map_Page(s->map, s->proc, s->paused, arena, id, k, b_false, &text, &spans);
-                else if ((values || Str8Match(tab, Str8Lit(TAB_BYTES))) && !Map_OfChunks(s->map, arena, id))
-                    known = panel.size ? Map_Object(s->map, s->proc, s->paused, arena, id, k, key, &text, &spans)
-                            : !values  ? Map_ObjectsBytes(s->map, s->proc, s->paused, arena, id, k, &text, &spans)
-                                       : Map_Objects(s->map, s->proc, s->paused, arena, id, k, &text, &spans);
-                else if (Str8Match(tab, Str8Lit(TAB_OBJECT)))
-                    known = !panel.size && k == 1 &&
-                            Map_Object(s->map, s->proc, s->paused, arena, id, k, Str8(0, 0), &text, &spans);
-                else if (Str8Match(tab, Str8Lit(TAB_LINE)))
-                    known = !panel.size && Map_LinePage(s->map, arena, id, k, &text, &spans);
-                else if (Str8Match(tab, Str8Lit(TAB_TYPE)))
-                    known = !panel.size && Map_TypePage(s->map, s->proc, arena, id, k, &text, &spans);
-                else if (!values && !Str8Match(tab, Str8Lit(TAB_BYTES)))
-                    known = b_false; /* a tab no node has */
-                else if (panel.size)
-                    known = Map_Panel(s->map, s->proc, s->model, arena, id, values, k, key, &text, &spans);
-                else if (values)
-                    known = Map_Values(s->map, s->proc, s->paused, arena, id, k, &text, &spans);
-                else
-                    known = Map_Page(s->map, s->proc, s->paused, arena, id, k, b_true, &text, &spans);
+                b32 known = page_held(s, arena, id, tab, k, panel.size != 0, key, &text, &spans);
                 if (!known)
                     text = spans = Str8(0, 0);
                 else if (id.size <= sizeof(s->read)) {
