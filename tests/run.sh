@@ -64,13 +64,28 @@ reads() {
 # what is not checked here, and why: said where it is left out, and again in the last line, so a run
 # that passes is not read as one that checked everything
 skip() {
+    took "$1"
     echo "skip  $1"
     skipped="$skipped${skipped:+, }${1%%:*}"
 }
 
+# how long each took, from the one before it, building its program and running it with it: said at the end, by section and the
+# longest, for whoever wants the suite shorter
+section=start
+since=$(date +%s)
+took() {
+    till=$(date +%s)
+    printf '%s\t%s\t%s\n' $((till - since)) "$section" "$1" | tr '\n' ' ' >> "$t/times"
+    echo >> "$t/times"
+    since=$till
+}
+
 check() {
     checks=$((checks + 1))
-    if eval "$2"; then
+    ok=0
+    eval "$2" || ok=1
+    took "$1"
+    if [ "$ok" = 0 ]; then
         echo "ok    $1"
     else
         echo "FAIL  $1"
@@ -127,6 +142,7 @@ left_out() {
 }
 
 # ---- a program behind a wrapper ----
+section=wrapper
 # (one that the tap doesn't go along into, as fexecve starts it: what it gets from malloc, nobody sees given out)
 if command -v python3 > /dev/null; then
     out=$(python3 tests/moves.py "$hp" "^\[heap\]" "$(command -v python3)" -c 'import os, sys
@@ -135,6 +151,7 @@ os.execve(os.open(sys.argv[1], os.O_RDONLY), sys.argv[1:], os.environ)' "$toy" 2
 fi
 
 # ---- memory of the program's own in a gap between a file's segments ----
+section=gap
 # (two ways to lay it out: with a page of the file for each segment; and so small that both are in its first page)
 for layout in "-O1" "-Os -fno-asynchronous-unwind-tables -Wl,--build-id=none,-z,common-page-size=0x10000"; do
     # shellcheck disable=SC2086
@@ -148,6 +165,7 @@ for layout in "-O1" "-Os -fno-asynchronous-unwind-tables -Wl,--build-id=none,-z,
 done
 
 # ---- a program whose file is gone ----
+section=no-file
 cp "$toy" "$t/gone"
 (sleep 0.4; rm -f "$t/gone") &
 "$hp" index --after 1500 "$t/gone" > "$t/goneix" 2> /dev/null
@@ -158,6 +176,7 @@ cp "$(dirname "$toy")/toy-typed" "$t/gone"
 check "... and its types" '[ ! -e "$t/gone" ] && grep -aq "Fruit.weight = 0.1" "$t/goneix"'
 
 # ---- the source ----
+section=source
 out=$(sh tests/agnostic.sh 2>&1)
 check "src/ names no language ($out)" '[ -z "$out" ]'
 out=$(sh tests/arch.sh 2>&1)
@@ -189,6 +208,7 @@ if command -v git > /dev/null; then
 fi
 
 # ---- the index ----
+section=index
 # (again, later, if the toy was not done making its heap yet: its worker is the last to)
 for after in 600 3000 12000; do
     "$hp" index --after $after --texts "$toy" > "$t/all" 2> "$t/err"
@@ -224,6 +244,7 @@ fi
 check "mappings: the end of the heap moved by the program itself" \
     'field n | grep "^n${tab}heap$tab" | grep -q "its end moved by make_pool too, 2 times"'
 # ---- allocators: the specs, and runtimes known from the inside ----
+section=allocators
 "$hp" allocators > "$t/allocs" 2>&1
 check "allocators: the built-in specs" \
     '(for a in jemalloc mimalloc python ghc go; do grep -q "^$a " "$t/allocs" || exit 1; done)'
@@ -1031,6 +1052,7 @@ check "hold: a program that ended is still on the map, its leaks with it" \
     'grep "^n$tab.$tab" "$t/ended" | grep -q ", ended" && grep -q "${tab}leak_some$" "$t/ended"'
 
 # ---- the protocol ----
+section=protocol
 msg() { # word body
     n=$(printf '%s' "$2" | wc -c)
     printf '%s\t%d\n%s' "$1" $((n)) "$2"
@@ -1964,6 +1986,7 @@ check "serve: a program that cannot be run is said so" 'grep -aq "could not run 
 check "serve: a pid that is no process is said so" 'grep -aq "there is no process 999999" "$t/wire2"'
 
 # ---- the heap walk: what a running program already had, against what the tap saw ----
+section=walk
 "$hp" walkcheck --after 800 "$toy" > "$t/walkall" 2>/dev/null
 tail -1 "$t/walkall" > "$t/walk"
 check "walk: every chunk the tap saw, found in the heap ($(cat "$t/walk"))" 'grep -q " only-tap 0 " "$t/walk"'
@@ -1972,6 +1995,7 @@ check "walk: chunks malloc keeps aside (tcache) are not taken for live ones" '! 
 check "walk: a big chunk with a mapping of its own ($(grep "^  big " "$t/walkall" | tr "\n" ";"))" 'grep -q " mmapped 1 " "$t/walk"'
 
 # ---- attaching to a running program (eBPF): needs `just caps` ----
+section=attach
 # (HEAP_ATTACH: another build of it that has them, so that the rest is tried without)
 att=${HEAP_ATTACH:-$hp}
 "$toy" > /dev/null 2>&1 &
@@ -2059,6 +2083,7 @@ fi
 kill "$running" 2>/dev/null
 
 # ---- in a lopan window ----
+section=window
 if [ -n "${LOPAN_APP:-}" ] && [ -x "$LOPAN_APP" ]; then
     mkdir -p "$t/config/lopan"
     trace=
@@ -2129,6 +2154,8 @@ else
     skip "lopan: the map in a window (LOPAN_APP=path/to/lopan-app)"
 fi
 
+echo "how long, in seconds, by section: $(awk -F"$tab" '{ s[$2] += $1; all += $1 } END { for (k in s) printf "%s %d, ", k, s[k]; print "all " all }' "$t/times")"
+sort -rn "$t/times" | head -40 | cut -c1-150 | sed 's/^/  /'
 echo "$((checks - fails)) of $checks passed${skipped:+; not checked: $skipped}"
 [ "$fails" = 0 ] || echo "failed:$failed"
 [ "$fails" = 0 ]
