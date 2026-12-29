@@ -21,6 +21,7 @@ enum {
     T_pointer = 0x0f,
     T_reference = 0x10,
     T_compile_unit = 0x11,
+    T_imported_unit = 0x3d,
     T_partial_unit = 0x3c, /* what several units have in common (dwz) */
     T_struct = 0x13,
     T_function = 0x15, /* the type of one (subroutine_type) */

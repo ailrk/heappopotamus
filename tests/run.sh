@@ -1899,6 +1899,23 @@ if command -v objcopy > /dev/null; then
         for how in deb rpm; do
             check "debug info as a package has it is read ($how; $(tail -1 "$t/apart.err"))" '[ "$(said "$t/apart/$how/bank")" = "$whole" ]'
         done
+        # C++: what two units have in common says no language, and has theirs
+        mkdir -p "$t/apart/cpp"
+        cat > "$t/apart/cpp/both.h" << 'EOF'
+#include <list>
+#include <map>
+#include <optional>
+struct Point { int x, y; };
+struct Box { std::optional<long> maybe; std::map<long, Point> places; std::list<Point> row; };
+Box *make(long n);
+EOF
+        printf '#include "both.h"\nBox *make(long n) { Box *b = new Box; b->maybe = n; b->places[n] = {3, 4}; b->row.push_back({5, 6}); return b; }\n' > "$t/apart/cpp/make.cpp"
+        printf '#include "both.h"\n#include <unistd.h>\nBox *g[8];\nint main() { for (long i = 0; i < 8; i++) { g[i] = make(i); g[i]->row.push_back({7, 8}); } sleep(4); return (int)*g[0]->maybe; }\n' > "$t/apart/cpp/main.cpp"
+        ${CXX:-c++} -std=c++17 -O1 -gdwarf-4 -fno-omit-frame-pointer "$t/apart/cpp/make.cpp" "$t/apart/cpp/main.cpp" -o "$t/apart/cpp/whole" 2>> "$t/apart.err"
+        said "$t/apart/cpp/whole" > "$t/apart/cpp.whole"
+        dwz -o "$t/apart/cpp/small" "$t/apart/cpp/whole" 2>> "$t/apart.err"
+        check "debug info of C++ as a package has it is read ($(wc -l < "$t/apart/cpp.whole") types and functions; $(tail -1 "$t/apart.err"))" \
+            'grep -q "Point.* in a list" "$t/apart/cpp.whole" && said "$t/apart/cpp/small" | cmp -s - "$t/apart/cpp.whole"'
         rm -f "$t/apart/rpm/common"
         said "$t/apart/rpm/bank" > "$t/apart/left"
         check "without the file that has what is common no type is told as another ($(wc -l < "$t/apart/left") types and functions)" \
