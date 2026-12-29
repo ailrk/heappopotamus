@@ -13,6 +13,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - Haskell by type: on a busy machine a few hundred objects that live could be shown as
   gone, and as new a moment later, if the program began to collect all of its heap just
   as heappopotamus read it.
+- A script that starts the program in its place: now and then it wasn't said that the map is
+  the program's, if that one was there before heappopotamus had looked for the first time.
 
 ## 0.5.0
 

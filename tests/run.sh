@@ -1056,6 +1056,10 @@ if command -v python3 > /dev/null; then
     # the program starts another in its place: said, and nothing learned before is written into it
         out=$(python3 tests/exec.py "$hp" "$t/toy-told" 2>&1)
         check "exec: a program that became another is told, and an id from before is not written into it ($out)" '[ -z "$out" ]'
+        if ${CC:-cc} -O1 -fPIC -shared tests/slow_look.c -o "$t/slow_look.so" -ldl 2> "$t/slow_look.err"; then
+            out=$(LD_PRELOAD="$t/slow_look.so${LD_PRELOAD:+:$LD_PRELOAD}" python3 tests/exec.py "$hp" "$t/toy-told" 2>&1)
+            check "exec: it is told, too, if the other one was there before the first look ($out)" '[ -z "$out" ]'
+        fi
         out=$(python3 tests/signals.py "$hp" 2>&1)
         check "open: the program has all its arguments, and begins with no signal ignored and none held back ($out)" '[ -z "$out" ]'
         # and followed into the other: what that one has from malloc is on the map
