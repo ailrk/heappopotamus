@@ -113,6 +113,9 @@ typedef struct {
     RtCache map_name;                          /* a map's address -> index + 1 in names */
     String8 *names;
     u32 name_count, name_cap;
+    /* apart from the names, as there may be many more of these than maps: a function's (its SharedFunctionInfo's) type + 1; a
+     * script's: whose it is (v8_script_is_own), and 2 further on the type of its functions. What finds no room is asked anew */
+    RtCache functions, scripts;
     u64 *page_lo, *page_hi;
     u32 *page_slot; /* by an address' 256 KB: the page + 1, open addressing; 0 slots: not made yet */
     u32 page_slots;
@@ -860,6 +863,8 @@ internal void v8_pages_forget(V8 *v) {
     v->map_info = Rt_CacheMake(v->walk_arena, 1 << 17);
     MemZero(v->near_map, sizeof(v->near_map));
     v->map_name = Rt_CacheMake(v->walk_arena, 1 << 15);
+    v->functions = Rt_CacheMake(v->walk_arena, 1 << 17);
+    v->scripts = Rt_CacheMake(v->walk_arena, 1 << 17);
     v->name_cap = 1 << 14;
     v->names = PushArray(v->walk_arena, String8, v->name_cap);
     v->name_count = 0;
@@ -1781,12 +1786,12 @@ internal u32 v8_type_of_function(V8Heap *h, u32 object, u32 many) {
     V8 *v = h->v;
     u64 sfi = v8_own_word(h, object, (u64)v->f_shared);
     b32 found, ok;
-    u64 *slot = Rt_CacheSlot(&v->map_name, sfi, &found); /* (an address of its own: no map is there) */
+    u64 *slot = Rt_CacheSlot(&v->functions, sfi, &found);
     if (found && slot && *slot)
         return (u32)*slot - 1;
     /* by its script first: of others' nothing more is asked */
     u64 script = (sfi & 3) == 1 && v->sfi_script >= 0 ? v8_word(h->p, v, sfi - 1 + v->sfi_script, &ok) : 0;
-    u64 *by_script = script ? Rt_CacheSlot(&v->map_name, script + 2, &found) : 0;
+    u64 *by_script = script ? Rt_CacheSlot(&v->scripts, script + 2, &found) : 0;
     u32 type;
     if (by_script && found && *by_script > 1) {
         type = (u32)*by_script - 2;
@@ -2168,6 +2173,22 @@ internal void v8_spread(V8Heap *h, u32 *whose, u32 tail) {
     }
 }
 
+/* is a script one of the program's files? */
+internal b32 v8_script_is_own(V8Heap *h, u64 script) {
+    V8 *v = h->v;
+    b32 found, ok;
+    u64 *slot = Rt_CacheSlot(&v->scripts, script, &found);
+    if (slot && found)
+        return *slot == 1;
+    u64 name = v8_word(h->p, v, script - 1 + v->script_name, &ok);
+    String8 module,
+        file = v8_type_of(&h->say, name) < (u32)v->first_nonstring ? v8_string(&h->say, name, 400) : Str8Lit("?");
+    b32 own = v8_whose(h->c, file, &module) == Whose_Own;
+    if (slot)
+        *slot = own ? 1 : 2;
+    return own;
+}
+
 /* A literal `{ what: x, n: 1 }` is kept with the function it stands in, as a list of its names: whose that function is, by the
  * shape's own name. *own, *others: sets of them */
 internal void v8_literals(V8Heap *h, RtCache *own, RtCache *others) {
@@ -2178,18 +2199,9 @@ internal void v8_literals(V8Heap *h, RtCache *own, RtCache *others) {
         if (v8_instance_type(h, i) != (u32)v->t_sfi || v->sfi_script < 0)
             continue;
         u64 script = v8_own_word(h, i, (u64)v->sfi_script);
-        b32 ok;
         if (v8_type_of(&h->say, script) != (u32)v->t_script)
             continue;
-        b32 found;
-        u64 *slot = Rt_CacheSlot(&v->map_name, script, &found);
-        if (slot && !found) {
-            u64 name = v8_word(h->p, v, script - 1 + v->script_name, &ok);
-            String8 module, file = v8_type_of(&h->say, name) < (u32)v->first_nonstring ? v8_string(&h->say, name, 400)
-                                                                                       : Str8Lit("?");
-            *slot = v8_whose(h->c, file, &module) == Whose_Own ? 1 : 2;
-        }
-        from[i] = slot ? (u8)*slot : 2;
+        from[i] = v8_script_is_own(h, script) ? 1 : 2;
         h->queue[tail++] = i;
     }
     while (head < tail) {
