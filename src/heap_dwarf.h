@@ -243,6 +243,8 @@ u32 Dw_Scopes(DwFile *df, i64 fn, u64 vaddr, i64 *out, u32 most);
 /* A file of the program's, by the path its mappings have (Mapping.path), read as the program sees it: in a container that
  * path may be another file for us, or none. Empty: it can't be had, or is no ELF file */
 ElfFile Dw_Open(Arena *arena, Proc *p, String8 path);
+/* and the one with what several programs have in common (Elf_Common) */
+ElfFile Dw_OpenCommon(Arena *arena, Proc *p, ElfFile const *file);
 /* a file's debug info, read the first time it is asked for; 0: it has none */
 DwFile *Dw_File(Proc *p, DwState *s, String8 path);
 /* the file an entry is declared in, as the compiler had it; empty if not said */
