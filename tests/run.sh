@@ -44,6 +44,7 @@ fails=0
 failed=""
 checks=0
 skipped=""
+left_out="" # the same, in full
 
 # whose_address NAME RUNTIME WORD=ROW PROGRAM...: runtimes/NAME.c says of any word of an object whose it is (tests/objects_at.py), and
 # what is looked for in the memory is told by that (tests/found_type.py)
@@ -88,6 +89,7 @@ skip() {
     took "$1"
     echo "skip  $1"
     skipped="$skipped${skipped:+, }${1%%:*}"
+    left_out="$left_out${left_out:+; }$1"
 }
 
 # how long each took, from the one before it, building its program and running it with it: said at the end, by section and the
@@ -2392,7 +2394,7 @@ echo "$spent"
 # (a note on the run: that can be read without the log)
 longest=$(sort -rn "$t/times" | head -8 | awk -F"$tab" '{ gsub(/%/, "%25", $3); printf "%s %d %s: %s", (NR == 1 ? ":" : ";"), $1, $2, substr($3, 1, 70) }')
 [ -z "${GITHUB_ACTIONS:-}" ] || echo "::notice title=$(uname -m)::$spent. The longest checks$longest"
-[ -z "${GITHUB_ACTIONS:-}" ] || echo "::notice title=not checked on $(uname -m)::$(echo "${skipped:-nothing left out}" | sed 's/%/%25/g')"
+[ -z "${GITHUB_ACTIONS:-}" ] || echo "::notice title=not checked on $(uname -m)::$(echo "${left_out:-nothing left out}" | tr '\n' ' ' | sed 's/%/%25/g')"
 sort -rn "$t/times" | head -40 | cut -c1-150 | sed 's/^/  /'
 echo "$((checks - fails)) of $checks passed${skipped:+; not checked: $skipped}"
 [ "$fails" = 0 ] || echo "failed:$failed"
