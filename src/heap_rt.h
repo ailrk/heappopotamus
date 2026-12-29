@@ -110,6 +110,15 @@ void Rt_ChunkAdd(RtChunks *chunks, Arena *arena, Chunk chunk);
 void Rt_LeftOut(Proc *p, u64 bytes);
 u64 Rt_LeftOutTaken(Proc *p);
 
+/* what the last look left out of the threads' stacks, as there is too much of it (the stacks' runtime leaves it here):
+ * threads that nothing is shown of, which the map says at its top; and whether any other's was cut, so that
+ * what only the variables there lead to has no type */
+typedef struct {
+    u32 threads, of;
+    b32 cut;
+} RtStacksCut;
+RtStacksCut *Rt_StacksCut(Proc *p);
+
 /* a place's id (HeapPlace.id, HeapObject.place), of what `places` says of it: whoever says it of an object has to say the
  * very same, and where a function or a module isn't known, leave it empty in both. Never 0 */
 static inline u64 Rt_PlaceId(String8 module, String8 in, String8 file, u32 line) {

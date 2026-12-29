@@ -713,6 +713,20 @@ if command -v python3 > /dev/null && ${CC:-cc} -g -O0 -pthread -o "$t/threads-af
 else
     skip "stack: threads that begin after others have ended (no python3, or toys/threads_after.c did not build)"
 fi
+# what of the stacks is not read, as there is too much, is said: at the map's top, behind a thread's name, and where the types aren't known
+if ${CC:-cc} -g -O0 -fno-omit-frame-pointer -pthread -o "$t/stacks-cut" toys/stacks_cut.c 2> "$t/stack.log"; then
+    stacks_cut() { "$hp" index --after 1500 "$@" 2>/dev/null; }
+    out=$(for n in 100 300; do stacks_cut "$t/stacks-cut" threads $n | awk -F"$tab" '$1 == "n" && $2 == "." { print $8 }' | grep -o "; of .* threads.*" || echo none; done | tr '\n' '|')
+    check "stack: threads beyond 256 are not shown, and that is said (of 100 and of 300: $out)" '[ "$out" = "none|; of 301 threads the stacks of 45 are left out: there are too many|" ]'
+    out=$(for n in 100 400; do stacks_cut "$t/stacks-cut" deep $n | awk -F"$tab" '$1 == "n" && $2 ~ /^alloc-stack-thread[0-9]*$/ { sub("  .*", "", $8); print $8 }'; done | tr '\n' '|')
+    check "stack: of a deep one only the innermost calls are shown, and that is said (100 and 400: $out)" \
+        'echo "$out" | grep -qxE "Stack: main thread\|Stack: main thread, only its innermost calls\|"'
+    out=$(stacks_cut --by-type "$t/stacks-cut" wide | grep -c "Of a deep stack, or of very many threads, only a part is read") || true
+    out="$out $(stacks_cut --by-type "$t/stacks-cut" threads 3 | grep -c "only a part is read")" || true
+    check "stack: by type it is said that what only the rest leads to may be among those not known, and only then ($out)" '[ "$out" = "1 0" ]'
+else
+    skip "stack: toys/stacks_cut.c did not build"
+fi
 if command -v dotnet > /dev/null && reads dotnet "$(dotnet --list-runtimes 2>/dev/null | grep -o 'NETCore.App 8\.' | head -1 | grep -o 8 || dotnet --version 2>/dev/null)" 8 8 &&
     cp -r toys/dotnet "$t/dotnet" &&
     DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 dotnet build -c Release -o "$t/dotnet/out" "$t/dotnet" > "$t/dotnet.log" 2>&1; then

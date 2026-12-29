@@ -170,10 +170,16 @@ internal void census_told(Census *c, DwState *s, Proc *p, Arena *arena, HeapType
     out->by_file = b_true;
     out->counted = b_true; /* (what was not freed is there, whether anybody uses it or not) */
     out->told = Census_WhoseTold(c, arena);
-    if (c->cut)
-        out->hint =
-            Str8Lit("Of an array with very many pointers only the beginning is followed, at most 131,072 of them: "
-                    "what the others lead to may be here.");
+    b32 stacks = Rt_StacksCut(p)->cut;
+    String8 array =
+        Str8Lit("Of an array with very many pointers only the beginning is followed, at most 131,072 of them: "
+                "what the others lead to may be here.");
+    String8 stack =
+        Str8Lit("Of a deep stack, or of very many threads, only a part is read: what only the variables in the rest "
+                "lead to may be here.");
+    if (c->cut || stacks)
+        out->hint = Str8F(arena, "%.*s%s%.*s", Str8Expand(c->cut ? array : Str8(0, 0)), c->cut && stacks ? " " : "",
+                          Str8Expand(stacks ? stack : Str8(0, 0)));
 }
 
 internal HeapKept *heap_kept(Proc *p) {
