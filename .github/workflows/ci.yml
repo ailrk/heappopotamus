@@ -1,4 +1,5 @@
 # heappopotamus built and tested on every push and pull request.
+#   tested      a push to master of a commit that another branch had green already: nothing below is run again
 #   format      the C code is as `just fmt` leaves it
 #   nix         nix build: the programs, then tests/run.sh as the package's check,
 #               on x86_64 and aarch64
@@ -20,7 +21,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # (if this fails, they run)
+  tested:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      already: ${{ steps.ask.outputs.already }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ask
+        name: did another branch have it green?
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "already=$(sh tools/ci-tested.sh "$GITHUB_SHA" format nix sanitizers runtimes ubuntu)" >> "$GITHUB_OUTPUT"
+
   format:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.already != 'yes' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -30,6 +51,8 @@ jobs:
         run: nix develop -c just fmt-check
 
   nix:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.already != 'yes' }}
     strategy:
       fail-fast: false
       matrix:
@@ -46,6 +69,8 @@ jobs:
         run: sh tools/attaches.sh result/bin/heappopotamus
 
   sanitizers:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.already != 'yes' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -56,6 +81,8 @@ jobs:
 
   # (a job of its own: fetching them takes longer than the tests)
   runtimes:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.already != 'yes' }}
     strategy:
       fail-fast: false
       matrix:
@@ -70,6 +97,8 @@ jobs:
 
   # (on both machines, as release.yml does: 0.4.0's tag was the first to run the whole suite on arm64)
   ubuntu:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.already != 'yes' }}
     strategy:
       fail-fast: false
       matrix:
