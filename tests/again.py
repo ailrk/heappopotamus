@@ -66,7 +66,7 @@ class Source:
             self.its.kill()
             self.its.wait()
 
-for mode, place, count in (("threads", "first_made", 10), ("realloc", "by_realloc", 21)):
+for mode, place, count in (("threads", "first_made", 10), ("realloc", "by_realloc", 21), ("first", "grown", 3)):
     s = Source(mode)
     s.set()
     s.signal()
