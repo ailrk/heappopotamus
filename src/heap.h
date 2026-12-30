@@ -197,6 +197,7 @@ i32 Proc_Child(Proc *p, Arena *arena, String8 *name); /* the first of the progra
 /* where its threads' stacks are now: the stack pointer of each thread waiting in a system call
  * (/proc/PID/task/TID/syscall; needs the right to ptrace it); those running are not known */
 u64 *Proc_StackPointers(Proc *p, Arena *arena, u32 *count);
+u64 Proc_FirstStackPointer(Proc *p); /* of its first thread alone; 0: it runs */
 /* its threads: each one's id (the program's own for its first), its name, and where it is while it waits
  * in a system call (its stack pointer, its program counter: 0 while it runs, which cannot be asked
  * without stopping it) */

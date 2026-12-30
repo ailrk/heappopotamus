@@ -184,6 +184,18 @@ internal b32 is_counted(Look const *look, u32 chunk) {
  * big one */
 #define GAP_LEAST KB(64)
 
+/* Below where a thread stands its stack has what earlier calls left, and an old word there would hold what is lost. That is known of the
+ * first thread alone, while it waits: its stack is a mapping by itself, and in another thread's something else may lie below. (A signal's
+ * handler that waits on a stack made of a variable of main's stands above some of main's own calls: these are then taken for old) */
+#define BELOW_SP 128 /* bytes that a function may use there without saying so (x86-64) */
+
+internal u64 stack_from(Proc *live, Mapping const *in) {
+    if (!live || !Str8Match(in->path, Str8Lit("[stack]")))
+        return in->lo;
+    u64 sp = Proc_FirstStackPointer(live);
+    return sp >= in->lo + BELOW_SP && sp < in->hi ? (sp - BELOW_SP) & ~7ull : in->lo;
+}
+
 typedef struct {
     Look const *look;
     Memory *memory;
@@ -304,6 +316,26 @@ internal b32 rest_next(Rest *r, Stretch *out) {
     return b_false;
 }
 
+/* what of a mapping is the program's own marks what it points to, as far as it lies within `only` */
+internal void rest_mark(Holders *h, Memory *memory, Pages *pages, Arena *batch, Mapping const *in, Stretch only,
+                        u64 *in_swap) {
+    Stretch part;
+    for (Rest rest = rest_of(h->look, memory, in); rest_next(&rest, &part);)
+        for (u64 at = Max(part.lo, only.lo), end = Min(part.hi, only.hi); at < end;) {
+            ArenaClear(batch);
+            u32 len = (u32)Min((u64)HELD_PIECE, end - at), got = 0;
+            u8 *dst = PushArrayNoZero(batch, u8, len + 8);
+            b32 late = b_false;
+            Memory_ReadThere(memory, pages, Maps_Own(in), &at, &dst, &len, &got, &late, 1, in_swap);
+            held_mark(h, dst, got, ~0u, 0, 0);
+            /* It stopped at a page that can't be read: on behind that. Threads' stacks lie side by side in one mapping, a
+             * page made to fail between each two, and the maps don't tell of it */
+            at += got;
+            if (got < len)
+                at = (at / Arch_PageSize() + 1) * Arch_PageSize();
+        }
+}
+
 u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, u64 *in_swap, SiteLink **links,
               u32 *link_count, HeldBy **held_by, Copies **copies) {
     u32 n = look->count;
@@ -417,21 +449,11 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, u64
             *all_read = b_false; /* (what it may hold is not known, so nothing can be told as held by nothing) */
             continue;
         }
-        Stretch part;
-        for (Rest rest = rest_of(look, memory, mp); rest_next(&rest, &part);)
-            for (u64 at = part.lo; at < part.hi;) {
-                ArenaClear(batch);
-                u32 len = (u32)Min((u64)HELD_PIECE, part.hi - at), got = 0;
-                u8 *dst = PushArrayNoZero(batch, u8, len + 8);
-                b32 late = b_false;
-                Memory_ReadThere(memory, &pages, Maps_Own(mp), &at, &dst, &len, &got, &late, 1, in_swap);
-                held_mark(&h, dst, got, ~0u, 0, 0);
-                /* It stopped at a page that can't be read: on behind that. Threads' stacks lie side by side in one mapping, a
-                 * page made to fail between each two, and the maps don't tell of it */
-                at += got;
-                if (got < len)
-                    at = (at / Arch_PageSize() + 1) * Arch_PageSize();
-            }
+        /* (it is where it was, once that is read? Else it may have called on meanwhile, and all counts) */
+        u64 from = stack_from(memory->live, mp);
+        rest_mark(&h, memory, &pages, batch, mp, (Stretch){ from, mp->hi }, in_swap);
+        if (from > mp->lo && stack_from(memory->live, mp) != from)
+            rest_mark(&h, memory, &pages, batch, mp, (Stretch){ mp->lo, from }, in_swap);
     }
     ArenaRelease(batch);
     Proc_PagesClose(&pages);
@@ -441,13 +463,15 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, u64
         if (h.sites.all[i].count)
             (*links)[(*link_count)++] = h.sites.all[i];
     *held_by = held_by_make(&h);
-    if (copies) {
-        /* the program ran on: at the address of one that is gone by now other bytes may have been */
-        u8 const *gone = Look_Gone(arena, look);
-        for (u32 i = 0; i < n; i++)
-            if (gone[i])
+    /* the program ran on: one that is gone by now isn't lost, and at its address other bytes may have been */
+    u8 const *gone = Look_Gone(arena, look);
+    for (u32 i = 0; i < n; i++)
+        if (gone[i]) {
+            held[i] = 1;
+            if (copies)
                 Copies_Not(&same, i);
+        }
+    if (copies)
         *copies = Copies_End(&same);
-    }
     return held;
 }

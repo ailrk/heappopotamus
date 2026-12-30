@@ -44,12 +44,19 @@ __attribute__((noinline)) static long *kept_new(void) {
     return p;
 }
 
-/* What earlier calls left on the stack below, the tap's too: a stack is looked through whole, and a word there that happens to be an
- * address in one of those dropped would hold it */
-__attribute__((noinline)) static void stack_wiped(void) {
-    volatile char below[16384];
-    for (unsigned i = 0; i < sizeof below; i++)
-        below[i] = 0;
+/* 500 dropped, and their addresses left on the stack below where main waits: nobody's any more, and they hold nothing. (Not right below:
+ * so far a function may use the stack without saying so, and what is there counts) */
+__attribute__((noinline)) static void lost_many(void) {
+    void *volatile mine[500];
+    for (int i = 0; i < 500; i++)
+        mine[i] = lost_new();
+}
+__attribute__((noinline)) static void lost_below(void) {
+    volatile char between[1024];
+    for (unsigned i = 0; i < sizeof between; i++)
+        between[i] = 0;
+    lost_many();
+    between[0] = 0;
 }
 
 /* (registers aren't read, only what is saved of them; and arm64's pause saves none of its caller's: this does, on every machine) */
@@ -62,13 +69,12 @@ int main(void) {
     table = table_new();
     for (long i = 0; i < 300; i++)
         link_push(i);
-    for (int i = 0; i < 500; i++)
-        lost_new();
+    lost_below();
     sink = 0;
-    long *kept = kept_new();
+    long *kept =
+        kept_new(); /* (after them: malloc's own word of where its free memory begins may be one in the newest block) */
     printf("ready\n");
     fflush(stdout);
-    stack_wiped();
     while (*kept == 7)
         waits();
     return 0;

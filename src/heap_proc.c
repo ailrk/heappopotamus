@@ -637,22 +637,33 @@ b32 Proc_Attached(Proc *p) {
     return p->attached;
 }
 
+/* where a thread is while it waits: 0 and 0 while it runs. The file says NR ARG1..ARG6 SP PC in a system call, else "running" or "-1 SP PC" */
+internal void thread_waits(Proc *p, i32 tid, u64 *sp, u64 *pc) {
+    ArenaTemp t = ScratchGet(0, 0);
+    String8 line = Str8Trim(proc_file(t.arena, Str8F(t.arena, "/proc/%d/task/%d/syscall", p->pid, tid))), f[9];
+    u32 k = 0;
+    while (line.size && k < 9)
+        f[k++] = Str8Eat(&line, ' ');
+    String8 at[2] = { k == 9 ? f[7] : k == 3 ? f[1] : Str8(0, 0), k == 9 ? f[8] : k == 3 ? f[2] : Str8(0, 0) };
+    *sp = Str8HasPrefix(at[0], Str8Lit("0x")) ? Str8ToU64(Str8Skip(at[0], 2), 16) : 0;
+    *pc = Str8HasPrefix(at[1], Str8Lit("0x")) ? Str8ToU64(Str8Skip(at[1], 2), 16) : 0;
+    ScratchRelease(t);
+}
+
+u64 Proc_FirstStackPointer(Proc *p) {
+    u64 sp, pc;
+    thread_waits(p, p->pid, &sp, &pc);
+    return sp;
+}
+
 u64 *Proc_StackPointers(Proc *p, Arena *arena, u32 *count) {
     OS_DirEntries tasks = OS_DirListKinds(arena, Str8F(arena, "/proc/%d/task", p->pid));
     u64 *sp = PushArrayNoZero(arena, u64, tasks.count + 1);
     u32 n = 0;
     for (u32 i = 0; i < tasks.count; i++) {
-        /* NR ARG1..ARG6 SP PC, while it waits in a system call; "running" or "-1 SP PC" otherwise */
-        String8 line =
-            Str8Trim(proc_file(arena, Str8F(arena, "/proc/%d/task/%.*s/syscall", p->pid, Str8Expand(tasks.names[i]))));
-        String8 f[9];
-        u32 k = 0;
-        while (line.size && k < 9) {
-            f[k++] = Str8Eat(&line, ' ');
-        }
-        String8 at = k == 9 ? f[7] : k == 3 ? f[1] : Str8(0, 0);
-        if (Str8HasPrefix(at, Str8Lit("0x")))
-            sp[n++] = Str8ToU64(Str8Skip(at, 2), 16);
+        u64 pc;
+        thread_waits(p, (i32)Str8ToU64(tasks.names[i], 10), &sp[n], &pc);
+        n += sp[n] != 0;
     }
     *count = n;
     return sp;
@@ -668,17 +679,7 @@ ProcThread *Proc_Threads(Proc *p, Arena *arena, u32 *count) {
         if (!t->tid)
             continue;
         t->name = Str8Trim(proc_file(arena, Str8F(arena, "/proc/%d/task/%d/comm", p->pid, t->tid)));
-        /* NR ARG1..ARG6 SP PC, while it waits in a system call; "running" or "-1 SP PC" otherwise */
-        String8 line = Str8Trim(proc_file(arena, Str8F(arena, "/proc/%d/task/%d/syscall", p->pid, t->tid)));
-        String8 f[9];
-        u32 k = 0;
-        while (line.size && k < 9)
-            f[k++] = Str8Eat(&line, ' ');
-        String8 sp = k == 9 ? f[7] : k == 3 ? f[1] : Str8(0, 0), pc = k == 9 ? f[8] : k == 3 ? f[2] : Str8(0, 0);
-        if (Str8HasPrefix(sp, Str8Lit("0x")))
-            t->sp = Str8ToU64(Str8Skip(sp, 2), 16);
-        if (Str8HasPrefix(pc, Str8Lit("0x")))
-            t->pc = Str8ToU64(Str8Skip(pc, 2), 16);
+        thread_waits(p, t->tid, &t->sp, &t->pc);
         n++;
     }
     *count = n;
