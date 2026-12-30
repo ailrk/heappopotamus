@@ -89,7 +89,9 @@ void Links_Is(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
         before += !c->allocator && c->born_ns == BORN_BEFORE;
     }
     OutStr(o, Str8Lit("none\t"));
-    OutStr(o, !count                ? Str8Lit("no one place in the source is known of this")
+    b32 of_chunks = Str8HasPrefix(id, Str8Lit("type/")) || Str8HasPrefix(id, Str8Lit("site-"));
+    OutStr(o, !count && of_chunks   ? Str8Lit("nothing of it is known to be alive now")
+              : !count              ? Str8Lit("no one place in the source is known of this")
               : of_runtime == count ? Str8Lit("which line made it isn't known here")
               : before == count     ? Str8Lit("it was there before heappopotamus looked")
                                     : Str8Lit("no line is known: built without debug info"));
@@ -143,7 +145,8 @@ internal b32 runtime_lines(LineBox const *lines, u32 count, CodeLines const *of,
         several = several || (elsewhere.size && !Str8Match(elsewhere, at->in));
         elsewhere = at->in;
     }
-    b32 moved = of->line0 && !named && elsewhere.size && !several;
+    /* (of one line alone nobody knows whether it is that function's) */
+    b32 moved = of->line1 > of->line0 && !named && elsewhere.size && !several;
     for (u32 i = 0; i < count; i++) {
         HeapPlace const *at = lines[i].at;
         b32 here = Code_SameFile(plain_file(at->file), of->file) &&
@@ -206,7 +209,8 @@ void Links_Where(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
             b32 moved;
             u32 declared_count = types_there(types, type_count, &of, t.arena, &declared, &moved);
             for (u32 i = 0; i < declared_count; i++)
-                box_say(&to, n, declared[i], 1, b_false, moved);
+                /* (one line alone may be one of the type's own, further down) */
+                box_say(&to, n, declared[i], 1, b_false, moved && of.line1 > of.line0);
             any = any || declared_count;
             CodeFrom from;
             Code_From(look, p, &of, t.arena, &from);

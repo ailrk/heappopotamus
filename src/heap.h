@@ -864,6 +864,7 @@ typedef struct {
     b32 file;        /* the file was compiled into it, */
     b32 code;        /* and there is code from the lines */
     b32 named_there; /* a function of that name begins there; */
+    b32 inside;      /* or the code there is of one that begins further up; */
     u32 elsewhere;   /* one does on another line of the file (0: none), */
     b32 several;     /* and more than one */
 } CodeKnown;
@@ -876,6 +877,8 @@ typedef struct {
     CodePlace at;
 } TypeDeclared;
 u32 Dwarf_HeapDeclared(DwHeap const *heap, Arena *arena, TypeDeclared **out);
+/* the type of what a chunk has, its key, however full it is (a hash table); empty: not known. Good until the next Dwarf_HeapTypes */
+String8 Dwarf_HeapKeyOf(DwHeap const *heap, u64 chunk);
 
 /* a frame's canonical address, where it ends (its caller's begins there), from its frame pointer: fixed by the
  * machine, or by its file's unwind tables. pc: where the function is, in the call it waits for. false: not said */

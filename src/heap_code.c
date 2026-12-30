@@ -136,7 +136,7 @@ void Code_From(Look const *look, Proc *p, CodeLines const *of, Arena *arena, Cod
     b32 by_name = b_false;
     if (of->name.size) {
         Dwarf_Lines(p, look->maps, of, &out->known);
-        out->moved = !out->known.named_there && out->known.elsewhere && !out->known.several;
+        out->moved = !out->known.named_there && !out->known.inside && out->known.elsewhere && !out->known.several;
         /* (with others of that name in the file, the lines say which) */
         by_name = out->moved || (out->known.named_there && !out->known.elsewhere);
     }

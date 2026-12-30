@@ -2000,11 +2000,11 @@ internal u32 *nodes_of_chunks(TypesKept *k, Build const *b, Look const *look, Pr
             continue;
         node_of[i] = of_site[look->site[i]];
         if (debug) {
-            HeapObject there;
-            ArenaClear(said);
-            String8 key = Source_ObjectAt(&from, said, look->chunks[i].addr, &there)
-                              ? there.key
-                              : Str8F(said, "?/%.*s", Str8Expand(look->sites[look->site[i]].name));
+            String8 key = Source_KeyOf(&from, look->chunks[i].addr);
+            if (!key.size) {
+                ArenaClear(said);
+                key = Str8F(said, "?/%.*s", Str8Expand(look->sites[look->site[i]].name));
+            }
             u64 hash = Str8Hash(key);
             u32 row = row_known(k, hash) ? *row_slot(k, hash) - 1 : ~0u;
             node_of[i] = row < b->row_count ? b->node_of_row[row] : 0;

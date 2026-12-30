@@ -548,6 +548,22 @@ u32 Dwarf_HeapValues(DwHeap const *heap, Arena *arena, String8 key, u64 skip, u3
     return count;
 }
 
+String8 Dwarf_HeapKeyOf(DwHeap const *heap, u64 chunk) {
+    Census const *c = heap_kept(heap->p)->done;
+    u32 at = c ? still_known(c, heap, chunk) : NO_KIND;
+    return at == NO_KIND || c->all[at].kind == NO_KIND ? Str8(0, 0) : c->kinds[c->all[at].kind].key;
+}
+
+/* what C calls a struct without a name of its own: `typedef struct {...} user;` */
+internal b32 is_plain_name(String8 name) {
+    for (usize i = 0; i < name.size; i++) {
+        u8 c = name.str[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (i && c >= '0' && c <= '9')))
+            return b_false;
+    }
+    return name.size > 0;
+}
+
 u32 Dwarf_HeapDeclared(DwHeap const *heap, Arena *arena, TypeDeclared **out) {
     Census *c = heap_kept(heap->p)->done;
     DwState *s = Dw_State(heap->p);
@@ -557,8 +573,11 @@ u32 Dwarf_HeapDeclared(DwHeap const *heap, Arena *arena, TypeDeclared **out) {
         Kind const *is = &c->kinds[k];
         CodePlace at;
         if (is->count && !is->row &&
-            Dw_DeclaredPlace(heap->p, &s->files[is->file], c->trees[is->file].die_of[is->type], &at))
+            Dw_DeclaredPlace(heap->p, &s->files[is->file], c->trees[is->file].die_of[is->type], &at)) {
+            if (!at.name.size && is_plain_name(is->name))
+                at.name = Str8Copy(arena, is->name);
             (*out)[count++] = (TypeDeclared){ .key = Str8Copy(arena, is->key), .at = at };
+        }
     }
     return count;
 }

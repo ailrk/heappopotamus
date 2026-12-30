@@ -72,6 +72,11 @@ more, rows = s.where((at["main"], at["main"]))
 expect("a caller's line is only by way of something nearer", tops(rows) and all(v[1:] == ("through",) for v in tops(rows).values()), rows[:4])
 more, rows = s.where((1, 3, "leaf_new"))
 expect("a line that has moved, by its name", tops(rows) and all("moved" in v[-1].split() for v in tops(rows).values()), rows[:4])
+for line, name in ((at["hub"], "hub_new"), (at["wrapper"], "my_memory"), (at["leaf"], "leaf_new")):
+    more, rows = s.where((line, line, name))
+    expect(f"a line in a function, with its name, has not moved ({name})", tops(rows) and not any("moved" in " ".join(v) for v in tops(rows).values()), rows[:4])
+more, rows = s.where((at["gone"], at["gone"], "gone"))
+expect("a line in a function that has nothing alive", rows == [["none", "0", "nothing alive from here"]], rows[:4])
 more, rows = s.where((at["gone"], at["gone"]), (1, 3), f"file{T}/no/such/file.cc{T}1{T}9", f"example.org/tree{T}x{T}y", (at["lambda"], at["lambda"]))
 expect("nothing alive, no code, not known, another kind, and a place, in one question",
        rows[:2] == [["none", "0", "nothing alive from here"], ["none", "1", "no code from these lines is in this program"]] and {r[1] for r in rows[2:]} == {"4"}, rows[:5])

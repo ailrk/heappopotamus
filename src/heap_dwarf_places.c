@@ -9,6 +9,7 @@
 #include "heap_dwarf.h"
 
 #define PLACES_KEPT (1 << 16) /* addresses */
+#define ROWS_NAMED  256       /* of the lines asked about, in a unit: whose code they are */
 
 /* a unit's line table, read whole */
 typedef struct {
@@ -317,15 +318,24 @@ internal void lines_asked(Proc *p, PlacesKept *kept, DwState *s, DwFile *df, Cod
                 is[i] = b_true;
             }
         out->file = out->file || is;
-        if (is && !out->code) {
+        if (is && (!out->code || (of->name.size && !out->inside))) {
             u32 count = lines->row_count;
             LineStretch const *rows = lines->rows_read              ? lines->rows
                                       : df->units[u].lines == ~0ull ? 0
                                                                     : Lines_All(Dw_LinesOf(p, df, &df->units[u]),
                                                                                 df->units[u].lines, t.arena, &count);
-            for (u32 i = 0; rows && i < count && !out->code; i++)
-                out->code = rows[i].line && rows[i].file < lines->file_count && is[rows[i].file] &&
-                            (!of->line0 || (rows[i].line >= of->line0 && rows[i].line <= of->line1));
+            u32 looked = 0;
+            for (u32 i = 0; rows && i < count; i++) {
+                if (!rows[i].line || rows[i].file >= lines->file_count || !is[rows[i].file] ||
+                    (of->line0 && (rows[i].line < of->line0 || rows[i].line > of->line1)))
+                    continue;
+                out->code = b_true;
+                if (!of->name.size || out->inside || looked++ == ROWS_NAMED)
+                    break;
+                i64 fn = Dw_Function(df, rows[i].low), innermost;
+                out->inside = fn >= 0 && Dw_ScopesAsPut(df, fn, rows[i].low, &innermost, 1) &&
+                              Str8Match(function_name(df, innermost), of->name);
+            }
         }
         if (is && of->name.size) {
             u32 end = u + 1 < df->unit_count ? df->units[u + 1].off : ~0u;
