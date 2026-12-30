@@ -2504,6 +2504,14 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
         fi
         out=$(timeout -s INT 120 python3 tests/again.py "$att" "$t/twice" attached 2>&1 || echo " it ended with $?")
         check "attach: what is freed twice is met, and what the C library enters again is one call ($out)" '[ -z "$out" ]'
+        # (at a line of its code: -O2 without frame pointers, where the kernel alone doesn't find who called)
+        if ${CC:-cc} -g -O1 -fPIC -shared "$PWD/toys/halt_lines_lib.c" -o "$t/att_lines.so" 2> "$t/att_lines.err" &&
+            ${CXX:-c++} -g -std=c++17 -w -O2 -fomit-frame-pointer "$PWD/toys/halt_lines.cc" -o "$t/att_lines" -ldl 2>> "$t/att_lines.err"; then
+            out=$(timeout -s INT 200 python3 tests/halt_lines.py "$att" "$t/att_lines" "$PWD/toys/halt_lines.cc" "$t/att_lines.so" "$PWD/toys/halt_lines_lib.c" attached 2>&1 || echo " it ended with $?")
+            check "attach: halted at a line, also through functions without frame pointers ($out)" '[ -z "$out" ]'
+        else
+            skip "attach: halted at a line (no C++ compiler for it: $(tail -1 "$t/att_lines.err"))"
+        fi
     else
         skip "attach: halted at what happens in memory (no python3, or no compiler)"
     fi

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""halt_lines.py HEAPPOPOTAMUS PROGRAM SOURCE LIBRARY LIBRARY_SOURCE [WRAPPER]: a program (started by WRAPPER in its place: env) that is halted at lines of its code, over the protocol as lopan
+"""halt_lines.py HEAPPOPOTAMUS PROGRAM SOURCE LIBRARY LIBRARY_SOURCE [WRAPPER | attached]: a program (started by WRAPPER in its place: env; or attached to) that is halted at lines of its code, over the protocol as lopan
 speaks it: `do halt` and `do unhalt`, what is offered, the signs (toys/halt_lines.cc). Prints what isn't so"""
 import os, re, subprocess, sys, tempfile, time
 
@@ -106,7 +106,12 @@ def tried(what, line, last=None, name="", file=source, at_line=None, secs=3):
 
 
 ask("hello", "3")
-ask("open", T.join([*wrapper, "site", program, library, go] if wrapper else [program, "site", library, go]))
+own = subprocess.Popen([program, library, go]) if wrapper == ["attached"] else None
+if own:
+    time.sleep(0.3)
+    ask("open", T.join([str(own.pid), "site"]))
+else:
+    ask("open", T.join([*wrapper, "site", program, library, go] if wrapper else [program, "site", library, go]))
 for _ in range(100):
     look()
     if any(k.startswith("offer:") for k in root):
@@ -196,7 +201,11 @@ expect("it runs on when all are taken away", ran == [""], ran)
 
 # and nothing is offered of a program that has ended
 do("halt", at["never"])
-os.kill(int(re.search(r"pid (\d+)", " ".join(said))[1]) if re.search(r"pid (\d+)", " ".join(said)) else 0, 15)
+if own:
+    own.kill()
+    own.wait()
+else:
+    os.kill(int(re.search(r"pid (\d+)", " ".join(said))[1]) if re.search(r"pid (\d+)", " ".join(said)) else 0, 15)
 for _ in range(20):
     look()
     time.sleep(0.05)
