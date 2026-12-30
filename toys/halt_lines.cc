@@ -65,6 +65,7 @@ NOINLINE static void two() {
 NOINLINE static void library_too() {
     std::vector<int> v;
     v.push_back(1); // at: vector
+    sink = v.data(); // (or clang does without the vector)
     std::map<int, std::string> m;
     m[3] = "x"; // at: map
     std::unordered_map<std::string, Order> u;
