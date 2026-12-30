@@ -267,6 +267,7 @@ b32 Dwarf_HeapTypes(DwHeap const *heap, Arena *arena, HeapTypes *out, Spread **t
         if (!kept->proven.all.cap)
             kept->proven = Tally_Make(Rt_KeptArena(p), 1 << 16);
         Census_Begin(kept->going, p, s, heap, &kept->proven);
+        kept->going->before = kept->done;
     }
     Census *c = kept->going;
     b32 whole = s->file_count && Census_Continue(c, s, heap, PIECE_MS, &out->working);

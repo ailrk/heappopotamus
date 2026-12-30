@@ -87,6 +87,9 @@ Attached to a program:
 
 By type:
 
+- C: if a program replaced the first element of a list just as it was read, the whole list
+  could be `type not known` for a moment, and near it all its boxes went and came back as
+  new. Where a list is replaced as a whole several times a second, that can still happen.
 - C, C++ and Rust: all variables of a thread could be missed, and what only they lead to
   had no type.
 - C++ with debug info made smaller by dwz: lists, maps and optionals were told by the

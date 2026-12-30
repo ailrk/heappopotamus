@@ -1804,6 +1804,19 @@ if command -v python3 > /dev/null; then
 else
     skip "python: a box for each object (no python3)"
 fi
+if command -v python3 > /dev/null && command -v nm > /dev/null && [ -x "$t/orders" ] &&
+    ${CC:-cc} -O1 -fPIC -shared tests/held_reads.c -o "$t/held_reads.so" -ldl 2> "$t/held_reads.err"; then
+    out=$(timeout 60 python3 tests/broken_list.py "$hp" "$t/held_reads.so" "$t/orders" 2>&1)
+    check "C by type: a list that ends in the middle of the reading, as its first one is another by now, takes no other's type or box ($out)" '[ -z "$out" ]'
+else
+    skip "C by type: a list that ends in the middle of the reading (no python3, nm or compiler)"
+fi
+if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -D_GNU_SOURCE -O0 -g tests/two_sizes.c -o "$t/two_sizes" 2> "$t/two_sizes.err"; then
+    out=$(timeout 60 python3 tests/two_sizes.py "$hp" "$t/two_sizes" 2>&1)
+    check "C by type: what is known of some isn't said of others just as big from the same place ($out)" '[ -z "$out" ]'
+else
+    skip "C by type: others just as big from the same place (no python3 or no compiler)"
+fi
 if command -v python3 > /dev/null && ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g toys/fruits.c -o "$t/fruits" 2> "$t/fruits.err"; then
     out=$(python3 tests/ids.py "$hp" "$t/fruits" 2>&1)
     check "C by type: an object's id is never another's, however many types were looked at between ($out)" '[ -z "$out" ]'

@@ -31,6 +31,7 @@ typedef struct {
      * the other */
     u32 const *slots;
     u32 marked; /* a table's: where in its chunk the marks begin that say which are filled now; 0: it is none */
+    u32 pointed; /* a pointer says its kind; or one did, at so many looks before this one at the most (POINTED - pointed) */
 } Known;
 
 /* what is said of a chunk, by whoever says something: which type that makes, is judged once all is heard */
@@ -108,9 +109,10 @@ struct Census {
     u32 edge_count;
     Tally
         heard_of; /* hearsay: what is said of those made at one place (sibling_key), and of a type: where it was heard */
-    RtCache by_stack;  /* a stack + 1 -> a chunk of the list that was made from it */
-    Tally *proven;     /* Census_Begin */
-    RtCache borne_out; /* the same: of how many a pointer says just that */
+    RtCache by_stack;            /* a stack + 1 -> a chunk of the list that was made from it */
+    Tally *proven;               /* Census_Begin */
+    struct Census const *before; /* the look before; 0: there is none */
+    RtCache borne_out;           /* the same: of how many a pointer says just that */
     RtCache words; /* a maker's word (maker_word): of how many chunks, and << 32 of how many a pointer says otherwise */
     RtCache inside; /* places inside chunks gone on from */
     RtCache rings;  /* the places that lists' last nodes lead back to */

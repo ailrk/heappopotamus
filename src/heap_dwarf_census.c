@@ -920,6 +920,21 @@ internal b32 are_twins(Census const *c, u32 a, u32 b) {
            Str8HasPrefix(two->name, Str8Prefix(one->name, at + 1));
 }
 
+/* In a program that goes on, a list can end in the middle of the reading: its first one was freed, and is another by now. Then nothing
+ * leads to the others. But a block that a pointer said the kind of just before is that still, if it is the very same one: by its place
+ * and its birth. For some looks only, as that pointer may have been an old one. How many are left */
+enum {
+    POINTED = 4
+};
+internal u32 pointed_before(Census const *c, Known const *k, u32 kind) {
+    Census const *b = c->before;
+    u32 at = b && k->born != BORN_BEFORE ? SortedFrom(b->all, b->count, addr, k->addr) : 0;
+    Known const *was = b && k->born != BORN_BEFORE && at < b->count ? &b->all[at] : 0;
+    b32 same = was && was->addr == k->addr && was->size == k->size && was->born == k->born && was->pointed &&
+               kind_said(&b->kinds[was->kind]) == kind_said(&c->kinds[kind]);
+    return same ? was->pointed - 1 : 0;
+}
+
 internal Verdict judged(Census *c, DwState *s, u32 chunk) {
     Known const *k = &c->all[chunk];
     Evidence const *e = &c->said[chunk];
@@ -968,7 +983,8 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
         u64 of = *Kept_Has(&c->words, maker_word(k, e), &known);
         b32 doubted = !known || enough((u32)(of >> 32), (u32)of);
         /* (without any pointer only of one that lives: what was freed might have been told otherwise, siblings_take) */
-        b32 alone = e->made_sure && !doubted && !mostly_otherwise(c, k, e->made) && Known_Lives(c->model, k);
+        b32 alone = !any && !doubted && (e->made_sure || pointed_before(c, k, e->made)) &&
+                    !mostly_otherwise(c, k, e->made) && Known_Lives(c->model, k);
         if (made_agrees(c, s, e) && (any || alone))
             return (Verdict){ e->made, 1, 0 };
     }
@@ -1357,6 +1373,12 @@ internal void stage_next(Census *c, DwState *s, Proc *p, Mappings maps) {
         c->weak_too = b_true;
         c->rounds = 0;
         return;
+    }
+    for (u32 i = 0; i < c->count; i++) {
+        Known *k = &c->all[i];
+        Evidence const *e = &c->said[i];
+        if (k->kind != NO_KIND)
+            k->pointed = e->claim[0] == k->kind || e->claim[1] == k->kind ? POINTED : pointed_before(c, k, k->kind);
     }
     siblings_take(c);
     c->stage = Walk_Links;
