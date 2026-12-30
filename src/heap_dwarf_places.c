@@ -295,6 +295,206 @@ u32 Dwarf_Places(Proc *p, Mappings maps, u64 pc, Arena *arena, CodePlace const *
     return count;
 }
 
+/* ---- all addresses of a file ---- */
+
+/* what a place is by its function alone, by its entry */
+typedef struct {
+    String8 name;
+    b32 hands_on, wraps;
+} FunctionIs;
+/* what was put into a function, and into what of that */
+typedef struct {
+    u32 die, in; /* in: the one around it, + 1; 0: the function itself */
+    FunctionIs is;
+} PutIn;
+typedef struct {
+    Proc *p;
+    PlacesKept *kept;
+    DwState *s;
+    DwFile *df;
+    String8 root;
+    CodeLines const *only;
+    StretchSay *say;
+    void *ctx;
+    Arena *arena;
+    u32 *known; /* by entry: its FunctionIs in `all`, + 1 */
+    FunctionIs *all;
+    u32 all_count;
+    /* the unit it is at */
+    Unit const *unit;
+    UnitLines *lines;
+    LineStretch const *rows;
+    u32 row_count;
+    b32 *own; /* by file */
+    b32 wanted;
+} Stretches;
+
+internal FunctionIs function_is(Stretches *w, i64 die) {
+    i64 is = Dw_Origin(w->df, die);
+    if (!w->known[is]) {
+        FunctionIs *out = &w->all[w->all_count++];
+        b32 anything;
+        out->name = function_name(w->df, is);
+        returns(w->df, is, &out->hands_on, &anything);
+        out->wraps = anything && takes_size(w->df, is);
+        w->known[is] = w->all_count;
+    }
+    return w->all[w->known[is] - 1];
+}
+
+/* false: nothing of that unit is asked about */
+internal b32 stretches_unit(Stretches *w, Unit const *unit, Arena *arena) {
+    if (w->unit == unit)
+        return w->wanted;
+    w->unit = unit;
+    w->lines = lines_of(w->p, w->kept, w->s, w->df, unit, b_false);
+    w->wanted = !w->only;
+    for (u32 i = 0; i < w->lines->file_count && !w->wanted; i++)
+        w->wanted = w->lines->files[i].size && Dwarf_SameFile(w->lines->files[i], w->only->file);
+    if (!w->wanted)
+        return b_false;
+    ArenaClear(arena);
+    w->row_count = w->lines->row_count;
+    w->rows = w->lines->rows_read    ? w->lines->rows
+              : unit->lines == ~0ull ? 0
+                                     : Lines_All(Dw_LinesOf(w->p, w->df, unit), unit->lines, arena, &w->row_count);
+    w->own = PushArray(arena, b32, w->lines->file_count + 1);
+    for (u32 i = 0; i < w->lines->file_count; i++)
+        w->own[i] = is_under(w->lines->files[i], w->root);
+    return b_true;
+}
+
+internal int address_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    u64 x = *(u64 const *)a, y = *(u64 const *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* a function's stretches: cut wherever a line begins, or something that was put into it */
+internal void stretches_function(Stretches *w, u32 fn) {
+    DwFile *df = w->df;
+    Die const *f = &df->dies[fn];
+    ArenaTemp t = ScratchGet(&w->arena, 1);
+    u32 puts = 0, pieces = 0, end = fn + 1;
+    for (; end < df->count && df->dies[end].depth > f->depth; end++)
+        if (df->dies[end].tag == T_inlined) {
+            puts++;
+            pieces += (u32)df->dies[end].high;
+        }
+    u32 row0 = SortedAfter(w->rows, w->row_count, low, f->low), row1 = row0;
+    row0 -= row0 > 0;
+    while (row1 < w->row_count && w->rows[row1].low < f->high)
+        row1++;
+    u64 *cuts = PushArrayNoZero(t.arena, u64, 2 * (usize)(pieces + row1 - row0) + 2);
+    u32 count = 0, n = 0;
+    cuts[count++] = f->low;
+    cuts[count++] = f->high;
+    for (u32 i = row0; i < row1; i++)
+        for (u32 k = 0; k < 2; k++) {
+            u64 at = k ? w->rows[i].high : w->rows[i].low;
+            if (at > f->low && at < f->high)
+                cuts[count++] = at;
+        }
+    PutIn *put = PushArray(t.arena, PutIn, puts + 1);
+    u32 in[SCOPES_DEEP], deep = 0; /* those around the entry it is at */
+    for (u32 i = fn + 1; i < end; i++) {
+        Die const *d = &df->dies[i];
+        /* (any entry ends those beside it: a block may be what holds the next one put in) */
+        while (deep && df->dies[put[in[deep - 1]].die].depth >= d->depth)
+            deep--;
+        if (d->tag != T_inlined)
+            continue;
+        put[n] = (PutIn){ i, deep ? in[deep - 1] + 1 : 0, function_is(w, i) };
+        if (deep < SCOPES_DEEP)
+            in[deep++] = n;
+        n++;
+        for (u64 k = d->low; k < d->low + d->high; k++)
+            for (u32 e = 0; e < 2; e++) {
+                u64 at = e ? df->pieces[k].high : df->pieces[k].low;
+                if (at > f->low && at < f->high)
+                    cuts[count++] = at;
+            }
+    }
+    Sort(cuts, count, sizeof(u64), address_cmp, 0);
+    u32 kept = 1;
+    for (u32 i = 1; i < count; i++)
+        if (cuts[i] != cuts[kept - 1])
+            cuts[kept++] = cuts[i];
+    /* the innermost at each cut: those around come first, and one counts only where they are, too */
+    u32 *innermost = PushArray(t.arena, u32, kept);
+    for (u32 i = 0; i < n; i++) {
+        Die const *d = &df->dies[put[i].die];
+        for (u64 k = d->low; k < d->low + d->high; k++)
+            for (u32 at = SortedFromKeys(cuts, kept, df->pieces[k].low); at + 1 < kept && cuts[at] < df->pieces[k].high;
+                 at++)
+                innermost[at] = innermost[at] == put[i].in ? i + 1 : innermost[at];
+    }
+    FunctionIs own = function_is(w, fn);
+    u32 row = row0;
+    for (u32 i = 0; i + 1 < kept; i++) {
+        while (row < row1 && w->rows[row].high <= cuts[i])
+            row++;
+        b32 has = row < row1 && w->rows[row].low <= cuts[i];
+        u32 file = has ? w->rows[row].file : 0, line = has ? w->rows[row].line : 0, places = 0;
+        CodePlace all[SCOPES_DEEP];
+        for (u32 at = innermost[i], last = 0; !last && places < SCOPES_DEEP;) {
+            FunctionIs const *is = at ? &put[at - 1].is : &own;
+            String8 path = file_of(w->lines, file);
+            if (line && path.size)
+                all[places++] = (CodePlace){ .file = path,
+                                             .line = line,
+                                             .name = is->name,
+                                             .own = w->own[file],
+                                             .hands_on = is->hands_on,
+                                             .wraps = is->wraps };
+            last = !at;
+            if (at) {
+                file = df->dies[put[at - 1].die].decl_file;
+                line = df->dies[put[at - 1].die].decl_line;
+                at = put[at - 1].in;
+            }
+        }
+        if (places)
+            w->say(w->ctx, cuts[i], cuts[i + 1], all, places);
+    }
+    ScratchRelease(t);
+}
+
+void Dwarf_Stretches(Proc *p, Mappings maps, String8 path, CodeLines const *only, StretchSay *say, void *ctx) {
+    DwState *s = Dw_State(p);
+    DwFile *df = Dw_File(p, s, path);
+    if (!df)
+        return;
+    PlacesKept *kept = places_kept(p);
+    Arena *arena = ArenaAlloc(GB(4)), *of_unit = ArenaAlloc(GB(4));
+    Stretches w = { .p = p,
+                    .kept = kept,
+                    .s = s,
+                    .df = df,
+                    .root = own_root(p, kept, s, maps),
+                    .only = only,
+                    .say = say,
+                    .ctx = ctx,
+                    .arena = of_unit };
+    w.known = PushArray(arena, u32, df->count + 1);
+    w.all = PushArray(arena, FunctionIs, df->count + 1);
+    u64 done = 0; /* (several functions may have the same code: it is one's, as for a single address) */
+    for (u32 i = 0; i < df->fn_count; i++) {
+        Die const *d = &df->dies[df->fns[i]];
+        if (d->low < done || d->high <= d->low)
+            continue;
+        i64 fn = Dw_Function(df, d->low);
+        Unit const *unit = fn >= 0 ? Dw_UnitOf(df, df->dies[fn].off) : 0;
+        if (!unit)
+            continue;
+        done = df->dies[fn].high;
+        if (stretches_unit(&w, unit, of_unit))
+            stretches_function(&w, (u32)fn);
+    }
+    ArenaRelease(of_unit);
+    ArenaRelease(arena);
+}
+
 /* ---- a file's lines ---- */
 
 b32 Dwarf_SameFile(String8 a, String8 b) {

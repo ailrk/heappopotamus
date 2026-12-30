@@ -859,6 +859,10 @@ typedef struct {
     u32 line0, line1;
     String8 name;
 } CodeLines;
+/* what Dwarf_Places says, for all the code of one of the program's files (Mapping.path): each stretch of addresses, by the file's
+ * own, that has the same places all along, by address. only: if not 0, of nothing but the units that have that file. Not kept */
+typedef void StretchSay(void *ctx, u64 low, u64 high, CodePlace const *places, u32 count);
+void Dwarf_Stretches(Proc *p, Mappings maps, String8 path, CodeLines const *only, StretchSay *say, void *ctx);
 /* what the debug info of the program's files knows of them, whether or not that code has ever run */
 typedef struct {
     b32 file;        /* the file was compiled into it, */

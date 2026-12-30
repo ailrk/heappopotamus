@@ -20,13 +20,16 @@ ASKED = [
     ((at["main"],) * 2, "", (0, 2), "alive"),
     ((at["pooled"],) * 2, "", (1, 0), "alive"),      # a pool of T hands on what it is asked for
     ((at["lambda"],) * 2, "", (1, 0), "alive"),
+    ((at["small"],) * 2, "", (2, 0), "alive"),
+    ((at["side"],) * 2, "", (1, 0), "alive"),         # (small is a wrapper, too)
+    ((at["block"],) * 2, "", (1, 0), "alive"),
     ((at["gone"],) * 2, "", (0, 0), "nothing alive"),
     ((at["gone_head"], at["gone"]), "gone", (0, 0), "nothing alive"),
     ((1, 3), "", (0, 0), "no code"),
     ((1, 3), "leaf_new", (1, 0), "alive moved"),     # the line has moved: by its name
     ((1, 3), "numbers", (0, 0), "no code"),          # two are called so: nobody knows which is meant
     ((at["second"] - 1, at["second"]), "numbers", (1, 0), "alive"),
-    ((0, 0), "", (6, 0), "alive"),
+    ((0, 0), "", (8, 0), "alive"),
 ]
 asked = "".join(f"{source} {a} {b} {name}\n" for (a, b), name, _, _ in ASKED) + "/no/such/file.cc 1 9\n"
 run = subprocess.run([code, "700", program], input=asked, capture_output=True, text=True, timeout=120)
@@ -66,3 +69,10 @@ if not back or int(back[1]) < 10 or int(back[2]):
     print(f"back: {run.stderr[-600:]}")
 if source not in [l[1] for l in lines if l[0] == "file"]:
     print("its own file isn't among the files")
+# the same as ranges of addresses, stack by stack and stretch by stretch
+steps = [l for l in lines if l[0] == "ranges"]
+if len(steps) != 1 or int(steps[0][1]) < 10 or int(steps[0][2]):
+    print(f"ranges, by stack: {steps} {run.stderr[-600:]}")
+stretches = re.findall(r"ranges: (\S+): (\d+) stretches, (\d+) addresses asked, (\d+) wrong", run.stderr)
+if not any(s[0] == program.rsplit("/", 1)[-1] and int(s[1]) and int(s[2]) for s in stretches) or any(int(s[3]) for s in stretches):
+    print(f"ranges, by stretch: {stretches} {run.stderr[-600:]}")

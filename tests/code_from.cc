@@ -62,6 +62,18 @@ APART void gone() { // at: gone_head
 Hub *volatile hubs[50];
 void *volatile kept[8];
 
+PUT void *small(size_t n) {
+    return stays<void>(malloc(n)); // at: small
+}
+/* the same put in twice: beside a block, and into it */
+APART void beside(size_t n) {
+    kept[4] = small(n); // at: side
+    {
+        size_t volatile more = n + 8;
+        kept[5] = small(more); // at: block
+    }
+}
+
 int main() {
     for (long i = 0; i < 50; i++)
         hubs[i] = hub_new(i); // at: main
@@ -71,6 +83,7 @@ int main() {
     kept[2] = numbers(1L);
     auto by_lambda = [](long n) APART { return stays<void>(malloc((size_t)n)); }; // at: lambda
     kept[3] = by_lambda(33);
+    beside(40);
     gone();
     sleep(60);
     return 0; // at: end

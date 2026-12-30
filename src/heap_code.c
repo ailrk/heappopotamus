@@ -5,6 +5,9 @@
 
 #define _GNU_SOURCE
 #include "heap_code.h"
+#include "heap_rt.h"
+
+#include <stdlib.h>
 
 #define TAP_NAME Str8Lit("libheappopotamus")
 #define DEEP     256 /* places of one stack: its frames, each with what was put into it */
@@ -20,6 +23,11 @@ internal b32 is_tap(Look const *look, Proc *p, u64 pc) {
     String8 path;
     u64 vaddr;
     return Proc_FileAddress(p, look->maps, pc, &path, &vaddr) && Str8HasPrefix(Str8PathBase(path), TAP_NAME);
+}
+
+/* a file of the program with code in it; heappopotamus' own isn't */
+internal b32 has_code(Mapping const *m) {
+    return m->inode && m->executable && !Str8HasPrefix(Str8PathBase(m->path), TAP_NAME);
 }
 
 /* the places of a stack, from the allocator out; at most DEEP */
@@ -127,43 +135,177 @@ u32 Code_Of(Look const *look, Proc *p, u32 const *chunks, u32 count, Arena *aren
     return said;
 }
 
+/* does a place count as what is asked about? */
+typedef struct {
+    CodeLines const *of;
+    b32 by_name;
+} Asked;
+
+internal b32 is_asked(Asked const *a, CodePlace const *is) {
+    b32 here = a->by_name ? Str8Match(is->name, a->of->name)
+                          : !a->of->line0 || (is->line >= a->of->line0 && is->line <= a->of->line1);
+    return here && Dwarf_SameFile(is->file, a->of->file);
+}
+
+internal Asked asked_make(Proc *p, Mappings maps, CodeLines const *of, CodeKnown *known, b32 *moved) {
+    Asked out = { .of = of };
+    if (of->name.size) {
+        Dwarf_Lines(p, maps, of, known);
+        *moved = !known->named_there && !known->inside && known->elsewhere && !known->several;
+        /* (with others of that name in the file, the lines say which) */
+        out.by_name = *moved || (known->named_there && !known->elsewhere);
+    }
+    return out;
+}
+
+/* The one rule of what comes from a line, from the allocator out: every place counts up to the first that is the program's own
+ * and no wrapper, that one, too. What is further out comes from there only through it */
 void Code_From(Look const *look, Proc *p, CodeLines const *of, Arena *arena, CodeFrom *out) {
     MemZero(out, sizeof(*out));
     for (u32 i = 0; i < look->count; i++)
         if (has_stack(look, i))
             out->stack_count = Max(out->stack_count, look->chunks[i].stack + 1);
     out->by = PushArray(arena, u8, out->stack_count + 1);
-    b32 by_name = b_false;
-    if (of->name.size) {
-        Dwarf_Lines(p, look->maps, of, &out->known);
-        out->moved = !out->known.named_there && !out->known.inside && out->known.elsewhere && !out->known.several;
-        /* (with others of that name in the file, the lines say which) */
-        by_name = out->moved || (out->known.named_there && !out->known.elsewhere);
-    }
+    Asked asked = asked_make(p, look->maps, of, &out->known, &out->moved);
     ArenaTemp t = ScratchGet(&arena, 1);
-    u8 *asked = PushArray(t.arena, u8, out->stack_count + 1);
+    u8 *done = PushArray(t.arena, u8, out->stack_count + 1);
     for (u32 i = 0; i < look->count; i++) {
         u32 id = look->chunks[i].stack;
-        if (!has_stack(look, i) || asked[id])
+        if (!has_stack(look, i) || done[id])
             continue;
-        asked[id] = 1;
+        done[id] = 1;
         StackPlace all[DEEP];
         u32 deep = stack_places(look, p, id, t.arena, all);
         b32 nearer = b_false;
         for (u32 k = 0; k < deep && !out->by[id]; k++) {
-            CodePlace const *is = &all[k].is;
-            b32 here = by_name ? Str8Match(is->name, of->name)
-                               : !of->line0 || (is->line >= of->line0 && is->line <= of->line1);
-            if (here && Dwarf_SameFile(is->file, of->file)) {
+            if (is_asked(&asked, &all[k].is)) {
                 out->by[id] = nearer ? CodeBy_Through : CodeBy_Here;
                 out->any = b_true;
             }
-            nearer = nearer || (is->own && !all[k].wrapper);
+            nearer = nearer || (all[k].is.own && !all[k].wrapper);
         }
     }
     ScratchRelease(t);
     if (!out->any && !of->name.size)
         Dwarf_Lines(p, look->maps, of, &out->known);
+}
+
+/* ---- the same as numbers ---- */
+
+typedef struct {
+    Asked const *asked; /* 0: what ends the walk */
+    CodeRange *at;
+    u32 count, cap;
+} RangesMade;
+
+/* the rule, of one stretch: for a walk that came through nothing but what hands memory on, and for any other */
+internal void range_add(void *ctx, u64 low, u64 high, CodePlace const *places, u32 count) {
+    RangesMade *made = ctx;
+    u8 is = 0;
+    for (u32 way = 0; way < 2; way++) {
+        b32 handed_on = way == 0, stops = b_false, on = b_false;
+        for (u32 i = 0; i < count && !stops; i++) {
+            on = on || (made->asked && is_asked(made->asked, &places[i]));
+            stops = places[i].own && !(handed_on && (places[i].wraps || Alloc_RuntimeFunction(places[i].name)));
+            handed_on = handed_on && places[i].hands_on;
+        }
+        if (made->asked)
+            is |= on ? (way ? CodeRange_On : CodeRange_OnHanded) : 0;
+        else
+            is |= stops ? (way ? CodeRange_Stops : CodeRange_StopsHanded) : !way && !handed_on ? CodeRange_Ends : 0;
+    }
+    CodeRange *last = made->count ? &made->at[made->count - 1] : 0;
+    if (last && last->high == low && last->is == is) {
+        last->high = high;
+        return;
+    }
+    if (!is)
+        return;
+    if (made->count == made->cap) {
+        made->cap = Max(2 * made->cap, 1024u);
+        made->at = realloc(made->at, made->cap * sizeof(CodeRange));
+    }
+    made->at[made->count++] = (CodeRange){ low, high, is };
+}
+
+/* what ends the walk, of one file, by its own addresses: read once */
+typedef struct {
+    u64 path;
+    CodeRange *at;
+    u32 count;
+} OwnOf;
+typedef struct {
+    OwnOf files[64];
+    u32 count;
+} OwnKept;
+
+internal int range_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    CodeRange const *x = a, *y = b;
+    return x->low < y->low ? -1 : x->low > y->low;
+}
+
+/* where they are in the program, of all files or of one */
+internal CodeRanges ranges_mapped(Proc *p, Mappings maps, String8 only, Asked const *asked, Arena *arena) {
+    RangesMade all = { 0 };
+    b32 fresh;
+    OwnKept *kept = Rt_Kept(p, "own-code", sizeof(OwnKept), &fresh);
+    for (u32 i = 0; i < maps.count; i++) {
+        Mapping const *m = &maps.maps[i];
+        String8 path;
+        u64 first;
+        if (!has_code(m) || (only.size && !Str8Match(m->path, only)) ||
+            !Proc_FileAddress(p, maps, m->lo, &path, &first))
+            continue;
+        RangesMade made = { .asked = asked };
+        OwnOf *had = 0;
+        for (u32 k = 0; k < kept->count && !asked; k++)
+            had = kept->files[k].path == Str8Hash(path) ? &kept->files[k] : had;
+        if (had) {
+            made.at = had->at;
+            made.count = had->count;
+        } else {
+            Dwarf_Stretches(p, maps, path, asked ? asked->of : 0, range_add, &made);
+            if (!asked && kept->count < ArrayCount(kept->files)) {
+                CodeRange *at = PushArrayNoZero(Rt_KeptArena(p), CodeRange, made.count + 1);
+                MemCopy(at, made.at, made.count * sizeof(CodeRange));
+                kept->files[kept->count++] = (OwnOf){ Str8Hash(path), at, made.count };
+            }
+        }
+        u64 last = first + (m->hi - m->lo);
+        for (u32 k = 0; k < made.count; k++) {
+            CodeRange r = made.at[k];
+            if (r.high <= first || r.low >= last)
+                continue;
+            if (all.count == all.cap) {
+                all.cap = Max(2 * all.cap, 1024u);
+                all.at = realloc(all.at, all.cap * sizeof(CodeRange));
+            }
+            all.at[all.count++] =
+                (CodeRange){ Max(r.low, first) - first + m->lo, Min(r.high, last) - first + m->lo, r.is };
+        }
+        if (!had)
+            free(made.at);
+    }
+    CodeRanges out = { PushArrayNoZero(arena, CodeRange, all.count + 1), all.count };
+    MemCopy(out.at, all.at, all.count * sizeof(CodeRange));
+    free(all.at);
+    Sort(out.at, out.count, sizeof(CodeRange), range_cmp, 0);
+    return out;
+}
+
+CodeRanges Code_OwnRanges(Proc *p, Mappings maps, String8 file, Arena *arena) {
+    return ranges_mapped(p, maps, file, 0, arena);
+}
+
+CodeRanges Code_LineRanges(Proc *p, Mappings maps, String8 file, CodeLines const *of, Arena *arena, CodeKnown *known,
+                           b32 *moved) {
+    MemZero(known, sizeof(*known));
+    *moved = b_false;
+    Asked asked = asked_make(p, maps, of, known, moved);
+    if (!of->name.size)
+        Dwarf_Lines(p, maps, of, known);
+    return known->file ? ranges_mapped(p, maps, file, &asked, arena) : (CodeRanges){ 0 };
 }
 
 CodeBy Code_ChunkBy(Look const *look, CodeFrom const *from, u32 chunk) {
@@ -172,11 +314,6 @@ CodeBy Code_ChunkBy(Look const *look, CodeFrom const *from, u32 chunk) {
 
 b32 Code_SameFile(String8 a, String8 b) {
     return Dwarf_SameFile(a, b);
-}
-
-/* a file of the program with code in it; heappopotamus' own isn't */
-internal b32 has_code(Mapping const *m) {
-    return m->inode && m->executable && !Str8HasPrefix(Str8PathBase(m->path), TAP_NAME);
 }
 
 String8 *Code_Files(Look const *look, Proc *p, Arena *arena, u32 *count) {

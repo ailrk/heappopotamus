@@ -26,6 +26,39 @@ typedef struct {
     CodePlace is;
 } At;
 
+/* every so-many-th stretch of a file, against what is said of its first and its last address alone */
+typedef struct {
+    Look *look;
+    Proc *p;
+    u64 lo, hi, first; /* where it is mapped, and the file's own address there */
+    u32 every, count, asked, wrong;
+    u64 last;
+} Stretch;
+
+internal void stretch_tried(void *ctx, u64 low, u64 high, CodePlace const *places, u32 count) {
+    Stretch *s = ctx;
+    s->wrong += low >= high || low < s->last; /* by address, none over another */
+    s->last = high;
+    if (s->count++ % s->every || low < s->first || high > s->first + (s->hi - s->lo))
+        return;
+    for (u32 way = 0; way < 2; way++) {
+        u64 pc = (way ? high - 1 : low) - s->first + s->lo;
+        CodePlace const *is;
+        ArenaTemp t = ScratchGet(0, 0);
+        u32 n = Dwarf_Places(s->p, s->look->maps, pc, t.arena, &is);
+        b32 same = n == count;
+        for (u32 i = 0; i < n && same; i++)
+            same = is[i].line == places[i].line && Str8Match(is[i].file, places[i].file) &&
+                   Str8Match(is[i].name, places[i].name) && is[i].own == places[i].own &&
+                   is[i].wraps == places[i].wraps && is[i].hands_on == places[i].hands_on;
+        s->asked++;
+        if (!same && s->wrong++ < 5)
+            fprintf(stderr, "stretch: %llx: %u places, and alone %u (%s:%u)\n", (unsigned long long)pc, count, n,
+                    n ? (char *)Str8F(t.arena, "%.*s%c", Str8Expand(is[0].file), 0).str : "", n ? is[0].line : 0);
+        ScratchRelease(t);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc < 3)
         return 2;
@@ -124,6 +157,70 @@ int main(int argc, char **argv) {
                 break;
             }
         ScratchRelease(t);
+    }
+    /* the same as numbers, which a halt goes by: every stretch is what its addresses are, and each stack comes to the same */
+    for (u32 i = 0; i < look->maps.count; i++) {
+        Mapping const *map = &look->maps.maps[i];
+        String8 path;
+        Stretch s = { .look = look, .p = p, .lo = map->lo, .hi = map->hi };
+        if (!map->inode || !map->executable || !Proc_FileAddress(p, look->maps, map->lo, &path, &s.first))
+            continue;
+        double at = ms_now();
+        CodeRanges own = Code_OwnRanges(p, look->maps, path, arena);
+        double took = ms_now() - at;
+        Stretch all_of = s;
+        all_of.every = ~0u;
+        Dwarf_Stretches(p, look->maps, path, 0, stretch_tried, &all_of);
+        s.every = all_of.count > 5000 ? 97 : 1;
+        Dwarf_Stretches(p, look->maps, path, 0, stretch_tried, &s);
+        if (s.count)
+            fprintf(stderr, "ranges: %.*s: %u stretches, %u addresses asked, %u wrong; %u ranges, %.1f ms\n",
+                    Str8Expand(Str8PathBase(path)), s.count, s.asked, s.wrong, own.count, took);
+    }
+    {
+        double at = ms_now(), lines_ms = 0, lines_worst = 0, step_ms = 0;
+        CodeRanges own = Code_OwnRanges(p, look->maps, Str8(0, 0), arena);
+        double own_ms = ms_now() - at;
+        u32 tried = 0, other_way = 0, steps = 0, asks = 0;
+        for (u32 i = 0; i < at_count; i += Max(at_count / 60, 1u))
+            for (u32 named = 0; named < 2; named++) {
+                CodePlace const *is = &all[i].is;
+                CodeLines ask = { is->file, is->line, is->line, named ? is->name : Str8(0, 0) };
+                ArenaTemp t = ScratchGet(&arena, 1);
+                CodeFrom found;
+                CodeKnown known;
+                b32 moved;
+                Code_From(look, p, &ask, t.arena, &found);
+                at = ms_now();
+                CodeRanges lines = Code_LineRanges(p, look->maps, Str8(0, 0), &ask, t.arena, &known, &moved);
+                double took = ms_now() - at;
+                lines_ms += took;
+                asks++;
+                lines_worst = Max(lines_worst, took);
+                at = ms_now();
+                for (u32 s = 0; s < stacks; s++) {
+                    if (!live[s])
+                        continue;
+                    Stack stack = Model_Stack(m, s);
+                    b32 other = b_false;
+                    CodeStep step = CodeStep_Further;
+                    for (u32 f = 0; f < stack.nframes && step == CodeStep_Further; f++, steps++)
+                        step = Code_Step(&own, &lines, stack.frames[f] - 1, &other);
+                    tried++;
+                    if ((step == CodeStep_On) != (found.by[s] == CodeBy_Here) && other_way++ < 5)
+                        fprintf(stderr, "step: %.*s:%u %s, stack %u: %u and %u\n", Str8Expand(is->file), is->line,
+                                named ? "named" : "", s, step, found.by[s]);
+                }
+                step_ms += ms_now() - at;
+                ScratchRelease(t);
+            }
+        fprintf(
+            stderr,
+            "steps: %u stacks tried, %u wrong; own code %u ranges, %.1f ms again; lines %.1f ms each, at most %.1f; "
+            "%.0f ns a step\n",
+            tried, other_way, own.count, own_ms, asks ? lines_ms / asks : 0, lines_worst,
+            steps ? step_ms * 1e6 / steps : 0);
+        printf("ranges\t%u\t%u\n", tried, other_way);
     }
     /* and a line that has nothing now, and a file that isn't there */
     CodeFrom none;
