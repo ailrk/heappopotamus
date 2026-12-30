@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""chosen.py HEAPPOPOTAMUS PROGRAM [ARG...]: the lines of an object that is chosen on the map by type (tests/chosen.c, chosen_hub.py):
-what it leads to and who holds it, each once with how often, as it is now; and none when it isn't chosen any more. Prints what is
-wrong."""
+"""chosen.py HEAPPOPOTAMUS [--still] PROGRAM [ARG...]: the lines of an object that is chosen on the map by type (tests/chosen.c, chosen_hub.py):
+what it leads to and who holds it, each once with how often, as it is now; and none when it isn't chosen any more. --still: a program where
+it leads to the same all the time (toys/hs/Chosen.hs); the lines are looked at for 6 s. Prints what is wrong."""
 import os, re, subprocess, sys, tempfile, time
 
 hp, *program = sys.argv[1:]
+still = program[0] == "--still"
+program = program[still:]
 T, NL = "\t", "\n"
 state = tempfile.mkdtemp()
 unescape = lambda t: re.sub(r"\\(.)", lambda m: {"t": T, "n": NL}.get(m[1], m[1]), t)
@@ -35,19 +37,22 @@ def look(chosen=""):
 
 def of(names, lines, hub):
     """the hub's lines as (way, the number of the object at the other end, how often)"""
-    number = lambda i: int((re.search(r"\d+", names.get(i, "")) or [-1])[0]) if i.startswith("box/") else i
+    # (an owner's is 100 and more; in Haskell the hub's comes before it)
+    first = lambda name: re.search(r"\b10\d\b", name) or re.search(r"\d+", name) or [-1]
+    number = lambda i: int(first(names.get(i, ""))[0]) if i.startswith("box/") else i
     out = sorted((number(b), n) for a, b, n in lines if a == hub)
     held = sorted((number(a), n) for a, b, n in lines if b == hub)
     return out, held
 
 
 ask("open", T.join([program[0], "type", *program[1:]]))
-wrong, hub, turns, holders, end = [], None, set(), None, time.time() + 40
-while time.time() < end and (not hub or len(turns) < 3 or holders != [(100, 1), (101, 1)]):
+wrong, hub, turns, holders, end, since = [], None, set(), None, time.time() + 40, None
+while time.time() < end and (not hub or (time.time() < since + 6 if still else len(turns) < 3) or holders != [(100, 1), (101, 1)]):
     names, lines = look(hub or "")
     if not hub:
-        boxes = lambda kind: [i for i in names if re.match(rf"box/[^/]*/(__main__\.)?{kind}\b", i)]
+        boxes = lambda kind: [i for i in names if re.match(rf"box/[^/]*/([^/]*[.!])?{kind}\b", i)]
         hub = boxes("Hub")[0] if boxes("Hub") and len(boxes("Leaf")) == 9 and len(boxes("Owner")) == 3 else None
+        since = time.time()
         time.sleep(0.3)
         continue
     out, held = of(names, lines, hub)
@@ -63,7 +68,9 @@ while time.time() < end and (not hub or len(turns) < 3 or holders != [(100, 1), 
     time.sleep(0.4)
 if not hub:
     wrong.append("the hub or the leaves have no boxes")
-elif not wrong and len(turns) < 3:
+elif not wrong and still and turns != {3}:
+    wrong.append(f"it leads to {turns}, not to 3")
+elif not wrong and not still and len(turns) < 3:
     wrong.append(f"where it leads to changes, and the lines stay: {turns}")
 if hub and holders != [(100, 1), (101, 1)]:
     wrong.append(f"it is held by {holders}, not by 100 and 101")

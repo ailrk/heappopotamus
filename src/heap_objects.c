@@ -214,6 +214,21 @@ ObjectBox const *Objects_Find(OpenTypes const *open, String8 id, OpenType const 
     return 0;
 }
 
+ObjectBox const *Objects_At(OpenType const *of, u64 addr, u64 mark, u64 when) {
+    ObjectBox const *marked = 0;
+    u32 same = 0;
+    for (u32 i = 0; i < of->count; i++) {
+        ObjectBox const *box = &of->boxes[i];
+        if (box->when == when && box->addr == addr)
+            return box;
+        if (box->when == when || !when || !box->when || !mark || box->mark != mark)
+            continue;
+        marked = box;
+        same++;
+    }
+    return same == 1 && !of->group ? marked : 0; /* (of a thousand only: another may have it, too) */
+}
+
 SameHow Objects_Still(OpenType const *of, ObjectBox const *box, HeapObject const *now, u64 block) {
     if (box->when || now->when) /* (one that may be moved is asked for by its mark) */
         return Same_Known;

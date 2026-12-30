@@ -458,6 +458,14 @@ if [ -x dist/toy-hs ]; then
             check "ghc: its blocks are listed and read between the same two collections ($(cat "$t/listed.seen") $out)" '[ -z "$out" ]'
         fi
     fi
+    # the lines of one object that is chosen, all of them moved while one looks
+    if command -v ghc > /dev/null && command -v python3 > /dev/null &&
+        ghc -O -threaded -rtsopts -outputdir "$t/hs-chosen" -o "$t/toy-hs-chosen" toys/hs/Chosen.hs > "$t/hs-chosen.log" 2>&1; then
+        for flags in "" -c; do
+            out=$(python3 tests/chosen.py "$hp" --still "$t/toy-hs-chosen" +RTS $flags -RTS 2>&1)
+            check "ghc${flags:+ ($flags)}: by type: a chosen object's lines, to what it leads to and from who holds it, wherever they are moved ($out)" '[ -z "$out" ]'
+        done
+    fi
     # its heap by type: so many of each, as many as there are known to be
     if [ -x dist/toy-hs-types-map ] && command -v python3 > /dev/null; then
         out=$(python3 tests/hs_types.py "$hp" dist/toy-hs-types dist/toy-hs-types-map 2>&1)
@@ -915,6 +923,14 @@ if command -v dotnet > /dev/null && reads dotnet "$(dotnet --list-runtimes 2>/de
     fi
     # one that allocates without a pause, as Java's above
     mkdir -p "$t/quick"
+    # the lines of one object that is chosen
+    if command -v python3 > /dev/null && cp -r toys/dotnet-chosen "$t/dotnet-chosen" &&
+        DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 dotnet build -c Release -o "$t/dotnet-chosen/out" "$t/dotnet-chosen" > "$t/chosen.log" 2>&1; then
+        out=$(python3 tests/chosen.py "$hp" "$(command -v dotnet)" "$t/dotnet-chosen/out/Chosen.dll" 2>&1)
+        check "dotnet: by type: a chosen object's lines, to what it leads to and from who holds it, as they are now ($out)" '[ -z "$out" ]'
+    else
+        skip "dotnet: a chosen object's lines (the toy did not build)"
+    fi
     if cp -r toys/dotnet-churn "$t/dotnet-churn" &&
         DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 dotnet build -c Release -o "$t/dotnet-churn/out" "$t/dotnet-churn" > "$t/churn.log" 2>&1 &&
         ${CC:-cc} -std=c11 -O2 -fPIC -shared -fvisibility=hidden -Isrc runtimes/dotnet.c -o "$t/quick/dotnet.so" 2>> "$t/churn.log"; then

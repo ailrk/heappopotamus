@@ -52,6 +52,9 @@ String8 Objects_Id(Arena *arena, OpenType const *of, u64 serial);
 /* an object's box by its id: 0, it isn't there (any more) */
 /* are the objects shown of which a box's id says it is one? */
 b32 Objects_Open(OpenTypes const *open, String8 id);
+/* The box of the object that was at an address, read at some other moment: a collection may have come between. Then it is the one that has
+ * its mark, if exactly one of the type's has it. 0: it has none, or can't be told from others */
+ObjectBox const *Objects_At(OpenType const *of, u64 addr, u64 mark, u64 when);
 ObjectBox const *Objects_Find(OpenTypes const *open, String8 id, OpenType const **in);
 /* is what was read just now at a box's place still its object? Another may have come there since the last look. Same_Known,
  * Same_Perhaps, else not that one for sure */
