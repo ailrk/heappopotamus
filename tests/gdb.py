@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""gdb.py HEAPPOPOTAMUS CACHE ORDERS [CASE...]: from the map into gdb (`heappopotamus gdb PID`), as the tab `halt when` gives the command: from a halt it
+"""gdb.py HEAPPOPOTAMUS CACHE ORDERS STEPS NOTES [CASE...]: from the map into gdb (`heappopotamus gdb PID`), as the tab `halt when` gives the command: from a halt it
 stands in the very call, from a block and out of a pause wherever the program is, the block is $block with its type, and when gdb ends, however
-that happens, the program goes on. CACHE: toys/cache.c, ORDERS: tests/gdb.cc, built with -g.
+that happens, the program goes on. CACHE: toys/cache.c, ORDERS: tests/gdb.cc, STEPS: tests/gdb_steps.c, NOTES: tests/gdb.rs (-: there is none),
+built with -g.
 The case attached_to is only run when named: a program attached to lets nobody in (HEAPPOPOTAMUS needs the rights to attach). Prints what is wrong; exits 1 if anything is."""
 import atexit, os, re, shutil, signal, subprocess, sys, tempfile, time
 
-hp, cache, orders = sys.argv[1:4]
-only = sys.argv[4:]
+hp, cache, orders, steps, notes = sys.argv[1:6]
+only = sys.argv[6:]
 T, NL = "\t", "\n"
 wrong = []
 atexit.register(lambda: print("; ".join(dict.fromkeys(wrong)), end="", flush=True)) # (also if it ends early)
@@ -67,6 +68,7 @@ class Source:
     def command(self, id):
         """what the tab says is to be typed"""
         text = self.tab(id)[0]
+        expect("and how it goes on there", "`next` and `step`" in text and "press Space here" in text, text)
         got = re.search(r"^ *(\S*heappopotamus\S* gdb \d+.*)$", text, re.M)
         expect("the tab says what to type", got, text)
         return got[1].split() if got else [hp, "gdb", str(self.pid)]
@@ -280,6 +282,82 @@ def from_new():
     expect("in C++: gdb ends, and the program goes on", g.leaves() == 0 and runs(s.pid), states(s.pid))
     s.end()
 
+def halted_at(program, box, *args):
+    """halted when one more is allocated there (a chunk: when it is freed), and gdb has it"""
+    s = Source(program, "site", *args)
+    if box == "chunk": # (the one that stays for a while)
+        s.view[4:6] = "20", "site-kept_new"
+        s.look()
+        s.look()
+        box = next(n[1] for n in s.nodes() if n[1].startswith("0x") and n[2].startswith("site-kept_new"))
+    end = time.time() + 20
+    while not s.tab(box)[1] and time.time() < end:
+        s.look()
+        time.sleep(0.1)
+    s.set(box, 0, "yes")
+    s.until_halt()
+    s.set(box, 0, "no")
+    s.look("paused halt")
+    return s, Gdb(s, s.command(box), "paused halt")
+
+def steps_on():
+    """the first `next` or `step` goes on in the program's lines: nothing of the tap, nor of the library between, is seen"""
+    def go(program, box, commands, *args):
+        s, g = halted_at(program, box, *args)
+        for command, met in commands:
+            said = g.does(command)
+            expect(f"{os.path.basename(program)}, {box}, `{command}`", re.search(met, said) and "tap.c" not in said and "rror" not in said, said)
+        expect("gdb ends, and the program goes on", g.leaves() == 0 and runs(s.pid), states(s.pid))
+        s.end()
+    # (malloc's answer is all that was left of its line, or not: either way the next one is next)
+    go(steps, "site-note_new", [("next", r"21\t"), ("n", r"22\t"), ("print n->number == number", "= 1"),
+                                ("info breakpoints", "^(?:\\(gdb\\) )*No breakpoints"),
+                                # into a line that allocates: over malloc, too
+                                ("break note_new", "Breakpoint 1"), ("continue", "hit Breakpoint 1|Breakpoint 1, note_new"), ("delete", ""),
+                                ("next", r"2[01]\t"), ("step", r"2[12]\t")])
+    go(steps, "site-note_new", [("step", r"21\t"), ("step", r"22\t")])
+    # a free: only the step frees
+    go(steps, "chunk", [("print $block->number", "= 77"), ("next", r"34\t")])
+    # what else stops it on the way is told of, and what was typed isn't run then
+    s, g = halted_at(cache, "site-entry_new")
+    g.does("handle SIGUSR1 stop print pass")
+    os.kill(s.pid, signal.SIGUSR1) # (the program has no handler for it)
+    said = g.does("next")
+    expect("a signal on the way is told of", "SIGUSR1" in said and "before it could step" in said, said)
+    g.does("handle SIGUSR1 nopass")
+    g.does("signal 0", 5)
+    g.leaves()
+    s.end()
+    # a signal's handler over the tap: it is the program's own
+    s, g = halted_at(steps, "site-note_new")
+    g.does("handle SIGUSR1 nostop noprint pass")
+    g.does("break tick")
+    os.kill(s.pid, signal.SIGUSR1)
+    said = g.does("continue")
+    expect("in a signal's handler", "tick (" in said, said)
+    said = g.does("next")
+    expect("a step in a signal's handler stays in it", re.search(r"16\t", said), said)
+    expect("gdb ends, and the program goes on", g.leaves() == 0 and runs(s.pid), states(s.pid))
+    s.end()
+    # freed twice: the C library ends it, and gdb shows that
+    s, g = halted_at(steps, ".", "twice")
+    said = g.does("next")
+    expect("freed twice, `next`: what comes of it is told", "SIGABRT" in said, said)
+    g.leaves()
+    s.end()
+    # C++: past operator new. Rust: past what of its library is inlined
+    go(orders, "site-order_new", [("next", r"16\t"), ("next", r"17\t")])
+    if notes != "-":
+        for function, line in ("boxed", 12), ("counted", 19), ("pushed", 27):
+            s, g = halted_at(notes, "site-gdb::" + function)
+            here = lambda said: re.findall(r"^(?:\(gdb\) )*(\d+)\t", said, re.M)
+            expect(f"in Rust, {function}: at its line", str(line) in here(g.arrived), g.arrived)
+            said = g.does("next")
+            at = here(said)
+            expect(f"in Rust, {function}: `next` is in it still, further on", at and line < int(at[-1]) <= line + 3 and "rustc" not in said, said)
+            expect("in Rust: gdb ends, and the program goes on", g.leaves() == 0 and runs(s.pid), states(s.pid))
+            s.end()
+
 def cannot():
     say = lambda *args: subprocess.run([hp, "gdb", *args], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
     s = Source("/bin/sleep" if os.path.exists("/bin/sleep") else "sleep", "site", "100")
@@ -328,7 +406,7 @@ def attached_to():
     closed("after heappopotamus")
     expect("and it runs on", runs(its.pid), states(its.pid))
 
-for case in (from_halt, from_block, killed_early, from_new, cannot, attached_to):
+for case in (from_halt, from_block, killed_early, from_new, steps_on, cannot, attached_to):
     if case.__name__ in only or (not only and case != attached_to):
         case()
 sys.exit(1 if wrong else 0)

@@ -306,6 +306,13 @@ C++ or Rust. In Python or Java gdb shows the interpreter.
 - **From a halt**: the tab `halt when` shows a command, `heappopotamus gdb
   3829831`. Type it into a terminal on the machine where the program runs. gdb stands in the
   call that did it, at your line, and the block is `$block`, with its type.
+- **Then step in gdb**: `next` and `step` go on in your own lines, and `continue`
+  lets the program run. You don't need Space on the map for that. Until the first step
+  the program is still inside its `malloc` or `free`, so a block that is freed is
+  still whole; `next` then really frees it. At a block freed twice the C library may end the
+  program there.
+- **If `continue` or a step seems to hang**, a halt that is still set has halted the program
+  again: press Space on the map, or set the halt to `no`.
 - **From a chunk**, at any time: its tab `halt when` has the command with its
   address. gdb stops the program wherever it is.
   `watch -l $block->key`, then `continue`, tells who changes that field next.

@@ -152,6 +152,9 @@ void Map_HaltPage(Map *map, Proc *p, Arena *arena, HaltRow const *rows, u32 coun
         command->note = Str8Lit(
             "gdb gets the program, with the block as $block; the map goes on beside it, and the program when gdb ends");
         Pen_Newline(&pen);
+        Pen_Line(&pen, Str8Lit("`next` and `step` in gdb go on in your own lines. If gdb seems to hang there,"),
+                 Paint_Comment);
+        Pen_Line(&pen, Str8Lit("the map has halted the program again: press Space here"), Paint_Comment);
         Pen_Newline(&pen);
     }
     Pen_Columns(&pen, Str8Lit("halt the program when"));

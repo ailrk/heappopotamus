@@ -1748,8 +1748,12 @@ fi
 # from the map into gdb: at the very call, with the block and its type; and the program goes on when gdb ends
 if [ -x "$t/cache" ] && command -v python3 > /dev/null && command -v gdb > /dev/null &&
     ${CXX:-c++} -std=c++17 -g -O1 -fno-omit-frame-pointer tests/gdb.cc -o "$t/orders" 2> "$t/orders.err"; then
-    out=$(timeout 300 python3 tests/gdb.py "$hp" "$t/cache" "$t/orders" 2>&1 || echo "it ended with $?")
-    check "into gdb from a halt, from a block and out of a pause; when gdb ends the program goes on ($out)" '[ -z "$out" ]'
+    ${CC:-cc} -std=c11 -D_GNU_SOURCE -g -O1 tests/gdb_steps.c -o "$t/steps" 2> /dev/null
+    notes=-
+    command -v rustc > /dev/null && rustc -g -C opt-level=2 tests/gdb.rs -o "$t/notes" 2> /dev/null && notes=$t/notes
+    out=$(timeout 400 python3 tests/gdb.py "$hp" "$t/cache" "$t/orders" "$t/steps" "$notes" 2>&1 || echo "it ended with $?")
+    check "into gdb from a halt, from a block and out of a pause, and on from there in the program's lines; when gdb ends the program goes on ($out)" '[ -z "$out" ]'
+    [ "$notes" != - ] || skip "steps in gdb from a halt in Rust (no rustc)"
 else
     skip "into gdb from the map (no gdb, no python3, or no compiler)"
 fi
@@ -2518,7 +2522,7 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
         out=$(timeout -s INT 400 python3 tests/halts.py "$att" "$t/cache" attached 2>&1 || echo "it ended with $?")
         check "attach: halted at what happens in memory, too ($out)" '[ -z "$out" ]'
         if command -v gdb > /dev/null; then
-            out=$(timeout -s INT 200 python3 tests/gdb.py "$att" "$t/cache" - cannot attached_to 2>&1 || echo " it ended with $?")
+            out=$(timeout -s INT 200 python3 tests/gdb.py "$att" "$t/cache" - - - cannot attached_to 2>&1 || echo " it ended with $?")
             check "attach: no debugger is let into a program attached to, asked or not; and the rights to attach aren't taken for gdb's ($out)" '[ -z "$out" ]'
         else
             skip "attach: that no debugger is let in (no gdb)"
