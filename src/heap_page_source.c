@@ -106,6 +106,12 @@ String8 Source_CallPlace(Arena *arena, Proc *p, Mappings maps, u64 pc, String8 *
     return Str8F(arena, "in %.*s", Str8Expand(function));
 }
 
+String8 Source_CallsMissing(Stack const *stack) {
+    return stack->cut              ? Str8Lit("who called that couldn't be found")
+           : !Stack_IsWhole(stack) ? Str8Lit("the calls further out aren't kept")
+                                   : Str8(0, 0);
+}
+
 void Map_HaltPage(Map *map, Proc *p, Arena *arena, HaltRow const *rows, u32 count, String8 why, Stack const *stack,
                   Stack const *before, String8 gdb, String8 *text, String8 *spans) {
     enum {
@@ -129,6 +135,9 @@ void Map_HaltPage(Map *map, Proc *p, Arena *arena, HaltRow const *rows, u32 coun
                 Pen_Put(&pen, place, 0)->note = path;
                 Pen_Newline(&pen);
             }
+            String8 missing = both[s]->nframes <= CALLS ? Source_CallsMissing(both[s]) : Str8(0, 0);
+            if (missing.size)
+                Pen_Line(&pen, missing, Paint_Comment);
         }
         Pen_Newline(&pen);
     }

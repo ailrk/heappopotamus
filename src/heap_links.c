@@ -93,10 +93,12 @@ void Links_Is(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
     if (said)
         return;
     u32 before = 0, of_runtime = 0;
+    b32 cut = count > 0;
     for (u32 i = 0; i < count; i++) {
         Chunk const *c = &look->chunks[its[i]];
         of_runtime += c->allocator != 0;
         before += !c->allocator && c->born_ns == BORN_BEFORE;
+        cut = cut && !c->allocator && look->model && Model_Stack(look->model, c->stack).cut;
     }
     OutStr(o, Str8Lit("none\t"));
     /* (no chunk is known in a runtime's type, however many objects it has: that says nothing of their being alive) */
@@ -106,6 +108,7 @@ void Links_Is(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
               : !count && !runtimes            ? Str8Lit("no one place in the source is known of this")
               : of_runtime == count            ? Str8Lit("which line made it isn't known here")
               : before == count                ? Str8Lit("it was there before heappopotamus looked")
+              : cut                            ? Str8Lit("who asked for it couldn't be found")
                                                : Str8Lit("no line is known: built without debug info"));
 }
 
@@ -215,6 +218,8 @@ internal u32 types_there(TypeBox const *types, u32 count, CodeLines const *of, A
     return n;
 }
 
+StaticAssert(TAP_FRAMES == 12, as_links_where_says);
+
 void Links_Where(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
     Look const *look = Map_LookOf(map);
     usize more_at = OutString(o).size;
@@ -262,10 +267,14 @@ void Links_Where(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
             }
             if (!any && (file || from.any || from.known.file)) {
                 b32 code = file || from.any || from.known.code || from.known.named_there || from.moved;
+                b32 since = from.before && Proc_Attached(p);
                 OutF(o, "\nnone\t%u\t%s", n,
-                     !code              ? "no code from these lines is in this program"
-                     : Proc_Attached(p) ? "none known from here (attached: some callers are missing)"
-                                        : "nothing alive from here");
+                     !code         ? "no code from these lines is in this program"
+                     : from.unsure ? "none known from here (some callers aren't known)"
+                     : from.far    ? since ? "nothing from here since attaching (up to 12 calls out)"
+                                           : "nothing alive from here (up to 12 calls out)"
+                     : since       ? "nothing from here since attaching"
+                                   : "nothing alive from here");
             }
         }
         ScratchRelease(t);

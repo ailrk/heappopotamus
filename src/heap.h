@@ -319,6 +319,8 @@ typedef struct {
     u32 nframes;
     b32 cut; /* it isn't whole: more callers, further out, couldn't be found for sure (heap_callers.h). None is missing between two */
 } Stack;
+/* are all of its callers in it? Not if it was cut, nor if it is as long as one can be: then its last name isn't who began it */
+b32 Stack_IsWhole(Stack const *stack);
 
 typedef struct {
     u64 events, allocs, frees;

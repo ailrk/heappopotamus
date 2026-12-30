@@ -882,6 +882,10 @@ Chunk *Model_Mapped(Model *m, Arena *arena, u32 *count) {
     return out;
 }
 
+b32 Stack_IsWhole(Stack const *stack) {
+    return !stack->cut && stack->nframes < TAP_FRAMES;
+}
+
 Stack Model_Stack(Model *m, u32 id) {
     model_lock(m);
     Stack s = id < m->stacks.count ? m->stacks.stacks[id] : (Stack){ 0 };

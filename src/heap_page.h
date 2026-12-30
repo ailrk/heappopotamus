@@ -238,6 +238,8 @@ void Panel_Declaration(Pen *pen, String8 text, u32 first, u32 marked);
 
 /* where a call was made: the file and line, or the function and how far in it */
 String8 Source_CallPlace(Arena *arena, Proc *p, Mappings maps, u64 pc, String8 *path, u32 *line);
+/* what stands under the last of a stack's calls where it isn't whole; empty: it is */
+String8 Source_CallsMissing(Stack const *stack);
 
 /* ---- heap_page_read.c ---- */
 

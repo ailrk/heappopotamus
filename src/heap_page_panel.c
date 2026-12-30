@@ -243,20 +243,24 @@ internal b32 panel_allocated(Pen *pen, Map *map, Proc *p, Model *model, i64 chun
     } else {
         Pen_Line(pen, Str8Lit("its line is not known: no debug info there (cc -g)"), Paint_Comment);
     }
-    for (u32 i = at + 1; i < stack.nframes && i <= at + CALLERS; i++) {
+    b32 began = Str8Match(site, Str8Lit("main"));
+    u32 up = at + 1;
+    for (; up < stack.nframes && up <= at + CALLERS && !began; up++) {
         String8 caller_path;
         u32 caller_line;
-        Symbol sym = Proc_Symbol(p, look->maps, stack.frames[i] - 1, arena);
+        Symbol sym = Proc_Symbol(p, look->maps, stack.frames[up] - 1, arena);
         if (!sym.name.size)
             break;
-        String8 caller = Source_CallPlace(arena, p, look->maps, stack.frames[i], &caller_path, &caller_line);
+        String8 caller = Source_CallPlace(arena, p, look->maps, stack.frames[up], &caller_path, &caller_line);
         String8 in = Str8Lit("in ");
         if (Str8HasPrefix(caller, in))
             caller = Str8Skip(caller, in.size); /* no line: the function alone */
         Pen_Line(pen, Str8F(arena, "called from %.*s", Str8Expand(caller)), Paint_Comment);
-        if (Str8Match(sym.name, Str8Lit("main")))
-            break;
+        began = Str8Match(sym.name, Str8Lit("main"));
     }
+    String8 missing = up == stack.nframes && !began ? Source_CallsMissing(&stack) : Str8(0, 0);
+    if (missing.size)
+        Pen_Line(pen, missing, Paint_Comment);
     return line != 0;
 }
 

@@ -1516,6 +1516,10 @@ fi
 # where chunks come from in the source, and which come from a line: the functions put into others, the callers, what only wraps malloc
 if ${CC:-cc} -std=gnu11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/code.c $globals_srcs -rdynamic -ldl -lm \
     -lpthread -lz -lzstd $(pkg-config --cflags --libs libbpf) -o "$t/code" 2> "$t/code.err"; then
+    if ${CC:-cc} -g -w -O1 "$PWD/tests/links_deep.c" -o "$t/links_deep" 2>> "$t/code.err"; then
+        out=$(timeout 60 python3 tests/links_deep.py "$hp" "$t/links_deep" "$PWD/tests/links_deep.c" 2>&1)
+        check "links: where blocks may come from further out than calls are kept, that is said ($out)" '[ -z "$out" ]'
+    fi
     for flags in "-O0" "-O2" "-O2 -gdwarf-4"; do
         if ${CXX:-c++} -g -std=c++17 -w $flags "$PWD/tests/code_from.cc" -o "$t/code_from" 2>> "$t/code.err"; then
             out=$(HEAPPOPOTAMUS_TAP=$(realpath "$dist/libheappopotamus.so") ASAN_OPTIONS=detect_leaks=0 python3 tests/code.py "$t/code" "$t/code_from" "$PWD/tests/code_from.cc" 2>&1)

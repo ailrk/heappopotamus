@@ -26,6 +26,9 @@ typedef struct {
     u32 stack_count;
     b32 any;
     b32 moved;       /* the lines are another's now: it is the function of that name, elsewhere in the file */
+    b32 unsure;      /* of some blocks not all callers are known: any may have come by the lines, too */
+    b32 far;         /* as many are kept of each as there is room for (TAP_FRAMES), and some had more than that */
+    b32 before;      /* some were there before anybody looked: of those no caller is */
     CodeKnown known; /* asked only if there is none, or a name was given */
 } CodeFrom;
 void Code_From(Look const *look, Proc *p, CodeLines const *of, Arena *arena, CodeFrom *out);

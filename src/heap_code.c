@@ -177,6 +177,7 @@ void Code_From(Look const *look, Proc *p, CodeLines const *of, Arena *arena, Cod
         StackPlace all[DEEP];
         Stack stack = Model_Stack(look->model, id);
         u32 deep = stack_places(look, p, &stack, t.arena, all);
+        out->before = out->before || !stack.nframes;
         b32 nearer = b_false;
         for (u32 k = 0; k < deep && !out->by[id]; k++) {
             if (is_asked(&asked, &all[k].is)) {
@@ -184,6 +185,10 @@ void Code_From(Look const *look, Proc *p, CodeLines const *of, Arena *arena, Cod
                 out->any = b_true;
             }
             nearer = nearer || (all[k].is.own && !all[k].wrapper);
+        }
+        if (stack.nframes && !Stack_IsWhole(&stack)) {
+            out->unsure = out->unsure || stack.cut || !nearer;
+            out->far = b_true;
         }
     }
     ScratchRelease(t);
