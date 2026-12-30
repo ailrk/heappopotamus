@@ -26,11 +26,17 @@ internal String8 last_name(String8 in) {
     return dot == STR8_NOT_FOUND || dot + 1 == in.size ? in : Str8Skip(in, dot + 1);
 }
 
-/* a runtime's file as addresses have it: GHC says `./Shop/Cart.hs`, and where that begins isn't known */
-internal String8 plain_file(String8 file) {
-    while (Str8HasPrefix(file, Str8Lit("./")))
-        file = Str8Skip(file, 2);
-    return file;
+/* a runtime's file as addresses have it, without `.` and `..`: GHC says `./Shop/Cart.hs`, Python `/home/me/tools/../shop.py`. One whose
+ * beginning isn't known has no `/` in front. Empty: it is none, but `<string>` or what was built into the runtime */
+internal String8 plain_file(Arena *arena, String8 file) {
+    if (!Types_IsFile(file))
+        return Str8(0, 0);
+    b32 whole = file.str[0] == '/';
+    while (!whole && (Str8HasPrefix(file, Str8Lit("./")) || Str8HasPrefix(file, Str8Lit("../"))))
+        file = Str8Skip(file, Str8FindByte(file, '/') + 1);
+    String8 plain = Str8PathResolve(arena, Str8(0, 0), file);
+    /* (more `..` than there are folders: as it is said) */
+    return !plain.size ? file : whole ? Str8F(arena, "/%.*s", Str8Expand(plain)) : plain;
 }
 
 /* a page's cell is of one chunk: its key says which, `...@ADDRESS`. Only if the box has it */
@@ -64,7 +70,11 @@ void Links_Is(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
     for (u32 i = 0; i < line_count; i++)
         if (Str8Match(lines[i].id, id)) {
             HeapPlace const *at = lines[i].at;
-            file_say(o, b_true, plain_file(at->file), at->line, last_name(at->in));
+            String8 file = plain_file(arena, at->file);
+            if (file.size)
+                file_say(o, b_true, file, at->line, last_name(at->in));
+            else
+                OutStr(o, Str8Lit("none\tthis code is in no file"));
             return;
         }
     u32 *its, count = Map_ChunksIn(map, p, arena, id, &its);
@@ -140,11 +150,15 @@ internal void box_say(Boxes *to, u32 n, String8 id, f64 share, b32 through, b32 
 
 /* of what a runtime made: its lines' boxes. Is the file one that it names? */
 internal b32 runtime_lines(LineBox const *lines, u32 count, CodeLines const *of, u32 n, Boxes *to, b32 *any) {
+    ArenaTemp t = ScratchGet(0, 0);
+    u8 *there = PushArray(t.arena, u8, count + 1); /* is it of that file? */
     b32 file = b_false, named = b_false, several = b_false;
     String8 elsewhere = { 0 };
     for (u32 i = 0; i < count; i++) {
         HeapPlace const *at = lines[i].at;
-        if (!Code_SameFile(plain_file(at->file), of->file))
+        String8 its = plain_file(t.arena, at->file);
+        there[i] = its.size && Code_SameFile(its, of->file);
+        if (!there[i])
             continue;
         file = b_true;
         if (!of->name.size || !Str8Match(last_name(at->in), of->name))
@@ -158,10 +172,9 @@ internal b32 runtime_lines(LineBox const *lines, u32 count, CodeLines const *of,
     b32 moved = of->line1 > of->line0 && !named && elsewhere.size && !several;
     for (u32 i = 0; i < count; i++) {
         HeapPlace const *at = lines[i].at;
-        b32 here = Code_SameFile(plain_file(at->file), of->file) &&
-                   (moved ? Str8Match(at->in, elsewhere)
-                          : !of->line0 || (at->line >= of->line0 && at->line <= of->line1 &&
-                                           (!named || Str8Match(last_name(at->in), of->name))));
+        b32 here = there[i] && (moved ? Str8Match(at->in, elsewhere)
+                                      : !of->line0 || (at->line >= of->line0 && at->line <= of->line1 &&
+                                                       (!named || Str8Match(last_name(at->in), of->name))));
         b32 said = b_false; /* (a line that makes several types is there for each) */
         for (u32 k = 0; here && k < i && !said; k++)
             said = Str8Match(lines[k].id, lines[i].id);
@@ -170,6 +183,7 @@ internal b32 runtime_lines(LineBox const *lines, u32 count, CodeLines const *of,
         box_say(to, n, lines[i].id, 1, b_false, moved);
         *any = b_true;
     }
+    ScratchRelease(t);
     return file;
 }
 
@@ -270,6 +284,6 @@ void Links_Paths(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
     for (u32 i = 0; i < said; i++) {
         u32 at = (u32)((u64)i * all / said);
         OutStr(o, Str8Lit("\n"));
-        OutField(o, at < count ? files[at] : plain_file(named[at - count]));
+        OutField(o, at < count ? files[at] : plain_file(arena, named[at - count]));
     }
 }

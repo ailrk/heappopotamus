@@ -2141,11 +2141,15 @@ u32 Types_FilesNamed(Map const *map, String8 const **out) {
     return map->types ? map->types->file_count : 0;
 }
 
+b32 Types_IsFile(String8 named) {
+    return named.size && named.str[0] != '<';
+}
+
 /* those that are named now, beside the ones before */
 internal void files_named(Map *map, TypesKept *k) {
     for (u32 i = 0; i < k->all_made.count; i++) {
         HeapPlace const *at = &k->all_made.places[i];
-        b32 known = !at->line || !at->file.size || k->file_count == FILES_NAMED;
+        b32 known = !at->line || !Types_IsFile(at->file) || k->file_count == FILES_NAMED;
         for (u32 f = k->file_count; f-- > 0 && !known;)
             known = Str8Match(k->files[f], at->file);
         if (known)

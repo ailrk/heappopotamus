@@ -2202,6 +2202,8 @@ if [ -x "$dist/toy-hs-types-map" ] && command -v python3 > /dev/null &&
     check "found: in a Haskell heap by the object and its field ($out)" '[ -z "$out" ]'
     out=$(python3 tests/by_line.py "$hp" "$dist/toy-hs-types" "$dist/toy-hs-types-map" "$(command -v python3)" 2>&1)
     check "by call site: a runtime's objects by module and line, the same boxes without debug info ($out)" '[ -z "$out" ]'
+    out=$(timeout 60 python3 tests/links_lines.py "$hp" hs/Types.hs:43 "$dist/toy-hs-types-map" 2>&1)
+    check "links: haskell: each line's box is that line, and leads there and back ($out)" '[ -z "$out" ]'
 elif [ -s "$t/ghc-told.err" ] && grep -q "error" "$t/ghc-told.err"; then
     check "haskell: who made it: the test's reader is built ($(grep -m1 error "$t/ghc-told.err"))" false
 else
@@ -2233,6 +2235,9 @@ section=python
 if command -v python3 > /dev/null && python3 -c 'import sys; sys.exit(not (3, 12) <= sys.version_info < (3, 15))'; then
     out=$(python3 tests/py_types.py "$hp" "$(command -v python3)" 2>&1)
     check "python by type: each class, how many, and what they hold ($out)" '[ -z "$out" ]'
+    # (started by a path with `..` in it, which no other map would know its file by)
+    out=$(timeout 60 python3 tests/links_lines.py "$hp" /toys/orders.py:14 "$(command -v python3)" -X tracemalloc toys/../toys/orders.py 2>&1)
+    check "links: python: each line's box is that line, and leads there and back ($out)" '[ -z "$out" ]'
     out=$(python3 tests/py_refs.py "$hp" "$(command -v python3)" 2>&1)
     check "python by address: a line is a reference, no letters, hashes or leftovers that read like an address ($out)" '[ -z "$out" ]'
     out=$(python3 tests/chosen.py "$hp" "$(command -v python3)" tests/chosen_hub.py 2>&1)

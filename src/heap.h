@@ -1296,6 +1296,7 @@ typedef struct {
 u32 Types_DeclaredBoxes(Map *map, Proc *p, Arena *arena, TypeBox **out);
 /* the files that a runtime has named so far as those its objects are made in: only ever more */
 u32 Types_FilesNamed(Map const *map, String8 const **out);
+b32 Types_IsFile(String8 named); /* no: `<string>`, `<frozen importlib._bootstrap>` */
 /* the boxes right under the program's in the last build (call sites, or regions and mappings): their
  * ids, their names as the map shows them and their kinds; how many */
 u32 Map_Tops(Map *map, Arena *arena, String8 **ids, String8 **names, String8 **kinds);
