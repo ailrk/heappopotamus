@@ -5,6 +5,19 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+### New
+
+- **From a halt into gdb, `next` and `step` go on in your own lines**, without a step
+  through heappopotamus' own code first.
+
+### Fixed
+
+- Haskell: on a busy machine a type could stand with `x0` though its objects lived, if the
+  program collected all of its heap just as heappopotamus read it.
+- By type, an object that you chose keeps its box when others of its type come and go, or
+  a collector moves it. Of a type with more than 5,000 the box was gone as soon as the
+  object was counted in another thousand, and its page said so, though it still lived.
+
 ## 0.6.0
 
 ### New
@@ -106,8 +119,6 @@ By type:
   Paths and names of files are texts also where the library has no debug info.
 - .NET and Java: a program that allocates without a pause was missed at about every
   second look.
-- Haskell: on a busy machine a type could stand with `x0` though its objects lived, if the
-  program collected all of its heap just as heappopotamus read it.
 - Python with `PYTHONMALLOC=debug` and Haskell with `--nonmoving-gc`: some sizes went past
   an object's end.
 - An object you follow is shown in its own place, also in a type with more than 5,000 of
@@ -136,9 +147,6 @@ Everywhere:
   as heappopotamus read it.
 - A script that starts the program in its place: now and then it wasn't said that the map is
   the program's, if that one was there before heappopotamus had looked for the first time.
-- By type, an object that you chose keeps its box when others of its type come and go, or
-  a collector moves it. Of a type with more than 5,000 the box was gone as soon as the
-  object was counted in another thousand, and its page said so, though it still lived.
 
 ## 0.5.0
 
