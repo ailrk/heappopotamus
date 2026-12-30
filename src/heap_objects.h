@@ -15,6 +15,7 @@ typedef struct {
     u64 addr, mark, when;
     String8 says;
     u32 slot, size;
+    u32 said;    /* the thousand that its id says: where it was seen first */
     b32 perhaps; /* once nobody could say whether it is still the one it was (Same_Perhaps) */
 } ObjectBox;
 
@@ -38,17 +39,35 @@ typedef struct {
     u64 asked_ms, cost_ms;
 } OpenType;
 
+/* A box that the reader is with: chosen, or read in the editor. It keeps its id in whichever thousand its object is counted now */
+typedef struct {
+    b32 is;
+    u64 key_hash, serial;
+    u32 said, group; /* the thousand its id says, and the one it is in; 0: the type shows all */
+    b32 left;        /* it was in that no more, and is still alive: here, and where it is counted it comes back */
+    b32 placed;      /* (and `group` is where that is) */
+    u64 addr, mark, when, block, look;
+} WithBox;
+
 typedef struct {
     OpenType types[OPEN_TYPES];
-    u64 next; /* the next box's serial: one count for all types, so that no id is ever given to another object */
+    WithBox with[2]; /* the chosen one, and the one that is read */
+    u64 next;        /* the next box's serial: one count for all types, so that no id is ever given to another object */
 } OpenTypes;
 
 /* the objects of a type, read anew if it is time (from: 0, the program is gone, they are as they were); 0: they never could be read. count: so many it has, by the count of the types */
 OpenType *Objects_Of(OpenTypes *open, TypeSource const *from, String8 key, u32 group, u64 count, u64 look, u64 build);
+/* its object has its box in another thousand by now: this one is nobody's */
+b32 Objects_Moved(ObjectBox const *box);
 b32 Objects_Quiet(OpenType const *of, u64 serial);
 /* of a box's id: its type's key, its serial, and which thousand (0: the type shows all); empty: it is no box's */
 String8 Objects_KeyOf(String8 id, u64 *serial, u32 *group);
-String8 Objects_Id(Arena *arena, OpenType const *of, u64 serial);
+String8 Objects_Id(Arena *arena, OpenType const *of, ObjectBox const *box);
+/* the reader is with this one now; key empty: with none */
+void Objects_With(OpenTypes *open, u32 way, String8 key, u64 serial, u32 group);
+/* Its type shows other thousands now than when it was read, or none any more; or it had left already: is it still alive? Then it is
+ * `left` */
+void Objects_Leave(OpenTypes *open, u32 way, TypeSource const *from, String8 key, u64 look);
 /* an object's box by its id: 0, it isn't there (any more) */
 /* are the objects shown of which a box's id says it is one? */
 b32 Objects_Open(OpenTypes const *open, String8 id);

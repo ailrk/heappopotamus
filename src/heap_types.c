@@ -1484,6 +1484,8 @@ internal u32 near_boxes(Build const *b, u8 const *said, Visible const *vis, u32 
         String8 id = q ? vis->read : vis->sel;
         ObjectId object;
         with[q] = Objects_KeyOf(id, &serial, &group[q]);
+        if (with[q].size && k->open.with[q].is && k->open.with[q].serial == serial)
+            group[q] = k->open.with[q].group; /* (it may be counted in another by now than its id says) */
         if (!with[q].size && Types_ObjectOf(id, &object)) {
             with[q] = object.key;
             group[q] = k->with[q].hash == Str8Hash(id) ? k->with[q].group : 0;
@@ -1541,8 +1543,9 @@ internal void place_node(TNode *nd, TNode const *box, Places const *at, u32 slot
 }
 
 /* The thousand of a type that the object at an address is in, from 1: they are counted as they lie in memory. 0: it isn't found there, or a
- * collection came since `when`, and it may be another's address by now */
-internal u32 thousand_of(TypeSource const *from, String8 key, u64 count, u64 addr, u64 when) {
+ * collection came since `when`, and it may be another's address by now. mark: it is known just now that no other of the type has this one:
+ * then it is that one, too, after a collection; 0: that isn't known */
+internal u32 thousand_of(TypeSource const *from, String8 key, u64 count, u64 addr, u64 when, u64 mark) {
     ArenaTemp t = ScratchGet(0, 0);
     HeapObject *its = PushArray(t.arena, HeapObject, OPEN_GROUP);
     u32 lo = 0, hi = (u32)Min((count + OPEN_GROUP - 1) / OPEN_GROUP, (u64)THOUSANDS_MOST);
@@ -1556,7 +1559,8 @@ internal u32 thousand_of(TypeSource const *from, String8 key, u64 count, u64 add
     /* (and whoever says them in another order is not believed) */
     u32 got = Source_Values(from, t.arena, key, (u64)lo * OPEN_GROUP, OPEN_GROUP, its), found = 0;
     for (u32 i = 0; i < got && !found; i++)
-        found = its[i].addr == addr && its[i].when == when ? lo + 1 : 0;
+        found = its[i].when == when ? its[i].addr == addr : mark && its[i].mark == mark;
+    found = found ? lo + 1 : 0;
     ScratchRelease(t);
     return found;
 }
@@ -1585,10 +1589,48 @@ internal void followed_find(TypesKept *k, TypeSource const *from, Visible const 
             it->addr = now.addr;
             it->when = now.when;
             if (splits(k, is))
-                it->group = thousand_of(from, object.key, is->count, now.addr, now.when);
+                it->group = thousand_of(from, object.key, is->count, now.addr, now.when, now.mark);
         }
         ScratchRelease(t);
     }
+}
+
+/* The boxes the reader is with, those of the objects in followed_find among them */
+internal void boxes_with(TypesKept *k, Visible const *vis) {
+    for (u32 q = 0; q < 2; q++) {
+        String8 id = !vis ? Str8(0, 0) : q ? vis->read : vis->sel;
+        u64 serial = 0;
+        u32 group = 0;
+        String8 key = Objects_KeyOf(id, &serial, &group);
+        ObjectId object;
+        if (!key.size && k->with[q].boxed && Types_ObjectOf(id, &object))
+            key = object.key, serial = k->with[q].serial, group = k->with[q].group;
+        Objects_With(&k->open, q, key, serial, group);
+    }
+}
+
+/* Those that aren't where they were: in which thousand they are now. before: also those whose type shows thousands since, or no more, or
+ * fewer. True: one was found */
+internal b32 boxes_place(TypesKept *k, TypeSource const *from, b32 before, u64 look) {
+    b32 any = b_false;
+    for (u32 q = 0; q < 2; q++) {
+        WithBox *with = &k->open.with[q];
+        if (!with->is || !row_known(k, with->key_hash))
+            continue;
+        HeapType const *is = &k->rows[*row_slot(k, with->key_hash) - 1].is;
+        b32 many = splits(k, is);
+        b32 shown = many ? with->group && (u64)(with->group - 1) * OPEN_GROUP < is->count : !with->group;
+        if (before && (with->left ? with->look != look : !shown))
+            Objects_Leave(&k->open, q, from, is->key, look);
+        if (with->left && !with->placed) {
+            u32 group = many ? thousand_of(from, is->key, is->count, with->addr, with->when, with->mark) : 0;
+            if (group || !many) /* (else it moved in between: at the next look again) */
+                with->placed = b_true, with->group = group, any = b_true;
+        }
+        if (k->with[q].boxed && k->with[q].serial == with->serial)
+            k->with[q].group = with->group;
+    }
+    return any;
 }
 
 /* ---- the lines of the chosen object (heap_chosen.c) ---- */
@@ -1642,7 +1684,7 @@ internal u32 end_node(TypesKept const *k, Build const *b, LineEnd const *end) {
         ObjectBox const *one = of->keep && of->answered && Str8Match(of->key, end->key)
                                    ? Objects_At(of, end->addr, end->mark, end->when)
                                    : 0;
-        box = one ? node_by_id(b, N_Box, Objects_Id(t.arena, of, one->serial)) : ~0u;
+        box = one ? node_by_id(b, N_Box, Objects_Id(t.arena, of, one)) : ~0u;
     }
     ScratchRelease(t);
     if (in == ~0u || box != ~0u)
@@ -1721,7 +1763,7 @@ void Map_Further(Map *map, Proc *p) {
             HeapType const *is = row_known(k, hash) ? &k->rows[*row_slot(k, hash) - 1].is : 0;
             u32 was = end->group;
             b32 asks = is && splits(k, is);
-            end->group = asks ? thousand_of(&from, end->key, is->count, end->addr, end->when) : 0;
+            end->group = asks ? thousand_of(&from, end->key, is->count, end->addr, end->when, 0) : 0;
             end->placed = look + 1;
             c->fresh = c->fresh || end->group != was;
             left -= asks;
@@ -1755,8 +1797,12 @@ internal NearNow near_make(TypesKept *k, Build *b, Look const *look, Memory *mem
     ArenaTemp t = ScratchGet(&arena, 1);
     TypeSource from = { 0 };
     b32 asks = memory->live && look->alive && Source_Of(look, memory->live, t.arena, &from) && from.values;
-    if (!b->by_site)
+    if (!b->by_site) {
         followed_find(k, asks ? &from : 0, vis, look->serial);
+        boxes_with(k, vis);
+        if (asks)
+            boxes_place(k, &from, b_true, look->serial);
+    }
     u32 at[OPEN_TYPES], n = near_boxes(b, said, vis, N_Type, OPEN_TYPES, at);
     k->builds++;
     u64 thousands = 0;
@@ -1797,13 +1843,24 @@ internal NearNow near_make(TypesKept *k, Build *b, Look const *look, Memory *mem
             room--, now.node[now.count] = at[i], now.of[now.count++] = of;
     }
     MemCopy(k->split, split, sizeof(split));
-    u32 in[OPEN_TYPES], groups = room ? near_boxes(b, 0, vis, N_Thousand, room, in) : 0;
-    for (u32 i = 0; i < groups; i++) {
-        TNode const *box = &b->tree[in[i]];
-        HeapType const *is = &k->rows[box->type].is;
-        OpenType *of = Objects_Of(&k->open, asks ? &from : 0, is->key, box->line0, is->count, look->serial, k->builds);
-        if (of)
-            now.node[now.count] = in[i], now.of[now.count++] = of;
+    u32 types = now.count;
+    for (u32 way = 0; way < 2; way++) {
+        u32 in[OPEN_TYPES], groups = room ? near_boxes(b, 0, vis, N_Thousand, room, in) : 0;
+        now.count = types;
+        for (u32 i = 0; i < groups; i++) {
+            TNode const *box = &b->tree[in[i]];
+            HeapType const *is = &k->rows[box->type].is;
+            OpenType *of =
+                Objects_Of(&k->open, asks ? &from : 0, is->key, box->line0, is->count, look->serial, k->builds);
+            if (of)
+                now.node[now.count] = in[i], now.of[now.count++] = of;
+        }
+        /* (one that the reader is with is in another thousand by now: that one is shown, at this very look) */
+        if (way || b->by_site || !asks || !boxes_place(k, &from, b_false, look->serial))
+            break;
+        k->builds++;
+        for (u32 i = 0; i < types; i++)
+            now.of[i]->used = k->builds;
     }
     for (u32 i = 0; i < now.count; i++) {
         OpenType const *of = now.of[i];
@@ -1812,8 +1869,10 @@ internal NearNow near_make(TypesKept *k, Build *b, Look const *look, Memory *mem
         box->opened = b_true;
         for (u32 q = 0; q < of->count; q++) {
             ObjectBox const *one = &of->boxes[q];
+            if (Objects_Moved(one))
+                continue;
             TNode *nd = box_node(b, now.node[i], N_Box);
-            nd->id = Objects_Id(arena, of, one->serial);
+            nd->id = Objects_Id(arena, of, one);
             /* (all in here are of the type: its name before each would only take the room of what tells them apart) */
             String8 says = one->says, type = k->rows[box->type].is.name;
             if (says.size > type.size + 1 && Str8HasPrefix(says, type) && says.str[type.size] == ' ')

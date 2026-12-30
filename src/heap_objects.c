@@ -8,6 +8,8 @@
 
 #include "heap_map.h"
 
+#define NO_BOX ~0ull /* the serial of a box whose object has it in another thousand by now */
+
 #define REST 10 /* read again after so many times what the last reading took */
 
 internal int serial_cmp(void const *a, void const *b, void *ctx) {
@@ -100,7 +102,53 @@ internal String8 box_says(Arena *arena, HeapObject const *of) {
     return out;
 }
 
-internal void objects_take(OpenTypes *open, OpenType *of, HeapObject const *objects, u64 const *blocks, u32 count) {
+/* One that the reader is with isn't where it was: is it still alive? (By the rules for one that is asked for by itself: never another) */
+internal void box_leaves(WithBox *with, OpenType const *of, ObjectBox const *box, TypeSource const *from, u64 look) {
+    ArenaTemp t = ScratchGet(0, 0);
+    HeapObject now = { 0 };
+    if (from->value_at && Source_ValueAt(from, t.arena, of->key, box->addr, box->mark, box->when, &now)) {
+        u64 block = Source_Block(from, &now);
+        if (Objects_Still(of, box, &now, block) == Same_Known) {
+            with->left = b_true;
+            with->placed = b_false;
+            with->addr = now.addr, with->mark = now.mark, with->when = now.when, with->block = block, with->look = look;
+        }
+    }
+    ScratchRelease(t);
+}
+
+/* The one that left, if this is it: of this very look, or in the same block as then. After a collection by its mark, which only it had
+ * when it was asked for at this look */
+internal WithBox *box_comes(OpenTypes *open, OpenType const *of, HeapObject const *it, u64 block, u64 look) {
+    for (u32 way = 0; way < ArrayCount(open->with); way++) {
+        WithBox *with = &open->with[way];
+        if (!with->is || !with->left || with->key_hash != of->key_hash)
+            continue;
+        if (with->when == it->when
+                ? with->addr == it->addr && with->block == block && (with->look == look || block > SAME_BEFORE)
+                : with->look == look && with->mark && with->mark == it->mark)
+            return with;
+    }
+    return 0;
+}
+
+/* it is here from now on, and nowhere else */
+internal void box_came(OpenTypes *open, OpenType const *to, u64 serial) {
+    for (u32 i = 0; i < OPEN_TYPES; i++) {
+        OpenType *of = &open->types[i];
+        for (u32 k = 0; k < of->count && of->keep && of != to; k++)
+            if (of->boxes[k].serial == serial)
+                of->boxes[k].serial = NO_BOX;
+    }
+    for (u32 way = 0; way < ArrayCount(open->with); way++)
+        if (open->with[way].is && open->with[way].serial == serial) {
+            open->with[way].left = b_false;
+            open->with[way].group = to->group;
+        }
+}
+
+internal void objects_take(OpenTypes *open, OpenType *of, TypeSource const *from, HeapObject const *objects,
+                           u64 const *blocks, u32 count, u64 at) {
     Arena *arena = of->in[of->cur ^ 1];
     ArenaTemp t = ScratchGet(&arena, 1);
     ArenaClear(arena);
@@ -111,20 +159,36 @@ internal void objects_take(OpenTypes *open, OpenType *of, HeapObject const *obje
     SameSaid said = { 0 };
     if (again)
         said = Same_Tell(t.arena, &of->look, &look, &of->learnt);
-    u64 *quiet = PushArrayNoZero(arena, u64, (usize)of->count + count + 1);
+    for (u32 way = 0; way < ArrayCount(open->with); way++)
+        for (u32 i = 0; i < of->count && open->with[way].is; i++)
+            if (of->boxes[i].serial == open->with[way].serial && (!again || said.left[i]))
+                box_leaves(&open->with[way], of, &of->boxes[i], from, at);
+    u64 *quiet = PushArrayNoZero(arena, u64, (usize)of->count + count + ArrayCount(open->with) + 1);
     u32 quiets = 0;
     of->unsure = again ? said.unsure : 0;
     for (u32 i = 0; i < count; i++) {
         ObjectBox *box = &boxes[i];
         ObjectBox const *was = again && said.was[i] >= 0 ? &of->boxes[said.was[i]] : 0;
+        if (was && was->serial == NO_BOX)
+            was = 0;
         *box = (ObjectBox){ .serial = was ? was->serial : open->next++,
                             .addr = objects[i].addr,
                             .mark = objects[i].mark,
                             .when = objects[i].when,
+                            .said = was ? was->said : of->group,
                             .size = objects[i].size,
                             .slot = was ? was->slot : ~0u,
                             .perhaps = was && (was->perhaps || said.how[i] == Same_Perhaps),
                             .says = box_says(arena, &objects[i]) };
+        WithBox const *with = box_comes(open, of, &objects[i], blocks[i], at);
+        if (with && with->serial != box->serial) {
+            quiet[quiets++] = box->serial; /* (the box it had here is this one: no other is gone) */
+            box->serial = with->serial;
+            box->said = with->said;
+            box->perhaps = b_false;
+        }
+        if (with)
+            box_came(open, of, box->serial);
         if (!again || said.how[i] == Same_Unsure)
             quiet[quiets++] = box->serial;
     }
@@ -161,9 +225,13 @@ OpenType *Objects_Of(OpenTypes *open, TypeSource const *from, String8 key, u32 g
     for (u32 i = 0; i < got; i++)
         blocks[i] = Source_Block(from, &objects[i]);
     if (got || !count) /* (none, though it has some: they couldn't be read just now, and those of before stay) */
-        objects_take(open, of, objects, blocks, got);
+        objects_take(open, of, from, objects, blocks, got, look);
     ScratchRelease(t);
     return of->answered ? of : 0;
+}
+
+b32 Objects_Moved(ObjectBox const *box) {
+    return box->serial == NO_BOX;
 }
 
 b32 Objects_Quiet(OpenType const *of, u64 serial) {
@@ -171,8 +239,8 @@ b32 Objects_Quiet(OpenType const *of, u64 serial) {
     return lo < of->quiet_count && of->quiet[lo] == serial;
 }
 
-String8 Objects_Id(Arena *arena, OpenType const *of, u64 serial) {
-    return Str8F(arena, "box/%llx.%x/%.*s", (unsigned long long)serial, of->group, Str8Expand(of->key));
+String8 Objects_Id(Arena *arena, OpenType const *of, ObjectBox const *box) {
+    return Str8F(arena, "box/%llx.%x/%.*s", (unsigned long long)box->serial, box->said, Str8Expand(of->key));
 }
 
 String8 Objects_KeyOf(String8 id, u64 *serial, u32 *group) {
@@ -186,10 +254,65 @@ String8 Objects_KeyOf(String8 id, u64 *serial, u32 *group) {
     return Str8Skip(rest, slash + 1);
 }
 
+/* the type, or the thousand of it, that has this box */
+internal OpenType const *open_with(OpenTypes const *open, String8 key, u64 serial, ObjectBox const **out) {
+    for (u32 i = 0; i < OPEN_TYPES && key.size && serial != NO_BOX; i++) {
+        OpenType const *of = &open->types[i];
+        for (u32 k = 0; of->keep && of->answered && k < of->count && Str8Match(of->key, key); k++)
+            if (of->boxes[k].serial == serial) {
+                *out = &of->boxes[k];
+                return of;
+            }
+    }
+    return 0;
+}
+
+void Objects_With(OpenTypes *open, u32 way, String8 key, u64 serial, u32 group) {
+    WithBox *with = &open->with[way];
+    u64 hash = Str8Hash(key);
+    if (key.size && with->is && with->key_hash == hash && with->serial == serial)
+        return;
+    ObjectBox const *box = 0;
+    OpenType const *of = open_with(open, key, serial, &box);
+    *with = (WithBox){ .is = key.size > 0,
+                       .key_hash = hash,
+                       .serial = serial,
+                       .said = box ? box->said : group,
+                       .group = of ? of->group : group };
+}
+
+void Objects_Leave(OpenTypes *open, u32 way, TypeSource const *from, String8 key, u64 look) {
+    WithBox *with = &open->with[way];
+    if (with->is && with->left) {
+        /* (a collection moved it again before it was found, or its thousand couldn't be read) */
+        ArenaTemp t = ScratchGet(0, 0);
+        HeapObject now = { 0 };
+        with->left = from->value_at && Source_ValueAt(from, t.arena, key, with->addr, with->mark, with->when, &now) &&
+                     (now.when || (with->block > SAME_BEFORE && Source_Block(from, &now) == with->block));
+        with->placed = b_false;
+        with->addr = now.addr, with->mark = now.mark, with->when = now.when, with->look = look;
+        ScratchRelease(t);
+        return;
+    }
+    for (u32 i = 0; i < OPEN_TYPES && with->is; i++) {
+        OpenType const *of = &open->types[i];
+        for (u32 k = 0; of->keep && of->answered && of->key_hash == with->key_hash && k < of->count; k++)
+            if (of->boxes[k].serial == with->serial)
+                box_leaves(with, of, &of->boxes[k], from, look);
+    }
+}
+
 /* the type, or the thousand of it, that a box's id is of; 0: it doesn't show its objects now */
 internal OpenType const *open_of(OpenTypes const *open, String8 id, u64 *serial) {
     u32 group = 0;
     String8 key = Objects_KeyOf(id, serial, &group);
+    ObjectBox const *box = 0;
+    OpenType const *has = open_with(open, key, *serial, &box);
+    if (has)
+        return has;
+    for (u32 way = 0; way < ArrayCount(open->with); way++)
+        if (open->with[way].is && open->with[way].serial == *serial)
+            group = open->with[way].group;
     for (u32 i = 0; i < OPEN_TYPES && key.size; i++) {
         OpenType const *of = &open->types[i];
         if (of->keep && of->answered && of->group == group && Str8Match(of->key, key))

@@ -134,6 +134,9 @@ Everywhere:
   as heappopotamus read it.
 - A script that starts the program in its place: now and then it wasn't said that the map is
   the program's, if that one was there before heappopotamus had looked for the first time.
+- By type, an object that you chose keeps its box when others of its type come and go, or
+  a collector moves it. Of a type with more than 5,000 the box was gone as soon as the
+  object was counted in another thousand, and its page said so, though it still lived.
 
 ## 0.5.0
 

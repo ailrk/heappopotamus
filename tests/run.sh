@@ -845,6 +845,8 @@ if command -v "$node" > /dev/null && reads node "$("$node" --version 2>/dev/null
     check "node: by type: worker threads, there from the beginning and begun later: what is in each one's heap ($out)" '[ -z "$out" ]'
     out=$(python3 tests/node_torn.py "$hp" "$(command -v "$node")" 2>&1)
     check "node: by type: values written while they are read, a text that leads to itself, an item that leads nowhere ($out)" '[ -z "$out" ]'
+    out=$(timeout 90 python3 tests/chosen_moves.py "$hp" "$(command -v "$node")" tests/chosen_moves.js 2>&1)
+    check "node: by type: a chosen object's box stays its own, in whichever thousand, wherever the collector moves it ($out)" '[ -z "$out" ]'
     out=$(python3 tests/node_lacks.py "$hp" "$(command -v "$node")" 2>&1)
     check "node: by type: a V8 that doesn't say one of the constants that are needed isn't read, and that is said ($out)" '[ -z "$out" ]'
 else
@@ -1984,6 +1986,12 @@ if command -v python3 > /dev/null && ${CC:-cc} -g -O1 tests/chosen_far.c -o "$t/
     check "c by type: a chosen object's line ends at the thousand its other end is in, also after others were freed ($out)" '[ -z "$out" ]'
 else
     skip "c by type: a chosen object's line into a thousand (no python3, or no compiler: $(head -1 "$t/chosen.err" 2> /dev/null))"
+fi
+if command -v python3 > /dev/null && ${CC:-cc} -g -O1 tests/chosen_box.c -o "$t/chosen_box" 2> "$t/chosen.err"; then
+    out=$(timeout 120 python3 tests/chosen_box.py "$hp" "$t/chosen_box" 2> /dev/null)
+    check "c by type: a chosen object's box stays its own in whichever thousand it is counted, and goes with it ($out)" '[ -z "$out" ]'
+else
+    skip "c by type: a chosen object's box from thousand to thousand (no python3, or no compiler: $(head -1 "$t/chosen.err" 2> /dev/null))"
 fi
 
 # chunks with the very same content, of a program that knows which it has
