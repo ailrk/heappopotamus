@@ -998,10 +998,15 @@ field by field:
   name (from the debug info), its caller's frame pointer, where it
   returns to. A thread is read where it waits in a system call; frames
   are followed by their frame pointers (`-fno-omit-frame-pointer`). So
-  are the call sites of an attached or probed program: they end in the
-  first library that keeps none (Rust's own, as some build it). On
-  arm64 some variables in clang's frames are not placed: those it counts
-  from the stack pointer.
+  are the call sites of an attached or probed program. Where a library
+  on the way keeps none, they may end there (Rust's own, as some build
+  it), or the function that called it is left out and its caller is
+  named instead: C++'s `new`, as some build it, so that a C++
+  program's chunks may stand under the wrong function. By type, the
+  one C++ program tried so was right, and so are the call sites of a
+  program that heappopotamus opened and needn't probe. On arm64 some
+  variables in clang's frames are not placed: those it counts from the
+  stack pointer.
 
 ## How it works
 
