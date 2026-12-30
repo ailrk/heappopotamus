@@ -17,8 +17,10 @@
  * does the walk (ends_at).
  *
  * All this happens within the program's malloc, where it may hold any lock. So nothing here waits for anybody: the loader is
- * asked under its lock (dl_iterate_phdr) only once, at the start, and later by _dl_find_object, which has none. Where the C
- * library lacks that (glibc before 2.35), code loaded later is backtrace's.
+ * asked under its lock (dl_iterate_phdr) only once, at the start, and later by _dl_find_object, which has none.
+ *
+ * One case still takes that lock: glibc before 2.35 has no _dl_find_object. There, code loaded later is backtrace's, and libgcc
+ * asks for its tables by dl_iterate_phdr.
  */
 
 #define _GNU_SOURCE
