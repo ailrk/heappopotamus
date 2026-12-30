@@ -360,6 +360,10 @@ it.
 It is not "leaked". A pointer is a guess here (a word that is an
 address in a chunk), and a register is not read: so a chunk may be held
 and read as not, and a stale word on a stack may hold one that is lost.
+In one rare case more chunks are held and read as not: while the main
+thread waits on a stack that lies within its own, a variable of one of
+its functions given to a signal handler or a coroutine. Such a stack is
+mostly a mapping or from `malloc`, and then this doesn't happen.
 Chunks lost together are counted only where nothing points: a dropped
 list or tree at its head, and what only a lost chunk points to not at
 all; two lost chunks that point to each other are counted at neither.

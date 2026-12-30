@@ -21,8 +21,11 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 - A program opened with heappopotamus could hang if it loaded a library in one thread and
   allocated or forked in another. With a glibc older than 2.35 it still can.
-- By call site, a lost chunk no longer counts as held because of an old word below the main
-  thread's stack, or because of what `malloc` itself has free.
+- By call site, more lost chunks are told as `not pointed to`. Old words below where the main
+  thread's stack ends just then no longer hold one.
+- Nor does what `malloc` itself has free, where its main heap is made of mappings: of 20,000
+  lost chunks 89 were told there, and now 19,490 are. In a program you attached to they may
+  still read as held.
 - Haskell: on a busy machine a type could stand with `x0` though its objects lived, if the
   program collected all of its heap just as heappopotamus read it.
 - By type, an object that you chose keeps its box when others of its type come and go, or
