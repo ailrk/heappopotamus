@@ -979,6 +979,12 @@ enum {
 };
 Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u64 each, u32 *count, WalkStats *stats);
 
+/* A thread's heap: it begins at a multiple of HEAP_SPAN, with heap_info. Its size, by the first HEAP_HEAD bytes at lo, if it is over
+ * by `end`; 0: there is none. *ar: the arena it is of */
+#define HEAP_SPAN MB(64) /* glibc's HEAP_MAX_SIZE on 64 bits */
+#define HEAP_HEAD 32
+u64 Heap_OfThread(u8 const *head, u64 lo, u64 end, u64 *ar);
+
 /* The first two words of a chunk that looks in use. malloc may keep it aside to give it out again (a tcache): then they are a
  * link and the program's tcache key, a random number that glibc (2.34 and later) makes for each process */
 typedef struct {

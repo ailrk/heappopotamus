@@ -177,6 +177,82 @@ internal b32 is_counted(Look const *look, u32 chunk) {
     return !rt || !rt->walk;
 }
 
+/* What of a mapping is no chunk's and still the program's own. The kernel makes one mapping of neighbours: a thread's stack and
+ * another's heap, a stack and a big block. A gap between chunks may as well be what an allocator has free, and the old words there
+ * would hold what is lost: so a thread's heap (glibc's) is left out whole, and elsewhere a gap has to be a big one */
+#define GAP_LEAST KB(64)
+
+typedef struct {
+    Look const *look;
+    Memory *memory;
+    Mapping const *in;
+    u64 at;                /* so far it was gone through */
+    u32 chunk;             /* the first that may lie beyond */
+    u64 asked, asked_size; /* where a thread's heap was looked for last, and how big it is (0: none) */
+} Rest;
+
+typedef struct {
+    u64 lo, hi;
+} Stretch;
+
+internal Rest rest_of(Look const *look, Memory *memory, Mapping const *in) {
+    u32 first = SortedFrom(look->chunks, look->count, addr, in->lo);
+    return (Rest){ look, memory, in, in->lo, first - (first > 0), ~0ull, 0 }; /* (the one before may reach into it) */
+}
+
+/* how far that is an allocator's which a chunk is in: the thread's heap, or as much as is known, the chunk */
+internal Stretch rest_taken(Rest *r, Chunk const *c) {
+    u64 lo = c->addr & ~(u64)(HEAP_SPAN - 1);
+    if (r->asked != lo) {
+        u8 head[HEAP_HEAD];
+        u8 *dst = head;
+        u32 want = sizeof(head), got = 0;
+        b32 late = b_false;
+        u64 arena;
+        r->memory->read(r->memory, &lo, &dst, &want, &got, &late, 1);
+        r->asked = lo;
+        r->asked_size = got == want ? Heap_OfThread(head, lo, lo + HEAP_SPAN, &arena) : 0;
+    }
+    u64 end = AlignUpPow2(c->addr + Max(c->size, 1ull), 8); /* (a pointer lies at a multiple of 8) */
+    if (c->addr < lo + r->asked_size)
+        return (Stretch){ lo, Max(lo + r->asked_size, end) };
+    return (Stretch){ c->addr, end };
+}
+
+/* The next part to look through; false: there is none. A stack's chunks are its frames as far as they are understood, and a
+ * pointer kept in a register is saved in a frame that is not (the C library's, as the program waits): they count as none here */
+internal b32 rest_next(Rest *r, Stretch *out) {
+    Look const *look = r->look;
+    u64 const hi = r->in->hi;
+    b32 of_brk = Str8Match(r->in->path, Str8Lit("[heap]"));
+    while (r->at < hi) {
+        b32 frames = b_false, theirs = of_brk;
+        Stretch taken = { hi, hi };
+        b32 none = r->at == r->in->lo; /* no chunk in all of it */
+        for (; r->chunk < look->count && look->chunks[r->chunk].addr < hi; r->chunk++) {
+            Chunk const *c = &look->chunks[r->chunk];
+            Runtime const *rt = c->allocator ? Look_RuntimeOf(look, c->allocator) : 0;
+            if (c->addr + Max(c->size, 1ull) <= r->at)
+                continue;
+            if (rt && rt->regions_first) {
+                frames = b_true;
+                continue;
+            }
+            taken = rest_taken(r, c);
+            theirs = theirs || (rt && rt->walk);
+            none = b_false;
+            break;
+        }
+        *out = (Stretch){ r->at, Clamp(r->at, taken.lo, hi) };
+        /* (what has a chunk in [heap] is malloc's alone, and so has a runtime that walks its heap the mapping for itself) */
+        r->at = theirs ? hi : Max(taken.hi, r->at);
+        u64 size = out->hi - out->lo;
+        if (size && (frames || none || (!theirs && size >= GAP_LEAST)))
+            return b_true;
+    }
+    return b_false;
+}
+
 u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, u64 *in_swap, SiteLink **links,
               u32 *link_count, HeldBy **held_by, Copies **copies) {
     u32 n = look->count;
@@ -278,9 +354,8 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, u64
         }
         done += count;
     }
-    /* what else may be written: the program's variables, its stacks, what it mapped for itself. Not a
-     * mapping that holds chunks (those were read), nor one that cannot be written (code, constants: an
-     * address of the heap is not in a file) */
+    /* what else may be written: the program's variables, its stacks, what it mapped for itself. Not the
+     * chunks (those were read), nor what cannot be written (code, constants: an address of the heap is not in a file) */
     for (u32 m = 0; m < look->maps.count; m++) {
         Mapping const *mp = &look->maps.maps[m];
         /* (nor the tap's ring, which is in the program too: every address malloc gave out is in it) */
@@ -291,23 +366,16 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, u64
             *all_read = b_false; /* (what it may hold is not known, so nothing can be told as held by nothing) */
             continue;
         }
-        /* A mapping with chunks was read chunk by chunk; but a stack's chunks are its frames as far as
-         * they are understood, and a pointer kept in a register is saved in a frame that is not (the
-         * C library's, as the program waits): a stack is looked through whole */
-        u32 first = SortedFrom(chunks, n, addr, mp->lo);
-        if (first < n && chunks[first].addr < mp->hi) {
-            Runtime const *rt = chunks[first].allocator ? Look_RuntimeOf(look, chunks[first].allocator) : 0;
-            if (!rt || !rt->regions_first)
-                continue;
-        }
-        for (u64 at = mp->lo; at < mp->hi; at += HELD_PIECE) {
-            ArenaClear(batch);
-            u32 len = (u32)Min((u64)HELD_PIECE, mp->hi - at), got = 0;
-            u8 *dst = PushArrayNoZero(batch, u8, len + 8);
-            b32 late = b_false;
-            Memory_ReadThere(memory, &pages, Maps_Own(mp), &at, &dst, &len, &got, &late, 1, in_swap);
-            held_mark(&h, dst, got, ~0u, 0, 0);
-        }
+        Stretch part;
+        for (Rest rest = rest_of(look, memory, mp); rest_next(&rest, &part);)
+            for (u64 at = part.lo; at < part.hi; at += HELD_PIECE) {
+                ArenaClear(batch);
+                u32 len = (u32)Min((u64)HELD_PIECE, part.hi - at), got = 0;
+                u8 *dst = PushArrayNoZero(batch, u8, len + 8);
+                b32 late = b_false;
+                Memory_ReadThere(memory, &pages, Maps_Own(mp), &at, &dst, &len, &got, &late, 1, in_swap);
+                held_mark(&h, dst, got, ~0u, 0, 0);
+            }
     }
     ArenaRelease(batch);
     Proc_PagesClose(&pages);

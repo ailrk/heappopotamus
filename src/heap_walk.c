@@ -44,10 +44,9 @@
 #define MMAPPED_LEAST  KB(128)
 #define TCACHE_CHUNK   0x290 /* tcache_perthread_struct: 64 counts of 2 bytes, 64 heads, and the header */
 #define TCACHE_BINS    64
-#define HEAP_MAX       MB(64) /* glibc's HEAP_MAX_SIZE on 64 bits */
-#define ARENA_FAST     16     /* offsetof(struct malloc_state, fastbinsY) */
-#define ARENA_TOP      96     /* offsetof(struct malloc_state, top) */
-#define ARENA_TOP_BARE 8      /* the same in glibc 2.44, which has no fastbins */
+#define ARENA_FAST     16 /* offsetof(struct malloc_state, fastbinsY) */
+#define ARENA_TOP      96 /* offsetof(struct malloc_state, top) */
+#define ARENA_TOP_BARE 8  /* the same in glibc 2.44, which has no fastbins */
 #define NFASTBINS      10
 /* The program stands still while its heaps are gone through, and as long again while what was found is noted: the newest heap of each
  * thread is read always, the main heap and the older ones, one after the other, until so much time is over. 0.7 s are some 10
@@ -525,20 +524,21 @@ internal u64 heap_end(Mappings maps, u32 i) {
     return hi;
 }
 
-/* A thread's heap at lo, a multiple of HEAP_MAX: its size, by its heap_info (its arena, the arena's heap before it, how much of
- * it is in use), and *ar the arena; 0 if there is none */
-internal u64 thread_heap(Proc *p, u64 lo, u64 end, u64 *ar) {
-    u8 head[32];
-    u8 *dst = head;
-    u32 want = sizeof(head), got = 0;
-    Proc_ReadMany(p, &lo, &dst, &want, &got, 1);
-    if (got != sizeof(head))
-        return 0;
+/* (by its heap_info: its arena, the arena's heap before it, how much of it is in use) */
+u64 Heap_OfThread(u8 const *head, u64 lo, u64 end, u64 *ar) {
     *ar = GetLE(head, 8);
     u64 before = GetLE(head + 8, 8), size = GetLE(head + 16, 8);
     /* (the arena is in its first heap, which has none before it) */
-    b32 sane = before ? !(before & (HEAP_MAX - 1)) && before != lo : *ar > lo && *ar < lo + 256;
-    return *ar && sane && size >= 4096 && size <= HEAP_MAX && lo + size <= end ? size : 0;
+    b32 sane = before ? !(before & (HEAP_SPAN - 1)) && before != lo : *ar > lo && *ar < lo + 256;
+    return *ar && sane && size >= 4096 && size <= HEAP_SPAN && lo + size <= end ? size : 0;
+}
+
+internal u64 thread_heap(Proc *p, u64 lo, u64 end, u64 *ar) {
+    u8 head[HEAP_HEAD];
+    u8 *dst = head;
+    u32 want = sizeof(head), got = 0;
+    Proc_ReadMany(p, &lo, &dst, &want, &got, 1);
+    return got == sizeof(head) ? Heap_OfThread(head, lo, end, ar) : 0;
 }
 
 /* does a thread's arena end at `at`, by its last two words? `size`: of the heap it is in */
@@ -555,7 +555,7 @@ internal u64 arena_top(Proc *p, u64 ar, b32 *fastbins) {
         b32 ok, there;
         u64 top = Rt_ReadWord(p, ar + at[i], &ok);
         *fastbins = at[i] == ARENA_TOP;
-        if (ok && top && !(top & 15) && Rt_ReadWord(p, top & ~(HEAP_MAX - 1), &there) == ar && there)
+        if (ok && top && !(top & 15) && Rt_ReadWord(p, top & ~(HEAP_SPAN - 1), &there) == ar && there)
             return top;
     }
     *fastbins = b_false;
@@ -760,11 +760,11 @@ Chunk *Heap_Walk(Proc *p, Mappings maps, Arena *arena, u64 each, u32 *count, Wal
         if (!m->anonymous) /* glibc may name its own mappings ([anon: glibc: malloc]) */
             continue;
 
-        /* threads' heaps, each at a multiple of HEAP_MAX: neighbours may be one mapping to the kernel, and big chunks may be
+        /* threads' heaps, each at a multiple of HEAP_SPAN: neighbours may be one mapping to the kernel, and big chunks may be
          * in it, too */
         u64 at = Max(m->lo, taken);
         b32 chained = m->hi - m->lo > HEADS_ALL;
-        for (u64 lo = AlignUpPow2(at, HEAP_MAX); lo + 4096 <= m->hi; lo += HEAP_MAX) {
+        for (u64 lo = AlignUpPow2(at, HEAP_SPAN); lo + 4096 <= m->hi; lo += HEAP_SPAN) {
             u64 ar, size = thread_heap(p, lo, heap_end(maps, i), &ar);
             if (!size)
                 continue;

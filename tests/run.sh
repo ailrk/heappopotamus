@@ -1317,6 +1317,14 @@ if command -v python3 > /dev/null; then
         out=$(python3 tests/held.py "$hp" "$t/toy-held" 2>&1)
         check "held: a site says how many of its chunks nothing points to, and none of what is held ($out)" '[ -z "$out" ]'
     fi
+    # and where a stack and what malloc has beside it are one mapping
+    if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer -o "$t/toy-held-beside" toys/held_beside.c -lpthread 2> /dev/null; then
+        out=$(python3 tests/held_beside.py "$hp" "$t/toy-held-beside" 2>&1)
+        case $? in
+        3) skip "held beside: no stack got a place beside malloc's mappings here" ;;
+        *) check "held: from a stack beside malloc's own, too, and a freed block there holds nothing ($out)" '[ -z "$out" ]' ;;
+        esac
+    fi
     # the map's own layers: memory, age, growing, on the toy whose doings are known
     out=$(python3 tests/layers.py "$hp" "$toy" 2>&1)
     check "layers: memory by the bytes, age by the birth, growing only where it grows ($out)" '[ -z "$out" ]'
