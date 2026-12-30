@@ -32,6 +32,7 @@
 #define _GNU_SOURCE
 #include "heap_gdb.h"
 #include "heap_halts.h"
+#include "heap_links.h"
 #include "heap_look.h"
 #include "heap_memory.h"
 #include "heap_search.h"
@@ -2028,7 +2029,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         b32 types = types_offered(s), typed = types && !Watch_Untyped(s->watch);
         char const *others = Proc_Attached(s->proc) ? "address site shape" : GRAINS;
         /* (can-halt: `halt` is understood; `:ask`, that it was running before, and others may wait for it) */
-        OutF(o, "\tlayout-given boxes-relative in-sight find lit can-halt%s\t%s%s%s",
+        OutF(o, "\tlayout-given boxes-relative in-sight find lit is where can-halt%s\t%s%s%s",
              Proc_Attached(s->proc) ? ":ask" : "", typed ? "type " : "", others, types && !typed ? " type" : "");
         /* and what can't be had, with what would make it possible */
         OutStr(o, types ? Str8Lit("\t") : Str8Lit("\ttype build the program with debug info (cc -g)"));
@@ -2170,6 +2171,12 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
     } else if (Str8Match(word, Str8Lit("find"))) {
         fields(arena, body, f, 2);
         serve_find(s, arena, (u32)Str8ToU64(f[0], 10), f[1], o);
+    } else if (Str8Match(word, Str8Lit("is"))) {
+        Links_Is(s->map, s->proc, arena, body, o);
+    } else if (Str8Match(word, Str8Lit("where"))) {
+        Links_Where(s->map, s->proc, arena, body, o);
+    } else if (Str8Match(word, Str8Lit("paths"))) {
+        Links_Paths(s->map, s->proc, arena, body, o);
     } else if (Str8Match(word, Str8Lit("files"))) {
         /* files: a line each, `ID` (a node's own text, the id escaped as a field), `ID \t K` (page K of its
          * bytes, from 1, read now: its `pages` attribute says how many), `ID \t K \t TAB` (the same, of a tab

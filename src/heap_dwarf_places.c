@@ -362,6 +362,9 @@ String8 *Dwarf_SourceFiles(Proc *p, Mappings maps, Arena *arena, u32 *count) {
     DwState *s = Dw_State(p);
     PlacesKept *kept = places_kept(p);
     own_root(p, kept, s, maps); /* (so that the program itself is read) */
+    for (u32 i = 0; i < maps.count; i++)
+        if (maps.maps[i].inode && maps.maps[i].executable)
+            Dw_File(p, s, maps.maps[i].path);
     ArenaTemp t = ScratchGet(&arena, 1);
     u32 all = 0, n = 0;
     for (u32 way = 0; way < 2; way++) {

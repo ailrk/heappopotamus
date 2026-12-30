@@ -1977,26 +1977,25 @@ b32 Types_SitesToo(Map *map, Look const *look, Memory *memory) {
     return !k->never.size && (k->answered || (memory->live && look->alive));
 }
 
-/* the bytes of the chunks chosen (Map_SetLit), into the nodes of their types, or of C's call sites; of what a runtime made
- * nothing is known by its chunks */
-internal void lit_sum(Map *map, TypesKept const *k, Look const *look, Memory const *memory, Tree *tree,
-                      u32 const *item_of_row, u64 *of_node) {
-    if (!map->lit.count || !k->answered || !memory->live)
-        return;
-    ArenaTemp t = ScratchGet(&tree->arena, 1);
-    u8 const *is = Map_LitChunks(map, t.arena, look);
+/* the node each chunk is in, of its type or of C's call site, 0: none; of what a runtime made nothing is known by its chunks.
+ * is: of which chunks, by chunk; 0: of all */
+internal u32 *nodes_of_chunks(TypesKept *k, Build const *b, Look const *look, Proc *p, u8 const *is, Arena *arena) {
+    u32 *node_of = PushArray(arena, u32, look->count + 1);
+    if (!k->answered || !p)
+        return node_of;
+    ArenaTemp t = ScratchGet(&arena, 1);
     TypeSource from;
-    b32 debug = k->of_malloc && Source_Of(look, memory->live, t.arena, &from);
-    u32 *of_site = PushArray(t.arena, u32, look->site_count + 1); /* its item, + 1 */
-    for (u32 i = 0; i < tree->count; i++)
-        for (u32 s = 0; s < look->site_count && Str8HasPrefix(tree->items[i].id, Str8Lit("site-")); s++)
-            if (Str8Match(look->sites[s].name, Str8Skip(tree->items[i].id, 5)))
-                of_site[s] = i + 1;
+    b32 debug = k->of_malloc && Source_Of(look, p, t.arena, &from);
+    u32 *of_site = PushArray(t.arena, u32, look->site_count + 1);
+    for (u32 i = 1; i < b->tree_count; i++)
+        for (u32 s = 0; s < look->site_count && Str8HasPrefix(b->tree[i].id, Str8Lit("site-")); s++)
+            if (Str8Match(look->sites[s].name, Str8Skip(b->tree[i].id, 5)))
+                of_site[s] = i;
     Arena *said = ArenaAlloc(MB(64));
     for (u32 i = 0; i < look->count; i++) {
-        if (!is[i])
+        if (is && !is[i])
             continue;
-        u32 item = of_site[look->site[i]] ? of_site[look->site[i]] - 1 : ~0u;
+        node_of[i] = of_site[look->site[i]];
         if (debug) {
             HeapObject there;
             ArenaClear(said);
@@ -2004,13 +2003,81 @@ internal void lit_sum(Map *map, TypesKept const *k, Look const *look, Memory con
                               ? there.key
                               : Str8F(said, "?/%.*s", Str8Expand(look->sites[look->site[i]].name));
             u64 hash = Str8Hash(key);
-            item = row_known((TypesKept *)k, hash) ? item_of_row[*row_slot((TypesKept *)k, hash) - 1] : ~0u;
+            u32 row = row_known(k, hash) ? *row_slot(k, hash) - 1 : ~0u;
+            node_of[i] = row < b->row_count ? b->node_of_row[row] : 0;
         }
-        if (item != ~0u)
-            of_node[tree->items[item].node] += look->chunks[i].size;
     }
     ArenaRelease(said);
     ScratchRelease(t);
+    return node_of;
+}
+
+/* the bytes of some chunks, into their nodes */
+internal void chunks_sum(TypesKept *k, Build const *b, Look const *look, Proc *p, u8 const *is, u64 *of_node) {
+    if (!is)
+        return;
+    ArenaTemp t = ScratchGet(0, 0);
+    u32 const *node_of = nodes_of_chunks(k, b, look, p, is, t.arena);
+    for (u32 i = 0; i < look->count; i++)
+        if (node_of[i])
+            of_node[node_of[i]] += look->chunks[i].size;
+    ScratchRelease(t);
+}
+
+u32 Types_ChunksIn(Map *map, Proc *p, Arena *arena, String8 id, u32 *out) {
+    Build const *b = &map->builds[map->cur];
+    u32 count = 0;
+    if (!map->types || !b->by_type || !b->look)
+        return 0;
+    ArenaTemp t = ScratchGet(&arena, 1);
+    u8 *under = PushArray(t.arena, u8, b->tree_count + 1);
+    b32 any = b_false;
+    for (u32 i = 1; i < b->tree_count; i++) { /* (a box stands before those in it) */
+        under[i] = Str8Match(b->tree[i].id, id) || (b->tree[i].parent < i && under[b->tree[i].parent]);
+        any = any || under[i];
+    }
+    if (any) {
+        u32 const *node_of = nodes_of_chunks(map->types, b, b->look, p, 0, t.arena);
+        for (u32 i = 0; i < b->look->count; i++)
+            if (under[node_of[i]])
+                out[count++] = i;
+    }
+    ScratchRelease(t);
+    return count;
+}
+
+u32 Types_Shares(Map *map, Proc *p, Arena *arena, u8 const *here, u8 const *through, BoxShare **out) {
+    Build const *b = &map->builds[map->cur];
+    u32 count = b->box_count, n = 0;
+    *out = PushArray(arena, BoxShare, count + 1);
+    if (!map->types || !count)
+        return 0;
+    ArenaTemp t = ScratchGet(&arena, 1);
+    u64 *of[2] = { PushArray(t.arena, u64, count + 1), PushArray(t.arena, u64, count + 1) };
+    chunks_sum(map->types, b, b->look, p, here, of[0]);
+    chunks_sum(map->types, b, b->look, p, through, of[1]);
+    for (u32 i = count; i-- > 1;)
+        for (u32 way = 0; way < 2; way++)
+            of[way][b->tree[i].parent] += of[way][i];
+    for (u32 i = 1; i < count; i++)
+        if (of[0][i] || of[1][i])
+            (*out)[n++] = (BoxShare){ b->tree[i].id, of[0][i], of[1][i], b->box_bytes[i] };
+    ScratchRelease(t);
+    return n;
+}
+
+u32 Types_LineBoxes(Map *map, Arena *arena, LineBox **out) {
+    Build const *b = &map->builds[map->cur];
+    TypesKept const *k = map->types;
+    u32 n = 0;
+    *out = 0;
+    if (!b->by_type || !b->by_site || !b->line_of || !k)
+        return 0;
+    *out = PushArray(arena, LineBox, k->all_made.count + 1);
+    for (u32 i = 0; i < k->all_made.count; i++)
+        if (b->line_of[i] && k->all_made.places[i].count)
+            (*out)[n++] = (LineBox){ k->lines->rows[b->line_of[i] - 1].is.key, &k->all_made.places[i] };
+    return n;
 }
 
 b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by_site) {
@@ -2109,8 +2176,14 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
             item_of[filled++] = kids[c];
         }
     }
+    b->row_count = k->count;
+    b->node_of_row = PushArray(arena, u32, k->count + 1);
+    for (u32 r = 0; r < k->count && k->answered; r++)
+        b->node_of_row[r] = item_of_row[r] != ~0u ? tree.items[item_of_row[r]].node : 0;
     /* bytes and names from the types up: a box says what is in it */
-    u64 *bytes = PushArray(aside.arena, u64, count + 1);
+    u64 *bytes = PushArray(arena, u64, count + 1);
+    b->box_bytes = bytes;
+    b->box_count = count;
     u64 *weighs = PushArray(aside.arena, u64, count + 1), *holds = PushArray(aside.arena, u64, count + 1);
     for (u32 i = count; i-- > 0;) {
         Item *item = &tree.items[item_of[i]];
@@ -2263,7 +2336,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
 
     /* what was chosen in another grain: of how many bytes of each box it is */
     u64 *lit = PushArray(aside.arena, u64, count + 1);
-    lit_sum(map, k, look, memory, &tree, item_of_row, lit);
+    chunks_sum(k, b, look, memory->live, Map_LitChunks(map, aside.arena, look), lit);
     for (u32 i = count; i-- > 1;)
         lit[nodes[i].parent] += lit[i];
 
@@ -2434,6 +2507,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
         OutStr(&o, Str8Lit("a\t.\tlayer-about:growing\tWhat gained bytes and kept them. Not known yet: watched "
                            "for under five seconds.\n"));
     Map_RootTabs(map, &o);
+    Map_RootPaths(&o, look);
     OutF(&o, "a\t.\tlayer-ran:memory\t%u\na\t.\tlayer-ran:growing\t%u\n", said_memory, said_growing);
     if (said_spread) {
         OutStr(&o, Str8Lit(LAYER_SPREAD));

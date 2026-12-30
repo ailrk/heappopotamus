@@ -1239,6 +1239,23 @@ typedef struct {
 MapLit Map_Chosen(Map *map, Proc *p, Arena *arena,
                   String8 id); /* what is under that box now; count 0: no chunks, or no such box */
 void Map_SetLit(Map *map, MapLit lit);
+/* the same, by their places in the look the map was built of (Map_LookOf) */
+u32 Map_ChunksIn(Map *map, Proc *p, Arena *arena, String8 id, u32 **out);
+struct Look const *Map_LookOf(Map const *map); /* 0: nothing was built yet */
+/* how many of a box's bytes are of some chunks: `here` and `through` say which, by chunk (0: none so); a chunk is in one of them */
+typedef struct {
+    String8 id;
+    u64 here, through, bytes;
+} BoxShare;
+/* the boxes that have any, the big ones before what is in them, but not the program's own */
+u32 Map_Shares(Map *map, Proc *p, Arena *arena, u8 const *here, u8 const *through, BoxShare **out);
+/* by call site, of what a runtime made: the boxes of lines it knows, and what each of them makes; a line that makes several types is
+ * there for each */
+typedef struct {
+    String8 id;
+    HeapPlace const *at;
+} LineBox;
+u32 Types_LineBoxes(Map *map, Arena *arena, LineBox **out);
 /* the boxes right under the program's in the last build (call sites, or regions and mappings): their
  * ids, their names as the map shows them and their kinds; how many */
 u32 Map_Tops(Map *map, Arena *arena, String8 **ids, String8 **names, String8 **kinds);

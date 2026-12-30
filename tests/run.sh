@@ -1506,6 +1506,11 @@ if ${CC:-cc} -std=gnu11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHE
         if ${CXX:-c++} -g -std=c++17 -w $flags "$PWD/tests/code_from.cc" -o "$t/code_from" 2>> "$t/code.err"; then
             out=$(HEAPPOPOTAMUS_TAP=$(realpath "$dist/libheappopotamus.so") ASAN_OPTIONS=detect_leaks=0 python3 tests/code.py "$t/code" "$t/code_from" "$PWD/tests/code_from.cc" 2>&1)
             check "lines ($flags): where chunks come from, the nearest first, and which come from a line ($out)" '[ -z "$out" ]'
+            # the same over the protocol: lopan's `is`, `where` and `paths`
+            if ${CXX:-c++} -s -std=c++17 -w $flags "$PWD/tests/code_from.cc" -o "$t/code_plain" 2>> "$t/code.err"; then
+                out=$(timeout 60 python3 tests/links.py "$hp" "$t/code_from" "$PWD/tests/code_from.cc" "$t/code_plain" 2>&1)
+                check "links ($flags): what a box is in the source, and the boxes of a line, in every grain ($out)" '[ -z "$out" ]'
+            fi
         else
             skip "lines ($flags): where chunks come from (no C++ compiler for it)"
         fi

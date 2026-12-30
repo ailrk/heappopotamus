@@ -28,3 +28,8 @@ typedef struct {
     CodeKnown known; /* asked only if there is none, or a name was given */
 } CodeFrom;
 void Code_From(Look const *look, Proc *p, CodeLines const *of, Arena *arena, CodeFrom *out);
+CodeBy Code_ChunkBy(Look const *look, CodeFrom const *from, u32 chunk);
+b32 Code_SameFile(String8 a, String8 b);
+/* the files that places may name, each once, by name; and a number that is another whenever they are: found without reading them */
+String8 *Code_Files(Look const *look, Proc *p, Arena *arena, u32 *count);
+u64 Code_FilesMark(Mappings maps);

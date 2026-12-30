@@ -1588,6 +1588,74 @@ String8 Map_Hunks(Map *map, String8 id) {
     return bk ? bk->hunks : Str8(0, 0);
 }
 
+Look const *Map_LookOf(Map const *map) {
+    return map->builds[map->cur].look;
+}
+
+internal int share_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    BoxShare const *x = a, *y = b;
+    return x->bytes != y->bytes ? (x->bytes > y->bytes ? -1 : 1) : Str8Cmp(x->id, y->id);
+}
+
+/* a chunk's bytes, into a box's */
+internal void share_add(BoxShare *to, u64 size, b32 here, b32 through) {
+    size = Max(size, 1ull); /* (one of no bytes is one all the same) */
+    to->bytes += size;
+    to->here += here ? size : 0;
+    to->through += !here && through ? size : 0;
+}
+
+u32 Map_Shares(Map *map, Proc *p, Arena *arena, u8 const *here, u8 const *through, BoxShare **out) {
+    Build const *b = &map->builds[map->cur];
+    Look const *look = b->look;
+    *out = 0;
+    if (!look)
+        return 0;
+    if (b->by_type)
+        return Types_Shares(map, p, arena, here, through, out);
+    if (!b->bucket_of)
+        return 0;
+    /* the regions (or call sites), their blocks, and the chunks that are shown */
+    u32 groups = b->region_count, blocks = b->bucket_count, n = 0;
+    BoxShare *all = PushArray(arena, BoxShare, groups + blocks + b->promoted + 1);
+    ArenaTemp t = ScratchGet(&arena, 1);
+    u32 *group_of = PushArray(t.arena, u32, blocks + 1); /* + 1; 0: none */
+    for (u32 g = 0; g < groups; g++)
+        all[g].id = b->regions[g].id;
+    for (u32 i = 0; i < blocks; i++) {
+        /* (a block's id is its group's, `/`, and where it is) */
+        String8 id = all[groups + i].id = b->buckets[i].id;
+        usize slash = Str8FindByteRev(id, '/');
+        String8 in = slash == STR8_NOT_FOUND ? Str8(0, 0) : Str8Prefix(id, slash);
+        /* (a group's blocks follow each other) */
+        if (i && group_of[i - 1] && Str8Match(all[group_of[i - 1] - 1].id, in))
+            group_of[i] = group_of[i - 1];
+        for (u32 g = 0; g < groups && !group_of[i]; g++)
+            group_of[i] = Str8Match(all[g].id, in) ? g + 1 : 0;
+    }
+    u32 count = groups + blocks, ones = 0;
+    for (u32 i = 0; i < look->count; i++) {
+        u32 of = b->bucket_of[i];
+        u64 size = look->chunks[i].size;
+        if (group_of[of])
+            share_add(&all[group_of[of] - 1], size, here[i], through[i]);
+        share_add(&all[groups + of], size, here[i], through[i]);
+        if (b->buckets[of].promoted && (here[i] || through[i]) && ones < b->promoted) {
+            all[count + ones].id = Str8F(arena, "0x%llx", (unsigned long long)look->chunks[i].addr);
+            share_add(&all[count + ones++], size, here[i], through[i]);
+        }
+    }
+    ScratchRelease(t);
+    Sort(all, groups, sizeof(*all), share_cmp, 0);
+    Sort(all + groups, blocks, sizeof(*all), share_cmp, 0);
+    for (u32 i = 0; i < count + ones; i++)
+        if (all[i].here || all[i].through)
+            all[n++] = all[i];
+    *out = all;
+    return n;
+}
+
 u64 *Map_Under(Map *map, Arena *arena, String8 id, u32 *count) {
     Build *b = &map->builds[map->cur];
     *count = 0;

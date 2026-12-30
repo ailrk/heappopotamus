@@ -436,17 +436,11 @@ b32 Block_Find(Build *b, Proc *p, Arena *arena, String8 id, Block *out) {
     return out->count > 0;
 }
 
-internal int lit_cmp(void const *a, void const *b, void *ctx) {
-    Unused(ctx);
-    u32 x = *(u32 const *)a, y = *(u32 const *)b;
-    return x < y ? -1 : x > y;
-}
-
-MapLit Map_Chosen(Map *map, Proc *p, Arena *arena, String8 id) {
+u32 Map_ChunksIn(Map *map, Proc *p, Arena *arena, String8 id, u32 **out) {
     Build *b = &map->builds[map->cur];
-    MapLit lit = { 0 };
+    *out = 0;
     if (!b->look || !id.size || Str8Match(id, Str8Lit(".")))
-        return lit;
+        return 0;
     u32 *its = PushArrayNoZero(arena, u32, b->look->count + 1), count = 0;
     Block block;
     Paged one;
@@ -457,17 +451,18 @@ MapLit Map_Chosen(Map *map, Proc *p, Arena *arena, String8 id) {
         MemCopy(its, block.chunks, block.count * sizeof(u32));
         count = block.count;
     } else if (b->by_type) { /* a box of types, or of call sites: what is in those */
-        u8 *under = PushArray(arena, u8, b->tree_count + 1);
-        for (u32 i = 1; i < b->tree_count; i++) { /* (a box stands before those in it) */
-            under[i] = Str8Match(b->tree[i].id, id) || under[b->tree[i].parent];
-            if (!under[i] || b->tree[i].kind != N_Type || !Block_Find(b, p, arena, b->tree[i].id, &block))
-                continue;
-            block.count = Min(block.count, b->look->count - count); /* (a chunk is of one type) */
-            MemCopy(its + count, block.chunks, block.count * sizeof(u32));
-            count += block.count;
-        }
-        Sort(its, count, sizeof(u32), lit_cmp, 0);
+        count = Types_ChunksIn(map, p, arena, id, its);
     }
+    *out = its;
+    return count;
+}
+
+MapLit Map_Chosen(Map *map, Proc *p, Arena *arena, String8 id) {
+    Build *b = &map->builds[map->cur];
+    MapLit lit = { 0 };
+    u32 *its, count = Map_ChunksIn(map, p, arena, id, &its);
+    if (!count)
+        return lit;
     lit.addrs = PushArrayNoZero(arena, u64, count + 1);
     lit.borns = PushArrayNoZero(arena, u64, count + 1);
     lit.count = count;

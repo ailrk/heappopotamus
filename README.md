@@ -1057,7 +1057,11 @@ field by field:
   be read; `files` the texts it still lacks, all at once, and a chunk's
   pages (its bytes, with what each is said to be: spans). `edit` writes a
   byte or a field of a page to the program's memory, if it is still what
-  the page showed, and answers with the write that undoes it. A bucket's hash
+  the page showed, and answers with the write that undoes it. `is` and
+  `where` (`src/heap_links.c`) are for a second map beside this one, of the
+  code for example: which lines a box's chunks come from, and which boxes
+  have chunks from some lines; `paths` lists the files the debug info
+  names. The lines are looked up when asked for, not at a look. A bucket's hash
   covers its text and its change marks, so lopan asks again exactly when
   either changed.
 

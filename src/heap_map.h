@@ -169,6 +169,10 @@ typedef struct {
     struct TypesKept *kept;
     u32 kept_rows; /* types it had */
     u32 *line_of;
+    /* by type: which node a row's type is in (0: none), and the bytes in each of the tree's first nodes, its boxes */
+    u32 *node_of_row, row_count;
+    u64 *box_bytes;
+    u32 box_count;
     u64 *unplaced, *unplaced_in;
     MapRegion *parts; /* what its memory is made of: name, bytes, and the box it is in, if one */
     u32 part_count;
@@ -309,6 +313,8 @@ u64 Map_Clock(void);
 u8 *Map_LitChunks(Map const *map, Arena *arena, Look const *look); /* of each chunk: is it one of those? 0: none is */
 void Lit_Say(Out *o, String8 id, u64 lit, u64 bytes);              /* so many of its bytes are; none: nothing */
 void Map_RootTabs(Map const *map, Out *o);                         /* the program's own box: its tabs */
+/* and that its files' paths may not be this machine's (`paths`), with a word that is another when they are others */
+void Map_RootPaths(Out *o, Look const *look);
 
 /* ---- by type (heap_types.c) ---- */
 
@@ -326,6 +332,10 @@ typedef struct {
     String8 told;
 } TypeLine;
 b32 Types_Line(Map *map, Arena *arena, String8 id, TypeLine *out); /* false: no line of the map */
+/* Map_Shares, by type */
+u32 Types_Shares(Map *map, Proc *p, Arena *arena, u8 const *here, u8 const *through, BoxShare **out);
+/* the chunks whose types (or C's call sites) are in that box, by address; out has room for all there are */
+u32 Types_ChunksIn(Map *map, Proc *p, Arena *arena, String8 id, u32 *out);
 b32 Types_Further(Map const *map); /* is more known of the chosen object's lines than is drawn? */
 b32 Types_ViewChanges(Build const *b, Visible const *vis); /* would it show others than it does? */
 /* a type at the other end of a pointer */

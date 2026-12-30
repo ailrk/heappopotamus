@@ -165,3 +165,28 @@ void Code_From(Look const *look, Proc *p, CodeLines const *of, Arena *arena, Cod
     if (!out->any && !of->name.size)
         Dwarf_Lines(p, look->maps, of, &out->known);
 }
+
+CodeBy Code_ChunkBy(Look const *look, CodeFrom const *from, u32 chunk) {
+    return has_stack(look, chunk) ? (CodeBy)from->by[look->chunks[chunk].stack] : CodeBy_No;
+}
+
+b32 Code_SameFile(String8 a, String8 b) {
+    return Dwarf_SameFile(a, b);
+}
+
+String8 *Code_Files(Look const *look, Proc *p, Arena *arena, u32 *count) {
+    return Dwarf_SourceFiles(p, look->maps, arena, count);
+}
+
+u64 Code_FilesMark(Mappings maps) {
+    /* (in whatever order they lie, and a file only once however often it is mapped) */
+    u64 mark = 0;
+    for (u32 i = 0; i < maps.count; i++) {
+        Mapping const *m = &maps.maps[i];
+        b32 again = !m->inode || !m->executable;
+        for (u32 k = 0; k < i && !again; k++)
+            again = maps.maps[k].executable && maps.maps[k].inode == m->inode && Str8Match(maps.maps[k].path, m->path);
+        mark += again ? 0 : Str8Hash(m->path) ^ (m->inode * 0x9e3779b97f4a7c15ull);
+    }
+    return mark;
+}

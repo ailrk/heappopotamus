@@ -4,6 +4,7 @@
  */
 
 #include "heap_build.h"
+#include "heap_code.h"
 
 #include <stdlib.h>
 
@@ -183,6 +184,12 @@ void Map_RootTabs(Map const *map, Out *o) {
         OutF(o, TAB_FOUND "\\t%u\\t\\tpanel parts\\n", map->found_pages);
     OutF(o, TAB_TEXTS "\\t%u\\t\\tpanel parts%s\n", map->texts_pages,
          map->halts ? "\\n" TAB_HALT "\\t1\\t\\ttint" : "");
+}
+
+void Map_RootPaths(Out *o, Look const *look) {
+    u64 mark = Code_FilesMark(look->maps);
+    if (mark)
+        OutF(o, "a\t.\tpaths\t%llx\n", (unsigned long long)mark);
 }
 
 void Layers_PagesSay(Out *o, String8 id, u64 bytes, u32 chunks, b32 halts) {
@@ -496,6 +503,7 @@ void Layers_Say(Map *map, Build *b, Out *o, TNode const *nodes, u32 node_count, 
         }
     }
     Map_RootTabs(map, o);
+    Map_RootPaths(o, look);
     OutF(o,
          "a\t.\tlayer-ran:memory\t%u\na\t.\tlayer-ran:age\t%u\na\t.\tlayer-ran:growing\t%u\na\t.\tlayer-ran:spread\t%"
          "u\n",

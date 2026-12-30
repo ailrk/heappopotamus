@@ -1,0 +1,206 @@
+/*
+ * The words `is`, `where` and `paths` (heap_links.h). Which lines code comes from heap_code.c says, which chunks a box has the map;
+ * and of what a runtime made the map's own boxes are lines.
+ */
+
+#define _GNU_SOURCE
+#include "heap_links.h"
+#include "heap_code.h"
+
+#define BOXES_MOST 500 /* in an answer, whatever is asked for */
+#define PATHS_MOST 100000
+
+internal void file_say(Out *o, b32 first, String8 file, u32 line, String8 name) {
+    OutStr(o, first ? Str8Lit("file\t") : Str8Lit("\nfile\t"));
+    OutField(o, file);
+    OutF(o, "\t%u\t%u", line, line);
+    if (name.size) {
+        OutStr(o, Str8Lit("\t"));
+        OutField(o, name);
+    }
+}
+
+/* the last name of a runtime's function: `load` of "Shop.load" */
+internal String8 last_name(String8 in) {
+    usize dot = Str8FindByteRev(in, '.');
+    return dot == STR8_NOT_FOUND || dot + 1 == in.size ? in : Str8Skip(in, dot + 1);
+}
+
+/* a page's cell is of one chunk: its key says which, `...@ADDRESS`. Only if the box has it */
+internal b32 chunk_of_key(Look const *look, String8 key, u32 *its, u32 count) {
+    usize at = Str8FindByteRev(key, '@');
+    if (at == STR8_NOT_FOUND)
+        return b_false;
+    u64 addr = 0;
+    for (usize i = at + 1; i < key.size; i++) {
+        u8 c = key.str[i];
+        u32 digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10u : 16;
+        if (digit == 16)
+            break;
+        addr = addr << 4 | digit;
+    }
+    for (u32 i = 0; i < count; i++)
+        if (look->chunks[its[i]].addr == addr) {
+            its[0] = its[i];
+            return b_true;
+        }
+    return b_false;
+}
+
+void Links_Is(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
+    Look const *look = Map_LookOf(map);
+    String8 id = Str8Unescape(arena, Str8Eat(&body, '\t'));
+    Str8Eat(&body, '\t'); /* (which page: the cell's key says enough) */
+    String8 key = Str8Unescape(arena, Str8Eat(&body, '\t'));
+    LineBox *lines;
+    u32 line_count = Types_LineBoxes(map, arena, &lines);
+    for (u32 i = 0; i < line_count; i++)
+        if (Str8Match(lines[i].id, id)) {
+            HeapPlace const *at = lines[i].at;
+            file_say(o, b_true, at->file, at->line, last_name(at->in));
+            return;
+        }
+    u32 *its, count = Map_ChunksIn(map, p, arena, id, &its);
+    if (count && chunk_of_key(look, key, its, count))
+        count = 1;
+    CodePlace *places;
+    u32 said = count ? Code_Of(look, p, its, count, arena, &places) : 0;
+    for (u32 i = 0; i < said; i++)
+        file_say(o, !i, places[i].file, places[i].line, places[i].name);
+    if (said)
+        return;
+    u32 before = 0, of_runtime = 0;
+    for (u32 i = 0; i < count; i++) {
+        Chunk const *c = &look->chunks[its[i]];
+        of_runtime += c->allocator != 0;
+        before += !c->allocator && c->born_ns == BORN_BEFORE;
+    }
+    OutStr(o, Str8Lit("none\t"));
+    OutStr(o, !count                ? Str8Lit("no one place in the source is known of this")
+              : of_runtime == count ? Str8Lit("which line made it isn't known here")
+              : before == count     ? Str8Lit("it was there before heappopotamus looked")
+                                    : Str8Lit("no line is known: built without debug info"));
+}
+
+/* what is asked about, of an address `file PATH LINE0 LINE1 [NAME]`; false: it is of another kind, or none */
+internal b32 lines_asked(Arena *arena, String8 line, CodeLines *out) {
+    if (!Str8Match(Str8Eat(&line, '\t'), Str8Lit("file")))
+        return b_false;
+    out->file = Str8Unescape(arena, Str8Eat(&line, '\t'));
+    out->line0 = (u32)Str8ToU64(Str8Eat(&line, '\t'), 10);
+    out->line1 = (u32)Str8ToU64(Str8Eat(&line, '\t'), 10);
+    out->line1 = Max(out->line1, out->line0);
+    out->name = Str8Unescape(arena, Str8Eat(&line, '\t'));
+    return out->file.size > 0;
+}
+
+/* the answer to `where`, as it grows */
+typedef struct {
+    Out *o;
+    u32 most, said;
+    b32 more;
+} Boxes;
+
+internal void box_say(Boxes *to, u32 n, String8 id, f64 share, b32 through, b32 moved) {
+    if (to->said == to->most) {
+        to->more = b_true;
+        return;
+    }
+    to->said++;
+    OutF(to->o, "\nat\t%u\t", n);
+    OutField(to->o, id);
+    OutF(to->o, "\t%.4g", Clamp(0.001, share, 1.0));
+    if (through || moved)
+        OutF(to->o, "\t%s%s%s", through ? "through" : "", through && moved ? " " : "", moved ? "moved" : "");
+}
+
+/* of what a runtime made: its lines' boxes. Is the file one that it names? */
+internal b32 runtime_lines(LineBox const *lines, u32 count, CodeLines const *of, u32 n, Boxes *to, b32 *any) {
+    b32 file = b_false, named = b_false, several = b_false;
+    String8 elsewhere = { 0 };
+    for (u32 i = 0; i < count; i++) {
+        HeapPlace const *at = lines[i].at;
+        if (!Code_SameFile(at->file, of->file))
+            continue;
+        file = b_true;
+        if (!of->name.size || !Str8Match(last_name(at->in), of->name))
+            continue;
+        if (at->line >= of->line0 && at->line <= of->line1)
+            named = b_true;
+        several = several || (elsewhere.size && !Str8Match(elsewhere, at->in));
+        elsewhere = at->in;
+    }
+    b32 moved = of->line0 && !named && elsewhere.size && !several;
+    for (u32 i = 0; i < count; i++) {
+        HeapPlace const *at = lines[i].at;
+        b32 here = Code_SameFile(at->file, of->file) &&
+                   (moved ? Str8Match(at->in, elsewhere)
+                          : !of->line0 || (at->line >= of->line0 && at->line <= of->line1 &&
+                                           (!named || Str8Match(last_name(at->in), of->name))));
+        b32 said = b_false; /* (a line that makes several types is there for each) */
+        for (u32 k = 0; here && k < i && !said; k++)
+            said = Str8Match(lines[k].id, lines[i].id);
+        if (!here || said)
+            continue;
+        box_say(to, n, lines[i].id, 1, b_false, moved);
+        *any = b_true;
+    }
+    return file;
+}
+
+void Links_Where(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
+    Look const *look = Map_LookOf(map);
+    usize more_at = OutString(o).size;
+    OutStr(o, Str8Lit("0"));
+    u64 most = Str8ToU64(Str8Eat(&body, '\n'), 10);
+    Boxes to = { .o = o, .most = (u32)Min(most, (u64)BOXES_MOST) };
+    LineBox *lines;
+    u32 line_count = Types_LineBoxes(map, arena, &lines);
+    for (u32 n = 0; look && body.size && n < CODE_PLACES; n++) {
+        CodeLines of;
+        ArenaTemp t = ScratchGet(&arena, 1);
+        if (lines_asked(t.arena, Str8Eat(&body, '\n'), &of)) {
+            b32 any = b_false, file = runtime_lines(lines, line_count, &of, n, &to, &any);
+            CodeFrom from;
+            Code_From(look, p, &of, t.arena, &from);
+            if (from.any) {
+                u8 *here = PushArray(t.arena, u8, look->count + 1), *through = PushArray(t.arena, u8, look->count + 1);
+                for (u32 i = 0; i < look->count; i++) {
+                    CodeBy by = Code_ChunkBy(look, &from, i);
+                    here[i] = by == CodeBy_Here;
+                    through[i] = by == CodeBy_Through;
+                }
+                BoxShare *boxes;
+                u32 count = Map_Shares(map, p, t.arena, here, through, &boxes);
+                for (u32 i = 0; i < count; i++)
+                    box_say(&to, n, boxes[i].id,
+                            (f64)(boxes[i].here + boxes[i].through) / (f64)Max(boxes[i].bytes, 1ull), !boxes[i].here,
+                            from.moved);
+                any = any || count;
+            }
+            if (!any && (file || from.any || from.known.file)) {
+                b32 code = file || from.any || from.known.code || from.known.named_there || from.moved;
+                OutF(o, "\nnone\t%u\t%s", n,
+                     !code              ? "no code from these lines is in this program"
+                     : Proc_Attached(p) ? "nothing from here since heappopotamus looked"
+                                        : "nothing alive from here");
+            }
+        }
+        ScratchRelease(t);
+    }
+    if (to.more)
+        OutString(o).str[more_at] = '1';
+}
+
+void Links_Paths(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
+    Look const *look = Map_LookOf(map);
+    u32 count = 0, most = (u32)Min(Str8ToU64(Str8Trim(body), 10), (u64)PATHS_MOST);
+    String8 *files = look ? Code_Files(look, p, arena, &count) : 0;
+    OutF(o, "%u", count);
+    /* (some from all over the list, if there are more) */
+    u32 said = Min(most, count);
+    for (u32 i = 0; i < said; i++) {
+        OutStr(o, Str8Lit("\n"));
+        OutField(o, files[(u64)i * count / said]);
+    }
+}
