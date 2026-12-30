@@ -714,7 +714,9 @@ void Tap_WalkStart(void) {
     void *one[2];
     backtrace(one, 2);
     if (find_symbol && find_file) {
-        *(void **)&g_loaded_at = find_symbol(RTLD_DEFAULT, "_dl_find_object");
+        /* (only together with what the loader says: without that, code loaded later is backtrace's, as it was) */
+        if (g_loader_says)
+            *(void **)&g_loaded_at = find_symbol(RTLD_DEFAULT, "_dl_find_object");
         void *libgcc = find_file("libgcc_s.so.1", RTLD_LAZY | RTLD_NOLOAD);
         if (libgcc && g_loaded_at)
             *(void **)&g_registered = find_symbol(libgcc, "_Unwind_Find_FDE");
