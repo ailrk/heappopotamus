@@ -1177,7 +1177,7 @@ internal b32 halts_in(Model *m, u64 addr, u64 size, u64 time_ns, i32 waits) {
 internal b32 halts_too_late(void) {
     CallPath path = { .nframes = 1, .frames = { 0x1000 } };
     b32 ok = b_true;
-    u32 tag = 0;
+    WhenMet gone = { 0 };
     Model *m = Model_Make(0);
     Model_AskedBy(m, can_wait, 0);
     halts_in(m, 0x1000, 32, 1, 0);
@@ -1188,16 +1188,16 @@ internal b32 halts_too_late(void) {
     /* freed in a call that was over */
     WhenCond freed = { .kind = When_Freed, .tag = 7, .addr = 0x1000, .born_ns = 1 };
     Model_HaltWhen(m, &freed, 1);
-    ok = ok && !Model_Missed(m, &tag) && !halts_in(m, 0x1000, 0, 8, 0) && Model_Missed(m, &tag) && tag == 7;
-    ok = ok && !Model_Missed(m, &tag) && !halts_in(m, 0x1000, 64, 9, 9) && !halts_in(m, 0x1000, 0, 10, 9);
+    ok = ok && !Model_Missed(m, &gone) && !halts_in(m, 0x1000, 0, 8, 0) && Model_Missed(m, &gone) && gone.tag == 7;
+    ok = ok && !Model_Missed(m, &gone) && !halts_in(m, 0x1000, 64, 9, 9) && !halts_in(m, 0x1000, 0, 10, 9);
     /* gone, and its address another's, before it was asked for */
     halts_in(m, 0x1000, 64, 11, 0);
     Model_HaltWhen(m, &freed, 1);
-    ok = ok && Model_Missed(m, &tag) && !halts_in(m, 0x1000, 0, 12, 9);
+    ok = ok && Model_Missed(m, &gone) && !halts_in(m, 0x1000, 0, 12, 9);
     /* and as it should be */
     freed = (WhenCond){ .kind = When_Freed, .addr = 0x2000, .born_ns = 2 };
     Model_HaltWhen(m, &freed, 1);
-    ok = ok && halts_in(m, 0x2000, 0, 13, 9) && !Model_Missed(m, &tag);
+    ok = ok && halts_in(m, 0x2000, 0, 13, 9) && !Model_Missed(m, &gone);
     printf("%s  halts: a call that was over halts nothing, uses no limit up, and its block isn't taken for the next "
            "one there\n",
            ok ? "ok" : "FAILED");
