@@ -143,8 +143,9 @@ def ring_of(pid):
     return next((f for f in files if "heappopotamus-ring" in os.readlink(f)), "")
 
 def refused(pid):
-    said = subprocess.run(["gdb", "-nx", "-q", "-batch", "-p", str(pid)], capture_output=True, text=True, env=env)
-    return "not permitted" in said.stdout + said.stderr
+    """(gdb 15.1 calls it `Inappropriate ioctl for device`, others `Operation not permitted`)"""
+    said = subprocess.run(["gdb", "-nx", "-q", "-batch", "-ex", "print $pc != 0", "-p", str(pid)], capture_output=True, text=True, env=env)
+    return "ptrace: " in said.stdout + said.stderr and "$1 = " not in said.stdout
 
 def from_halt():
     s = Source(cache, "type")
