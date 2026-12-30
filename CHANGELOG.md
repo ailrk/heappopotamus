@@ -5,148 +5,111 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
-- **Look for a word, a number or bytes in all of the program's memory**: type it
-  in the search (`/`), take the last row, `"word" in all of its memory`, and
-  press `o`: whose the places are, and each place, what stands around it, and
-  what it is in. Also in UTF-16; without capitals it is found with them, too. A
-  number is looked for in 4 and 8 bytes. Bytes are typed as `de ad be ef`; an
-  address, `0x55555555a650`, shows who holds it. What you look for is written
-  nowhere. Also for a program you attached to: what it has in swap is left
-  there, and the page says how much that is.
-  By type, in Python, Haskell, Go, Java, .NET and Node.js each place is told by the
-  object it is in, with its field (`Account.number, 32 B, +16`), and beside it
-  stands who holds that.
-- **A program you attach to stays in the foreground of its terminal.** It stood still as
-  after Ctrl-Z while its heap was read, and for a moment at each value you changed. So
-  its shell put it in the background, Ctrl-C no longer reached it, and `kill -9` of
-  heappopotamus at that moment left it stopped. Now it stands still as under a
-  debugger, and goes on by itself whatever ends heappopotamus. One that already runs
-  under a debugger or `strace` can't be attached to: heappopotamus says who has it.
-- Installing with nix no longer runs the tests, which took minutes: they are the flake's
-  check `tests`.
-- Attached at the very moment a thread is in the middle of `malloc`: its heap couldn't be
-  read, and what it had from before was missing for the whole session. Now
-  heappopotamus looks again a moment later, a few times if need be.
-- **A program can be halted at what happens in its memory**: when more than so many of
-  a type or of a call site live, when one more is allocated, when a block is freed, or
-  one is freed twice. It stands in the very call, and the map is of that moment. Set it
-  in the tab `halt when` (`o` on a box). Also for a program you attached to, on Linux
-  5.17 or newer: the blocks it had before don't count for "more than so many".
-  Where the machine is too busy to halt that one in time, a block freed twice is still
-  said in the log, with who freed it both times.
-- Less empty room on the map. A call site with few chunks has a smaller box, just big enough
-  for its name. By shape, a table that is almost empty has room only for what hangs from it, and
-  small trees stand under each other beside a deep one.
-- **From a halt, or from any chunk, into gdb**: the tab `halt when` shows a command,
-  `heappopotamus gdb PID`, to type in a terminal. gdb stands in the call that did it, at
-  your line, with the block as `$block` and its type; the map goes on beside it, and the
-  program when you leave gdb. No sudo: the program lets this one gdb in, only when asked.
-  For C, C++ and Rust programs opened with heappopotamus.
-- Halted in the very call, also right after you set it: a block that was made a moment
-  before could be taken for the one waited for, and the program stood somewhere else.
-- **A pause can halt the program itself**, opened or attached to: the map and all its
-  pages are of one moment, and it goes on with Space, or by itself whatever ends
-  heappopotamus. This needs a lopan newer than 0.11; with 0.11 Space pauses only the map.
-- **What you chose stays marked** when you go to another grain, with lopan 0.11: a
-  struct's chunks among all others by address, or whose call site they are. And `g`
-  says what is missing where `type` can't be had.
-- **A Node.js program opens by type**, with Node 22, 24 and 26: how many there are of
-  each class, in the file it is from, what holds what, and each object's fields by
-  name, its private ones, too. A plain object is called by its fields: `{what, n}`.
-  Functions that pile up, such as a callback for each request, have a box of their
-  own and show the variables they keep. Old objects that nothing leads to any more
-  are told apart. A Node that isn't read by type says why, and so does a heap over
-  1 GB.
-- **What is said of an object is of one moment**, in every language. A program that wrote
-  over an object while its page was read could have one's number beside another's name.
-  What changes all the time says so at the end of its line: `changes while it is read`.
-- **Debug info in a file beside the program is read**, as debug packages of Debian, Ubuntu or Fedora have it: types, lines and
-  the names of functions of a stripped program. It is looked for where gdb looks, by the build id and `.gnu_debuglink`, and
-  read only if it is of the very same build. Nothing is fetched.
-- **C++ by type with debug info as distributions pack it** (made smaller by dwz): `Point in a list`, `long -> Point in a map`, and an
-  optional by what is in it. They were told as `begins with _List_node<Point>`, and the optional by the library's own members.
-- Debug info compressed with zstd (`gcc -g -gz=zstd`) is read, too. The map said there was none.
-- The tab of all texts says from whom each is: the function that got the memory,
-  a stack, a library's data. What is freed and still there is told as that.
-- By type the map says how old it is, when that is five seconds or more: `as it was
-  12 s ago`. A big heap is read only now and then, and nothing told you.
-- **A C, C++ or Rust program that ends is read by type once more**, and what the map
-  then shows was never freed. It was the last reading before, of a big program many
-  seconds old. Its other threads stand still from its end on; they ran on. By call
-  site, what nothing points to is asked once more then, too.
-- A program that was killed stays on the map by type, as it last was; it went to by
-  call site.
-- **Attaching leaves alone what the system moved to swap**, and memory the program
-  never touched. Big blocks stay there; pages of small ones come back once, as you
-  attach, since each has malloc's own notes in it. What points to what isn't
-  known then, and the map says so. `by type`, `shape` and a runtime's own heap
-  still read all they show.
-- By call site, pick a block or a chunk, and a line from who holds it ends at that
-  very one, not at its site.
-- **Chunks with the very same content**: the layer `copies` colours a call site by how
-  many of its bytes are copies of another chunk, and its card says it: `127,994 of its
-  200,911 chunks are copies of another: 10222 KB of 27 MB, 36 %.` That is jq with a file
-  of 15 MB: each object has its keys' names for itself. Chunks of zeros alone are said
-  beside. What a runtime keeps in a heap of its own isn't counted.
-- **By type, one object has the editor its type has**: its bytes, and beside them its
-  fields and who holds it; in C, C++ and Rust also what its bytes can be read as and
-  where it was allocated. What can be changed at its type can be changed there. Before,
-  it had one page, with its bytes at the very end.
-- **By type, an object you choose shows its own lines**: what its fields lead to, and who
-  holds it, each to the very box of that object where it has one, else to its thousand or
-  its type. The lines follow as the program changes them. Who holds it comes a moment
-  later than the rest, since all of the heap is gone through for that; 60 are drawn at most.
-- Python by type: pages, and looks with an object chosen, come faster (0.05 s of 0.25 with
-  300,000 objects): the program's code is only read where it is asked who made what.
-- Go by type: an array says what is in it and how much of it its slice uses,
-  `1 used of 4: [Person "person-0"]`, instead of `room for 4`. Where no slice was found that
-  leads to it: `4 places`. In C++ and Rust a block of which nobody knows what is
-  filled says so.
+### New
+
+- **Halt a program at what happens in its memory**: when more than so many of a type or
+  of a call site live, when one more is allocated, when a block is freed, or freed
+  twice. It stands in the very call, and the map is of that moment. Set it in the tab
+  `halt when` (`o` on a box). For a program you attached to it needs Linux 5.17, and
+  blocks from before don't count for "more than so many". On a very busy machine it may not
+  halt in time at a block freed twice; the log still says who freed it both times.
+- **From a halt, or from any chunk, into gdb**: type the command that the tab shows,
+  `heappopotamus gdb PID`, in a terminal. gdb stands at your line, with the block as
+  `$block` and its type. The map goes on beside it, and the program when you leave gdb.
+  No sudo. For C, C++ and Rust programs opened with heappopotamus.
+- **Look for a word, a number or bytes in all of the program's memory**: type it in the
+  search (`/`), take the last row and press `o`. You see each place, what is around it and
+  whose it is; by type, in Python, Haskell, Go, Java, .NET and Node.js, also the object,
+  its field and who holds it. Texts are found in UTF-16, too. Type bytes as
+  `de ad be ef`; an address, `0x55555555a650`, shows who holds it. What you look for is
+  written nowhere. In a program you attached to, what is in swap is left out, and the page
+  says how much that is.
+- **A Node.js program opens by type**, with Node 22, 24 and 26: how many there are of each
+  class, what holds what, and each object's fields, private ones, too. Functions that pile
+  up, such as a callback for each request, have their own box and show the variables they
+  keep. A heap over 1 GB isn't read by type, and the map says so.
+- **A pause can halt the program itself**, so that the map and all its pages are of one
+  moment. It goes on with Space, or by itself if heappopotamus ends. This needs a lopan
+  newer than 0.11; with 0.11 Space pauses only the map.
+- **Chunks with the very same content**: the layer `copies` colours a call site by how much
+  of it is copies of other chunks, and its card says how many bytes that is. What a
+  runtime keeps in a heap of its own isn't counted.
+- **By type, one object has the editor its type has**: its bytes, its fields and who holds
+  it, and what can be changed at its type can be changed there. Choose an object, and its
+  own lines show what it leads to and who holds it, 60 at most.
+- **Debug info in a file beside the program is read**, as Debian, Ubuntu and Fedora pack it,
+  if it is of the very same build. Nothing is fetched. Debug info made smaller by dwz or
+  compressed with zstd is read, too.
+
+### Changed
+
+- **A program you attach to stays in the foreground of its terminal**, and goes on by
+  itself whatever ends heappopotamus. Before, its shell put it in the background, and
+  `kill -9` of heappopotamus could leave it stopped. A program that already runs under a
+  debugger or `strace` can't be attached to; heappopotamus says who has it.
+- **Attaching leaves alone what the system moved to swap**, and memory the program never
+  touched. Pages of small blocks come back once, as you attach. What points to what isn't
+  known then, and the map says so. `by type`, `shape` and a runtime's own heap still read
+  all they show.
+- **A C, C++ or Rust program that ends is read by type once more**: what the map then shows
+  was never freed. A program that was killed stays on the map by type, as it last was.
+- **What is said of an object is of one moment**, in every language. What changes all the
+  time says so: `changes while it is read`.
+- By type the map says how old it is, from five seconds on: `as it was 12 s ago`.
+- Less empty room on the map, by call site and by shape.
+- What you chose stays marked when you go to another grain, with lopan 0.11, and `g` says
+  what is missing where `type` can't be had.
+- By call site, a line from who holds a block or a chunk ends at that very one, not at its
+  site.
+- The tab of all texts says from whom each is, and which were freed and are still there.
+- Go by type: an array says how much of it its slice uses, `1 used of 4: [Person "person-0"]`.
+  In C++ and Rust a block of which nobody knows what is filled says so.
+- Python by type: pages come faster with many objects.
+- Installing with nix no longer runs the tests: they are the flake's check `tests`.
+- **A runtime of your own has to be built again**: its interface has a new number, 7, and
+  a new function, `objects_at` ([docs/by-type.md](docs/by-type.md)).
 
 ### Fixed
 
-- On arm64 a program could end as soon as heappopotamus showed it, if a function with more than 256 KB of variables of its own
-  allocated memory: gcc 13.3, Ubuntu 24.04's, writes a wrong unwind table for it.
-- **Attached to a C or C++ program with a heap over 1 GB, its chunks from before are on the map**; it said only that they
-  are left out. They are read for 0.7 s at most, 10 to 20 million chunks, and as many as half of the memory that is left
-  has room for. The heap isn't copied any more, so that takes less memory, and at most a third of the time it took, in
-  which the program stands still.
-- Attached to a Go program, the first message said that its heap had 0 chunks from before, with all its objects on the map.
-  It says now that Go's heap is read at each look, and of any other program that the chunks it counts are malloc's.
-- Attached to a C program with a heap too big to be read whole, with glibc 2.42 or older: some freed chunks of a thread's
-  newest heap stayed on the map.
-- By type, all variables of a thread were missed when what an earlier call had left on its stack looked like its frame. So
-  what only they lead to had no type, and a Rust list that had moved could show items it no longer has.
-- Blocks held only from a thread's stack are no longer said to be "not pointed to" when that stack lies beside other memory.
-  With 32 threads that was nearly all of them.
-- `heappopotamus index --pid` of a program with millions of blocks could take all the memory there is: written out, a block
-  takes three times what it does in the window. It reads fewer blocks now if memory is short, and says how much it left out.
-- In an optimized Rust program two lists or two channels whose items look the same in memory could be told as one type,
-  as the compiler makes one function of several that are the same to the byte: which type it was called for is read from who
-  called it now. Where that can't be told, it stands under `type not known`; only of two functions written out for two types
-  of the same size, `fn a() -> Box<A>` and `fn b() -> Box<B>`, one may still be told as the other.
-- Attached to a program that allocates millions of times a second, no event is lost at the start any more; hundreds of freed
-  blocks stayed on the map for good. Where events are lost all the same, the map says at its top that such blocks may stand there.
-- A Rust list that was moved out of a `Box` that stands there yet says `room for Job`, and not how many were in it before.
-- In a Rust program whose library has no debug info, paths that are put together and names that a folder is read for are
-  texts, no longer `type not known`.
-- By type, a .NET or a Java program that allocates without a pause was missed at about every second look, and its types'
-  pages were often without rows: its heap is read right after a collection now, when it is small and there is time until the
-  next one.
-- A runtime of your own has to be built again: its interface has a new number (7). New in it: `objects_at`, whose the addresses are
-  that a search found ([docs/by-type.md](docs/by-type.md)).
-- Python by type with `PYTHONMALLOC=debug`: an object's size went 16 or 32 bytes past its end. Haskell by type with
-  `--nonmoving-gc`: a thread's size went into what lies behind it.
-- The tab of all texts showed the filler at the end of arm64 code as text, on machines with pages of 64 KB.
-- **A thread's stack that you chose stays that thread's.** In a program whose threads come
-  and go, its box became another thread's once the first had ended.
-- **How tight a C, C++ or Rust type's objects lie is right for those from before you
-  attached, too.** They were counted with malloc's room, 40 bytes for one of 32.
-- **Attached to a C or C++ program, a plain buffer is no longer taken for a row of structs**
-  because its size happens to fit: 30,000 bytes were 1,250 `Elem`. What its function made
-  before you attached isn't known, so it has no type, unless a pointer says one.
-- By type, an object you follow lies in its own place among the others of its type. Of a
-  type with more than 5,000 it lay across the boxes of its thousands.
+Attached to a program:
+
+- With a C or C++ heap over 1 GB, the chunks from before are on the map, as many as 0.7 s
+  and half of the free memory allow. They were left out.
+- When a thread was in the middle of `malloc`, its heap was missing for the whole session.
+- With glibc 2.42 or older and a big heap, some freed chunks stayed on the map.
+- With millions of allocations a second, events were lost at the start, and hundreds of
+  freed blocks stayed on the map. Where events are still lost, the map says so at its top.
+- A plain buffer was taken for a row of structs because its size happened to fit.
+- How tight a C, C++ or Rust type's objects lie was wrong for those from before.
+- Of a Go program the first message said that its heap had 0 chunks.
+
+By type:
+
+- C, C++ and Rust: all variables of a thread could be missed, and what only they lead to
+  had no type.
+- C++ with debug info made smaller by dwz: lists, maps and optionals were told by the
+  library's own names.
+- Rust: in an optimized program two lists or channels whose items look the same could be
+  told as one type. Where it can't be known which, they now stand under `type not known`;
+  two functions that differ only in the type they return, of the same size, may still be mixed up.
+- Rust: a list moved out of a `Box` says `room for Job`, not how many were in it before.
+  Paths and names of files are texts also where the library has no debug info.
+- .NET and Java: a program that allocates without a pause was missed at about every
+  second look.
+- Python with `PYTHONMALLOC=debug` and Haskell with `--nonmoving-gc`: some sizes went past
+  an object's end.
+- An object you follow lies in its own place, also of a type with more than 5,000.
+
+Everywhere:
+
+- Blocks held only from a thread's stack are no longer said to be "not pointed to" when
+  that stack lies beside other memory. With 32 threads that was nearly all of them.
+- On arm64 a program could end as soon as heappopotamus showed it, if a function with more
+  than 256 KB of variables of its own allocated memory and gcc 13.3 (Ubuntu 24.04) built it.
+- `heappopotamus index --pid` of a program with millions of blocks could take all the memory
+  there is. It reads fewer now if memory is short, and says how much it left out.
+- A thread's stack that you chose became another thread's once the first had ended.
+- On arm64 with pages of 64 KB, the tab of all texts showed filler as text.
 
 ## 0.5.1
 
