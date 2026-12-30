@@ -33,6 +33,9 @@ static void innermost(Item *list, int depth) {
     for (Item *i = list; i; i = i->next)
         counted++;
     double ratio = counted / 8.0 + depth;
+    /* what earlier calls leave may look like a thread's outermost frame: no caller's frame, and an address of code */
+    void *volatile left[4] = { 0, (void *)make, 0, (void *)make };
+    (void)left;
     (void)name;
     (void)ratio;
     for (;;)

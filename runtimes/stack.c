@@ -212,11 +212,22 @@ internal Chunk *st_walk(Proc *p, Mappings maps, u32 allocator, Arena *arena, u32
             more = b_true;                                                                                             \
         }                                                                                                              \
     } while (0)
-        /* the first frame pointer saved whose chain goes on: a record whose caller's is one too */
-        u64 first = ~0ull, up, up2;
-        for (u64 off = 0; ST_RECORD && off + ST_RECORD <= len && first == ~0ull; off += 8)
-            if (st_record(maps, b, len, sp, hi, off, &up) && (!up || st_record(maps, b, len, sp, hi, up - sp, &up2)))
+        /* The first frame pointer saved whose chain goes on: a record whose caller's is one too. One that leads nowhere is a
+         * thread's outermost, or just a 0 that an earlier call left beside an address of code: so it counts only if there is no other.
+         * Where the tables know all the frames, it is among those */
+        u64 first = ~0ull, last = ~0ull, up, up2, until = len;
+        for (u32 k = by_tables; whole && k < tables_end; k++)
+            until = k > by_tables ? Max(until, roots->base[k] - sp) : roots->base[k] - sp;
+        until = Min(until, len);
+        for (u64 off = 0; ST_RECORD && off + ST_RECORD <= until && first == ~0ull; off += 8) {
+            if (!st_record(maps, b, len, sp, hi, off, &up))
+                continue;
+            if (up && st_record(maps, b, len, sp, hi, up - sp, &up2))
                 first = off;
+            else if (!up && last == ~0ull)
+                last = off;
+        }
+        first = first == ~0ull ? last : first;
         /* how far the stack goes is known of the main thread's alone ([stack] is all its own); another's
          * is in a mapping that may hold more (a neighbour merged with it, a heap: a goroutine's is in Go's),
          * so past its frames nothing is taken for stack */
