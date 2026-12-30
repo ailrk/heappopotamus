@@ -36,7 +36,8 @@ p.wait(20)
 if "no room" in said:
     sys.exit(3)
 wrong = []
-for site, why in [("beside_heap_new", "below a thread's heap"), ("beside_big_new", "above a big block")]:
+for site, why in [("beside_heap_new", "below a thread's heap"), ("beside_big_new", "above a big block"),
+                  ("behind_guard_new", "above a page that can't be read")]:
     name = names.get("site-" + site, "")
     if "300 chunks" not in name or "pointed" in name:
         wrong.append(f"held from a stack {why}: '{name}'")

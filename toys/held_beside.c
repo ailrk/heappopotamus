@@ -1,6 +1,7 @@
 /* held_beside: two threads whose stacks lie right beside what malloc has mapped, so that the kernel makes one mapping of each two: one
  * below another thread's heap, one above a big block. Each holds 300 blocks from its stack alone; the second runs on, so that nobody
  * knows its frames. And 500 blocks are dropped in that heap, whose addresses still stand in a freed one there: nothing holds them.
+ * And a third runs on a small stack above a page that can't be read, in one mapping with it: so glibc lays its threads' stacks.
  * Prints "ready", and rests; "no room": a place beside was taken */
 #include <malloc.h>
 #include <pthread.h>
@@ -16,6 +17,11 @@
 #define DROPS     500
 #define BIG       ((size_t)3 << 20) /* malloc maps it, with a page for its header */
 #define PAGE      ((size_t)4096)
+#define SMALL     ((size_t)256 << 10)
+#define GUARD     ((size_t)64 << 10) /* (whole pages, whatever their size) */
+#ifndef MADV_GUARD_INSTALL
+#define MADV_GUARD_INSTALL 102 /* Linux 6.13 */
+#endif
 
 static void *volatile big;
 static void *volatile sink;
@@ -29,6 +35,11 @@ __attribute__((noinline)) static void *beside_heap_new(void) {
 }
 __attribute__((noinline)) static void *beside_big_new(void) {
     void *p = malloc(56);
+    sink = p;
+    return p;
+}
+__attribute__((noinline)) static void *behind_guard_new(void) {
+    void *p = malloc(72);
     sink = p;
     return p;
 }
@@ -70,7 +81,7 @@ static void *drops(void *arg) {
 __attribute__((noreturn)) static void *holds(void *arg) {
     void *volatile kept[HOLDS];
     for (int i = 0; i < HOLDS; i++)
-        kept[i] = arg ? beside_big_new() : beside_heap_new();
+        kept[i] = arg == &ready ? behind_guard_new() : arg ? beside_big_new() : beside_heap_new();
     if (!arg)
         rest();
     stack_wiped();
@@ -101,6 +112,16 @@ static int started_at(uintptr_t at, void *arg) {
     return 1;
 }
 
+/* (an older kernel has no such page: there it is a mapping of its own, and nothing is wrong) */
+static void started_behind_guard(void) {
+    char *at = mmap(0, GUARD + SMALL, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    pthread_attr_t attr;
+    if (at == MAP_FAILED || (madvise(at, GUARD, MADV_GUARD_INSTALL) && mprotect(at, GUARD, PROT_NONE)) ||
+        pthread_attr_init(&attr) || pthread_attr_setstack(&attr, at + GUARD, SMALL))
+        exit(1);
+    started(&attr, holds, (void *)&ready);
+}
+
 int main(void) {
     mallopt(M_MMAP_THRESHOLD, 1 << 20); /* (else it grows as a big one is freed) */
     started(0, drops, 0);
@@ -116,6 +137,7 @@ int main(void) {
         }
         above = big;
     }
+    started_behind_guard();
     printf("%s\n", found ? "ready" : "no room");
     fflush(stdout);
     for (;;)

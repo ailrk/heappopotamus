@@ -15,6 +15,7 @@
  *
  * As every chunk's bytes pass by here, those with the very same content are counted from them as well (heap_copies.c).
  */
+#include "arch.h"
 #include "heap_copies.h"
 #include "heap_look.h"
 #include "heap_memory.h"
@@ -368,13 +369,18 @@ u8 *Look_Held(Arena *arena, Look const *look, Memory *memory, b32 *all_read, u64
         }
         Stretch part;
         for (Rest rest = rest_of(look, memory, mp); rest_next(&rest, &part);)
-            for (u64 at = part.lo; at < part.hi; at += HELD_PIECE) {
+            for (u64 at = part.lo; at < part.hi;) {
                 ArenaClear(batch);
                 u32 len = (u32)Min((u64)HELD_PIECE, part.hi - at), got = 0;
                 u8 *dst = PushArrayNoZero(batch, u8, len + 8);
                 b32 late = b_false;
                 Memory_ReadThere(memory, &pages, Maps_Own(mp), &at, &dst, &len, &got, &late, 1, in_swap);
                 held_mark(&h, dst, got, ~0u, 0, 0);
+                /* It stopped at a page that can't be read: on behind that. Threads' stacks lie side by side in one mapping, a
+                 * page made to fail between each two, and the maps don't tell of it */
+                at += got;
+                if (got < len)
+                    at = (at / Arch_PageSize() + 1) * Arch_PageSize();
             }
     }
     ArenaRelease(batch);
