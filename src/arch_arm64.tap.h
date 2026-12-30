@@ -3,25 +3,23 @@
 #pragma once
 #include "base_types.h"
 
-#include <errno.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-
 /* the registers a frame is found by, as the unwind tables number them */
 #define DW_FP    29 /* x29 */
 #define DW_SP    31
 #define DW_RA    30 /* x30 */
 #define DW_SIGNS 1  /* a return address may be signed */
 
+/* the oldest version of the C library's symbols on this machine */
+#define TAP_OLDEST "GLIBC_2.17"
+
 /* where the program is: the address right after this, and the stack pointer there */
 #define TAP_HERE(pc, sp) __asm__ volatile("adr %0, . + 4\n\tmov %1, sp" : "=r"(pc), "=r"(sp))
 
-/* May 8 bytes be read there? The kernel is asked, by a call that does nothing else: it reads the set, then finds no such `how` */
-internal b32 is_readable(u64 at) {
-    int kept = errno;
-    b32 readable = syscall(SYS_rt_sigprocmask, -1, at, 0, 8) == 0 || errno != EFAULT;
-    errno = kept;
-    return readable;
+/* where the C library keeps what it has of this thread */
+internal u64 thread_pointer(void) {
+    u64 at;
+    __asm__("mrs %0, tpidr_el0" : "=r"(at));
+    return at;
 }
 
 /* a return address may be signed (pointer authentication): without that */
@@ -29,6 +27,11 @@ internal u64 unsigned_return(u64 address) {
     register u64 x30 __asm__("x30") = address;
     __asm__("hint #7" : "+r"(x30)); /* xpaclri: does nothing on a machine that has none */
     return x30;
+}
+
+/* does a signal's handler return to this code: mov x8, #139; svc #0? */
+internal b32 returns_from_signal(u64 pc) {
+    return !(pc & 3) && ((u32 const *)pc)[0] == 0xd2801168 && ((u32 const *)pc)[1] == 0xd4000001;
 }
 
 /* does it follow a call: bl, blr, or blr with authentication? */

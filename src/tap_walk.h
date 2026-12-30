@@ -8,6 +8,18 @@
 
 #include "base_types.h"
 
+#include <errno.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+/* May 8 bytes be read there? The kernel is asked, by a call that does nothing else: it reads the set, then finds no such `how` */
+internal b32 is_readable(u64 at) {
+    int kept = errno;
+    b32 readable = syscall(SYS_rt_sigprocmask, -1, at, 0, 8) == 0 || errno != EFAULT;
+    errno = kept;
+    return readable;
+}
+
 #include ARCH_TAP_HEAD /* what differs by the machine: arch_x86_64.tap.h or arch_arm64.tap.h */
 
 /* A function of the tap's that the program has called, while it runs */

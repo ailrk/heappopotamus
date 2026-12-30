@@ -266,6 +266,39 @@ static void no_file() {
 #endif
 }
 
+/* and such code whose maker has told libgcc of its tables, as LLVM's JIT does: there the way goes on */
+extern "C" void __register_frame(void *);
+extern "C" void __deregister_frame(void *);
+
+static void no_file_but_tables() {
+#ifdef __x86_64__
+    auto *code = (unsigned char *)mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (code == MAP_FAILED)
+        return;
+    /* push rbx; sub rsp, 32; mov rax, rdi; mov rdi, rsi; call rax; add rsp, 32; pop rbx; ret */
+    unsigned char const its[] = { 0x53, 0x48, 0x83, 0xec, 32,   0x48, 0x89, 0xf8, 0x48, 0x89, 0xf7,
+                                  0xff, 0xd0, 0x48, 0x83, 0xc4, 32,   0x5b, 0xc3 };
+    memcpy(code, its, sizeof(its));
+    struct {
+        unsigned size, zero;
+        unsigned char is[16]; /* version 1, units 1 and -8, the return address is 16; the frame begins at rsp + 8, that lies below */
+        unsigned fde_size, back;
+        void *begin;
+        size_t range;
+        unsigned char how[8]; /* after 1 byte it is rsp + 16, after 4 more rsp + 48 */
+        unsigned end;
+    } static tables = { 20, 0, { 1, 0, 1, 0x78, 16, 0x0c, 7, 8, 0x90, 1 }, 28, 28, 0, sizeof(its),
+                        { 0x41, 0x0e, 16, 0x44, 0x0e, 48 }, 0 };
+    tables.begin = code;
+    __register_frame(&tables);
+    for (int i = 0; i < 100; i++) {
+        ((void (*)(void (*)(size_t), size_t))code)(take, 24);
+        NO_TAIL;
+    }
+    __deregister_frame(&tables);
+#endif
+}
+
 int main(int c, char **v) {
     if (c < 2)
         return 1;
@@ -277,6 +310,7 @@ int main(int c, char **v) {
     threads();
     forks();
     no_file();
+    no_file_but_tables();
     int same = libraries(v[1]);
     fprintf(stderr, "callers: done, %d of 100 libraries that called from where the one before did\n", same);
 }

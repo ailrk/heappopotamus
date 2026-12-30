@@ -8,16 +8,23 @@
  * a stack is remembered, so nothing about one can be out of date: not where a frame's size changes, nor after a longjmp or an
  * exception, nor on another stack.
  *
- * What a rule says can only go wrong if other code comes to lie at its address. So one is kept only for code that the loader
- * has mapped, and holds until the loader unmaps something. What it mapped before the program began stays (rule_find).
+ * What a rule says can only go wrong if other code comes to lie at its address. The files that were there when the program began
+ * stay. One loaded later may go, and another come in its place: so its rule holds only while the very bytes of the tables that
+ * it was read from are still there (entry_sum).
  *
  * Whatever isn't that simple is walked by backtrace, from the beginning: a signal's frame, one whose place is given by an
- * expression, code without tables, code that no file has (a JIT's).
+ * expression, a stack that isn't the thread's own. Where there are no tables, a JIT's code say, backtrace would end, too, and so
+ * does the walk (ends_at).
+ *
+ * All this happens within the program's malloc, where it may hold any lock. So nothing here waits for anybody: the loader is
+ * asked under its lock (dl_iterate_phdr) only once, at the start, and later by _dl_find_object, which has none. Where the C
+ * library lacks that (glibc before 2.35), code loaded later is backtrace's.
  */
 
 #define _GNU_SOURCE
 #include "tap_walk.h"
 
+#include <dlfcn.h>
 #include <execinfo.h>
 #include <link.h>
 #include <string.h>
@@ -117,7 +124,8 @@ typedef struct {
 } Where;
 
 typedef struct {
-    b32 plain; /* the frame begins at a register + off */
+    b32 plain;   /* the frame begins at a register + off */
+    b32 sp_told; /* the caller's sp isn't simply where the frame begins: another stack's */
     u64 reg;
     i64 off;
     Where ra, fp;
@@ -133,6 +141,8 @@ internal void row_set(Row *row, u64 reg, Where where) {
         row->ra = where;
     else if (reg == DW_FP)
         row->fp = where;
+    else if (reg == DW_SP)
+        row->sp_told = b_true;
 }
 
 /* The instructions, up to the row for `target` (the function begins at `at`). `first`: the row to begin with, and to which a register is
@@ -250,59 +260,106 @@ internal void row_run(Bytes *b, Units u, u64 at, u64 target, Row const *first, R
     }
 }
 
-/* what the tables of one file say of the code at `target` (which is in that file): `header` is its .eh_frame_hdr */
-internal Rule rule_read(u8 const *header, u64 size, u64 target) {
+/* a file's unwind tables: `header` is its .eh_frame_hdr */
+typedef struct {
+    u64 header, size;
+} Tables;
+
+/* what they have for one function, each from behind its length on */
+typedef struct {
+    u64 begin; /* where the function does */
+    Bytes fde, cie;
+} Entry;
+
+/* The list of functions in the header: where one begins, and where its entry is, two numbers each. 0: there is none that is
+ * understood */
+internal i32 const *functions(Tables of, u32 *count) {
     enum {
         U4 = 0x03,
         HDR_S4 = 0x3b /* 4 bytes, from the header's beginning on */
     };
-    Rule const none = { .kind = Rule_Full };
-    Bytes head = { header, header + size, b_false };
-    if (take(&head, 1) != 1)
-        return none;
+    Bytes head = { (u8 const *)of.header, (u8 const *)of.header + of.size, b_false };
+    *count = 0;
+    if (!of.header || take(&head, 1) != 1)
+        return 0;
     u32 frames_size = pointer_size((u8)take(&head, 1));
     if (take(&head, 1) != U4 || take(&head, 1) != HDR_S4 || !frames_size)
-        return none;
+        return 0;
     skip(&head, frames_size);
-    u32 count = (u32)take(&head, 4);
-    if (head.bad || (u64)(head.end - head.at) / 8 < count)
-        return none;
+    u32 n = (u32)take(&head, 4);
+    if (head.bad || (u64)(head.end - head.at) / 8 < n)
+        return 0;
+    *count = n;
+    return (i32 const *)head.at;
+}
 
-    /* the last function that begins at or before it */
-    i32 const *table = (i32 const *)head.at; /* where it begins, where its entry is: two each */
-    i64 want = (i64)(target - (u64)header);
-    u32 lo = 0, hi = count;
-    while (lo < hi) {
+/* which of them is the last that begins at or before `target`; ~0: none */
+internal u32 function_at(Tables of, u64 target) {
+    u32 count, lo = 0;
+    i32 const *list = functions(of, &count);
+    i64 want = (i64)(target - of.header);
+    for (u32 hi = count; lo < hi;) {
         u32 mid = lo + (hi - lo) / 2;
-        if (table[2 * mid] <= want)
+        if (list[2 * mid] <= want)
             lo = mid + 1;
         else
             hi = mid;
     }
-    if (!lo)
-        return none;
-    u64 begin = (u64)header + (u64)(i64)table[2 * (lo - 1)];
-    u8 const *entry = header + table[2 * (lo - 1) + 1];
+    return lo - 1;
+}
 
+/* the entry of function `index`, if that is the one for `target` */
+internal b32 entry_of(Tables of, u32 index, u64 target, Entry *out) {
+    u32 count;
+    i32 const *list = functions(of, &count);
+    i64 want = (i64)(target - of.header);
+    if (index >= count || list[2 * index] > want || (index + 1 < count && list[2 * index + 2] <= want))
+        return b_false;
+    out->begin = of.header + (u64)(i64)list[2 * index];
+    u8 const *entry = (u8 const *)of.header + list[2 * index + 1];
     Bytes fde = { entry, entry + 8, b_false };
     u32 length = (u32)take(&fde, 4);
     if (length < 4 || length >= 0xfffffff0)
-        return none;
-    u8 const *back = fde.at;
-    fde.end = back + length;
-    Bytes cie = { back - (u32)take(&fde, 4), 0, b_false };
+        return b_false;
+    out->fde = (Bytes){ fde.at, fde.at + length, b_false };
+    Bytes cie = { fde.at - (u32)take(&fde, 4), 0, b_false };
     cie.end = cie.at + 8;
     length = (u32)take(&cie, 4);
     if (length < 4 || length >= 0xfffffff0)
-        return none;
-    cie.end = cie.at + length;
+        return b_false;
+    out->cie = (Bytes){ cie.at, cie.at + length, b_false };
+    return b_true;
+}
+
+/* all that a rule is read from, in one number */
+internal u64 entry_sum(Entry const *e) {
+    u64 sum = e->begin;
+    Bytes const parts[] = { e->fde, e->cie };
+    for (u32 i = 0; i < ArrayCount(parts); i++) {
+        Bytes b = parts[i];
+        for (u64 left; (left = (u64)(b.end - b.at)) != 0;) {
+            sum = (sum ^ take(&b, (u32)Min(left, (u64)8))) * 0x9e3779b97f4a7c15ull;
+            sum ^= sum >> 32;
+        }
+        sum += parts[i].end - parts[i].at;
+    }
+    return sum;
+}
+
+/* what an entry says of the code at `target` */
+internal Rule rule_read(Entry const *e, u64 target) {
+    Rule const none = { .kind = Rule_Full };
+    Bytes fde = e->fde, cie = e->cie;
+    skip(&fde, 4); /* (where the cie is) */
     u32 is_cie = (u32)take(&cie, 4), version = (u32)take(&cie, 1);
     if (is_cie != 0 || (version != 1 && version != 3))
         return none;
     char const *how = (char const *)cie.at;
     while (take(&cie, 1) != 0) {
     }
-    Units units = { take_uleb(&cie), take_sleb(&cie) };
+    Units units;
+    units.code_unit = take_uleb(&cie);
+    units.data_unit = take_sleb(&cie);
     u64 ra = version == 1 ? take(&cie, 1) : take_uleb(&cie);
     if (cie.bad || ra != DW_RA || how[0] != 'z')
         return none;
@@ -329,18 +386,18 @@ internal Rule rule_read(u8 const *header, u64 size, u64 target) {
     skip(&fde, its);
     u64 long_is = take(&fde, its);
     skip(&fde, take_uleb(&fde));
-    if (fde.bad || target - begin >= long_is)
+    if (fde.bad || target - e->begin >= long_is)
         return none;
 
     Row first = { 0 };
     row_run(&cie, units, 0, 0, 0, &first);
     Row row = first;
-    row_run(&fde, units, begin, target, &first, &row);
+    row_run(&fde, units, e->begin, target, &first, &row);
     if (cie.bad || fde.bad)
         return none;
     if (row.ra.kind == Where_Undefined)
         return (Rule){ .kind = Rule_End };
-    if (!row.plain || (row.reg != DW_SP && row.reg != DW_FP) || row.ra.kind != Where_At ||
+    if (!row.plain || row.sp_told || (row.reg != DW_SP && row.reg != DW_FP) || row.ra.kind != Where_At ||
         (row.fp.kind != Where_At && row.fp.kind != Where_Same) || row.off != (i32)row.off ||
         row.ra.off != (i32)row.ra.off || row.fp.off != (i32)row.fp.off)
         return none;
@@ -348,25 +405,78 @@ internal Rule rule_read(u8 const *header, u64 size, u64 target) {
         Rule){ Rule_Step, row.reg == DW_FP, row.fp.kind == Where_At, (i32)row.off, (i32)row.ra.off, (i32)row.fp.off };
 }
 
+/* ---- the files ---- */
+
+/* code of the files that were there when the program began, by address: these stay as long as it runs. What there is no room for is
+ * taken for loaded later */
+global struct {
+    u64 from, to;
+    Tables tables;
+} g_files[256];
+global u32 g_file_count;
+
+/* What _dl_find_object fills in (glibc 2.35 and later, dlfcn.h there): by hand, as the tap is built for older ones, too */
+typedef struct {
+    unsigned long long flags;
+    void *from, *to;
+    struct link_map *map;
+    void *header;
+    unsigned long long later[8];
+} Loaded;
+global int (*g_loaded_at)(void *pc, Loaded *out); /* 0: this C library has none */
+
+/* By its oldest version, and weak: before 2.34 it is in a library of its own, which needn't be there (nor is the above then) */
+extern void *find_symbol(void *in, char const *name) __attribute__((weak));
+extern void *find_file(char const *name, int how) __attribute__((weak));
+__asm__(".symver find_symbol, dlsym@" TAP_OLDEST);
+__asm__(".symver find_file, dlopen@" TAP_OLDEST);
+
+/* What backtrace asks for the tables of an address: libgcc, which knows of those that a program made and registered itself, too.
+ * 0: it isn't at hand */
+global void const *(*g_registered)(void *pc, void *bases[3]);
+
+/* The loader lists the program first, then what is mapped with it, itself among them, and at the end what was loaded by the
+ * program: that may go again */
+internal int file_noted(struct dl_phdr_info *file, size_t size, void *loader) {
+    (void)size;
+    ElfW(Phdr) const *tables = 0;
+    for (u32 i = 0; i < file->dlpi_phnum; i++)
+        if (file->dlpi_phdr[i].p_type == PT_GNU_EH_FRAME)
+            tables = &file->dlpi_phdr[i];
+    for (u32 i = 0; i < file->dlpi_phnum && g_file_count < ArrayCount(g_files); i++) {
+        ElfW(Phdr) const *part = &file->dlpi_phdr[i];
+        if (part->p_type != PT_LOAD || !(part->p_flags & PF_X))
+            continue;
+        u64 from = file->dlpi_addr + part->p_vaddr;
+        u32 at = g_file_count++;
+        for (; at && g_files[at - 1].from > from; at--)
+            g_files[at] = g_files[at - 1];
+        g_files[at].from = from;
+        g_files[at].to = from + part->p_memsz;
+        g_files[at].tables = tables ? (Tables){ file->dlpi_addr + tables->p_vaddr, tables->p_memsz } : (Tables){ 0 };
+    }
+    return !*(u64 *)loader || file->dlpi_addr == *(u64 *)loader;
+}
+
 /* ---- the rules that are kept ---- */
 
 /* `seq` is odd while somebody writes. Who dies in that leaves it so, and then this place has no rule any more */
 typedef union {
     struct {
-        u64 pc;       /* 0: none */
-        u64 unmapped; /* so many files the loader had unmapped by then */
+        u64 pc; /* 0: none */
+        /* of a file loaded later: what the rule was read from, the entry's number and its sum. 0: the file stays */
+        u64 header, sum;
+        u32 index, unused;
         Rule rule;
-        b32 stays; /* its file is never unmapped */
     } is;
-    u64 words[5];
+    u64 words[6];
 } Kept;
-_Static_assert(sizeof(Kept) == 5 * sizeof(u64), "copied word by word");
+_Static_assert(sizeof(Kept) == 6 * sizeof(u64), "copied word by word");
 
 global struct {
     u64 seq;
     Kept kept;
 } g_rules[2048];
-global u64 g_loader; /* where the loader itself is mapped; 0: not known */
 
 internal b32 kept_read(u32 at, Kept *out) {
     u64 seq = __atomic_load_n(&g_rules[at].seq, __ATOMIC_ACQUIRE);
@@ -386,62 +496,100 @@ internal void kept_write(u32 at, Kept const *in) {
     __atomic_store_n(&g_rules[at].seq, seq + 2, __ATOMIC_RELEASE);
 }
 
-internal int unmapped_so_far(struct dl_phdr_info *file, size_t size, void *out) {
-    (void)size;
-    *(u64 *)out = file->dlpi_subs;
-    return 1;
+/* The tables for the code at `target`, in a file loaded later. The last answer is as good for all of its file: that has a frame on this
+ * very stack, so it can't go meanwhile. false: no file has it, or there is nobody to ask */
+internal b32 loaded_tables(u64 target, Loaded *last, Tables *out) {
+    if (target < (u64)last->from || target >= (u64)last->to) {
+        MemZero(last, sizeof(*last));
+        if (!g_loaded_at || g_loaded_at((void *)target, last) != 0 || !last->header) {
+            last->from = last->to = 0;
+            return b_false;
+        }
+    }
+    *out = (Tables){ (u64)last->header, (u64)last->to - (u64)last->header };
+    return out->header < (u64)last->to;
 }
 
-typedef struct {
-    u64 target;
-    Kept found;
-    b32 is, past_loader;
-} Find;
-
-/* The loader lists the program first, then what is mapped with it, itself among them, and at the end what is loaded later. So what
- * comes before the loader was there from the start, and that is never unmapped */
-internal int rule_find(struct dl_phdr_info *file, size_t size, void *data) {
-    (void)size;
-    Find *f = data;
-    b32 has = b_false;
-    ElfW(Phdr) const *tables = 0;
-    for (u32 i = 0; i < file->dlpi_phnum; i++) {
-        ElfW(Phdr) const *part = &file->dlpi_phdr[i];
-        has = has || (part->p_type == PT_LOAD && f->target - (file->dlpi_addr + part->p_vaddr) < part->p_memsz);
-        if (part->p_type == PT_GNU_EH_FRAME)
-            tables = part;
-    }
-    if (has) {
-        f->is = b_true;
-        f->found.is.stays = !f->past_loader;
-        f->found.is.unmapped = file->dlpi_subs;
-        if (tables)
-            f->found.is.rule = rule_read((u8 const *)(file->dlpi_addr + tables->p_vaddr), tables->p_memsz, f->target);
-    }
-    f->past_loader = f->past_loader || !g_loader || file->dlpi_addr == g_loader;
-    return has;
+/* Code at pc that has no tables: would backtrace end there? Not if somebody registered some, or if a signal's handler returns there:
+ * that it knows by the code itself */
+internal Rule rule_without(u64 pc) {
+    void *bases[3];
+    b32 ends = g_registered && !g_registered((void *)(pc - 1), bases) && !returns_from_signal(pc);
+    return (Rule){ .kind = ends ? Rule_End : Rule_Full };
 }
 
-/* how to get to the caller from code that a call returns to, at pc. *unmapped: as asked already in this walk, ~0: not yet */
-internal Rule rule_of(u64 pc, u64 *unmapped) {
+/* how to get to the caller from code that a call returns to, at pc */
+internal Rule rule_of(u64 pc, Loaded *last) {
     u32 at = (u32)((pc * 0x9e3779b97f4a7c15ull) >> 53);
     _Static_assert(ArrayCount(g_rules) == 1u << (64 - 53), "the hash's upper bits");
+    u64 target = pc - 1; /* (the call is what counts, and it may be the function's last instruction) */
     Kept kept;
-    if (kept_read(at, &kept) && kept.is.pc == pc) {
-        if (kept.is.stays)
-            return kept.is.rule;
-        if (*unmapped == ~0ull)
-            dl_iterate_phdr(unmapped_so_far, unmapped);
-        if (kept.is.unmapped == *unmapped)
+    Tables tables;
+    Entry entry;
+    b32 is = kept_read(at, &kept) && kept.is.pc == pc;
+    if (is && !kept.is.header)
+        return kept.is.rule;
+    if (is && loaded_tables(target, last, &tables) && tables.header == kept.is.header &&
+        entry_of(tables, kept.is.index, target, &entry) && entry_sum(&entry) == kept.is.sum)
+        return kept.is.rule;
+
+    kept = (Kept){ .is.pc = pc };
+    u32 after = 0; /* the first file that begins behind it */
+    for (u32 hi = g_file_count; after < hi;) {
+        u32 mid = after + (hi - after) / 2;
+        if (g_files[mid].from <= target)
+            after = mid + 1;
+        else
+            hi = mid;
+    }
+    b32 stays = after && target < g_files[after - 1].to;
+    if (stays)
+        tables = g_files[after - 1].tables;
+    else if (!loaded_tables(target, last, &tables))
+        return rule_without(pc);
+    kept.is.index = function_at(tables, target);
+    if (entry_of(tables, kept.is.index, target, &entry)) {
+        kept.is.rule = rule_read(&entry, target);
+        kept.is.sum = entry_sum(&entry);
+    } else {
+        kept.is.rule = rule_without(pc);
+        if (!stays)
             return kept.is.rule;
     }
-    /* (the call is what counts, and it may be the function's last instruction) */
-    Find f = { .target = pc - 1, .found.is.pc = pc };
-    dl_iterate_phdr(rule_find, &f);
-    if (!f.is)
-        return (Rule){ .kind = Rule_Full };
-    kept_write(at, &f.found);
-    return f.found.is.rule;
+    kept.is.header = stays ? 0 : tables.header;
+    kept_write(at, &kept);
+    return kept.is.rule;
+}
+
+/* ---- the thread's own stack ---- */
+
+/* The part of it that is known to be mapped: from t_low up to t_top. The top is where the C library keeps what it has of the
+ * thread, at the upper end of its stack; the first thread's is what the kernel put there (Tap_WalkStart). Downwards it is asked
+ * for page by page, each once: a stack's pages stay as long as its thread. All in one piece, so another stack, a coroutine's or
+ * a signal's, isn't taken for it: nothing of those is read here */
+global __thread u64 t_low, t_top;
+global __thread u64 t_other; /* the page a walk last began in that isn't of this piece */
+
+internal b32 stack_known(u64 sp) {
+    enum {
+        PAGE = 4096, /* (the smallest there is) */
+        MOST = 4096  /* pages asked for in one go: 16 MB */
+    };
+    if (!t_top)
+        t_low = t_top = thread_pointer();
+    if (sp >= t_low)
+        return sp < t_top;
+    u64 page = sp / PAGE * PAGE, low = t_low / PAGE * PAGE;
+    if (page == t_other || (low - page) / PAGE > MOST)
+        return b_false;
+    /* (from above: the gap to another stack is met at once, right below this one's end) */
+    while (low > page && is_readable(low - PAGE))
+        low -= PAGE;
+    t_low = Min(t_low, low);
+    if (low == page)
+        return b_true;
+    t_other = page;
+    return b_false;
 }
 
 /* ---- the walk ---- */
@@ -467,17 +615,24 @@ __attribute__((noinline)) internal u32 walk_full(TapCaller const *from, u64 *fra
 /* 0: there is something on the way that the rules can't tell */
 internal u32 walk_by_rules(TapCaller const *from, u64 *frames, u32 cap) {
     /* (from within the tap's own function on: where its caller's frame begins, only the tables say) */
-    u64 pc = from->at, sp = from->sp, fp = from->record, unmapped = ~0ull;
+    u64 pc = from->at, sp = from->sp, fp = from->record;
+    Loaded last;
+    last.from = last.to = 0;
+    if (!stack_known(sp))
+        return 0;
     for (u32 n = 0;;) {
-        Rule rule = rule_of(pc, &unmapped);
+        Rule rule = rule_of(pc, &last);
         if (rule.kind == Rule_End)
             return n;
         u64 up = (rule.by_fp ? fp : sp) + (u64)(i64)rule.cfa;
-        if (rule.kind != Rule_Step || up <= sp || up & 7)
+        /* (what is read lies in the frame, and that on this thread's stack) */
+        u64 ra_at = up + (u64)(i64)rule.ra, fp_at = rule.fp_saved ? up + (u64)(i64)rule.fp : sp;
+        if (rule.kind != Rule_Step || up <= sp || up & 7 || up > t_top || ra_at < sp || ra_at > up - 8 || fp_at < sp ||
+            fp_at > up - 8)
             return 0;
-        pc = unsigned_return(*(u64 const *)(up + (u64)(i64)rule.ra));
+        pc = unsigned_return(*(u64 const *)ra_at);
         if (rule.fp_saved)
-            fp = *(u64 const *)(up + (u64)(i64)rule.fp);
+            fp = *(u64 const *)fp_at;
         sp = up;
         if (!pc)
             return n;
@@ -493,12 +648,12 @@ internal u32 walk_by_rules(TapCaller const *from, u64 *frames, u32 cap) {
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
-global u64 g_by_rules, g_in_full;
+global u64 g_walks_by_rules, g_walks_in_full;
 
 __attribute__((destructor)) internal void walks_said(void) {
     char out[128];
-    int n = snprintf(out, sizeof(out), "walks: %llu by the rules, %llu in full\n", (unsigned long long)g_by_rules,
-                     (unsigned long long)g_in_full);
+    int n = snprintf(out, sizeof(out), "walks: %llu by the rules, %llu in full\n", (unsigned long long)g_walks_by_rules,
+                     (unsigned long long)g_walks_in_full);
     (void)!write(2, out, (size_t)n);
 }
 
@@ -512,10 +667,18 @@ internal void walks_differ(u64 const *rules, u32 n, u64 const *full, u32 m) {
 #endif
 
 void Tap_WalkStart(void) {
-    g_loader = getauxval(AT_BASE);
+    u64 loader = getauxval(AT_BASE);
+    dl_iterate_phdr(file_noted, &loader);
+    t_low = t_top = getauxval(AT_RANDOM) & ~7ull; /* (above main's frame, and all that main is given lies below) */
     /* backtrace loads libgcc_s the first time, which allocates */
     void *one[2];
     backtrace(one, 2);
+    if (find_symbol && find_file) {
+        *(void **)&g_loaded_at = find_symbol(RTLD_DEFAULT, "_dl_find_object");
+        void *libgcc = find_file("libgcc_s.so.1", RTLD_LAZY | RTLD_NOLOAD);
+        if (libgcc && g_loaded_at)
+            *(void **)&g_registered = find_symbol(libgcc, "_Unwind_Find_FDE");
+    }
 }
 
 u32 Tap_Walk(TapCaller const *from, u64 *frames, u32 cap) {
@@ -526,7 +689,7 @@ u32 Tap_Walk(TapCaller const *from, u64 *frames, u32 cap) {
 #ifdef TAP_BOTH_WAYS /* for tests: whatever the rules say, backtrace has to say, too */
     u64 full[64];
     u32 m = walk_full(from, full, cap);
-    __atomic_fetch_add(n ? &g_by_rules : &g_in_full, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(n ? &g_walks_by_rules : &g_walks_in_full, 1, __ATOMIC_RELAXED);
     if (n && (n != m || memcmp(full, frames, n * sizeof(u64)) != 0))
         walks_differ(frames, n, full, m);
 #endif

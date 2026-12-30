@@ -1348,6 +1348,14 @@ if command -v python3 > /dev/null; then
     else
         check "callers: the tap that goes both ways builds ($(tail -3 "$t/both.err"))" false
     fi
+    # and nothing that a program does while another thread allocates may wait for the tap, nor the tap for it
+    if ${CC:-cc} -O1 -fPIC -shared -DLIBRARY toys/callers_waits.c -o "$t/callers_waits.so" 2> "$t/callers_waits.err" &&
+        ${CC:-cc} -O1 -g -fomit-frame-pointer toys/callers_waits.c -o "$t/toy-callers-waits" -ldl -lpthread 2>> "$t/callers_waits.err"; then
+        out=$(python3 tests/callers_waits.py "$hp" "$t/toy-callers-waits" "$t/callers_waits.so" 2>&1)
+        check "callers: finding them waits for no lock of the loader's, and reads nothing beyond a stack ($out)" '[ -z "$out" ]'
+    else
+        check "callers: the program for what waits builds ($(tail -3 "$t/callers_waits.err"))" false
+    fi
     # the map's own layers: memory, age, growing, on the toy whose doings are known
     out=$(python3 tests/layers.py "$hp" "$toy" 2>&1)
     check "layers: memory by the bytes, age by the birth, growing only where it grows ($out)" '[ -z "$out" ]'
