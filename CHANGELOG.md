@@ -10,10 +10,11 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 - **Halt a program at what happens in its memory**: when more than so many of a type or
   of a call site live, when one more is allocated, when a block is freed, or freed
   twice. It stands in the very call, and the map is of that moment. With lopan 0.11 the
-  log says it, and you press Space twice to let it go on. Set it in the tab
-  `halt when` (`o` on a box). For a program you attached to it needs Linux 5.17, and
-  blocks from before don't count for "more than so many". On a very busy machine it may not
-  halt in time at a block freed twice; the log still says who freed it both times.
+  log says it, and to let it go on you press Space, wait a second, and press it again.
+  Set it in the tab `halt when` (`o` on a box). For a program you attached to it needs
+  Linux 5.17, and blocks from before don't count for "more than so many". On a very busy
+  machine it may not halt in time at a block freed twice; the log still says who freed it
+  both times.
 - **From a halt, or from any chunk, into gdb**: type the command that the tab shows,
   `heappopotamus gdb PID`, in a terminal. gdb stands at your line, with the block as
   `$block` and its type. The map goes on beside it, and the program when you leave gdb.

@@ -271,8 +271,8 @@ takes it away.
 | the program | a block is freed twice, or one that malloc never gave out |
 
 The program then stands still, the map goes there, and the tab says by which
-calls. With lopan up to 0.11 the log says it, and you press Space twice to let
-it go on.
+calls. With lopan up to 0.11 the log says it, and to let it go on you press
+Space, wait a second, and press it again.
 
 - Which chunks are a box's is known by the calls that made them, as far as
   such were seen until then. Where one line makes several types of the same

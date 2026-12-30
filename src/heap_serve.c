@@ -1123,7 +1123,9 @@ internal void met_see(Session *s, Arena *arena) {
     s->built_ms = 0; /* (the map is to be of this moment) */
     if (!s->window_halts)
         say(s, place,
-            Str8F(arena, "**the program stands still**: %.*s. Press Space twice and it runs on", Str8Expand(why)));
+            Str8F(arena,
+                  "**the program stands still**: %.*s. Press Space, wait a second, and press it again: then it runs on",
+                  Str8Expand(why)));
 }
 
 /* what was waited for, and over before the program could be halted */

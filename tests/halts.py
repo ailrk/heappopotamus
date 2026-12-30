@@ -193,7 +193,7 @@ else:
 # by call site, and a window that knows nothing of halts: it is told in words, and goes on after a pause
 s = Source("site", first="")
 expect("a call site has the tab, too", s.set("site-entry_new", 0, "yes")[0] == "1")
-expect("such a window is told", s.until_halt() and any(l.startswith("say") and "stands still" in l and "Space twice" in l for l in s.told), s.told)
+expect("such a window is told", s.until_halt() and any(l.startswith("say") and "stands still" in l and "Space, wait a second, and press it again" in l for l in s.told), s.told)
 expect("it stands although that window asks on", len(s.look()) > 3 and set(s.threads()) == {"t"}, s.threads())
 expect("taken away while it stands", s.set("site-entry_new", 0, "no")[0] == "1")
 s.look("paused")
