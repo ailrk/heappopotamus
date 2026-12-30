@@ -6,7 +6,7 @@ import os, re, subprocess, sys, tempfile, time
 
 hp, program, source, plain, *how = sys.argv[1:]
 attached = how == ["attached"]
-NOTHING = "nothing from here since heappopotamus looked" if attached else "nothing alive from here"
+NOTHING = "none known from here (attached: some callers are missing)" if attached else "nothing alive from here"
 T, NL = "\t", "\n"
 wrong = []
 at = {m[1]: n for n, l in enumerate(open(source), 1) if (m := re.search(r"// at: (\w+)", l))}

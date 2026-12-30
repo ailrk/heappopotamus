@@ -248,7 +248,7 @@ void Links_Where(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
                 b32 code = file || from.any || from.known.code || from.known.named_there || from.moved;
                 OutF(o, "\nnone\t%u\t%s", n,
                      !code              ? "no code from these lines is in this program"
-                     : Proc_Attached(p) ? "nothing from here since heappopotamus looked"
+                     : Proc_Attached(p) ? "none known from here (attached: some callers are missing)"
                                         : "nothing alive from here");
             }
         }
