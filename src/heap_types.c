@@ -1537,8 +1537,9 @@ internal void place_node(TNode *nd, TNode const *box, Places const *at, u32 slot
     nd->y = box->y + nd->ry;
 }
 
-/* The thousand of a type that the object at an address is in, from 1: they are counted as they lie in memory. 0: it isn't found there */
-internal u32 thousand_of(TypeSource const *from, String8 key, u64 count, u64 addr) {
+/* The thousand of a type that the object at an address is in, from 1: they are counted as they lie in memory. 0: it isn't found there, or a
+ * collection came since `when`, and it may be another's address by now */
+internal u32 thousand_of(TypeSource const *from, String8 key, u64 count, u64 addr, u64 when) {
     ArenaTemp t = ScratchGet(0, 0);
     HeapObject *its = PushArray(t.arena, HeapObject, OPEN_GROUP);
     u32 lo = 0, hi = (u32)Min((count + OPEN_GROUP - 1) / OPEN_GROUP, (u64)THOUSANDS_MOST);
@@ -1552,7 +1553,7 @@ internal u32 thousand_of(TypeSource const *from, String8 key, u64 count, u64 add
     /* (and whoever says them in another order is not believed) */
     u32 got = Source_Values(from, t.arena, key, (u64)lo * OPEN_GROUP, OPEN_GROUP, its), found = 0;
     for (u32 i = 0; i < got && !found; i++)
-        found = its[i].addr == addr ? lo + 1 : 0;
+        found = its[i].addr == addr && its[i].when == when ? lo + 1 : 0;
     ScratchRelease(t);
     return found;
 }
@@ -1581,7 +1582,7 @@ internal void followed_find(TypesKept *k, TypeSource const *from, Visible const 
             it->addr = now.addr;
             it->when = now.when;
             if (splits(k, is))
-                it->group = thousand_of(from, object.key, is->count, now.addr);
+                it->group = thousand_of(from, object.key, is->count, now.addr, now.when);
         }
         ScratchRelease(t);
     }
@@ -1621,23 +1622,32 @@ internal void chosen_read(TypesKept *k, Build const *b, Look const *look, Memory
     ScratchRelease(t);
 }
 
+internal u32 node_by_id(Build const *b, u32 kind, String8 id) {
+    for (u32 i = 0; i < b->tree_count; i++)
+        if (b->tree[i].kind == kind && Str8Match(b->tree[i].id, id))
+            return i;
+    return ~0u;
+}
+
 /* the node a line's end stands at: its object's own box, else the thousand that it is in, else its type's, or the closed box around that */
 internal u32 end_node(TypesKept const *k, Build const *b, LineEnd const *end) {
     ArenaTemp t = ScratchGet(0, 0);
-    u32 in = node_find(b, Types_ObjectId(t.arena, end->addr, end->mark, end->when, end->place, end->key)), at = in;
+    u32 in = node_find(b, Types_ObjectId(t.arena, end->addr, end->mark, end->when, end->place, end->key)), at = in,
+        box = ~0u;
+    for (u32 i = 0; i < OPEN_TYPES && in != ~0u && b->tree[in].opened && box == ~0u; i++) {
+        OpenType const *of = &k->open.types[i];
+        ObjectBox const *one = of->keep && of->answered && Str8Match(of->key, end->key)
+                                   ? Objects_At(of, end->addr, end->mark, end->when)
+                                   : 0;
+        box = one ? node_by_id(b, N_Box, Objects_Id(t.arena, of, one->serial)) : ~0u;
+    }
     ScratchRelease(t);
-    if (in == ~0u)
-        return in;
+    if (in == ~0u || box != ~0u)
+        return in == ~0u ? in : box;
     for (u32 i = in + 1; i < b->tree_count && b->tree[in].opened; i++) {
         TNode const *nd = &b->tree[i];
         if (nd->kind == N_Thousand && nd->parent == in && end->group && nd->line0 == end->group)
             at = i;
-        if (nd->kind != N_Box || nd->type != b->tree[in].type)
-            continue;
-        OpenType const *of = 0;
-        ObjectBox const *one = Objects_Find(&k->open, nd->id, &of);
-        if (one && one->addr == end->addr && one->when == end->when)
-            return i;
     }
     return stands_for(b, at);
 }
@@ -1708,7 +1718,7 @@ void Map_Further(Map *map, Proc *p) {
             HeapType const *is = row_known(k, hash) ? &k->rows[*row_slot(k, hash) - 1].is : 0;
             u32 was = end->group;
             b32 asks = is && splits(k, is);
-            end->group = asks ? thousand_of(&from, end->key, is->count, end->addr) : 0;
+            end->group = asks ? thousand_of(&from, end->key, is->count, end->addr, end->when) : 0;
             end->placed = look + 1;
             c->fresh = c->fresh || end->group != was;
             left -= asks;

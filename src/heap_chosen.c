@@ -33,17 +33,34 @@ internal LineEnds ends_copy(Arena *arena, LineEnds const *of) {
     return own;
 }
 
+/* the same object among others, read at another moment: at its address, or, if a collection came between, by its mark, if one alone has it */
+internal LineEnd *end_again(LineEnds const *in, LineEnd const *it) {
+    LineEnd *marked = 0;
+    u32 same = 0;
+    for (u32 i = 0; i < in->count; i++) {
+        LineEnd *to = &in->ends[i];
+        if (!Str8Match(to->key, it->key))
+            continue;
+        if (to->when == it->when && to->addr == it->addr)
+            return to;
+        if (to->when == it->when || !to->when || !it->when || !it->mark || to->mark != it->mark)
+            continue;
+        marked = to;
+        same++;
+    }
+    return same == 1 ? marked : 0;
+}
+
 /* which thousand one is in is known from before, until it is asked again */
 internal void ends_placed_as(LineEnds *now, LineEnds const *was) {
-    for (u32 i = 0; i < now->count; i++)
-        for (u32 q = 0; q < was->count; q++) {
-            LineEnd *to = &now->ends[i];
-            LineEnd const *had = &was->ends[q];
-            if (had->addr != to->addr || had->when != to->when || !Str8Match(had->key, to->key))
-                continue;
-            to->group = had->group;
-            to->placed = had->placed;
-        }
+    for (u32 i = 0; i < now->count; i++) {
+        LineEnd *to = &now->ends[i];
+        LineEnd const *had = end_again(was, to);
+        if (!had || end_again(now, had) != to)
+            continue;
+        to->group = had->group;
+        to->placed = had->placed;
+    }
 }
 
 void Chosen_None(Chosen *c) {
