@@ -7,6 +7,7 @@
  * conditions that the tap waits at (heap_when.h); from what was met, a sentence and a place.
  */
 
+#include "heap_code.h"
 #include "heap_look.h"
 #include "heap_when.h"
 
@@ -28,6 +29,23 @@ b32 Halts_Set(Halts *h, Look *look, Arena *arena, String8 edit, String8 text, St
 /* after a look: by which calls the boxes' chunks are known may be known better now. look: 0 as soon as nothing is asked.
  * b_false: what is freed twice can't be told of this program: that isn't asked for any more, the others are */
 b32 Halts_Arm(Halts *h, Look *look, Proc *p);
+/* The program is halted when it allocates at these lines of its code: when they are the nearest place in it, as Code_From has it.
+ * *message: what holds there, or why it can't be */
+b32 Halts_At(Halts *h, Look *look, Proc *p, Arena *arena, CodeLines const *at, String8 *message);
+/* is one of these files such that a line in it can ask malloc for memory? */
+b32 Halts_HasLines(String8 const *files, u32 count);
+/* and not any more, for all that were asked for and have one of these lines */
+b32 Halts_NotAt(Halts *h, Arena *arena, CodeLines const *at, String8 *message);
+/* the lines it is halted at: a name that stays each one's own, and where. How many */
+typedef struct {
+    u32 name;
+    CodeLines at;
+} HaltMark;
+u32 Halts_Marks(Halts const *h, Arena *arena, HaltMark **out);
+/* those of the one that was met; false: it isn't of lines */
+b32 Halts_LinesMet(Halts const *h, WhenMet const *met, CodeLines *out);
+/* what there is to say since the last question: a library was loaded that has code from such lines. Empty: nothing */
+String8 Halts_News(Halts *h, Arena *arena);
 /* it stands: why, in a sentence, and at which box. Once for each halt */
 void Halts_Met(Halts *h, WhenMet const *met, Arena *arena, String8 *why, String8 *place);
 /* that isn't asked for any more (WhenCond.tag). Its box; empty: it wasn't */

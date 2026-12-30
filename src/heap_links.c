@@ -97,8 +97,17 @@ void Links_Is(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
                                     : Str8Lit("no line is known: built without debug info"));
 }
 
-/* what is asked about, of an address `file PATH LINE0 LINE1 [NAME]`; false: it is of another kind, or none */
-internal b32 lines_asked(Arena *arena, String8 line, CodeLines *out) {
+void Links_LinesSay(Out *o, CodeLines const *at) {
+    OutStr(o, Str8Lit("file\t"));
+    OutField(o, at->file);
+    OutF(o, "\t%u\t%u", at->line0, at->line1);
+    if (at->name.size) {
+        OutStr(o, Str8Lit("\t"));
+        OutField(o, at->name);
+    }
+}
+
+b32 Links_Lines(Arena *arena, String8 line, CodeLines *out) {
     if (!Str8Match(Str8Eat(&line, '\t'), Str8Lit("file")))
         return b_false;
     out->file = Str8Unescape(arena, Str8Eat(&line, '\t'));
@@ -203,7 +212,7 @@ void Links_Where(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
     for (u32 n = 0; look && body.size && n < CODE_PLACES; n++) {
         CodeLines of;
         ArenaTemp t = ScratchGet(&arena, 1);
-        if (lines_asked(t.arena, Str8Eat(&body, '\n'), &of)) {
+        if (Links_Lines(t.arena, Str8Eat(&body, '\n'), &of)) {
             b32 any = b_false, file = runtime_lines(lines, line_count, &of, n, &to, &any);
             String8 *declared;
             b32 moved;

@@ -31,15 +31,14 @@ internal b32 has_code(Mapping const *m) {
 }
 
 /* the places of a stack, from the allocator out; at most DEEP */
-internal u32 stack_places(Look const *look, Proc *p, u32 id, Arena *arena, StackPlace *out) {
-    Stack stack = Model_Stack(look->model, id);
+internal u32 stack_places(Look const *look, Proc *p, Stack const *stack, Arena *arena, StackPlace *out) {
     u32 count = 0;
     b32 handed_on = b_true;
-    for (u32 i = 0; i < stack.nframes; i++) {
+    for (u32 i = 0; i < stack->nframes; i++) {
         CodePlace const *at;
         /* (a return address: the call is before it) */
-        u32 n = stack.frames[i] ? Dwarf_Places(p, look->maps, stack.frames[i] - 1, arena, &at) : 0;
-        if (n && is_tap(look, p, stack.frames[i] - 1))
+        u32 n = stack->frames[i] ? Dwarf_Places(p, look->maps, stack->frames[i] - 1, arena, &at) : 0;
+        if (n && is_tap(look, p, stack->frames[i] - 1))
             continue;
         for (u32 k = 0; k < n && count < DEEP; k++) {
             out[count++] = (StackPlace){ at[k], handed_on && (at[k].wraps || Alloc_RuntimeFunction(at[k].name)) };
@@ -100,7 +99,8 @@ u32 Code_Of(Look const *look, Proc *p, u32 const *chunks, u32 count, Arena *aren
     u32 *deep = PushArray(t.arena, u32, n + 1);
     for (u32 i = 0; i < n; i++) {
         StackPlace all[DEEP];
-        deep[i] = stack_places(look, p, stacks[i].id, t.arena, all);
+        Stack stack = Model_Stack(look->model, stacks[i].id);
+        deep[i] = stack_places(look, p, &stack, t.arena, all);
         places[i] = PushArray(t.arena, StackPlace, deep[i] + 1);
         MemCopy(places[i], all, deep[i] * sizeof(*all));
     }
@@ -175,7 +175,8 @@ void Code_From(Look const *look, Proc *p, CodeLines const *of, Arena *arena, Cod
             continue;
         done[id] = 1;
         StackPlace all[DEEP];
-        u32 deep = stack_places(look, p, id, t.arena, all);
+        Stack stack = Model_Stack(look->model, id);
+        u32 deep = stack_places(look, p, &stack, t.arena, all);
         b32 nearer = b_false;
         for (u32 k = 0; k < deep && !out->by[id]; k++) {
             if (is_asked(&asked, &all[k].is)) {
@@ -188,6 +189,35 @@ void Code_From(Look const *look, Proc *p, CodeLines const *of, Arena *arena, Cod
     ScratchRelease(t);
     if (!out->any && !of->name.size)
         Dwarf_Lines(p, look->maps, of, &out->known);
+}
+
+/* one of the lines; with a name the function's, wherever it is by now */
+internal b32 is_on(CodePlace const *is, CodeLines const *of) {
+    return Dwarf_SameFile(is->file, of->file) &&
+           (of->name.size ? Str8Match(is->name, of->name)
+                          : !of->line0 || (is->line >= of->line0 && is->line <= of->line1));
+}
+
+b32 Code_Nearest(Look const *look, Proc *p, Stack const *stack, CodeLines const *of, Arena *arena, CodePlace *out) {
+    StackPlace all[DEEP];
+    u32 deep = stack_places(look, p, stack, arena, all);
+    for (u32 k = 0; k < deep; k++)
+        if ((of && is_on(&all[k].is, of)) || (all[k].is.own && !all[k].wrapper)) {
+            *out = all[k].is;
+            return b_true;
+        }
+    return b_false;
+}
+
+b32 Code_PlaceOn(Proc *p, Mappings maps, CodeLines const *of, u64 pc, Arena *arena, CodePlace *out) {
+    CodePlace const *at;
+    u32 n = Dwarf_Places(p, maps, pc, arena, &at);
+    for (u32 i = 0; i < n; i++)
+        if (is_on(&at[i], of)) {
+            *out = at[i];
+            return b_true;
+        }
+    return b_false;
 }
 
 /* ---- the same as numbers ---- */

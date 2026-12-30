@@ -8,6 +8,7 @@
  */
 
 #include "heap.h"
+#include "heap_code_ranges.h"
 
 #define WHEN_MOST 16 /* conditions at once */
 
@@ -15,8 +16,9 @@ typedef enum {
     When_Allocated = 1, /* one more from these call paths */
     /* more than `most` from these live. After that at each new high alone: what is at its limit goes below and over it all the time */
     When_MoreLive,
-    When_Freed,      /* the block at `addr` goes back (or realloc takes it); once, as another may get the address */
-    When_FreedTwice, /* what is freed isn't a block: it was freed already, or malloc never gave it out */
+    When_Freed,       /* the block at `addr` goes back (or realloc takes it); once, as another may get the address */
+    When_FreedTwice,  /* what is freed isn't a block: it was freed already, or malloc never gave it out */
+    When_AllocatedAt, /* one that the program asked for at some lines of its code */
 } WhenKind;
 
 /* The innermost calls that led to an allocation, and how big it was. A chunk is of it if its stack begins so; size 0: of any
@@ -48,6 +50,8 @@ typedef struct {
     CallPath const *paths; /* When_Allocated, When_MoreLive */
     u32 path_count;
     b32 seen_only; /* When_FreedTwice: only what was seen freed before; not all blocks are known (attached) */
+    CodeRanges own,
+        lines; /* When_AllocatedAt: Code_Step's; they are the caller's, and kept until others are asked for */
 } WhenCond;
 
 /* one was met */
@@ -84,11 +88,13 @@ void When_There(When *w, Stack const *stack, u64 size);
 b32 When_Alloc(When *w, u64 addr, u64 size, WhenCall call, Stack const *stack, WhenMet *met);
 /* by: who frees. made, size: who allocated it, and how much; 0: there is no such block */
 b32 When_Free(When *w, u64 addr, WhenCall call, Stack const *by, Stack const *made, u64 size, WhenMet *met);
-/* What was waited for and is over, each told once: a When_Freed's block was freed in a call that didn't stand, and it can't be met any
+/* What was waited for and is over, each told once: an allocation that was one, in a call that gave up; a When_Freed's block was freed in a call that didn't stand, and it can't be met any
  * more; or a block was freed twice in one that gave up (or see When_Remembers). The program mostly ends by that: so met says who freed it, both times */
 void When_Miss(When *w, u32 cond);
 b32 When_Missed(When *w, WhenMet *met);
 u64 When_Live(When const *w, u32 cond); /* so many live now of a When_MoreLive's */
+/* When_AllocatedAt: of so many allocations it isn't known whether they are from there: their calls aren't kept so far out */
+u64 When_Unsure(When const *w, u32 cond);
 /* which calls may meet one, for the tap: all others needn't wait. b_true: what is freed twice is among it */
 b32 When_Asks(When const *w, TapAsk *ask);
 
@@ -112,5 +118,6 @@ void Model_GoOn(Model *m, u64 nth); /* that halt, if it still stands (WhenMet.nt
 #define HALT_FOR_MS 30000
 void Model_HaltFor(Model *m, u64 ms);
 u64 Model_WhenLive(Model *m, u32 cond);
+u64 Model_WhenUnsure(Model *m, u32 cond);
 
 #endif /* HEAP_WHEN_H */

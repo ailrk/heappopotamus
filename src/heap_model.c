@@ -707,6 +707,13 @@ u64 Model_WhenLive(Model *m, u32 cond) {
     return live;
 }
 
+u64 Model_WhenUnsure(Model *m, u32 cond) {
+    model_lock(m);
+    u64 unsure = m->when ? When_Unsure(m->when, cond) : 0;
+    model_unlock(m);
+    return unsure;
+}
+
 void Model_Stop(Model *m) {
     if (!m)
         return;

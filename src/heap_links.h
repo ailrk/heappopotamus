@@ -9,5 +9,9 @@
 void Links_Is(Map *map, Proc *p, Arena *arena, String8 body, Out *o);
 /* `where MOST` and a line for each address: the boxes that have something from there */
 void Links_Where(Map *map, Proc *p, Arena *arena, String8 body, Out *o);
+/* an address `file PATH LINE0 LINE1 [NAME]`; false: it is of another kind, or none */
+b32 Links_Lines(Arena *arena, String8 address, CodeLines *out);
+/* and one written, as a field's fields */
+void Links_LinesSay(Out *o, CodeLines const *at);
 /* `paths MOST`: the files that addresses may name */
 void Links_Paths(Map *map, Proc *p, Arena *arena, String8 body, Out *o);

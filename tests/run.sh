@@ -1680,6 +1680,17 @@ if command -v python3 > /dev/null && ${CC:-cc} -g -O1 -o "$t/moving" toys/moving
 else
     skip "halt: over the protocol (no python3, or toys/moving.c did not build)"
 fi
+# halted when it allocates at a line of its code, as lopan asks for it from a map of the source
+if ${CC:-cc} -g -O1 -fPIC -shared "$PWD/toys/halt_lines_lib.c" -o "$t/halt_lines.so" 2> "$t/halt_lines.log"; then
+    for how in "-O0" "-O2 -fomit-frame-pointer"; do
+        if ${CXX:-c++} -g -std=c++17 -w $how "$PWD/toys/halt_lines.cc" -o "$t/halt_lines" -ldl 2>> "$t/halt_lines.log"; then
+            out=$(timeout 200 python3 tests/halt_lines.py "$hp" "$t/halt_lines" "$PWD/toys/halt_lines.cc" "$t/halt_lines.so" "$PWD/toys/halt_lines_lib.c" 2>&1)
+            check "halt at a line ($how): in the call that is nearest there, and nowhere else; its signs come and go ($out)" '[ -z "$out" ]'
+        else
+            skip "halt at a line ($how): no C++ compiler for it: $(tail -1 "$t/halt_lines.log")"
+        fi
+    done
+fi
 # halted in the very call that meets a condition, before a free is done and before the program has a new block
 if ${CC:-cc} -std=c11 -g -O1 -fno-omit-frame-pointer -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/when.c $globals_srcs -rdynamic -ldl -lm -lpthread \
     -lz -lzstd $(pkg-config --cflags --libs libbpf) -o "$t/when" 2> "$t/when.log"; then

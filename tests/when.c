@@ -197,6 +197,50 @@ internal void judged_too_late(void) {
     }
 }
 
+/* By lines, as addresses: malloc's callers are asked one after the other, up to the first that is the program's own. One that can't be
+ * halted in is told, once until one is; and where the calls end before that is known, it is counted as not known */
+internal void at_lines(void) {
+    CodeRange own[] = { { 100, 200, CodeRange_Stops | CodeRange_StopsHanded }, { 200, 300, CodeRange_Stops } };
+    CodeRange lines[] = { { 120, 130, CodeRange_On | CodeRange_OnHanded } };
+    WhenCond at = { .kind = When_AllocatedAt, .tag = 3, .own = { own, 2 }, .lines = { lines, 1 } };
+    struct {
+        Stack stack;
+        b32 on, unsure;
+    } cases[] = { { { { 900, 126, 150 }, 3 }, b_true, b_false },  /* a library's, then the line */
+                  { { { 900, 150, 126 }, 3 }, b_false, b_false }, /* something nearer is its own */
+                  { { { 250, 126 }, 2 }, b_true, b_false },       /* a wrapper is between */
+                  { { { 131, 126 }, 2 }, b_false, b_false },      /* a call's return address is after it */
+                  { { { 130 }, 1 }, b_true, b_false },
+                  { { { 120 }, 1 }, b_false, b_false },
+                  { { { 900, 901 }, 2 }, b_false, b_true } };
+    WhenMet met = { 0 };
+    TapAsk ask;
+    for (u32 i = 0; i < ArrayCount(cases); i++) {
+        When *w = When_Make(&at, 1);
+        b32 halts = When_Alloc(w, 64, 8, Call_Stands, &cases[i].stack, &met);
+        if (halts != cases[i].on || (When_Unsure(w, 0) != 0) != cases[i].unsure || (halts && met.tag != 3)) {
+            printf("(case %u) ", i);
+            expect("by lines: which allocation is one", b_false);
+        }
+        When_Asks(w, &ask);
+        expect("by lines: every allocation is to wait", ask.kinds == 1u << Tap_Alloc && !ask.size_count);
+        When_Release(w);
+    }
+    When *w = When_Make(&at, 1), *next = When_Make(&at, 1);
+    Stack *is = &cases[0].stack;
+    b32 halts = When_Alloc(w, 64, 24, Call_GaveUp, is, &met) || When_Alloc(w, 128, 32, Call_GaveUp, is, &met);
+    When_Remembers(next, w);
+    When_Release(w);
+    expect("one missed isn't told, also if they are set anew", !halts && When_Missed(next, &met) &&
+                                                                   met.kind == When_AllocatedAt && met.size == 24);
+    When_Alloc(next, 192, 24, Call_GaveUp, is, &met);
+    expect("each missed one is told", !When_Missed(next, &met));
+    expect("the next isn't halted in", When_Alloc(next, 256, 24, Call_Stands, is, &met));
+    When_Alloc(next, 320, 40, Call_GaveUp, is, &met);
+    expect("one missed after a halt isn't told", When_Missed(next, &met) && met.size == 40);
+    When_Release(next);
+}
+
 /* the conditions are set anew as calls from new places come: nothing is lost by that */
 internal void set_anew(void) {
     WhenCond twice = { .kind = When_FreedTwice, .tag = 7, .seen_only = b_true };
@@ -243,6 +287,7 @@ int main(int argc, char **argv) {
     paths_told();
     judged_too_late();
     set_anew();
+    at_lines();
     others_between();
     int fd = memfd_create("shared", 0);
     if (fd < 0 || ftruncate(fd, sizeof(Shared)) != 0)

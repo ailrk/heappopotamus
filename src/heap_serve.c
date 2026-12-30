@@ -230,7 +230,9 @@ internal Owners owners_of(Arena *arena, String8 index) {
             continue;
         u64 *h = owners_at(&t, owner, b_true);
         u64 *c = &t.content[h - t.vals];
-        b32 box = line.str[0] == 'b';
+        /* (nor is what is offered there, or a sign at a line, a change of the node) */
+        b32 box = line.str[0] == 'b' || Str8HasPrefix(line, Str8Lit("a\t.\toffer:")) ||
+                  Str8HasPrefix(line, Str8Lit("a\t.\tmark:"));
         for (usize i = 0; i < line.size; i++) {
             *h = (*h ^ line.str[i]) * 1099511628211ull;
             if (!box)
@@ -329,6 +331,11 @@ typedef struct {
     Halts *halts;     /* what it is to be halted at by itself; 0: it has no tap that could */
     b32 met_halt;     /* one of these was met: it stands, by the tap, until the window has paused and goes on */
     b32 met_paused;   /* the window has */
+    b32 met_in_gdb;   /* gdb had the program already */
+    u32 met_tid;      /* by this thread */
+    b32 lines_have;   /* the program's code has lines: it can be halted at one. Found of these files (Code_FilesMark) */
+    u64 lines_of;
+    u64 signs;        /* what was said of offers and signs at lines last, as a number (signs_say) */
     b32 window_halts; /* it knows of halts (`can-halt` in its first refresh) */
     u64 met_ms;
     WhenMet met;
@@ -1077,6 +1084,7 @@ internal void met_see(Session *s, Arena *arena) {
         return;
     s->met_halt = b_true;
     s->met_paused = b_false;
+    s->met_in_gdb = s->gdb != 0;
     s->met_ms = OS_NowMs();
     Halt *held = met_taken(s);
     s->met = now;
@@ -1114,6 +1122,7 @@ internal void met_see(Session *s, Arena *arena) {
         return;
     }
     halt_shared(s, arena);
+    Model_Halted(s->model, 0, &s->met_tid);
     if (s->look) {
         s->met.stack = Halts_Calls(s->look, s->proc, &s->met.stack);
         s->met.before = Halts_Calls(s->look, s->proc, &s->met.before);
@@ -1129,12 +1138,96 @@ internal void met_see(Session *s, Arena *arena) {
                   Str8Expand(why)));
 }
 
+/* What it can be halted at by its lines, and where it is or stands: attributes of the root (lopan's `offer` and `mark`), which come and go
+ * with no change of the map. Only where it can be done */
+internal String8 signs_say(Session *s, Arena *arena) {
+    Out o = OutMake();
+    /* (which files the code is of is asked again when others are mapped) */
+    String8 const *unused;
+    u64 files = s->halts && s->look && s->look->alive ? Code_FilesMark(s->look, Types_FilesNamed(s->map, &unused)) : 0;
+    if (files && files != s->lines_of) {
+        u32 count;
+        String8 *all = Code_Files(s->look, s->proc, arena, &count);
+        s->lines_have = Halts_HasLines(all, count);
+        s->lines_of = files;
+    }
+    if (files && s->lines_have) {
+        OutStr(&o, Str8Lit("a\t.\toffer:halt\tfile\\tHalt when this line allocates\\t!halt\n"
+                           "a\t.\toffer:unhalt\tfile\\tDon't halt here any more\\thalt\n"));
+        HaltMark *marks;
+        u32 count = Halts_Marks(s->halts, arena, &marks);
+        for (u32 i = 0; i < count; i++) {
+            Out value = OutMake();
+            OutStr(&value, Str8Lit("halt\thalts here\t"));
+            Links_LinesSay(&value,
+                           &(CodeLines){ marks[i].at.file, marks[i].at.line0, marks[i].at.line0, marks[i].at.name });
+            OutF(&o, "a\t.\tmark:halt-%u\t", marks[i].name);
+            OutField(&o, OutString(&value));
+            OutStr(&o, Str8Lit("\n"));
+            OutRelease(&value);
+        }
+        CodePlace at;
+        CodeLines of;
+        b32 lines = Halts_LinesMet(s->halts, &s->met, &of);
+        /* (gdb steps on from where it took over, and we don't see where to) */
+        if (s->met_halt && (!s->gdb || s->met_in_gdb) &&
+            Code_Nearest(s->look, s->proc, &s->met.stack, lines ? &of : 0, arena, &at)) {
+            Out value = OutMake();
+            if (s->met_in_gdb)
+                OutF(&value, "here\tthread %u waits: press Space in the heap's map\t", s->met_tid);
+            else if (s->met.kind == When_Freed || s->met.kind == When_FreedTwice)
+                OutF(&value, "here\tstands here: thread %u frees\t", s->met_tid);
+            else
+                OutF(&value, "here\tstands here: thread %u allocates %llu bytes\t", s->met_tid,
+                     (unsigned long long)s->met.size);
+            Links_LinesSay(&value, &(CodeLines){ at.file, at.line, at.line, at.name });
+            OutStr(&o, Str8Lit("a\t.\tmark:here\t"));
+            OutField(&o, OutString(&value));
+            OutStr(&o, Str8Lit("\n"));
+            OutRelease(&value);
+        }
+    }
+    String8 said = Str8Copy(arena, OutString(&o));
+    OutRelease(&o);
+    return said;
+}
+
+/* `do WORD` and an address: what was offered. A person picked it: DONE MESSAGE */
+internal void serve_do(Session *s, Arena *arena, String8 body, Out *o) {
+    String8 word = Str8Trim(Str8Eat(&body, '\n')), message = Str8(0, 0);
+    CodeLines at;
+    b32 done = b_false, halt = Str8Match(word, Str8Lit("halt"));
+    if (!halt && !Str8Match(word, Str8Lit("unhalt")))
+        message = Str8Lit("heappopotamus doesn't offer that");
+    else if (!s->halts || !s->look || !s->look->alive)
+        message = Str8Lit("there is no program that could be halted");
+    else if (!Links_Lines(arena, Str8Eat(&body, '\n'), &at))
+        message = Str8Lit("that is no line of a file");
+    else {
+        done = halt ? Halts_At(s->halts, s->look, s->proc, arena, &at, &message)
+                    : Halts_NotAt(s->halts, arena, &at, &message);
+        Halts_Arm(s->halts, s->look, s->proc);
+    }
+    OutF(o, "%u\t", done);
+    OutField(o, message);
+}
+
 /* what was waited for, and over before the program could be halted */
 internal void met_missed(Session *s, Arena *arena) {
     WhenMet gone;
     while (s->halts && Model_Missed(s->model, &gone)) {
         if (gone.kind == When_FreedTwice) {
             say(s, Str8Lit("."), Map_FreedTwice(s->look, s->proc, &gone, arena));
+            continue;
+        }
+        if (gone.kind == When_Allocated || gone.kind == When_AllocatedAt) {
+            String8 why, place;
+            Halts_Met(s->halts, &gone, arena, &why, &place);
+            say(s, place,
+                Str8F(
+                    arena,
+                    "one was missed: the machine was too busy to halt the program in time. It is waited for on (%.*s)",
+                    Str8Expand(place.size > 1 ? place : why)));
             continue;
         }
         String8 block = Halts_Unset(s->halts, gone.tag, arena);
@@ -1836,8 +1929,13 @@ internal b32 u64_find(u64 const *v, u32 n, u64 key) {
 internal void serve_index_delta(Session *s, String8 have, Out *o) {
     if (!s->built)
         session_refresh(s);
-    String8 index = Map_Index(s->map);
     Arena *next = ArenaAlloc(GB(4));
+    /* (what is offered and the signs at lines are said behind what the map says, and are no part of it) */
+    String8 index = Map_Index(s->map), signs = signs_say(s, next);
+    s->signs = Str8Hash(signs);
+    if (signs.size)
+        index = Str8F(next, "%.*s%s%.*s", Str8Expand(index),
+                      index.size && index.str[index.size - 1] != '\n' ? "\n" : "", Str8Expand(signs));
     Owners now = owners_of(next, index);
 
     if (!s->version || !have.size || Str8ToU64(have, 10) != s->version) {
@@ -2133,6 +2231,12 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         b32 changed = resumed;
         if (resumed || session_changed(s))
             changed = session_refresh(s) || resumed;
+        if (s->halts && s->look) {
+            String8 news_of = Halts_News(s->halts, arena);
+            if (news_of.size)
+                say(s, Str8Lit("."), news_of);
+            changed = changed || (s->built && Str8Hash(signs_say(s, arena)) != s->signs);
+        }
         /* (2: the map is as it was, and what is being read has more to say) */
         b32 more = s->texts.asked_ms && OS_NowMs() - s->texts.asked_ms < TEXTS_WATCHED && texts_step(s);
         more = (s->found.asked_ms && OS_NowMs() - s->found.asked_ms < TEXTS_WATCHED && found_step(s)) || more;
@@ -2175,6 +2279,8 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         Links_Is(s->map, s->proc, arena, body, o);
     } else if (Str8Match(word, Str8Lit("where"))) {
         Links_Where(s->map, s->proc, arena, body, o);
+    } else if (Str8Match(word, Str8Lit("do"))) {
+        serve_do(s, arena, body, o);
     } else if (Str8Match(word, Str8Lit("paths"))) {
         Links_Paths(s->map, s->proc, arena, body, o);
     } else if (Str8Match(word, Str8Lit("files"))) {

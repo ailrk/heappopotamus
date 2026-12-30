@@ -20,6 +20,10 @@ typedef struct {
     b32 over;   /* When_Freed: it was, */
     b32 missed; /* in a call that didn't stand, and that wasn't told yet. When_FreedTwice: When.gone is that */
     b32 seen_only;
+    CodeRanges own, lines;
+    u64 unsure;
+    u64 missed_size;
+    b32 miss_told; /* an allocation that was one, and couldn't be halted in: once until one is */
 } Cond;
 
 struct When {
@@ -157,9 +161,12 @@ When *When_Make(WhenCond const *conds, u32 count) {
                               .addr = conds[i].addr,
                               .most = conds[i].most,
                               .seen_only = conds[i].seen_only,
+                              .own = conds[i].own,
+                              .lines = conds[i].lines,
                               .high = Max(conds[i].most, conds[i].high) };
         all += conds[i].path_count;
         twice = twice || conds[i].kind == When_FreedTwice;
+        w->any_size = w->any_size || conds[i].kind == When_AllocatedAt;
     }
     w->path_cap = 16;
     while (w->path_cap < all * 2)
@@ -192,6 +199,15 @@ void When_Release(When *w) {
 }
 
 void When_Remembers(When *w, When *before) {
+    for (u32 i = 0; i < w->count; i++)
+        for (u32 k = 0; k < before->count; k++)
+            if (w->conds[i].tag == before->conds[k].tag && w->conds[i].kind == before->conds[k].kind) {
+                w->conds[i].miss_told = before->conds[k].miss_told;
+                w->conds[i].unsure = before->conds[k].unsure;
+                if (w->conds[i].kind == When_Allocated || w->conds[i].kind == When_AllocatedAt)
+                    w->conds[i].missed = before->conds[k].missed,
+                    w->conds[i].missed_size = before->conds[k].missed_size;
+            }
     if (!w->freed || !before->freed)
         return;
     Arena *arena = w->freed_arena;
@@ -230,6 +246,17 @@ internal b32 of_paths(When const *w, u32 cond, Stack const *stack, u64 size) {
         if (*path_slot(w, path_key(cond, frames, n, size)) || *path_slot(w, path_key(cond, frames, n, 0)))
             return b_true;
     }
+    return b_false;
+}
+
+internal b32 of_lines(Cond *c, Stack const *stack) {
+    b32 other = b_false;
+    for (u32 i = 0; i < stack->nframes; i++) {
+        CodeStep step = Code_Step(&c->own, &c->lines, stack->frames[i] - 1, &other);
+        if (step != CodeStep_Further)
+            return step == CodeStep_On;
+    }
+    c->unsure++;
     return b_false;
 }
 
@@ -281,9 +308,16 @@ b32 When_Alloc(When *w, u64 addr, u64 size, WhenCall call, Stack const *stack, W
     b32 any = b_false;
     for (u32 i = 0; i < w->count; i++) {
         Cond *c = &w->conds[i];
-        if ((c->kind != When_Allocated && c->kind != When_MoreLive) || !of_paths(w, i, stack, size))
+        if (c->kind == When_AllocatedAt
+                ? !of_lines(c, stack)
+                : (c->kind != When_Allocated && c->kind != When_MoreLive) || !of_paths(w, i, stack, size))
             continue;
         c->live++;
+        if (call == Call_GaveUp && c->kind != When_MoreLive && !c->miss_told) {
+            c->missed = c->miss_told = b_true;
+            c->missed_size = size;
+        } else if (call == Call_Stands)
+            c->miss_told = b_false;
         /* (`high` is what was told: the next that can be halted in is told of the limit, too) */
         if (call != Call_Stands || (c->kind == When_MoreLive && c->live <= c->high))
             continue;
@@ -347,11 +381,16 @@ b32 When_Missed(When *w, WhenMet *met) {
         if (!c->missed)
             continue;
         c->missed = b_false;
-        *met = c->kind == When_FreedTwice ? w->gone
-                                          : (WhenMet){ .cond = i, .tag = c->tag, .kind = c->kind, .addr = c->addr };
+        *met = c->kind == When_FreedTwice
+                   ? w->gone
+                   : (WhenMet){ .cond = i, .tag = c->tag, .kind = c->kind, .addr = c->addr, .size = c->missed_size };
         return b_true;
     }
     return b_false;
+}
+
+u64 When_Unsure(When const *w, u32 cond) {
+    return cond < w->count ? w->conds[cond].unsure : 0;
 }
 
 u64 When_Live(When const *w, u32 cond) {
@@ -364,7 +403,8 @@ b32 When_Asks(When const *w, TapAsk *ask) {
     for (u32 i = 0; i < w->count; i++) {
         Cond const *c = &w->conds[i];
         /* (no size: nobody knows yet by which calls they are made, and none can be the one) */
-        if ((c->kind == When_Allocated || c->kind == When_MoreLive) && (w->any_size || w->size_count))
+        if ((c->kind == When_Allocated || c->kind == When_MoreLive || c->kind == When_AllocatedAt) &&
+            (w->any_size || w->size_count))
             ask->kinds |= 1u << Tap_Alloc;
         if (c->kind == When_Freed && !c->over) {
             ask->kinds |= 1u << Tap_Free;
