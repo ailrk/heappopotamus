@@ -18,18 +18,21 @@ typedef struct Owner {
     Hub *hub;
 } Owner;
 
+enum {
+    LEAVES = 9
+};
+/* (not main's own, nor static: Ubuntu's gcc left out of memory what nothing reads again, and then nothing says whose the hub and the owners are) */
+Leaf *leaves[LEAVES];
+Hub *hub;
+Owner *owners[3];
+
 int main(void) {
-    enum {
-        LEAVES = 9
-    };
-    Leaf *leaves[LEAVES];
     for (int i = 0; i < LEAVES; i++) {
         leaves[i] = malloc(sizeof(Leaf));
         *leaves[i] = (Leaf){ i, 2L * i };
     }
-    Hub *hub = malloc(sizeof *hub);
+    hub = malloc(sizeof *hub);
     *hub = (Hub){ 77, leaves[1], leaves[1], leaves[2], leaves[3] };
-    Owner *owners[3];
     for (int i = 0; i < 3; i++) {
         owners[i] = malloc(sizeof(Owner));
         *owners[i] = (Owner){ 100 + i, i < 2 ? hub : 0 };
