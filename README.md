@@ -343,17 +343,20 @@ C++ or Rust. In Python or Java gdb shows the interpreter.
   `watch -l $block->key`, then `continue`, tells who changes that field next.
 - The map goes on beside it: press Space if it is paused. Leave gdb and the
   program goes on, also if gdb was killed.
-- **Who may attach**: most systems let gdb attach only to a program that it
-  started. So the program itself lets this one gdb in, at its next `malloc`
-  or `free`, and the kernel forgets that when gdb has gone.
+- **Who may attach**: many systems let gdb attach only to a program that it
+  started (Ubuntu and Arch do: `/proc/sys/kernel/yama/ptrace_scope` is 1). So
+  the program itself lets this one gdb in, at its next `malloc` or `free`, and
+  the kernel forgets that when gdb has gone.
 - **What that opens**: while a program that you opened with heappopotamus is on
   the map, any other program running as you could have itself let in the same
-  way, and then read and change everything in it. Without heappopotamus the
-  system forbids that. It ends when that other program ends. A program that you
-  attached to is never opened up like this.
+  way, and then read and change everything in it. It can also keep that open,
+  for all your other programs too, until the program on the map ends. Where
+  `ptrace_scope` is 1, the system forbids that without heappopotamus; where it
+  is 0, they may do so anyway. A program that you attached to is never opened up
+  like this.
 - A program that allocates nothing for 5 s can't let gdb in, and that is said;
-  `sudo heappopotamus gdb PID` goes without. Where
-  `/proc/sys/kernel/yama/ptrace_scope` is 2 or 3, only that or nothing does.
+  `sudo heappopotamus gdb PID` goes without. Where `ptrace_scope` is 2, only
+  that does; where it is 3, nothing does.
 - While gdb has the program, a pause can't halt it, and values can be changed
   on the map only as long as gdb has it stopped.
 
