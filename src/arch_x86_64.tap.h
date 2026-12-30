@@ -9,6 +9,9 @@
 #define DW_RA    16
 #define DW_SIGNS 0 /* return addresses are never signed */
 
+/* where the program is: the address right after this, and the stack pointer there */
+#define TAP_HERE(pc, sp) __asm__ volatile("lea 0(%%rip), %0\n\tmov %%rsp, %1" : "=r"(pc), "=r"(sp))
+
 internal u64 unsigned_return(u64 address) {
     return address;
 }

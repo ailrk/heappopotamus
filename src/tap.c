@@ -151,15 +151,24 @@ __attribute__((noinline)) internal void tap_record(u32 kind, void *addr, u64 siz
 
     u64 i = __atomic_fetch_add(&r->head, 1, __ATOMIC_RELAXED);
     /* full: wait for the reader, unless it has stopped beating */
-    while (i - __atomic_load_n(&r->tail, __ATOMIC_ACQUIRE) >= r->cap) {
-        __atomic_fetch_add(&r->waits, 1, __ATOMIC_RELAXED);
+    for (u32 tries = 0; i - __atomic_load_n(&r->tail, __ATOMIC_ACQUIRE) >= r->cap; tries++) {
+        if (!tries)
+            __atomic_fetch_add(&r->waits, 1, __ATOMIC_RELAXED);
         u64 beat = __atomic_load_n(&r->beat_ms, __ATOMIC_RELAXED);
         if (now_ns() / 1000000 > beat + 3000) {
             g_ring = 0; /* nobody reads: stop writing, let the program run */
             t_busy = b_false;
             return;
         }
-        sched_yield();
+        /* (many threads that ask for `tail` again and again keep the reader from moving it) */
+        if (tries < 4) {
+            sched_yield();
+        } else {
+            int kept = errno;
+            struct timespec ts = { 0, 100000 };
+            syscall(SYS_nanosleep, &ts, 0);
+            errno = kept;
+        }
     }
     TapEvent *e = &r->ev[i & (r->cap - 1)];
     b32 asked = is_asked(r, kind, (u64)addr, size); /* (before it can be taken: it may be over by then) */

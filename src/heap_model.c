@@ -54,7 +54,8 @@ struct Model {
     TapRing *ring;
     pthread_t thread; /* draining the ring (when there is one) */
     b32 threaded;
-    pthread_mutex_t lock;
+    pthread_mutex_t lock; /* (model_lock) */
+    u32 waiting;          /* so many want it: the reader lets them go first */
     b32 stop;
     u64 start_ns;                 /* when events started (no ring: given) */
     u64 lost_told;                /* events lost, in all, as last told (Model_Lost) */
@@ -91,6 +92,38 @@ internal u64 hash_u64(u64 x) {
     x *= 0xc4ceb9fe1a85ec53ull;
     x ^= x >> 33;
     return x;
+}
+
+/* ---- its lock ---- */
+
+internal u64 now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (u64)ts.tv_sec * 1000 + (u64)ts.tv_nsec / 1000000;
+}
+
+internal void model_lock(Model *m) {
+    __atomic_fetch_add(&m->waiting, 1, __ATOMIC_RELAXED);
+    pthread_mutex_lock(&m->lock);
+    __atomic_fetch_sub(&m->waiting, 1, __ATOMIC_RELAXED);
+}
+
+internal void model_unlock(Model *m) {
+    pthread_mutex_unlock(&m->lock);
+}
+
+/* The reader's way in. A program that allocates without a pause keeps it so busy that it would have the lock again before anybody
+ * who waits for it has woken */
+internal void model_lock_last(Model *m) {
+    u64 end = 0;
+    while (__atomic_load_n(&m->waiting, __ATOMIC_RELAXED)) {
+        u64 now = now_ms();
+        end = end ? end : now + 10; /* (no longer: whoever waits may itself have been stopped) */
+        if (now >= end)
+            break;
+        sched_yield();
+    }
+    pthread_mutex_lock(&m->lock);
 }
 
 /* ---- chunks by address ---- */
@@ -231,12 +264,6 @@ internal u32 stacks_id(StackTable *t, Stack const *s) {
 }
 
 /* ---- the thread ---- */
-
-internal u64 now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (u64)ts.tv_sec * 1000 + (u64)ts.tv_nsec / 1000000;
-}
 
 /* [addr, addr + len) no longer mapped: each mapping in it gone, those across its edges cut */
 internal void mapped_cut(Model *m, u64 addr, u64 len) {
@@ -443,6 +470,8 @@ internal void nap(TapRing *r, u64 tail, u64 *idle) {
     __atomic_store_n(&r->asleep, 0, __ATOMIC_RELAXED);
 }
 
+#define TAIL_STRIDE 256 /* (few beside what the ring holds) */
+
 internal void *model_main(void *arg) {
     Model *m = (Model *)arg;
     TapRing *r = m->ring;
@@ -450,18 +479,23 @@ internal void *model_main(void *arg) {
     while (!__atomic_load_n(&m->stop, __ATOMIC_ACQUIRE)) {
         __atomic_store_n(&r->beat_ms, now_ms(), __ATOMIC_RELAXED);
         u32 taken = 0;
-        pthread_mutex_lock(&m->lock);
+        model_lock_last(m);
         u64 tail = r->tail;
         while (taken < 8192) {
             TapEvent *e = &r->ev[tail & (r->cap - 1)];
             if (__atomic_load_n(&e->seq, __ATOMIC_ACQUIRE) != tail + 1)
                 break;
             m->passed = !(e->kind & TAP_WAITS); /* (made just before it was asked for, say) */
+            /* (every thread asks for `tail` in every call: it is moved in strides, but is exact for an event that waits) */
+            if (!m->passed)
+                __atomic_store_n(&r->tail, tail, __ATOMIC_RELEASE);
             model_take(m, e);
             tail++;
             taken++;
-            __atomic_store_n(&r->tail, tail, __ATOMIC_RELEASE);
+            if (!m->passed || taken % TAIL_STRIDE == 0)
+                __atomic_store_n(&r->tail, tail, __ATOMIC_RELEASE);
         }
+        __atomic_store_n(&r->tail, tail, __ATOMIC_RELEASE);
         if (taken)
             m->stats.version++;
         m->stats.waits = __atomic_load_n(&r->waits, __ATOMIC_RELAXED);
@@ -469,7 +503,7 @@ internal void *model_main(void *arg) {
         void *halt_ctx = m->halt_ctx;
         b32 over = m->halted && now_ms() > m->halt_until_ms;
         m->halt_new = b_false;
-        pthread_mutex_unlock(&m->lock);
+        model_unlock(m);
         if (on_halt) {
             __atomic_store_n(&r->beat_ms, now_ms(), __ATOMIC_RELAXED);
             on_halt(halt_ctx);
@@ -517,7 +551,7 @@ Model *Model_Make(u64 start_ns) {
 void Model_Feed(Model *m, TapEvent const *events, u32 count, i32 last_waits) {
     if (!count)
         return;
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     for (u32 i = 0; i < count; i++) {
         m->passed = !last_waits || i + 1 < count;
         m->waits_tid = last_waits;
@@ -527,21 +561,21 @@ void Model_Feed(Model *m, TapEvent const *events, u32 count, i32 last_waits) {
     void (*on_halt)(void *) = m->halt_new ? m->on_halt : 0;
     void *halt_ctx = m->halt_ctx;
     m->halt_new = b_false;
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
     if (on_halt)
         on_halt(halt_ctx);
 }
 
 u32 Model_NoStack(Model *m) {
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     Stack none = { 0 };
     u32 id = stacks_id(&m->stacks, &none);
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
     return id;
 }
 
 u32 Model_Seed(Model *m, Chunk const *chunks, u32 count, u64 left_out) {
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     m->stats.left_out = left_out;
     Stack none = { 0 };
     u32 stack = stacks_id(&m->stacks, &none);
@@ -559,25 +593,25 @@ u32 Model_Seed(Model *m, Chunk const *chunks, u32 count, u64 left_out) {
     }
     if (added || left_out)
         m->stats.version++;
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
     return added;
 }
 
 void Model_Lost(Model *m, u64 lost) {
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     if (lost != m->lost_told) { /* (less than before: it is counted anew) */
         m->stats.lost += lost > m->lost_told ? lost - m->lost_told : lost;
         m->lost_told = lost;
         m->stats.version++;
     }
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
 }
 
 void Model_Gap(Model *m) {
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     if (m->when)
         When_Forget(m->when);
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
 }
 
 b32 Model_HaltWhen(Model *m, WhenCond const *conds, u32 count) {
@@ -585,7 +619,7 @@ b32 Model_HaltWhen(Model *m, WhenCond const *conds, u32 count) {
         return b_false;
     When *w = count ? When_Make(conds, count) : 0, *was;
     TapAsk ask = { 0 };
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     /* (first the tap, then what lives: what comes between waits for the lock with the reader) */
     b32 can = model_ask(m, &ask, b_false), twice = b_false;
     if (w) {
@@ -604,7 +638,7 @@ b32 Model_HaltWhen(Model *m, WhenCond const *conds, u32 count) {
         When_Remembers(w, was);
     m->when = w;
     can = can && (!w || model_ask(m, &ask, twice));
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
     When_Release(was);
     return can;
 }
@@ -614,45 +648,45 @@ b32 Model_CanHalt(Model *m) {
 }
 
 b32 Model_Missed(Model *m, WhenMet *met) {
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     b32 missed = m->when && When_Missed(m->when, met);
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
     return missed;
 }
 
 void Model_AskedBy(Model *m, b32 (*ask)(void *ctx, TapAsk const *what, b32 freed_twice), void *ctx) {
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     m->ask = ask;
     m->ask_ctx = ctx;
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
 }
 
 b32 Model_Halted(Model *m, WhenMet *met, u32 *tid) {
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     b32 halted = m->halted;
     if (halted && met)
         *met = m->met;
     if (tid)
         *tid = !halted ? 0 : m->ring ? __atomic_load_n(&m->ring->halt_tid, __ATOMIC_ACQUIRE) : m->met_tid;
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
     return halted;
 }
 
 void Model_OnHalt(Model *m, void (*told)(void *ctx), void *ctx) {
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     m->on_halt = told;
     m->halt_ctx = ctx;
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
 }
 
 void Model_HaltFor(Model *m, u64 ms) {
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     m->halt_until_ms = now_ms() + ms;
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
 }
 
 void Model_GoOn(Model *m, u64 nth) {
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     if (m->halted && (!nth || nth == m->met.nth)) {
         m->halted = b_false;
         if (m->to_free) {
@@ -663,13 +697,13 @@ void Model_GoOn(Model *m, u64 nth) {
         if (m->ring)
             __atomic_store_n(&m->ring->halt, 0, __ATOMIC_RELEASE);
     }
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
 }
 
 u64 Model_WhenLive(Model *m, u32 cond) {
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     u64 live = m->when ? When_Live(m->when, cond) : 0;
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
     return live;
 }
 
@@ -720,10 +754,10 @@ internal void chunks_sort(Arena *arena, Chunk *c, u32 n) {
 }
 
 void Model_Forget(Model *m) {
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     model_forget(m);
     model_unasked(m);
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
 }
 
 b32 Model_AnotherTold(Model *m) {
@@ -731,9 +765,9 @@ b32 Model_AnotherTold(Model *m) {
     u32 others = r && m->threaded ? __atomic_load_n(&r->others, __ATOMIC_ACQUIRE) : 0;
     b32 told = b_false;
     for (u32 i = 0; others && !told && i < 500; i++) {
-        pthread_mutex_lock(&m->lock);
+        model_lock(m);
         told = m->others >= others;
-        pthread_mutex_unlock(&m->lock);
+        model_unlock(m);
         struct timespec ts = { 0, 1000000 }; /* a millisecond: the thread that reads the ring is at it */
         if (!told)
             nanosleep(&ts, 0);
@@ -744,11 +778,11 @@ b32 Model_AnotherTold(Model *m) {
 b32 Model_Settle(Model *m) {
     TapRing *r = m->ring;
     for (u32 i = 0; r && m->threaded && i < 500; i++) {
-        pthread_mutex_lock(&m->lock);
+        model_lock(m);
         u64 tail = r->tail;
         b32 more = __atomic_load_n(&r->ev[tail & (r->cap - 1)].seq, __ATOMIC_ACQUIRE) == tail + 1;
         b32 all = tail == __atomic_load_n(&r->head, __ATOMIC_ACQUIRE);
-        pthread_mutex_unlock(&m->lock);
+        model_unlock(m);
         if (!more)
             return all;
         struct timespec ts = { 0, 1000000 }; /* a millisecond: the thread that reads the ring is at it */
@@ -768,9 +802,9 @@ void Model_CatchUp(Model *m) {
     TapRing *r = m->ring;
     u64 made = r && m->threaded ? __atomic_load_n(&r->head, __ATOMIC_ACQUIRE) : 0;
     for (u32 i = 0; made && i < 100; i++) {
-        pthread_mutex_lock(&m->lock);
+        model_lock(m);
         b32 taken = r->tail >= made;
-        pthread_mutex_unlock(&m->lock);
+        model_unlock(m);
         if (taken)
             return;
         struct timespec ts = { 0, 200000 };
@@ -779,10 +813,10 @@ void Model_CatchUp(Model *m) {
 }
 
 Chunk Model_At(Model *m, u64 addr) {
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     Chunk const *there = chunks_at(&m->chunks, addr);
     Chunk c = there ? *there : (Chunk){ 0 };
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
     return c;
 }
 
@@ -800,23 +834,23 @@ void Model_Gone(Model *m, Chunk const *chunks, u32 count, u8 *gone) {
         BATCH = 4096 /* (who takes the events in has to come in between) */
     };
     for (u32 done = 0; done < count; done += BATCH) {
-        pthread_mutex_lock(&m->lock);
+        model_lock(m);
         for (u32 i = done; i < Min(done + BATCH, count); i++) {
             Chunk const *now = chunks_at(&m->chunks, chunks[i].addr);
             gone[i] = !is_still(now ? *now : (Chunk){ 0 }, &chunks[i]);
         }
-        pthread_mutex_unlock(&m->lock);
+        model_unlock(m);
     }
 }
 
 Chunk *Model_Snapshot(Model *m, Arena *arena, u32 *count, ModelStats *stats) {
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     u32 n = m->chunks.count;
     Chunk *out = PushArrayNoZero(arena, Chunk, n + 1);
     MemCopy(out, m->chunks.chunks, (usize)n * sizeof(Chunk));
     if (stats)
         *stats = m->stats;
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
     chunks_sort(arena, out, n);
     *count = n;
     return out;
@@ -829,26 +863,26 @@ internal int mapped_cmp(void const *a, void const *b, void *ctx) {
 }
 
 Chunk *Model_Mapped(Model *m, Arena *arena, u32 *count) {
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     u32 n = m->mapped_count;
     Chunk *out = PushArrayNoZero(arena, Chunk, n + 1);
     MemCopy(out, m->mapped, (usize)n * sizeof(Chunk));
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
     Sort(out, n, sizeof(Chunk), mapped_cmp, 0);
     *count = n;
     return out;
 }
 
 Stack Model_Stack(Model *m, u32 id) {
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     Stack s = id < m->stacks.count ? m->stacks.stacks[id] : (Stack){ 0 };
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
     return s;
 }
 
 ModelStats Model_Stats(Model *m) {
-    pthread_mutex_lock(&m->lock);
+    model_lock(m);
     ModelStats s = m->stats;
-    pthread_mutex_unlock(&m->lock);
+    model_unlock(m);
     return s;
 }

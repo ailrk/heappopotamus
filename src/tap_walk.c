@@ -23,8 +23,6 @@
 #include <string.h>
 #include <sys/auxv.h>
 
-#include ARCH_TAP_HEAD /* what differs by the machine: arch_x86_64.tap.h or arch_arm64.tap.h */
-
 /* ---- the unwind tables: what they say of one address ---- */
 
 typedef enum {
@@ -468,11 +466,9 @@ __attribute__((noinline)) internal u32 walk_full(TapCaller const *from, u64 *fra
 
 /* 0: there is something on the way that the rules can't tell */
 internal u32 walk_by_rules(TapCaller const *from, u64 *frames, u32 cap) {
-    u64 pc = from->pc, sp = from->sp, fp = from->fp, unmapped = ~0ull;
+    /* (from within the tap's own function on: where its caller's frame begins, only the tables say) */
+    u64 pc = from->at, sp = from->sp, fp = from->record, unmapped = ~0ull;
     for (u32 n = 0;;) {
-        frames[n++] = pc;
-        if (n == cap)
-            return n;
         Rule rule = rule_of(pc, &unmapped);
         if (rule.kind == Rule_End)
             return n;
@@ -484,6 +480,11 @@ internal u32 walk_by_rules(TapCaller const *from, u64 *frames, u32 cap) {
             fp = *(u64 const *)(up + (u64)(i64)rule.fp);
         sp = up;
         if (!pc)
+            return n;
+        if (!n && pc != from->pc)
+            return 0;
+        frames[n++] = pc;
+        if (n == cap)
             return n;
     }
 }

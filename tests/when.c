@@ -276,7 +276,7 @@ int main(int argc, char **argv) {
     for (u32 i = 0; i < count; i++)
         if (chunks[i].size == SIZE) {
             Stack s = Model_Stack(m, chunks[i].stack);
-            path.nframes = Min(s.nframes, 3u); /* the tap, its malloc, made() */
+            path.nframes = 1; /* made() */
             MemCopy(path.frames, s.frames, sizeof(path.frames));
             seen++;
         }
@@ -293,7 +293,7 @@ int main(int argc, char **argv) {
     expect("the program has the block already", g_shared->asked == 131 && g_shared->given == 130);
     expect("it runs on while it is halted", stands());
     expect("nor by its first thread", tid == (u32)Proc_Pid(p));
-    expect("the call it stands in isn't told", met.stack.nframes >= 3 && met.stack.frames[2] == path.frames[2]);
+    expect("the call it stands in isn't told", met.stack.nframes >= 1 && met.stack.frames[0] == path.frames[0]);
     /* longer than a reader may be silent: it is not */
     for (u32 i = 0; i < 35; i++)
         nap_us(100000);
@@ -343,9 +343,9 @@ int main(int argc, char **argv) {
     go();
     halted = wait_halt(m, &met, &tid);
     expect("freed twice: it isn't halted", halted && met.kind == When_FreedTwice && met.addr == g_shared->second);
-    expect("who freed it before isn't told", halted && met.freed_before && met.before.nframes >= 3);
+    expect("who freed it before isn't told", halted && met.freed_before && met.before.nframes >= 2);
     expect("that is the same call",
-           halted && met.before.frames[2] == met.stack.frames[2] && met.before.frames[3] != met.stack.frames[3]);
+           halted && met.before.frames[0] == met.stack.frames[0] && met.before.frames[1] != met.stack.frames[1]);
     expect("errno is another after a free", g_shared->errnos_kept == g_shared->freed);
     Model_Stop(m);
     Proc_Stop(p);
