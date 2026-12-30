@@ -24,11 +24,16 @@ def ask(word, body=""):
 
 
 ask("open", f"{program}\ttype")
-hub, end = "", time.time() + 60
+# (built with the sanitizers, as `just test` does, the map by type is there after 44 to 50 s, and at GitHub once not after 60)
+most = 180 if b"__asan_init" in open(hp, "rb").read() else 60
+hub, end = "", time.time() + most
 while not hub and time.time() < end:
     time.sleep(0.3)
     ask("refresh", NL + T.join(["0", "0", "30000", "30000", "0.1", "", "150"]))
     hub = next((unescape(l.split(T)[1]) for l in ask("index-delta", "0").split(NL) if l.startswith("n\ttype/Hub")), "")
+if not hub:
+    print(f"no Hub on the map by type within {most} s", end="")
+    sys.exit(1)
 for page in "2", "300":
     for tab in "values", "bytes":
         back = ask("files", T.join([hub, page, tab])).split(T)
