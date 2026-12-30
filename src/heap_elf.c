@@ -207,6 +207,19 @@ String8 Elf_Section(Arena *arena, ElfFile const *file, char const *name) {
     return out;
 }
 
+u64 Elf_SectionSize(ElfFile const *file, char const *name) {
+    if (!Elf_HasSection(file, name))
+        return 0;
+    Elf64_Shdr const *section = elf_section_header(file, name);
+    if (!(section->sh_flags & SHF_COMPRESSED))
+        return section->sh_size;
+    ArenaTemp t = ScratchGet(0, 0);
+    String8 head = elf_read(t.arena, file, section->sh_offset, sizeof(Elf64_Chdr));
+    u64 size = head.size ? ((Elf64_Chdr const *)head.str)->ch_size : 0;
+    ScratchRelease(t);
+    return size;
+}
+
 /* what its linker called it by, a hash of all it has; empty if it didn't */
 internal String8 elf_build_id(Arena *arena, ElfFile const *file) {
     enum {

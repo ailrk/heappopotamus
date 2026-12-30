@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """folders.py HEAPPOPOTAMUS CC: which folders a program is said to belong to (the last field of the answer to `open`): where its own code was
 compiled, by its debug info, where its file is, and for a program without debug info also what it was given to run and where it runs.
-Never the home itself, nor what isn't the user's to write to. Prints what is wrong; exits 1 if anything is."""
+Never the home itself, nor what isn't the user's to write to; and not by debug info that takes long to read. Prints what is wrong; exits 1 if anything is."""
 import os, re, shutil, subprocess, sys, tempfile
 
 hp, cc = os.path.abspath(sys.argv[1]), sys.argv[2]
@@ -46,6 +46,18 @@ try:
         expect("not to be written to", told(os.path.join(home, "untold"), cwd="/usr" if os.path.isdir("/usr") else "/"))
     expect("each once", told(os.path.join(bin, "untold"), cwd=bin), bin)
     expect("a name of two lines", told(os.path.join(bin, "untold"), cwd=at("two\nlines")), bin)
+    # more debug info than the window waits for, wherever it is: a unit of a kind nobody knows, and as long as that takes
+    with open(os.path.join(src, "much.s"), "w") as f:
+        f.write('.section .debug_info,"",@progbits\n.long 2f-1f\n1: .value 5\n.byte 0x80, 8\n.long 0\n.zero 17 << 20\n2:\n.section .note.GNU-stack,"",@progbits\n')
+    subprocess.run([cc, "-g", "../src/main.c", "../src/much.s", "-o", os.path.join(bin, "much")], cwd=build, check=True, stderr=subprocess.DEVNULL)
+    expect("much debug info", told(os.path.join(bin, "much"), cwd=else_), bin)
+    objcopy = lambda *args: subprocess.run(["objcopy", *args], cwd=bin, check=True)
+    objcopy("--compress-debug-sections=zlib", "much", "packed")
+    expect("much, compressed", told(os.path.join(bin, "packed"), cwd=else_), bin)
+    for name, *want in ("told", os.path.join(home, "shop"), bin), ("much", bin):
+        objcopy("--only-keep-debug", name, name + ".debug")
+        objcopy("--strip-debug", f"--add-gnu-debuglink={name}.debug", name, name + "-beside")
+        expect(f"{name}, beside it", told(os.path.join(bin, name + "-beside"), cwd=else_), *want)
 finally:
     shutil.rmtree(top)
 print("; ".join(wrong), end="")

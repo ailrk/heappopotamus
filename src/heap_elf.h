@@ -39,6 +39,8 @@ ElfFile Elf_Common(Arena *arena, ElfFile const *file, String8 root);
 /* a section by its name (".debug_info"): its bytes, read into the arena, one that is compressed (zlib or zstd) inflated;
  * empty if there is none such, or it is not in the file */
 String8 Elf_Section(Arena *arena, ElfFile const *file, char const *name);
+/* how many bytes that would be, without reading them; 0 if there is none such */
+u64 Elf_SectionSize(ElfFile const *file, char const *name);
 /* is there one with anything in it? */
 b32 Elf_HasSection(ElfFile const *file, char const *name);
 /* its sections' names, one after another: *at 0 to begin with; false: that was the last */

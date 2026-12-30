@@ -113,6 +113,16 @@ ElfFile Dw_OpenCommon(Arena *arena, Proc *p, ElfFile const *file) {
     return Proc_FileCommon(p, arena, file);
 }
 
+u64 Dw_InfoSize(Proc *p, String8 path) {
+    ArenaTemp t = ScratchGet(0, 0);
+    ElfFile file = Dw_Open(t.arena, p, path), common = Dw_OpenCommon(t.arena, p, &file);
+    u64 size = Elf_SectionSize(&file, ".debug_info") + Elf_SectionSize(&common, ".debug_info");
+    Elf_Close(&common);
+    Elf_Close(&file);
+    ScratchRelease(t);
+    return size;
+}
+
 DwFile *Dw_File(Proc *p, DwState *s, String8 path) {
     for (u32 i = 0; i < s->file_count; i++)
         if (Str8Match(s->files[i].path, path))

@@ -189,6 +189,8 @@ LineSections const *Dw_LinesOf(Proc *p, DwFile *df, Unit const *unit);
 ElfFile Dw_Open(Arena *arena, Proc *p, String8 path);
 /* and the one with what several programs have in common (Elf_Common) */
 ElfFile Dw_OpenCommon(Arena *arena, Proc *p, ElfFile const *file);
+/* how much debug info Dw_File would read for the file at this path, in the file itself, beside it and in common with others */
+u64 Dw_InfoSize(Proc *p, String8 path);
 /* what the places of a function's variables count from, in the frame with this frame pointer, at pc; sp, cfa: its stack pointer
  * and its canonical address, if they are known, else 0 */
 b32 Dw_FrameBase(Proc *p, Mappings maps, DwFile *df, i64 fn, u64 pc, u64 fp, u64 sp, u64 cfa, u64 *base);

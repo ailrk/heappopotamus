@@ -197,9 +197,12 @@ internal b32 is_under(String8 path, String8 folder) {
     return folder.size && path.size > folder.size && Str8HasPrefix(path, folder) && path.str[folder.size] == '/';
 }
 
+#define ANY_SIZE (~(u64)0)
+
 /* The folder that has the program's own code: what the folder its `main` was compiled in and the one of that file have in common. (Built
- * in a folder of its own, that is `src` and `build` side by side) */
-internal String8 own_root(Proc *p, PlacesKept *kept, DwState *s, Mappings maps) {
+ * in a folder of its own, that is `src` and `build` side by side). Of a file with more debug info than `most` nothing is read, and it
+ * isn't known this time */
+internal String8 own_root(Proc *p, PlacesKept *kept, DwState *s, Mappings maps, u64 most) {
     if (kept->root_asked)
         return kept->root;
     kept->root_asked = b_true;
@@ -210,6 +213,10 @@ internal String8 own_root(Proc *p, PlacesKept *kept, DwState *s, Mappings maps) 
             continue;
         asked = maps.maps[i].path;
         files++; /* (the program's; or the loader's, if that was asked to run it) */
+        if (most != ANY_SIZE && Dw_InfoSize(p, asked) > most) {
+            kept->root_asked = b_false;
+            break;
+        }
         DwFile *df = Dw_File(p, s, asked);
         for (u32 k = 0; df && k < df->fn_count && !kept->root.size; k++) {
             i64 fn = Dw_Origin(df, df->fns[k]);
@@ -233,8 +240,8 @@ internal String8 own_root(Proc *p, PlacesKept *kept, DwState *s, Mappings maps) 
     return kept->root;
 }
 
-String8 Dwarf_Folder(Proc *p, Mappings maps) {
-    return own_root(p, places_kept(p), Dw_State(p), maps);
+String8 Dwarf_Folder(Proc *p, Mappings maps, u64 most) {
+    return own_root(p, places_kept(p), Dw_State(p), maps, most);
 }
 
 /* ---- an address ---- */
@@ -286,7 +293,7 @@ u32 Dwarf_Places(Proc *p, Mappings maps, u64 pc, Arena *arena, CodePlace const *
         return had->count;
     }
     CodePlace all[SCOPES_DEEP];
-    u32 count = places_read(p, kept, s, df, vaddr, own_root(p, kept, s, maps), all);
+    u32 count = places_read(p, kept, s, df, vaddr, own_root(p, kept, s, maps, ANY_SIZE), all);
     Arena *into = slot ? Rt_KeptArena(p) : arena;
     CodePlace *own = PushArray(into, CodePlace, count + 1);
     MemCopy(own, all, count * sizeof(*own));
@@ -475,7 +482,7 @@ void Dwarf_Stretches(Proc *p, Mappings maps, String8 path, CodeLines const *only
                     .kept = kept,
                     .s = s,
                     .df = df,
-                    .root = own_root(p, kept, s, maps),
+                    .root = own_root(p, kept, s, maps, ANY_SIZE),
                     .only = only,
                     .say = say,
                     .ctx = ctx,

@@ -7,7 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define DEBUG_MOST MB(64) /* the debug info of a bigger program isn't read for this: the window waits for the answer */
+#define DEBUG_MOST MB(16) /* more debug info than this isn't read for it: the window waits for the answer */
 
 typedef struct {
     Arena *arena;
@@ -57,10 +57,9 @@ internal String8 file_it_runs(Arena *arena, i32 pid, String8 cwd) {
 u32 Folders_Of(Proc *p, Mappings maps, Arena *arena, String8 out[FOLDERS_MOST]) {
     i32 pid = Proc_Pid(p);
     Folders f = { .arena = arena, .home = OS_RealPath(arena, OS_Env("HOME")), .out = out };
-    struct stat st;
     b32 told = Dwarf_Has(p, maps);
-    if (told && stat(Str8CStr(arena, Str8F(arena, "/proc/%d/exe", pid)), &st) == 0 && (u64)st.st_size <= DEBUG_MOST)
-        folder_add(&f, Dwarf_Folder(p, maps));
+    if (told)
+        folder_add(&f, Dwarf_Folder(p, maps, DEBUG_MOST));
     folder_add(&f, Str8PathDir(OS_RealPath(arena, Proc_Program(p))));
     if (!told) { /* (its own arguments are data, as a rule, and it may be run from anywhere) */
         String8 cwd = OS_RealPath(arena, Str8F(arena, "/proc/%d/cwd", pid));
