@@ -356,6 +356,8 @@ and read as not, and a stale word on a stack may hold one that is lost.
 Chunks lost together are counted only where nothing points: a dropped
 list or tree at its head, and what only a lost chunk points to not at
 all; two lost chunks that point to each other are counted at neither.
+With mimalloc and tcmalloc it finds almost none: they link freed
+blocks inside the blocks, and those old links count as pointers.
 So the number is the least, not all of it. A pointer kept in another
 form (xor'd, a tag in its high bits, an index) holds a chunk that reads
 as not pointed to. A small number that doesn't grow may be chance. If not all memory
