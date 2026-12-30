@@ -44,11 +44,13 @@ srcs   := base + " " + archs + " \
            src/heap_dwarf_census.c \
            src/heap_dwarf_makers.c \
            src/heap_dwarf_short.c \
+           src/heap_dwarf_places.c \
            src/heap_look.c \
            src/heap_source.c \
            src/heap_same.c \
            src/heap_objects.c \
            src/heap_chosen.c \
+           src/heap_code.c \
            src/heap_shape.c \
            src/heap_whose.c \
            src/heap_order.c \

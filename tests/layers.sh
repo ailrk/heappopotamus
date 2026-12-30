@@ -11,13 +11,14 @@ rules='
 proc hold halt gdb model walk bpf alloc names helper unwind lines out elf | Source_ Look_ Watch_ Map_ Types_ Dwarf_ Runtime_
 copies | Proc_ Model_ Source_ Look_ Watch_ Map_ Types_ Dwarf_ Runtime_
 look memory held shape spread whose | Map_ Types_ Dwarf_ Source_
+code | Map_ Types_ Source_ Watch_ Runtime_
 search | Source_ Look_ Watch_ Map_ Types_ Dwarf_ Runtime_
 same when | Proc_ Model_ Bpf_ Source_ Look_ Watch_ Map_ Types_ Dwarf_ Dw_ Runtime_ Rt_
 source | Map_ Types_ Proc_ Model_ Dw_ Watch_
 halts | Map_ Dwarf_ Dw_ Bpf_
 dwarf runtime | Look_ Watch_ Map_ Types_
 dwarf_read | Proc_ Look_ Watch_ Map_ Types_ Runtime_
-dwarf_types dwarf_find dwarf_pick dwarf_say dwarf_heap dwarf_census dwarf_makers dwarf_short lang | Look_ Watch_ Map_ Types_ Runtime_
+dwarf_types dwarf_find dwarf_pick dwarf_say dwarf_heap dwarf_census dwarf_makers dwarf_short dwarf_places lang | Look_ Watch_ Map_ Types_ Runtime_
 pen | Proc_ Model_ Dwarf_ Dw_ Bpf_ Watch_ Look_ Map_ Types_ Source_ Runtime_
 groups text flow shown layers map types order objects chosen | Proc_ Model_ Dwarf_ Dw_ Bpf_
 page page_write page_source page_read page_panel page_values page_types page_object page_search | Proc_ Dwarf_ Dw_ Bpf_ Watch_ Model_

@@ -1499,6 +1499,21 @@ else
     skip "lines: no addr2line, objcopy and objdump, or no compiler with the sanitizers"
 fi
 
+# where chunks come from in the source, and which come from a line: the functions put into others, the callers, what only wraps malloc
+if ${CC:-cc} -std=gnu11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/code.c $globals_srcs -rdynamic -ldl -lm \
+    -lpthread -lz -lzstd $(pkg-config --cflags --libs libbpf) -o "$t/code" 2> "$t/code.err"; then
+    for flags in "-O0" "-O2" "-O2 -gdwarf-4"; do
+        if ${CXX:-c++} -g -std=c++17 -w $flags "$PWD/tests/code_from.cc" -o "$t/code_from" 2>> "$t/code.err"; then
+            out=$(HEAPPOPOTAMUS_TAP=$(realpath "$dist/libheappopotamus.so") ASAN_OPTIONS=detect_leaks=0 python3 tests/code.py "$t/code" "$t/code_from" "$PWD/tests/code_from.cc" 2>&1)
+            check "lines ($flags): where chunks come from, the nearest first, and which come from a line ($out)" '[ -z "$out" ]'
+        else
+            skip "lines ($flags): where chunks come from (no C++ compiler for it)"
+        fi
+    done
+else
+    check "lines: where chunks come from: the test is built ($(grep -m1 error "$t/code.err"))" false
+fi
+
 # the tap goes into programs with a C library of their own: one it asks too much of is ended by the loader at its start
 if command -v readelf > /dev/null; then
     # (GLIBC_ABI_...: what only newer ones offer, by its name; sorted after the numbers)

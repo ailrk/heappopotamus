@@ -53,8 +53,22 @@ int main(int argc, char **argv) {
         LineSections broken = { Str8(bytes, size), s.line_str };
         Lines_At(&broken, 0, dir, seed % 0x4000, t.arena, &path, &line);
         Lines_File(&broken, 0, dir, seed % 5, t.arena);
+        u32 count;
+        Lines_All(&broken, 0, t.arena, &count);
+        Lines_Files(&broken, 0, dir, t.arena, &count);
         free(bytes);
         ScratchRelease(t);
+    }
+
+    /* the table read whole says the same */
+    u32 rows, files;
+    LineStretch const *all = Lines_All(&s, 0, arena, &rows);
+    String8 const *names = Lines_Files(&s, 0, dir, arena, &files);
+    for (u32 i = 0; i < rows; i++) {
+        b32 has = all[i].line && all[i].file < files && names[all[i].file].size;
+        b32 one = Lines_At(&s, 0, dir, all[i].low, arena, &path, &line);
+        if (one != has || (one && (line != all[i].line || !Str8Match(path, names[all[i].file]))))
+            printf("0x%llx is of another line when the table is read whole\n", (unsigned long long)all[i].low);
     }
 
     char asked[64];

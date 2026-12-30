@@ -18,4 +18,14 @@ String8 Lines_File(LineSections const *sections, u64 unit, String8 unit_dir, u64
 b32 Lines_At(LineSections const *sections, u64 unit, String8 unit_dir, u64 address, Arena *arena, String8 *path,
              u32 *line);
 
+/* the same of a whole table, for who asks often: each stretch of addresses with its line (0: the compiler's own, of none) and its
+ * file's number, by address; and all files by their number, those that aren't there empty */
+#define LINE_FILES (1u << 16) /* at most */
+typedef struct {
+    u64 low, high;
+    u32 file, line;
+} LineStretch;
+LineStretch *Lines_All(LineSections const *sections, u64 unit, Arena *arena, u32 *count);
+String8 *Lines_Files(LineSections const *sections, u64 unit, String8 unit_dir, Arena *arena, u32 *count);
+
 #endif

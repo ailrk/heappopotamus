@@ -713,9 +713,11 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                         d.value = (i64)v.u;
                         break;
                     case 0x3a:
+                    case 0x58: /* call_file, call_line: of what was put into a function, where it is called there */
                         d.decl_file = (u32)v.u;
                         break;
                     case 0x3b:
+                    case 0x59:
                         d.decl_line = (u32)v.u;
                         break;
                     case 0x10: /* stmt_list, a unit's */

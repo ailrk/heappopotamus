@@ -837,6 +837,40 @@ b32 Dwarf_Choose(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, b32 site, 
  * a return address ask about the one before it, which is in the call */
 b32 Dwarf_Line(Proc *p, Mappings maps, u64 pc, Arena *arena, String8 *file, u32 *line);
 
+/* where code is in the source (heap_dwarf_places.c) */
+typedef struct {
+    String8
+        file; /* whole, as the compiler had it, without `.` and `..`; without a `/` in front if its beginning isn't known */
+    u32 line;
+    String8
+        name; /* the function's last name, without what it is made for; of one without a name the function around it */
+    b32 own;  /* it is under the folder of the program's own code */
+    b32 hands_on; /* the function returns a pointer, */
+    b32 wraps;    /* and it takes a size and returns a pointer to anything, as malloc does */
+} CodePlace;
+/* the functions that the code at pc is of, as they were written: the innermost first, each that the compiler put into another before
+ * that one, which has the line of the call. How many; 0: not known. Kept as long as the program is read */
+u32 Dwarf_Places(Proc *p, Mappings maps, u64 pc, Arena *arena, CodePlace const **out);
+/* the same file? One without a `/` in front is, if the other ends in it */
+b32 Dwarf_SameFile(String8 a, String8 b);
+/* lines of a file, both included, 0: all of it; and what is defined there, its last name; empty: not said */
+typedef struct {
+    String8 file;
+    u32 line0, line1;
+    String8 name;
+} CodeLines;
+/* what the debug info of the program's files knows of them, whether or not that code has ever run */
+typedef struct {
+    b32 file;        /* the file was compiled into it, */
+    b32 code;        /* and there is code from the lines */
+    b32 named_there; /* a function of that name begins there; */
+    u32 elsewhere;   /* one does on another line of the file (0: none), */
+    b32 several;     /* and more than one */
+} CodeKnown;
+void Dwarf_Lines(Proc *p, Mappings maps, CodeLines const *of, CodeKnown *out);
+/* the files that places may name, each once, by name */
+String8 *Dwarf_SourceFiles(Proc *p, Mappings maps, Arena *arena, u32 *count);
+
 /* a frame's canonical address, where it ends (its caller's begins there), from its frame pointer: fixed by the
  * machine, or by its file's unwind tables. pc: where the function is, in the call it waits for. false: not said */
 b32 Dwarf_FrameBase(Proc *p, Mappings maps, u64 pc, u64 fp, u64 *base);

@@ -28,7 +28,9 @@ typedef struct {
                           * of a struct or an enum: what it is written in, hashed) */
     u32 encoding;
     u8 loc; /* where it is: a function's frame base (L_cfa, L_fp); a variable's place from it (L_frame: value) */
-    u32 decl_file, decl_line; /* where it is declared: the file's number in its unit's table; line 0: not said */
+    /* where it is declared: the file's number in its unit's table; line 0: not said. Of what was put into a function (T_inlined):
+     * where it is called there */
+    u32 decl_file, decl_line;
 } Die;
 
 /* a compilation unit: where its line table begins (~0: it has none), and the directory it was compiled in */
@@ -172,6 +174,13 @@ DwState *Dw_State(Proc *p);
  * function put in at another place? Its variables have no value then, and their places may be another's */
 b32 Dw_Elsewhere(DwFile const *df, i64 i, u64 vaddr);
 u32 Dw_Scopes(DwFile *df, i64 fn, u64 vaddr, i64 *out, u32 most);
+/* the same, but the entries that say where each was put in, and not what it is */
+#define SCOPES_DEEP 64 /* (Rust puts dozens into one) */
+u32 Dw_ScopesAsPut(DwFile *df, i64 fn, u64 vaddr, i64 *out, u32 most);
+/* the unit an entry is in, by its offset; 0: in none */
+Unit const *Dw_UnitOf(DwFile *df, u32 die_off);
+/* a file's line tables, read once: those that this unit's is among */
+LineSections const *Dw_LinesOf(Proc *p, DwFile *df, Unit const *unit);
 /* A file of the program's, by the path its mappings have (Mapping.path), read as the program sees it: in a container that
  * path may be another file for us, or none. Empty: it can't be had, or is no ELF file */
 ElfFile Dw_Open(Arena *arena, Proc *p, String8 path);

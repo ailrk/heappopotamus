@@ -8,6 +8,7 @@
 
 #define _GNU_SOURCE
 #include "heap_lines.h"
+#include "base_sort.h"
 
 #include <string.h>
 
@@ -193,6 +194,37 @@ internal b32 entry_v5(Reader *r, String8 line_str, u64 want, String8 *name, u64 
     return found && !r->bad;
 }
 
+/* where a file is, from its directory's and its unit's */
+internal String8 path_whole(Arena *arena, String8 unit_dir, String8 dir, String8 name) {
+    return Str8Copy(arena, path_join(arena, path_join(arena, unit_dir, dir), name));
+}
+
+/* all entries of such a list, up to `most`; dirs: of each its directory, 0: not asked. How many */
+internal u32 entries_v5(Reader *r, String8 line_str, String8 *names, u64 *dirs, u32 most) {
+    u64 content[16], form[16];
+    u32 formats = (u32)rd_fixed(r, 1), n = 0;
+    if (formats > 16)
+        r->bad = b_true;
+    for (u32 i = 0; i < formats && !r->bad; i++) {
+        content[i] = rd_uleb(r);
+        form[i] = rd_uleb(r);
+    }
+    u64 count = rd_uleb(r);
+    for (u64 e = 0; e < count && formats && !r->bad; e++) {
+        for (u32 i = 0; i < formats && !r->bad; i++) {
+            String8 text;
+            u64 number;
+            rd_form(r, line_str, form[i], &text, &number);
+            if (e < most && content[i] == Path_name)
+                names[e] = text;
+            if (e < most && dirs && content[i] == Path_dir)
+                dirs[e] = number;
+        }
+        n += e < most && !r->bad;
+    }
+    return n;
+}
+
 internal String8 table_file(LineSections const *sections, Table const *t, String8 unit_dir, u64 file, Arena *arena) {
     Reader r = t->names;
     String8 name = Str8(0, 0), dir = Str8(0, 0);
@@ -229,7 +261,7 @@ internal String8 table_file(LineSections const *sections, Table const *t, String
     }
     if (!name.size)
         return Str8(0, 0);
-    return Str8Copy(arena, path_join(arena, path_join(arena, unit_dir, dir), name));
+    return path_whole(arena, unit_dir, dir, name);
 }
 
 String8 Lines_File(LineSections const *sections, u64 unit, String8 unit_dir, u64 file, Arena *arena) {
@@ -237,28 +269,71 @@ String8 Lines_File(LineSections const *sections, u64 unit, String8 unit_dir, u64
     return table_open(sections, unit, &t) ? table_file(sections, &t, unit_dir, file, arena) : Str8(0, 0);
 }
 
-b32 Lines_At(LineSections const *sections, u64 unit, String8 unit_dir, u64 address, Arena *arena, String8 *path,
-             u32 *line) {
+String8 *Lines_Files(LineSections const *sections, u64 unit, String8 unit_dir, Arena *arena, u32 *count) {
     Table t;
+    *count = 0;
     if (!table_open(sections, unit, &t))
-        return b_false;
+        return 0;
+    ArenaTemp tmp = ScratchGet(&arena, 1);
+    Reader r = t.names;
+    /* (an entry takes a byte at least) */
+    u32 most = (u32)Min(r.s.size - Min(r.at, r.s.size) + 1, (u64)LINE_FILES);
+    String8 *dirs = PushArray(tmp.arena, String8, most + 1), *files = PushArray(arena, String8, most + 1);
+    u32 dir_count = 0, n = 0;
+    if (t.version >= 5) {
+        dir_count = entries_v5(&r, sections->line_str, dirs, 0, most);
+        u64 *in = PushArray(tmp.arena, u64, most + 1);
+        n = entries_v5(&r, sections->line_str, files, in, most);
+        for (u32 i = 0; i < n; i++) {
+            String8 dir = in[i] < dir_count ? dirs[in[i]] : Str8(0, 0);
+            files[i] = files[i].size ? path_whole(arena, unit_dir, dir, files[i]) : files[i];
+        }
+    } else {
+        /* (counted from 1, both; directory 0 is the unit's) */
+        dir_count = n = 1;
+        for (String8 dir = rd_string(&r); dir.size && dir_count < most; dir = rd_string(&r))
+            dirs[dir_count++] = dir;
+        for (String8 name = rd_string(&r); name.size && !r.bad && n < most; name = rd_string(&r)) {
+            u64 in = rd_uleb(&r);
+            rd_uleb(&r);
+            rd_uleb(&r);
+            files[n++] = path_whole(arena, unit_dir, in < dir_count ? dirs[in] : Str8(0, 0), name);
+        }
+    }
+    ScratchRelease(tmp);
+    *count = n;
+    return files;
+}
 
-    typedef struct {
-        u64 address, file;
-        i64 line;
-    } Row;
-    Row const start = { 0, 1, 1 };
-    Row now = start, before = start;
-    b32 has_before = b_false; /* a row of this run of addresses came before */
-    Reader *r = &t.r;
+/* a run through a table's program: what the last row said, which holds until the next */
+typedef struct {
+    u64 address, file;
+    i64 line;
+} Row;
+typedef struct {
+    Table t;
+    Row now, before;
+    b32 has_before; /* a row of this run of addresses came before */
+} Walk;
+internal Row const row_start = { 0, 1, 1 };
+
+internal b32 walk_open(LineSections const *sections, u64 unit, Walk *w) {
+    *w = (Walk){ .now = row_start, .before = row_start };
+    return table_open(sections, unit, &w->t);
+}
+
+/* the next stretch of addresses that are of one row, from->address up to *to; false: there are no more */
+internal b32 walk_next(Walk *w, Row *from, u64 *to) {
+    Table const *t = &w->t;
+    Reader *r = &w->t.r;
     while (r->at < r->s.size && !r->bad) {
         b32 row = b_false, ends = b_false;
         u32 op = (u32)rd_fixed(r, 1);
-        if (op >= t.opcode_base) {
+        if (op >= t->opcode_base) {
             /* one that moves both, and makes a row */
-            u32 both = op - t.opcode_base;
-            now.address += (u64)(both / t.line_range) * t.least_step;
-            now.line += t.line_base + (i32)(both % t.line_range);
+            u32 both = op - t->opcode_base;
+            w->now.address += (u64)(both / t->line_range) * t->least_step;
+            w->now.line += t->line_base + (i32)(both % t->line_range);
             row = b_true;
         } else if (op == 0) {
             u64 size = rd_uleb(r);
@@ -269,36 +344,90 @@ b32 Lines_At(LineSections const *sections, u64 unit, String8 unit_dir, u64 addre
             if (what == 1)
                 row = ends = b_true;
             else if (what == 2)
-                now.address = rd_fixed(r, Min((u32)size - 1, 8u));
+                w->now.address = rd_fixed(r, Min((u32)size - 1, 8u));
             r->at = next;
         } else if (op == 1) {
             row = b_true;
         } else if (op == 2) {
-            now.address += rd_uleb(r) * t.least_step;
+            w->now.address += rd_uleb(r) * t->least_step;
         } else if (op == 3) {
-            now.line += rd_sleb(r);
+            w->now.line += rd_sleb(r);
         } else if (op == 4) {
-            now.file = rd_uleb(r);
+            w->now.file = rd_uleb(r);
         } else if (op == 8) {
-            now.address += (u64)((255 - t.opcode_base) / t.line_range) * t.least_step;
+            w->now.address += (u64)((255 - t->opcode_base) / t->line_range) * t->least_step;
         } else if (op == 9) {
-            now.address += rd_fixed(r, 2);
+            w->now.address += rd_fixed(r, 2);
         } else {
-            for (u32 i = 0; i < t.operands[op - 1]; i++)
+            for (u32 i = 0; i < t->operands[op - 1]; i++)
                 rd_uleb(r);
         }
         if (!row)
             continue;
         /* the row before holds from its address up to this one's */
-        if (has_before && before.address <= address && address < now.address) {
-            *path = table_file(sections, &t, unit_dir, before.file, arena);
-            *line = (u32)before.line;
-            return path->size && before.line > 0; /* (line 0: the compiler's own, of no line) */
-        }
-        before = now;
-        has_before = !ends;
+        b32 some = w->has_before && w->before.address < w->now.address;
+        *from = w->before;
+        *to = w->now.address;
+        w->before = w->now;
+        w->has_before = !ends;
         if (ends)
-            now = start;
+            w->now = row_start;
+        if (some)
+            return b_true;
     }
     return b_false;
+}
+
+b32 Lines_At(LineSections const *sections, u64 unit, String8 unit_dir, u64 address, Arena *arena, String8 *path,
+             u32 *line) {
+    Walk w;
+    Row from;
+    u64 to;
+    if (!walk_open(sections, unit, &w))
+        return b_false;
+    while (walk_next(&w, &from, &to))
+        if (from.address <= address && address < to) {
+            *path = table_file(sections, &w.t, unit_dir, from.file, arena);
+            *line = (u32)from.line;
+            return path->size && from.line > 0; /* (line 0: the compiler's own, of no line) */
+        }
+    return b_false;
+}
+
+internal int stretch_cmp(void const *a, void const *b, void *ctx) {
+    Unused(ctx);
+    LineStretch const *x = a, *y = b;
+    return x->low != y->low ? (x->low < y->low ? -1 : 1) : x->high < y->high ? -1 : x->high > y->high;
+}
+
+LineStretch *Lines_All(LineSections const *sections, u64 unit, Arena *arena, u32 *count) {
+    Walk w;
+    Row from;
+    u64 to;
+    u32 n = 0, cap = 0;
+    ArenaTemp t = ScratchGet(&arena, 1);
+    LineStretch *all = 0;
+    for (b32 more = walk_open(sections, unit, &w); more && walk_next(&w, &from, &to);) {
+        u32 line = from.line > 0 ? (u32)from.line : 0, file = (u32)Min(from.file, (u64)~0u);
+        LineStretch *last = n ? &all[n - 1] : 0;
+        if (last && last->high == from.address && last->line == line && last->file == file) {
+            last->high = to;
+            continue;
+        }
+        if (n == cap) {
+            LineStretch *grown = PushArrayNoZero(t.arena, LineStretch, cap ? cap * 2 : 1024);
+            if (n)
+                MemCopy(grown, all, n * sizeof(*all));
+            all = grown;
+            cap = cap ? cap * 2 : 1024;
+        }
+        all[n++] = (LineStretch){ from.address, to, file, line };
+    }
+    LineStretch *out = PushArrayNoZero(arena, LineStretch, n + 1);
+    if (n)
+        MemCopy(out, all, n * sizeof(*all));
+    ScratchRelease(t);
+    Sort(out, n, sizeof(*out), stretch_cmp, 0);
+    *count = n;
+    return out;
 }

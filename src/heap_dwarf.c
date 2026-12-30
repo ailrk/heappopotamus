@@ -51,8 +51,8 @@ b32 Dw_Elsewhere(DwFile const *df, i64 i, u64 vaddr) {
     return b_true;
 }
 
-u32 Dw_Scopes(DwFile *df, i64 fn, u64 vaddr, i64 *out, u32 most) {
-    i64 in[64]; /* (Rust puts dozens into one) */
+u32 Dw_ScopesAsPut(DwFile *df, i64 fn, u64 vaddr, i64 *out, u32 most) {
+    i64 in[SCOPES_DEEP];
     u32 deep = 0, count = 0;
     in[deep++] = fn;
     /* (one in another comes after it, and is deeper) */
@@ -66,10 +66,16 @@ u32 Dw_Scopes(DwFile *df, i64 fn, u64 vaddr, i64 *out, u32 most) {
             while (k + 1 < df->count && df->dies[k + 1].depth > d->depth)
                 k++;
     }
-    while (deep && count < most) {
-        /* what is said of it once, for all places it was put into: all that it declares is there */
-        out[count++] = Dw_Origin(df, in[--deep]);
-    }
+    while (deep && count < most)
+        out[count++] = in[--deep];
+    return count;
+}
+
+u32 Dw_Scopes(DwFile *df, i64 fn, u64 vaddr, i64 *out, u32 most) {
+    u32 count = Dw_ScopesAsPut(df, fn, vaddr, out, most);
+    /* what is said of it once, for all places it was put into: all that it declares is there */
+    for (u32 i = 0; i < count; i++)
+        out[i] = Dw_Origin(df, out[i]);
     return count;
 }
 
@@ -124,14 +130,12 @@ DwFile *Dw_File(Proc *p, DwState *s, String8 path) {
 
 /* ---- a chunk's object, in parts, and where things are in the source ---- */
 
-/* the unit a DIE is in */
-internal Unit const *dw_unit(DwFile *df, u32 die_off) {
+Unit const *Dw_UnitOf(DwFile *df, u32 die_off) {
     u32 after = SortedAfter(df->units, df->unit_count, off, die_off);
     return after ? &df->units[after - 1] : 0;
 }
 
-/* a file's line tables, read once: those that this unit's is among */
-internal LineSections const *dw_lines(Proc *p, DwFile *df, Unit const *unit) {
+LineSections const *Dw_LinesOf(Proc *p, DwFile *df, Unit const *unit) {
     if (!df->lines_read) {
         df->lines_read = b_true;
         Arena *kept = Rt_KeptArena(p);
@@ -193,10 +197,10 @@ u32 Dwarf_ChunkFields(Proc *p, Mappings maps, Chunk const *c, u64 site_pc, Chunk
 
 String8 Dw_DeclaredIn(Proc *p, DwFile *df, i64 i, Arena *arena) {
     Die const *d = i >= 0 ? &df->dies[i] : 0;
-    Unit const *unit = d && d->decl_line ? dw_unit(df, d->off) : 0;
+    Unit const *unit = d && d->decl_line ? Dw_UnitOf(df, d->off) : 0;
     if (!unit || unit->lines == ~0ull)
         return Str8(0, 0);
-    return Lines_File(dw_lines(p, df, unit), unit->lines, unit->dir, d->decl_file, arena);
+    return Lines_File(Dw_LinesOf(p, df, unit), unit->lines, unit->dir, d->decl_file, arena);
 }
 
 /* all fields of an object in a chunk, long arrays in parts. False: there are more than `most` even so */
@@ -336,9 +340,9 @@ b32 Dwarf_Line(Proc *p, Mappings maps, u64 pc, Arena *arena, String8 *file, u32 
     u64 vaddr;
     DwFile *df = Proc_FileAddress(p, maps, pc, &path, &vaddr) ? Dw_File(p, Dw_State(p), path) : 0;
     i64 fn = df ? Dw_Function(df, vaddr) : -1;
-    Unit const *unit = fn >= 0 ? dw_unit(df, df->dies[fn].off) : 0;
+    Unit const *unit = fn >= 0 ? Dw_UnitOf(df, df->dies[fn].off) : 0;
     return unit && unit->lines != ~0ull &&
-           Lines_At(dw_lines(p, df, unit), unit->lines, unit->dir, vaddr, arena, file, line);
+           Lines_At(Dw_LinesOf(p, df, unit), unit->lines, unit->dir, vaddr, arena, file, line);
 }
 
 /* ---- a frame's variables ---- */
