@@ -2015,12 +2015,43 @@ internal u32 *nodes_of_chunks(TypesKept *k, Build const *b, Look const *look, Pr
     return node_of;
 }
 
-/* the bytes of some chunks, into their nodes */
+/* The bytes of some chunks, into their nodes. Where all that came by some calls are among them, it goes by the calls: the types are of a
+ * moment of their own, and a program that goes on may have replaced each of these chunks since */
 internal void chunks_sum(TypesKept *k, Build const *b, Look const *look, Proc *p, u8 const *is, u64 *of_node) {
     if (!is)
         return;
     ArenaTemp t = ScratchGet(0, 0);
-    u32 const *node_of = nodes_of_chunks(k, b, look, p, is, t.arena);
+    u8 *one_by_one = PushArray(t.arena, u8, look->count + 1);
+    MemCopy(one_by_one, is, look->count);
+    TypeSource from;
+    TypeStack *stacks = 0;
+    u32 count = k->answered && k->of_malloc && p && Source_Of(look, p, t.arena, &from)
+                    ? Source_Stacks(&from, t.arena, &stacks)
+                    : 0;
+    if (count) {
+        enum {
+            Some = 1,
+            Others = 2
+        };
+        u32 most = 0;
+        for (u32 i = 0; i < look->count; i++)
+            most = Max(most, look->chunks[i].allocator ? 0 : look->chunks[i].stack + 1);
+        u8 *of = PushArray(t.arena, u8, most + 1);
+        for (u32 i = 0; i < look->count; i++)
+            if (!look->chunks[i].allocator)
+                of[look->chunks[i].stack] |= is[i] ? Some : Others;
+        for (u32 i = 0; i < look->count; i++)
+            one_by_one[i] = is[i] && (look->chunks[i].allocator || of[look->chunks[i].stack] != Some);
+        for (u32 i = 0; i < count; i++) {
+            u64 hash = Str8Hash(stacks[i].key);
+            u32 row = stacks[i].stack < most && of[stacks[i].stack] == Some && row_known(k, hash)
+                          ? *row_slot(k, hash) - 1
+                          : ~0u;
+            if (row < b->row_count)
+                of_node[b->node_of_row[row]] += stacks[i].bytes;
+        }
+    }
+    u32 const *node_of = nodes_of_chunks(k, b, look, p, one_by_one, t.arena);
     for (u32 i = 0; i < look->count; i++)
         if (node_of[i])
             of_node[node_of[i]] += look->chunks[i].size;

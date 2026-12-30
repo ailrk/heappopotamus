@@ -890,6 +890,14 @@ typedef struct {
     CodePlace at;
 } TypeDeclared;
 u32 Dwarf_HeapDeclared(DwHeap const *heap, Arena *arena, TypeDeclared **out);
+/* how much of each type (or of `?/NAME`) came by which calls, as it was when the types were read: a program that goes on may have
+ * replaced most of it since. How many */
+typedef struct {
+    String8 key;
+    u32 stack; /* Model_Stack */
+    u64 bytes;
+} TypeStack;
+u32 Dwarf_HeapStacks(DwHeap const *heap, Arena *arena, TypeStack **out);
 /* the type of what a chunk has, its key, however full it is (a hash table); empty: not known. Good until the next Dwarf_HeapTypes */
 String8 Dwarf_HeapKeyOf(DwHeap const *heap, u64 chunk);
 

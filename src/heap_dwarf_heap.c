@@ -554,6 +554,44 @@ String8 Dwarf_HeapKeyOf(DwHeap const *heap, u64 chunk) {
     return at == NO_KIND || c->all[at].kind == NO_KIND ? Str8(0, 0) : c->kinds[c->all[at].kind].key;
 }
 
+u32 Dwarf_HeapStacks(DwHeap const *heap, Arena *arena, TypeStack **out) {
+    Census const *c = heap_kept(heap->p)->done;
+    u32 count = 0, cap = 1024;
+    *out = 0;
+    if (!c || !heap->model)
+        return 0;
+    ArenaTemp t = ScratchGet(&arena, 1);
+    u32 pairs = 1 << 12;
+    while (pairs < c->count * 2ull + 16 && pairs < 1u << 22)
+        pairs *= 2;
+    RtCache by = Rt_CacheMake(t.arena, pairs);
+    TypeStack *all = PushArrayNoZero(t.arena, TypeStack, cap);
+    for (u32 i = 0; i < c->count; i++) {
+        Known const *k = &c->all[i];
+        b32 known = k->kind != NO_KIND, found;
+        u64 *slot = Rt_CacheSlot(&by, (((u64)(known ? k->kind : k->name) << 32 | k->stack) << 1 | known) + 1, &found);
+        if (!slot)
+            break;
+        if (!found) {
+            if (count == cap) {
+                TypeStack *more = PushArrayNoZero(t.arena, TypeStack, 2 * (usize)cap);
+                MemCopy(more, all, cap * sizeof(*all));
+                all = more;
+                cap *= 2;
+            }
+            *slot = count;
+            all[count++] = (TypeStack){ .key = known ? Str8Copy(arena, c->kinds[k->kind].key)
+                                                     : Str8F(arena, "?/%.*s", Str8Expand(c->names[k->name])),
+                                        .stack = k->stack };
+        }
+        all[*slot].bytes += k->size;
+    }
+    *out = PushArrayNoZero(arena, TypeStack, count + 1);
+    MemCopy(*out, all, count * sizeof(*all));
+    ScratchRelease(t);
+    return count;
+}
+
 /* what C calls a struct without a name of its own: `typedef struct {...} user;` */
 internal b32 is_plain_name(String8 name) {
     for (usize i = 0; i < name.size; i++) {

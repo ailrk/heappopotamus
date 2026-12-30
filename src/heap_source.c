@@ -163,6 +163,11 @@ u32 Source_Declared(TypeSource const *s, Arena *arena, TypeDeclared **out) {
     return s->rt ? 0 : Dwarf_HeapDeclared(&s->debug, arena, out);
 }
 
+u32 Source_Stacks(TypeSource const *s, Arena *arena, TypeStack **out) {
+    *out = 0;
+    return s->rt ? 0 : Dwarf_HeapStacks(&s->debug, arena, out);
+}
+
 b32 Source_ObjectAt(TypeSource const *s, Arena *arena, u64 addr, HeapObject *out) {
     return !s->rt && Dwarf_HeapObjectAt(&s->debug, arena, addr, out);
 }

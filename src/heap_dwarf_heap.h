@@ -22,11 +22,12 @@ static inline u32 Read_Most(Kind const *k, u64 many) {
 
 typedef struct {
     u64 addr, size, born;
-    u32 kind; /* NO_KIND: not known */
-    u32 many; /* so many objects (of a row: elements) */
-    u32 off;  /* of a row: where in the chunk it begins, behind a header */
-    u32 name; /* who made it, in Census.names */
-    u32 from; /* and from where malloc was called: that address, hashed */
+    u32 kind;  /* NO_KIND: not known */
+    u32 many;  /* so many objects (of a row: elements) */
+    u32 off;   /* of a row: where in the chunk it begins, behind a header */
+    u32 name;  /* who made it, in Census.names */
+    u32 from;  /* and from where malloc was called: that address, hashed */
+    u32 stack; /* by which calls (Chunk.stack) */
     /* a table's: which of its places have one; or a queue's that goes round its end, from its first on; 0: they lie one behind
      * the other */
     u32 const *slots;

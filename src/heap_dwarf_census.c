@@ -783,7 +783,8 @@ void Census_Begin(Census *c, Proc *p, DwState *s, DwHeap const *heap, Tally *pro
     c->said = PushArrayNoZero(c->heard, Evidence, heap->count + 1);
     for (u32 i = 0; i < heap->count; i++) {
         Chunk const *of = &heap->chunks[i];
-        c->all[i] = (Known){ .addr = of->addr, .size = of->size, .born = of->born_ns, .kind = NO_KIND };
+        c->all[i] =
+            (Known){ .addr = of->addr, .size = of->size, .born = of->born_ns, .kind = NO_KIND, .stack = of->stack };
         b32 found = b_false;
         u64 *slot = c->model ? Rt_CacheSlot(&c->by_stack, (u64)of->stack + 1, &found) : 0;
         c->all[i].from = found ? c->all[*slot].from : place_of(heap, i);

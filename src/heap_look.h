@@ -237,6 +237,7 @@ u32 Source_Chunks(TypeSource const *s, Look const *look, Arena *arena, String8 k
 String8 Source_KeyOf(TypeSource const *s,
                      u64 chunk); /* debug info's: the type of a chunk, by its key; empty: not known */
 u32 Source_Declared(TypeSource const *s, Arena *arena, TypeDeclared **out); /* debug info's: where its types are */
+u32 Source_Stacks(TypeSource const *s, Arena *arena, TypeStack **out);      /* and by which calls they came */
 b32 Source_ObjectAt(TypeSource const *s, Arena *arena, u64 addr, HeapObject *out); /* the same: whose the address is */
 /* As Runtime.objects_at, of a runtime or of debug info (which names no field and knows of no life): for what is only to be named.
  * At most RUNTIME_ADDRS. What isn't known is empty. false: of none can anything be said now */

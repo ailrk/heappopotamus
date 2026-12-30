@@ -2506,6 +2506,12 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
     else
         skip "attach: what a box is in the source (no python3, or no C++ compiler)"
     fi
+    if command -v python3 > /dev/null && ${CXX:-c++} -g -O1 -std=c++17 -w "$PWD/tests/turnover.cc" -o "$t/turned" -lpthread 2> "$t/turned.err"; then
+        out=$(timeout -s INT 60 python3 tests/turnover.py "$att" "$t/turned" "$PWD/tests/turnover.cc" 2>&1)
+        check "attach: c++ by type: objects that are replaced all the time, and the line that they come from ($out)" '[ -z "$out" ]'
+    else
+        skip "attach: c++ by type: objects that are replaced all the time (no python3, or no C++ compiler)"
+    fi
     # other allocators: started with probes on theirs, as their specs say (the toy, its malloc taken over)
     for lib in "${HEAPPOPOTAMUS_TEST_MIMALLOC:-}" "${HEAPPOPOTAMUS_TEST_JEMALLOC:-}"; do
         [ -n "$lib" ] && [ -f "$lib" ] || continue
