@@ -129,8 +129,10 @@ def heappopotamus_steps():
             gdb.execute("define hook-%s\npython heappopotamus_out()\nend" % command, to_string=True)
     for its in gdb.objfiles():
         malloc = its.lookup_global_symbol("malloc") if "libheappopotamus" in (its.filename or "") else None
-        if malloc:
-            gdb.execute("skip file " + malloc.symtab.filename, to_string=True)
+        # (by its address: the symbol's own file is, by gcc's debug info, the header that declares it)
+        source = gdb.find_pc_line(int(malloc.value().address)).symtab if malloc else None
+        if source:
+            gdb.execute("skip file " + source.filename, to_string=True)
 
 def heappopotamus_arrive(tid, addr, name):
     for thread in gdb.selected_inferior().threads():
