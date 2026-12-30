@@ -52,6 +52,12 @@ __attribute__((noinline)) static void stack_wiped(void) {
         below[i] = 0;
 }
 
+/* (registers aren't read, only what is saved of them; and arm64's pause saves none of its caller's: this does, on every machine) */
+__attribute__((noinline)) static void waits(void) {
+    __builtin_unwind_init();
+    pause();
+}
+
 int main(void) {
     table = table_new();
     for (long i = 0; i < 300; i++)
@@ -64,6 +70,6 @@ int main(void) {
     fflush(stdout);
     stack_wiped();
     while (*kept == 7)
-        pause();
+        waits();
     return 0;
 }
