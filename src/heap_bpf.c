@@ -15,7 +15,9 @@
  */
 
 #define _GNU_SOURCE
+#include "arch.h"
 #include "heap.h"
+#include "heap_callers.h"
 #include "heap_elf.h"
 #include "heap_when.h"
 
@@ -38,17 +40,25 @@
 #include "heap_bpf_waits_o.h" /* and those that can wait for our word, for kernels that have bpf_loop */
 
 #define FRAMES 12 /* heap_bpf.bpf.c's */
+#ifndef WORDS
+#define WORDS 64
+#endif
 /* a heap that can't be read just then is walked again after 1 ms, 2, 4 ... so long at most; if to stop it and walk takes no longer than that */
 #define AGAIN_MS      16
 #define AGAIN_WALK_MS 50
 
-/* what the probes write: heap_bpf.bpf.c's struct event */
+/* what the probes write: heap_bpf.bpf.c's struct event, or its event_from, with the calls */
 typedef struct {
-    u32 kind, nframes;
+    u32 kind, pad;
     u64 addr, size, time_ns;
-    u64 frames[FRAMES];
     u64 lost;
     u64 waits;
+    struct {
+        u32 nframes, nwords;
+        u64 sp, fp;
+        u64 frames[FRAMES];
+        u64 words[WORDS];
+    } calls;
 } BpfEvent;
 
 /* struct wait, there */
@@ -89,6 +99,7 @@ struct Bpf {
     i32 pid;
     char *libc_path;    /* the C library, by the name that its probes were put in with; 0: none were */
     b32 free_return_in; /* there is a probe on free's return */
+    Callers *callers;
     TapEvent batch[BATCH];
     u32 batched;
     u64 lost_before; /* the last event's */
@@ -116,9 +127,27 @@ internal b32 waits_still(Bpf *b, BpfEvent const *e, u64 state) {
     return bpf_map_update_elem(b->waiting_fd, &e->waits, &w, BPF_EXIST) == 0;
 }
 
+internal void calls_in(Bpf *b, BpfEvent const *e, TapEvent *t) {
+    /* the caller is the probe's own finding, as it has pushed no frame yet; since about 6.11 the kernel puts it there itself, if the
+     * function begins as most do: then it is there twice */
+    u32 count = Min(e->calls.nframes, (u32)FRAMES), twice = count > 1 && e->calls.frames[1] == e->calls.frames[0];
+    CallSeen seen = { .kernel = e->calls.frames + twice,
+                      .count = count - twice,
+                      .full = count == FRAMES,
+                      .sp = e->calls.sp +
+                            (Arch_Here()->link_step ? 0 : sizeof(u64)), /* (it takes its return address off) */
+                      .fp = e->calls.fp,
+                      .words = e->calls.words,
+                      .word_count = Min(e->calls.nwords, (u32)WORDS),
+                      .low = e->calls.sp };
+    b32 cut;
+    t->nframes = (u16)Callers_Of(b->callers, &seen, e->time_ns / 1000000, t->frames, TAP_FRAMES, &cut);
+    t->cut = cut != 0;
+}
+
 internal int on_event(void *ctx, void *data, size_t size) {
     Bpf *b = (Bpf *)ctx;
-    if (size < sizeof(BpfEvent))
+    if (size < offsetof(BpfEvent, calls))
         return 0;
     BpfEvent const *e = (BpfEvent const *)data;
     /* some were lost just before this one. (Each event says so itself: when we hear of a loss, what lies in the ring may be from
@@ -131,15 +160,11 @@ internal int on_event(void *ctx, void *data, size_t size) {
     TapEvent *t = &b->batch[b->batched++];
     MemZero(t, sizeof(*t));
     t->kind = e->kind | (e->waits ? TAP_WAITS : 0);
-    t->nframes = Min(e->nframes, (u32)Min(FRAMES, TAP_FRAMES));
     t->addr = e->addr;
     t->size = e->size;
     t->time_ns = e->time_ns;
-    /* the caller is the probe's own finding, as it has pushed no frame yet; since about 6.11 the kernel puts it there itself, if the
-     * function begins as most do: then it is there twice */
-    u32 twice = t->nframes > 1 && e->frames[1] == e->frames[0];
-    t->nframes -= twice;
-    MemCopy(t->frames, e->frames + twice, t->nframes * sizeof(u64));
+    if (size >= sizeof(BpfEvent))
+        calls_in(b, e, t);
     b32 waits = e->waits && waits_still(b, e, JUDGING);
     if (b->batched == BATCH || waits)
         flush(b, waits ? (i32)e->waits : 0);
@@ -566,6 +591,7 @@ Bpf *Bpf_Attach(Proc *p, Model *m, String8 const *files, u32 nfiles, Arena *aren
     b->model = m;
     b->libc = Str8Copy(ba, libc);
     pthread_mutex_init(&b->poll_lock, 0);
+    b->callers = Callers_Make(ba, p);
 
     /* multi links first: they need less; perf events on kernels without them */
     String8 why_multi, why_perf;
@@ -683,6 +709,8 @@ void Bpf_Detach(Bpf *b) {
     Model_AskedBy(b->model, 0, 0);
     Model_FedBy(b->model, 0, 0);
     probes_out(b);
+    if (b->callers)
+        Callers_Release(b->callers);
     pthread_mutex_destroy(&b->poll_lock);
     ArenaRelease(b->arena);
 }

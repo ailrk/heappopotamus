@@ -148,7 +148,8 @@ __attribute__((noinline)) internal void tap_record(u32 kind, void *addr, u64 siz
     }
 
     u64 frames[TAP_FRAMES] = { caller.pc };
-    u32 n = g_frames ? Tap_Walk(&caller, frames, g_frames) : 1;
+    b32 cut = b_false;
+    u32 n = g_frames ? Tap_Walk(&caller, frames, g_frames, &cut) : 1;
 
     u64 i = __atomic_fetch_add(&r->head, 1, __ATOMIC_RELAXED);
     /* full: wait for the reader, unless it has stopped beating */
@@ -174,7 +175,8 @@ __attribute__((noinline)) internal void tap_record(u32 kind, void *addr, u64 siz
     TapEvent *e = &r->ev[i & (r->cap - 1)];
     b32 asked = is_asked(r, kind, (u64)addr, size); /* (before it can be taken: it may be over by then) */
     e->kind = kind | (asked ? TAP_WAITS : 0);
-    e->nframes = n;
+    e->nframes = (u16)n;
+    e->cut = cut != 0;
     e->addr = (u64)addr;
     e->size = size;
     e->time_ns = now_ns();

@@ -316,6 +316,7 @@ typedef struct {
 typedef struct {
     u64 frames[TAP_FRAMES];
     u32 nframes;
+    b32 cut; /* it isn't whole: more callers, further out, couldn't be found for sure (heap_callers.h). None is missing between two */
 } Stack;
 
 typedef struct {

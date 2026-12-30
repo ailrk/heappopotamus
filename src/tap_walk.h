@@ -40,7 +40,8 @@ typedef struct {
 
 /* once, before the first walk, and while no lock of the program's is held around a malloc */
 void Tap_WalkStart(void);
-/* into `frames`, the program's own call first; how many: at most cap, and fewer where the stack ends or can't be followed */
-u32 Tap_Walk(TapCaller const *from, u64 *frames, u32 cap);
+/* into `frames`, the program's own call first; how many: at most cap, and fewer where the stack ends or can't be followed. *cut: it
+ * goes on, but just then it couldn't be asked how */
+u32 Tap_Walk(TapCaller const *from, u64 *frames, u32 cap, b32 *cut);
 
 #endif

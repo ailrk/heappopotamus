@@ -653,13 +653,13 @@ __attribute__((noinline)) internal u32 walk_full(TapCaller const *from, u64 *fra
 
 /* 0: there is something on the way that the rules can't tell. While files are taken away it isn't backtrace's either (files_leave), and the
  * walk ends there */
-internal u32 walk_by_rules(TapCaller const *from, u64 *frames, u32 cap, b32 leaving) {
+internal u32 walk_by_rules(TapCaller const *from, u64 *frames, u32 cap, b32 leaving, b32 *cut) {
     /* (from within the tap's own function on: where its caller's frame begins, only the tables say) */
     u64 pc = from->at, sp = from->sp, fp = from->record;
     Loaded last;
     last.from = last.to = 0;
     if (!stack_known(sp))
-        return leaving;
+        return *cut = leaving;
     for (u32 n = 0;;) {
         Rule rule = rule_of(pc, &last, leaving);
         if (rule.kind == Rule_End)
@@ -669,7 +669,7 @@ internal u32 walk_by_rules(TapCaller const *from, u64 *frames, u32 cap, b32 leav
         u64 ra_at = up + (u64)(i64)rule.ra, fp_at = rule.fp_saved ? up + (u64)(i64)rule.fp : sp;
         if (rule.kind != Rule_Step || up <= sp || up & 7 || up > t_top || ra_at < sp || ra_at > up - 8 || fp_at < sp ||
             fp_at > up - 8)
-            return leaving ? Max(n, 1u) : 0;
+            return (*cut = leaving) ? Max(n, 1u) : 0;
         pc = unsigned_return(*(u64 const *)ra_at);
         if (rule.fp_saved)
             fp = *(u64 const *)fp_at;
@@ -677,7 +677,7 @@ internal u32 walk_by_rules(TapCaller const *from, u64 *frames, u32 cap, b32 leav
         if (!pc)
             return n;
         if (!n && pc != from->pc)
-            return leaving;
+            return *cut = leaving;
         frames[n++] = pc;
         if (n == cap)
             return n;
@@ -723,13 +723,14 @@ void Tap_WalkStart(void) {
     }
 }
 
-u32 Tap_Walk(TapCaller const *from, u64 *frames, u32 cap) {
+u32 Tap_Walk(TapCaller const *from, u64 *frames, u32 cap, b32 *cut) {
+    *cut = b_false;
     u32 n = wide_stack(from->record, frames, cap);
     if (n)
         return n;
     frames[0] = from->pc;
     b32 leaving = files_leave();
-    n = walk_by_rules(from, frames, cap, leaving);
+    n = walk_by_rules(from, frames, cap, leaving, cut);
 #ifdef TAP_BOTH_WAYS /* for tests: whatever the rules say, backtrace has to say, too */
     if (leaving)
         return n;

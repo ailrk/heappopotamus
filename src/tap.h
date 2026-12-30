@@ -42,7 +42,7 @@
 #include <stddef.h>
 
 #define TAP_MAGIC   0x74707068u /* "hppt" */
-#define TAP_VERSION 7
+#define TAP_VERSION 8
 #define TAP_FRAMES  12 /* return addresses kept per event: the program's own call first */
 
 enum {
@@ -68,7 +68,8 @@ enum {
 typedef struct {
     u64 seq;  /* its number + 1, once written */
     u32 kind; /* Tap_Alloc ... Tap_Brk, and its allocator (TAP_KIND, TAP_ALLOCATOR) */
-    u32 nframes;
+    u16 nframes;
+    u16 cut; /* 1: there are more callers, further out, that couldn't be found for sure */
     u64 addr, size;
     u64 time_ns; /* CLOCK_MONOTONIC */
     u64 frames[TAP_FRAMES];

@@ -26,6 +26,9 @@
  * (bpf_get_stack). Its first frame is the function's own address and the
  * second its caller's caller, as the caller has not pushed a frame yet.
  * (Newer kernels know that, and the caller is there twice: heap_bpf.c.)
+ * Who keeps no frame pointer is missing there, or its caller is. So the
+ * registers and the first WORDS of the stack go along, and the reader finds
+ * by the program's unwind tables what they mean (heap_callers.h).
  *
  * NO PROBE MAY USE 64 BYTES OF STACK OR MORE, and none keeps anything by
  * processor. A probe in a program can be put aside halfway, for another
@@ -54,6 +57,11 @@ typedef unsigned long long u64;
 typedef unsigned int u32;
 
 #define FRAMES 12
+#ifndef WORDS
+#define WORDS 64
+#endif
+
+#define CALLS (1 << 13) /* that go on at one time, in all threads: the kernel sets room aside for them all */
 
 enum {
     Alloc = 1,
@@ -75,21 +83,31 @@ enum {
     F_Brk,
 };
 
-struct event {
-    u32 kind, nframes;
-    u64 addr, size, time_ns;
+/* where a call came from */
+struct calls {
+    u32 nframes, nwords;
+    u64 sp, fp; /* as the function began */
     u64 frames[FRAMES];
+    u64 words[WORDS]; /* the stack from sp on */
+};
+
+struct event {
+    u32 kind, pad;
+    u64 addr, size, time_ns;
     u64 lost;  /* so many events had found no room before this one */
     u64 waits; /* the thread that waits for the reader's word; 0: none does */
+};
+/* most frees say nothing of where they came from, and take that much less of the ring */
+struct event_from {
+    struct event is;
+    struct calls calls;
 };
 
 struct pending {
     u64 size, arg; /* realloc: the old pointer; posix_memalign: where the pointer is to be written;
                       mremap: the old address; sbrk: the increment; brk: the address */
     u64 arg2;      /* mremap: the old length */
-    u64 sp;        /* the stack pointer as it began */
-    u32 nframes, pad;
-    u64 frames[FRAMES];
+    struct calls calls;
 };
 
 struct key {
@@ -115,8 +133,7 @@ struct spec {
 };
 struct saved {
     u64 args[6];
-    u32 nframes, pad;
-    u64 frames[FRAMES];
+    struct calls calls;
 };
 
 struct {
@@ -128,19 +145,19 @@ struct {
 
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
-    __uint(max_entries, 1 << 16);
+    __uint(max_entries, CALLS);
     __type(key, struct key);
     __type(value, struct saved);
 } saved SEC(".maps");
 
 struct {
     __uint(type, BPF_MAP_TYPE_RINGBUF);
-    __uint(max_entries, 1 << 24);
+    __uint(max_entries, 1 << 26); /* bytes: 0.1 s of a program with a million events a second (measured) */
 } events SEC(".maps");
 
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
-    __uint(max_entries, 1 << 16);
+    __uint(max_entries, CALLS);
     __type(key, struct key);
     __type(value, struct pending);
 } pending SEC(".maps");
@@ -282,11 +299,18 @@ static __always_inline u64 caller_of(struct pt_regs *ctx) {
     return caller;
 }
 
-/* the calls that led here, into frames (FRAMES of them, in a map or an event: not on the stack); how many */
-static __always_inline u32 stack_of(struct pt_regs *ctx, u64 *frames) {
-    long got = bpf_get_stack(ctx, frames, FRAMES * sizeof(u64), BPF_F_USER_STACK);
-    frames[0] = caller_of(ctx);
-    return got > 8 ? got / 8 : 1;
+/* the calls that led here, into `to` (which is in a map or an event: not on the stack) */
+static __always_inline void calls_of(struct pt_regs *ctx, struct calls *to) {
+    long got = bpf_get_stack(ctx, to->frames, sizeof(to->frames), BPF_F_USER_STACK);
+    to->frames[0] = caller_of(ctx);
+    to->nframes = got > 8 ? got / 8 : 1;
+    to->sp = PT_REGS_SP(ctx);
+    to->fp = PT_REGS_FP(ctx);
+    /* (a thread that has just begun may have less) */
+    if (bpf_probe_read_user(to->words, sizeof(to->words), (void *)to->sp) == 0)
+        to->nwords = WORDS;
+    else
+        to->nwords = bpf_probe_read_user(to->words, 4 * sizeof(u64), (void *)to->sp) == 0 ? 4 : 0;
 }
 
 /* an event had no room */
@@ -297,13 +321,9 @@ static __always_inline void lose(void) {
         __sync_fetch_and_add(lost, 1);
 }
 
-static __always_inline struct event *event_of(u32 kind, u64 addr, u64 size) {
-    struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
-    if (!e) {
-        lose();
-        return 0;
-    }
+static __always_inline void fill(struct event *e, u32 kind, u64 addr, u64 size) {
     e->kind = kind;
+    e->pad = 0;
     e->addr = addr;
     e->size = size;
     e->time_ns = bpf_ktime_get_ns();
@@ -311,18 +331,9 @@ static __always_inline struct event *event_of(u32 kind, u64 addr, u64 size) {
     u64 *lost = bpf_map_lookup_elem(&config, &k);
     e->lost = lost ? *lost : 0;
     e->waits = 0;
-    return e;
 }
 
-/* with the stack as it was put aside on entry; frames 0: without one */
-static __always_inline void emit_with(u32 kind, u64 addr, u64 size, u32 nframes, u64 *frames) {
-    int waits = is_asked(kind, addr, size);
-    struct event *e = event_of(kind, addr, size);
-    if (!e)
-        return;
-    e->nframes = frames ? nframes : 0;
-    for (int i = 0; i < FRAMES; i++)
-        e->frames[i] = frames ? frames[i] : 0;
+static __always_inline void send(struct event *e, int waits) {
     u64 time_ns = e->time_ns;
     waits = waits && wait_begins(time_ns);
     if (waits)
@@ -331,23 +342,47 @@ static __always_inline void emit_with(u32 kind, u64 addr, u64 size, u32 nframes,
     if (waits)
         wait_ends(time_ns);
 }
+
+static __always_inline void emit_without(u32 kind, u64 addr, u64 size) {
+    int waits = is_asked(kind, addr, size);
+    struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+    if (!e) {
+        lose();
+        return;
+    }
+    fill(e, kind, addr, size);
+    send(e, waits);
+}
+
+/* with the calls as they were put aside on entry */
+static __always_inline void emit_with(u32 kind, u64 addr, u64 size, struct calls *calls) {
+    int waits = is_asked(kind, addr, size);
+    struct event_from *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+    if (!e) {
+        lose();
+        return;
+    }
+    fill(&e->is, kind, addr, size);
+    e->calls = *calls;
+    send(&e->is, waits);
+}
 static __always_inline void emit(u32 kind, u64 addr, u64 size, struct pending *p) {
-    emit_with(kind, addr, size, p ? p->nframes : 0, p ? p->frames : 0);
+    if (p)
+        emit_with(kind, addr, size, &p->calls);
+    else
+        emit_without(kind, addr, size);
 }
 
 /* with the stack as it is now */
 static __always_inline void emit_here(struct pt_regs *ctx, u32 kind, u64 addr, u64 size, int waits) {
-    struct event *e = event_of(kind, addr, size);
-    if (!e)
+    struct event_from *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+    if (!e) {
+        lose();
         return;
-    e->nframes = stack_of(ctx, e->frames);
-    u64 time_ns = e->time_ns;
-    waits = waits && wait_begins(time_ns);
-    if (waits)
-        e->waits = bpf_get_current_pid_tgid();
-    bpf_ringbuf_submit(e, waits ? BPF_RB_FORCE_WAKEUP : BPF_RB_NO_WAKEUP);
-    if (waits)
-        wait_ends(time_ns);
+    }
+    fill(&e->is, kind, addr, size);
+    calls_of(ctx, &e->calls);
+    send(&e->is, waits);
 }
 
 /* called from inside the C library (malloc mapping its chunks' memory) */
@@ -377,14 +412,14 @@ static __always_inline int inside(struct pt_regs *ctx, u64 began_sp) {
 static __noinline int is_in(struct pt_regs *ctx, u64 fn) {
     struct key k = { bpf_get_current_pid_tgid(), fn };
     struct pending *p = bpf_map_lookup_elem(&pending, &k);
-    return p && inside(ctx, p->sp);
+    return p && inside(ctx, p->calls.sp);
 }
 
 /* the same realloc, entered again? */
 static __noinline int is_reallocating(struct pt_regs *ctx) {
     struct key k = { bpf_get_current_pid_tgid(), F_Realloc };
     struct pending *p = bpf_map_lookup_elem(&pending, &k);
-    return p && p->arg == PT_REGS_PARM1(ctx) && p->size == PT_REGS_PARM2(ctx) && inside(ctx, p->sp);
+    return p && p->arg == PT_REGS_PARM1(ctx) && p->size == PT_REGS_PARM2(ctx) && inside(ctx, p->calls.sp);
 }
 
 /* the frees that go on, by thread, as long as their return is seen, too (config [4]) */
@@ -442,8 +477,7 @@ static __always_inline struct pending *begin(struct pt_regs *ctx, u64 fn, u64 si
     p->size = size;
     p->arg = arg;
     p->arg2 = arg2;
-    p->sp = PT_REGS_SP(ctx);
-    p->nframes = stack_of(ctx, p->frames);
+    calls_of(ctx, &p->calls);
     return p;
 }
 
@@ -559,7 +593,7 @@ int free_in(struct pt_regs *ctx) {
     if (is_asked(Free, ptr, 0)) /* (who frees it is asked for, too) */
         emit_here(ctx, Free, ptr, 0, 1);
     else
-        emit(Free, ptr, 0, 0);
+        emit_without(Free, ptr, 0);
     return 0;
 }
 /* (only put in when someone asks for what is freed twice: heap_bpf.c) */
@@ -679,7 +713,7 @@ static __always_inline u64 value_of(struct value *v, u64 *args, u64 ret) {
 }
 
 static __always_inline void emit_saved(u32 kind, u64 addr, u64 size, struct saved *s) {
-    emit_with(kind, addr, size, s->nframes, s->frames);
+    emit_with(kind, addr, size, &s->calls);
 }
 
 SEC("uprobe")
@@ -698,7 +732,7 @@ int spec_in(struct pt_regs *ctx) {
         return 0;
     }
     args_of(ctx, s->args);
-    s->nframes = stack_of(ctx, s->frames);
+    calls_of(ctx, &s->calls);
     u32 tag = sp->allocator << 8;
     if (sp->kind == 2) {
         u64 addr = value_of(&sp->addr, s->args, 0);

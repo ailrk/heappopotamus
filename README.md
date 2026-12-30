@@ -1039,6 +1039,11 @@ field by field:
   program: uprobes on the malloc family (with `valloc` and `pvalloc`) and
   on `mmap`, `munmap`, `mremap`, `brk` and `sbrk`. Those last see malloc's
   calls as well, so a call made from inside the C library is let be.
+  Who called is what the kernel finds by the frame pointers. Where a
+  function keeps none (libstdc++'s `operator new` may be one), the
+  program's unwind tables and the top of the stack say who is missing
+  there (`src/heap_callers.c`). A list ends where that can't be told for
+  sure; what is read of the stack is not kept.
 - **The model** (`src/heap_model.c`) is a table of live chunks by address
   and a table of stacks, each kept once. Whoever wants them takes a
   snapshot under the lock and works on it outside, so the ring is drained
@@ -1141,6 +1146,7 @@ src/
   heap_dwarf.c         debug info (DWARF 4, 5): a chunk's type, its members
   heap_lang.c          the languages' plugins: which there are, and what they may ask (heap_lang.h)
   heap_lines.c         debug info's line numbers (DWARF 2 to 5): the file and line of an address
+  heap_callers.c       who made a call that a probe saw, also through functions without frame pointers
   heap_unwind.c        unwind tables (.eh_frame): where in its frame a function has saved a register
   heap_helper.c        helpers: programs of yours a spec runs
   heap_serve.c         lopan's remote protocol

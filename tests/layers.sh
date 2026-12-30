@@ -8,7 +8,7 @@
 # or an exception nobody needs any more, is an error too, so that the list gets shorter and never longer.
 cd "${1:-.}" || exit 2
 rules='
-proc hold halt gdb model walk bpf alloc names helper unwind lines out elf | Source_ Look_ Watch_ Map_ Types_ Dwarf_ Runtime_
+proc hold halt gdb model walk bpf callers alloc names helper unwind lines out elf | Source_ Look_ Watch_ Map_ Types_ Dwarf_ Runtime_
 copies | Proc_ Model_ Source_ Look_ Watch_ Map_ Types_ Dwarf_ Runtime_
 look memory held shape spread whose | Map_ Types_ Dwarf_ Source_
 code | Map_ Types_ Source_ Watch_ Runtime_

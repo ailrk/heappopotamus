@@ -197,9 +197,16 @@ UnwindTables Unwind_Read(Arena *arena, String8 section, u64 address) {
 }
 
 /* where the register is: saved, so far from the canonical address; or not said to be */
+typedef enum {
+    Is_Same = 0, /* it wasn't touched, or nothing is said */
+    Is_Saved,
+    Is_Undefined,
+    Is_Else, /* somewhere else, in a way that isn't worked out */
+} RuleIs;
 typedef struct {
     b32 saved;
     i64 offset;
+    RuleIs is;
 } Rule;
 
 /* how the canonical address is found: a register and so much more */
@@ -229,7 +236,7 @@ internal b32 rules_run(Reader *r, Cie const *cie, u64 section_address, u64 pc, u
             break;
         case 0x80: /* offset */
             which = low;
-            now = (Rule){ b_true, stepped(rd_leb(r, b_false), cie) };
+            now = (Rule){ b_true, stepped(rd_leb(r, b_false), cie), Is_Saved };
             break;
         case 0xc0: /* restore */
             which = low;
@@ -255,11 +262,11 @@ internal b32 rules_run(Reader *r, Cie const *cie, u64 section_address, u64 pc, u
                 break;
             case 0x05: /* offset_extended */
                 which = rd_leb(r, b_false);
-                now = (Rule){ b_true, stepped(rd_leb(r, b_false), cie) };
+                now = (Rule){ b_true, stepped(rd_leb(r, b_false), cie), Is_Saved };
                 break;
             case 0x11: /* offset_extended_sf */
                 which = rd_leb(r, b_false);
-                now = (Rule){ b_true, stepped(rd_leb(r, b_true), cie) };
+                now = (Rule){ b_true, stepped(rd_leb(r, b_true), cie), Is_Saved };
                 break;
             case 0x06: /* restore_extended */
                 which = rd_leb(r, b_false);
@@ -268,17 +275,20 @@ internal b32 rules_run(Reader *r, Cie const *cie, u64 section_address, u64 pc, u
             case 0x07: /* undefined, same_value */
             case 0x08:
                 which = rd_leb(r, b_false);
+                now.is = op == 0x07 ? Is_Undefined : Is_Same;
                 break;
             case 0x09: /* register; val_offset, val_offset_sf: a value, and nowhere saved */
             case 0x14:
             case 0x15:
                 which = rd_leb(r, b_false);
                 rd_leb(r, b_false);
+                now.is = Is_Else;
                 break;
             case 0x10: /* expression, val_expression: not worked out */
             case 0x16:
                 which = rd_leb(r, b_false);
                 rd_skip(r, rd_leb(r, b_false));
+                now.is = Is_Else;
                 break;
             case 0x0a: /* remember_state */
                 if (depth == DEEPEST)
@@ -381,6 +391,22 @@ b32 Unwind_Saved(UnwindTables const *t, u64 pc, u32 reg, i64 *offset) {
 
 b32 Unwind_Returns(UnwindTables const *t, u64 pc, i64 *offset) {
     return Unwind_Saved(t, pc, ~0u, offset);
+}
+
+UnwindFrame Unwind_Frame(UnwindTables const *t, u64 pc, u32 fp_reg, u32 sp_reg) {
+    Rule ret, fp, sp;
+    Canonical cfa;
+    if (!range_at(t, pc))
+        return (UnwindFrame){ 0 };
+    if (!rules_at(t, pc, ~0u, &ret, &cfa) || !rules_at(t, pc, fp_reg, &fp, &cfa) || !rules_at(t, pc, sp_reg, &sp, &cfa))
+        return (UnwindFrame){ .kind = Unwind_Unclear };
+    if (ret.is == Is_Undefined)
+        return (UnwindFrame){ .kind = Unwind_Ends };
+    /* (a rule for the stack pointer itself: the caller is on another stack) */
+    if (!cfa.known || (cfa.reg != fp_reg && cfa.reg != sp_reg) || ret.is != Is_Saved || sp.is != Is_Same || sp.saved ||
+        (fp.is != Is_Saved && fp.is != Is_Same))
+        return (UnwindFrame){ .kind = Unwind_Unclear };
+    return (UnwindFrame){ Unwind_Step, cfa.reg == fp_reg, fp.is == Is_Saved, cfa.offset, ret.offset, fp.offset };
 }
 
 b32 Unwind_Since(UnwindTables const *t, u64 pc, u64 *from) {

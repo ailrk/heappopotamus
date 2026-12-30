@@ -1539,6 +1539,15 @@ else
     skip "tap: no readelf"
 fi
 
+# who made a call that a probe saw, on stacks made for it: functions with and without a frame pointer, and where it can't be told
+if ${CC:-cc} -std=c11 -g -O1 -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/callers_seen.c $globals_srcs -rdynamic -ldl -lm -lpthread \
+    -lz -lzstd $(pkg-config --cflags --libs libbpf) -o "$t/callers_seen" 2> "$t/callers_seen.log"; then
+    out=$("$t/callers_seen" 2>&1 || echo "exit $?")
+    check "callers: of a call that a probe saw, none is missing in between, and where it isn't sure the list ends ($out)" '[ -z "$out" ]'
+else
+    check "callers: the walk by itself builds ($(grep -m1 error "$t/callers_seen.log"))" false
+fi
+
 # unwind tables by themselves: where each function has saved its caller's frame pointer, at each address where that
 # may change, as readelf says it (of the toy and of heappopotamus itself); what is read of a stack by them, of which only a
 # little is there; and broken ones, under the sanitizers

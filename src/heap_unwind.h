@@ -25,6 +25,20 @@ UnwindTables Unwind_Read(Arena *arena, String8 section, u64 address);
 b32 Unwind_Saved(UnwindTables const *tables, u64 pc, u32 reg, i64 *offset);
 /* the same of the address it returns to */
 b32 Unwind_Returns(UnwindTables const *tables, u64 pc, i64 *offset);
+/* All that a walk needs of the function around pc, in one answer. Offsets are from the canonical address */
+typedef enum {
+    Unwind_Unknown = 0, /* no table is for that address */
+    Unwind_Unclear,     /* it has one, and says it in a way that isn't read here: a signal's frame, an expression */
+    Unwind_Ends,        /* nobody called it */
+    Unwind_Step,
+} UnwindKind;
+typedef struct {
+    UnwindKind kind;
+    b32 by_fp;    /* the canonical address is so much above the frame pointer; else above the stack pointer */
+    b32 fp_saved; /* the caller's frame pointer lies at `fp`; else it is still in its register */
+    i64 canonical, returns, fp;
+} UnwindFrame;
+UnwindFrame Unwind_Frame(UnwindTables const *tables, u64 pc, u32 fp_reg, u32 sp_reg);
 /* the canonical frame address at pc, where the caller's frame begins: so much above what a register has there (its DWARF
  * number: the stack pointer's, or the frame pointer's). false: not said, or in another way */
 b32 Unwind_Canonical(UnwindTables const *tables, u64 pc, u32 *reg, i64 *offset);

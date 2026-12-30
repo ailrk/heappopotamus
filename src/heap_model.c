@@ -224,14 +224,14 @@ internal void chunks_forget(ChunkTable *t) {
 /* ---- stacks, each kept once ---- */
 
 internal u64 stack_hash(Stack const *s) {
-    u64 h = s->nframes;
+    u64 h = s->nframes + (s->cut ? 0x100 : 0);
     for (u32 i = 0; i < s->nframes; i++)
         h = hash_u64(h ^ s->frames[i]);
     return h;
 }
 
 internal b32 stack_same(Stack const *a, Stack const *b) {
-    return a->nframes == b->nframes && MemMatch(a->frames, b->frames, a->nframes * sizeof(u64));
+    return a->nframes == b->nframes && a->cut == b->cut && MemMatch(a->frames, b->frames, a->nframes * sizeof(u64));
 }
 
 internal void stacks_rehash(StackTable *t, u32 cap) {
@@ -380,6 +380,7 @@ internal void model_take(Model *m, TapEvent *e) {
     if (kind == Tap_Map || kind == Tap_Unmap || kind == Tap_Brk) {
         Stack s = { 0 };
         s.nframes = Min(e->nframes, (u32)TAP_FRAMES);
+        s.cut = e->cut != 0;
         MemCopy(s.frames, e->frames, s.nframes * sizeof(u64));
         u64 start = m->ring ? m->ring->start_ns : m->start_ns;
         u64 len = AlignUpPow2(e->size, Arch_PageSize()); /* the kernel maps whole pages */
@@ -414,6 +415,7 @@ internal void model_take(Model *m, TapEvent *e) {
     if (kind == Tap_Alloc) {
         Stack s = { 0 };
         s.nframes = Min(e->nframes, (u32)TAP_FRAMES);
+        s.cut = e->cut != 0;
         MemCopy(s.frames, e->frames, s.nframes * sizeof(u64));
         Chunk c = { 0 };
         c.addr = e->addr;
@@ -438,7 +440,7 @@ internal void model_take(Model *m, TapEvent *e) {
         Chunk const *there = m->when ? chunks_at(&m->chunks, e->addr) : 0;
         if (m->when) {
             WhenMet met;
-            Stack here = { .nframes = Min(e->nframes, (u32)TAP_FRAMES) };
+            Stack here = { .nframes = Min(e->nframes, (u32)TAP_FRAMES), .cut = e->cut != 0 };
             MemCopy(here.frames, e->frames, here.nframes * sizeof(u64));
             Stack const *made = there ? &m->stacks.stacks[there->stack] : 0;
             if (When_Free(m->when, e->addr, call, &here, made, there ? there->size : 0, &met) && !m->halted) {

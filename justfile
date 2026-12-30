@@ -31,7 +31,7 @@ srcs   := base + " " + archs + " \
            src/heap_gdb.c \
            src/heap_bpf.c \
            src/heap_lines.c \
-           src/heap_unwind.c \
+           src/heap_unwind.c src/heap_callers.c \
            src/heap_elf.c \
            src/heap_dwarf.c \
            src/heap_dwarf_read.c \
