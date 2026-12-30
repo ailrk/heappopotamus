@@ -147,6 +147,9 @@ String8 Proc_WhyNotPaused(Proc *p);
  * ours: it is a child of heappopotamus' own */
 typedef struct Halt Halt;
 Halt *Halt_Begin(i32 pid, i32 first, b32 ours, u64 for_ms, Arena *arena, String8 *error);
+/* whom the system lets hold a program (yama's ptrace_scope): 0 any of its user's, 1 who started it or was named by it, 2 root alone,
+ * 3 nobody, and no right helps. 0 too where there is no yama */
+u32 Halt_PtraceScope(void);
 b32 Halt_Holding(Halt *h); /* false: it went on by itself, or h is 0 */
 /* As soon as there is something to read at `fd` (-1: not looked for any more) it goes on by itself: while a long answer is made, the
  * window's next question waits there, and that is to go on */
