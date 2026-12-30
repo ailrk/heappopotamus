@@ -43,6 +43,12 @@ __attribute__((noinline)) static long *kept_new(void) {
     *p = 7;
     return p;
 }
+/* what earlier calls left under the stack's end: a stale word there may lie in a dropped chunk, and holds it then */
+__attribute__((noinline)) static void stack_wiped(void) {
+    volatile char dead[1 << 16];
+    for (unsigned i = 0; i < sizeof dead; i++)
+        dead[i] = 0;
+}
 
 /* What earlier calls left on the stack below, the tap's too: a stack is looked through whole, and a word there that happens to be an
  * address in one of those dropped would hold it */
