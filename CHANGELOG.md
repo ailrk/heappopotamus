@@ -9,7 +9,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 - **Halt a program at what happens in its memory**: when more than so many of a type or
   of a call site live, when one more is allocated, when a block is freed, or freed
-  twice. It stands in the very call, and the map is of that moment. Set it in the tab
+  twice. It stands in the very call, and the map is of that moment. With lopan 0.11 the
+  log says it, and you press Space twice to let it go on. Set it in the tab
   `halt when` (`o` on a box). For a program you attached to it needs Linux 5.17, and
   blocks from before don't count for "more than so many". On a very busy machine it may not
   halt in time at a block freed twice; the log still says who freed it both times.
@@ -29,8 +30,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   up, such as a callback for each request, have their own box and show the variables they
   keep. A heap over 1 GB isn't read by type, and the map says so.
 - **A pause can halt the program itself**, so that the map and all its pages are of one
-  moment. It goes on with Space, or by itself if heappopotamus ends. This needs a lopan
-  newer than 0.11; with 0.11 Space pauses only the map.
+  moment. It goes on with Space, or by itself if heappopotamus ends. This is a setting
+  in lopan, from the release after 0.11 on; with 0.11 Space pauses only the map.
 - **Chunks with the very same content**: the layer `copies` colours a call site by how much
   of it is copies of other chunks, and its card says how many bytes that is. What a
   runtime keeps in a heap of its own isn't counted.
@@ -43,38 +44,38 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ### Changed
 
-- **A program you attach to stays in the foreground of its terminal**, and goes on by
-  itself whatever ends heappopotamus. Before, its shell put it in the background, and
-  `kill -9` of heappopotamus could leave it stopped. A program that already runs under a
+- **A runtime of your own has to be built again**: its interface has a new number, 7, and
+  a new function, `objects_at` ([docs/by-type.md](docs/by-type.md)).
+- **A program you attach to stays in the foreground of its terminal**, and is no longer
+  left stopped, whatever ends heappopotamus. Before, its shell put it in the background,
+  and `kill -9` of heappopotamus could leave it standing still. A program that already runs under a
   debugger or `strace` can't be attached to; heappopotamus says who has it.
 - **Attaching leaves alone what the system moved to swap**, and memory the program never
   touched. Pages of small blocks come back once, as you attach. What points to what isn't
-  known then, and the map says so. `by type`, `shape` and a runtime's own heap still read
-  all they show.
+  known then, and the map says so. `by type`, `shape` and a runtime's own heap still
+  bring back what they read.
 - **A C, C++ or Rust program that ends is read by type once more**: what the map then shows
   was never freed. A program that was killed stays on the map by type, as it last was.
 - **What is said of an object is of one moment**, in every language. What changes all the
   time says so: `changes while it is read`.
 - By type the map says how old it is, from five seconds on: `as it was 12 s ago`.
 - Less empty room on the map, by call site and by shape.
-- What you chose stays marked when you go to another grain, with lopan 0.11, and `g` says
-  what is missing where `type` can't be had.
+- With lopan 0.11 what you chose stays marked when you press `g` (by type, by call site and
+  so on), and it says why when there is no map by type.
 - By call site, a line from who holds a block or a chunk ends at that very one, not at its
   site.
 - The tab of all texts says from whom each is, and which were freed and are still there.
 - Go by type: an array says how much of it its slice uses, `1 used of 4: [Person "person-0"]`.
-  In C++ and Rust a block of which nobody knows what is filled says so.
+  A C++ or Rust block says so when it isn't known how much of it is in use.
 - Python by type: pages come faster with many objects.
 - Installing with nix no longer runs the tests: they are the flake's check `tests`.
-- **A runtime of your own has to be built again**: its interface has a new number, 7, and
-  a new function, `objects_at` ([docs/by-type.md](docs/by-type.md)).
 
 ### Fixed
 
 Attached to a program:
 
-- With a C or C++ heap over 1 GB, the chunks from before are on the map, as many as 0.7 s
-  and half of the free memory allow. They were left out.
+- Chunks allocated before you attached to a C or C++ program with a heap over 1 GB were left
+  out. They are on the map now, as far as 0.7 s of reading and half the free memory reach.
 - When a thread was in the middle of `malloc`, its heap was missing for the whole session.
 - With glibc 2.42 or older and a big heap, some freed chunks stayed on the map.
 - With millions of allocations a second, events were lost at the start, and hundreds of
@@ -98,13 +99,14 @@ By type:
   second look.
 - Python with `PYTHONMALLOC=debug` and Haskell with `--nonmoving-gc`: some sizes went past
   an object's end.
-- An object you follow lies in its own place, also of a type with more than 5,000.
+- An object you follow is shown in its own place, also in a type with more than 5,000 of
+  them. It lay across the boxes of its thousands.
 
 Everywhere:
 
 - Blocks held only from a thread's stack are no longer said to be "not pointed to" when
   that stack lies beside other memory. With 32 threads that was nearly all of them.
-- On arm64 a program could end as soon as heappopotamus showed it, if a function with more
+- On arm64 a program could end as it was started with heappopotamus, if a function with more
   than 256 KB of variables of its own allocated memory and gcc 13.3 (Ubuntu 24.04) built it.
 - `heappopotamus index --pid` of a program with millions of blocks could take all the memory
   there is. It reads fewer now if memory is short, and says how much it left out.
