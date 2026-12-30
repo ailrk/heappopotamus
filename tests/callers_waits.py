@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""callers_waits.py HEAPPOPOTAMUS PROGRAM LIBRARY: toys/callers_waits.c, each of its ways run to its end under the tap, and the map read meanwhile. Prints what is
+"""callers_waits.py HEAPPOPOTAMUS PROGRAM LIBRARY [WAY...]: toys/callers_waits.c, each of its ways run to its end under the tap, and the map read meanwhile. Prints what is
 wrong: what the program says of itself, or that it didn't come to its end."""
-import glob, os, subprocess, sys, tempfile, time
+import glob, os, re, shutil, subprocess, sys, tempfile, time
 
-hp, program, library = sys.argv[1:]
+hp, program, library, *ways = sys.argv[1:]
 T, NL = "\t", "\n"
+# (another file of it: the one that allocates is never unloaded)
+other = os.path.join(tempfile.mkdtemp(), "other.so")
+shutil.copy(os.environ.get("OTHER", library), other)
 
 
 def run(way):
@@ -23,10 +26,10 @@ def run(way):
         return "".join(open(f, errors="replace").read() for f in glob.glob(state + "/heappopotamus/*.log"))
 
     ask("hello", "3")
-    ask("open", T.join([program, "site", library, way]))
+    ask("open", T.join([program, "site", library, way, other]))
     end = time.time() + 150
     gone = 0
-    while time.time() < end and "done" not in said() and gone < 10:
+    while time.time() < end and not re.search(r"^(done|wrong)", said(), re.M) and gone < 10:
         gone += "ended" in ask("refresh", NL + T.join(["0", "0", "30000", "30000", "0.05", "", "150"]))
         time.sleep(0.2)
     text = said()
@@ -37,5 +40,5 @@ def run(way):
         print(f"{way}: {'; '.join(wrong) or 'it did not come to its end: ' + repr(text[-200:])}", end=" ")
 
 
-for way in ["forks", "locks", "stack", "children"]:
+for way in ways or ["forks", "locks", "opens", "reuse", "stack", "children"]:
     run(way)

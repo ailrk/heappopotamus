@@ -2,20 +2,25 @@
  * What a program may do while others of its threads allocate, and what a tap that waits for the loader, or trusts the unwind tables
  * too far, would hang or crash it by (src/tap_walk.c). Found by reading, each with a program, of which these are made.
  *
- * toy-callers-waits LIB forks|locks|stack|children: LIB is this file, too, built with -DLIBRARY. Says "done" at its end, or what went wrong.
+ * toy-callers-waits LIB forks|locks|opens|reuse|stack|children: LIB is this file, too, built with -DLIBRARY; -: the program allocates itself. Says "done" at its end, or what went wrong.
  */
 #define _GNU_SOURCE
 #include <stdlib.h>
 
-#ifdef LIBRARY
 void *volatile sink_;
-/* allocates from a file that is loaded later */
+/* allocates: from the program itself, or from a file that is loaded later */
 void work(long n) {
     for (long i = 0; i < n; i++) {
         void *p = malloc(32);
         sink_ = p;
         free(p);
     }
+}
+
+#ifdef LIBRARY
+/* and as it is loaded */
+__attribute__((constructor)) static void loaded(void) {
+    work(10);
 }
 #else
 #include <dlfcn.h>
@@ -29,7 +34,7 @@ void work(long n) {
 #include <sys/wait.h>
 #include <unistd.h>
 
-static void (*work)(long);
+static void (*works_in)(long);
 
 /* ---- forks: a child has the loader's lock as it was at the fork, and nobody there who would let go of it ---- */
 
@@ -37,7 +42,7 @@ static volatile int over;
 
 static void *works(void *x) {
     while (!over)
-        work(100);
+        works_in(100);
     return x;
 }
 
@@ -88,7 +93,7 @@ static void *looks(void *x) {
 static void *makes(void *x) {
     for (int i = 0; i < 100000; i++) {
         pthread_mutex_lock(&own);
-        work(1);
+        works_in(1);
         pthread_mutex_unlock(&own);
     }
     return x;
@@ -109,6 +114,88 @@ static void locks(void) {
     pthread_join(a, 0);
     pthread_join(b, 0);
 }
+
+/* ---- opens: a library is loaded, which allocates in that, and unloaded, while others allocate ---- */
+
+static void opens(char const *lib) {
+    enum {
+        THREADS = 6,
+        TIMES = 3000
+    };
+    pthread_t t[THREADS];
+    signal(SIGALRM, hangs);
+    alarm(60);
+    for (int i = 0; i < THREADS; i++)
+        pthread_create(&t[i], 0, works, 0);
+    for (int i = 0; i < TIMES; i++) {
+        void *one = dlopen(lib, RTLD_NOW);
+        if (!one) {
+            printf("wrong: %s\n", dlerror());
+            break;
+        }
+        dlclose(one);
+    }
+    over = 1;
+    for (int i = 0; i < THREADS; i++)
+        pthread_join(t[i], 0);
+}
+
+/* ---- reuse: a library is closed, and other threads' own code comes to where it was and allocates, while the loader still names the
+ * library there, whose tables are gone ---- */
+
+#ifdef __x86_64__
+static void dies(int sig, siginfo_t *info, void *context) {
+    (void)sig, (void)info, (void)context;
+    static char const text[] = "wrong: it read where nothing is mapped\n";
+    _exit(write(1, text, sizeof(text) - 1) < 0);
+}
+
+static void *generates(void *x) {
+    /* push rbx; sub rsp, 32; mov rax, rdi; mov rdi, rsi; call rax; add rsp, 32; pop rbx; ret */
+    static unsigned char const its[] = { 0x53, 0x48, 0x83, 0xec, 32,   0x48, 0x89, 0xf8, 0x48, 0x89,
+                                         0xf7, 0xff, 0xd0, 0x48, 0x83, 0xc4, 32,   0x5b, 0xc3 };
+    while (!over) {
+        char *code = mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (code == MAP_FAILED)
+            break;
+        memcpy(code, its, sizeof(its));
+        for (int i = 0; i < 5; i++)
+            ((void (*)(void (*)(long), long))code)(work, 1);
+        munmap(code, 4096);
+    }
+    return x;
+}
+
+static void *closes(void *lib) {
+    while (!over) {
+        void *one = dlopen(lib, RTLD_NOW);
+        if (one)
+            dlclose(one);
+    }
+    return 0;
+}
+
+static void reuse(char *lib) {
+    struct sigaction act = { .sa_sigaction = dies, .sa_flags = SA_SIGINFO };
+    sigaction(SIGSEGV, &act, 0);
+    enum {
+        PAIRS = 3
+    };
+    pthread_t t[2 * PAIRS];
+    for (int i = 0; i < PAIRS; i++) {
+        pthread_create(&t[2 * i], 0, generates, 0);
+        pthread_create(&t[2 * i + 1], 0, closes, lib);
+    }
+    sleep(8);
+    over = 1;
+    for (int i = 0; i < 2 * PAIRS; i++)
+        pthread_join(t[i], 0);
+}
+#else
+static void reuse(char *lib) {
+    (void)lib;
+}
+#endif
 
 /* ---- stack: a function that calls another on a stack of its own, and says in the tables where the caller's sp is kept ---- */
 
@@ -186,7 +273,7 @@ static void children(void) {
         pid_t child = (pid_t)syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0);
         if (!child)
             for (;;)
-                work(1000);
+                works_in(1000);
         usleep(1000 + 37 * (unsigned)i);
         kill(child, SIGKILL);
         waitpid(child, 0, __WALL);
@@ -194,19 +281,23 @@ static void children(void) {
     /* (more than there is room for, if nobody takes it) */
     signal(SIGALRM, hangs);
     alarm(60);
-    work(3000000);
+    works_in(3000000);
 }
 
 int main(int count, char **args) {
     setvbuf(stdout, 0, _IOLBF, 0);
-    void *lib = count > 2 ? dlopen(args[1], RTLD_NOW) : 0;
-    work = lib ? (void (*)(long))dlsym(lib, "work") : 0;
-    if (!work)
+    void *lib = count > 2 && strcmp(args[1], "-") != 0 ? dlopen(args[1], RTLD_NOW) : 0;
+    works_in = lib ? (void (*)(long))dlsym(lib, "work") : work;
+    if (count < 3 || (!lib && strcmp(args[1], "-") != 0))
         return 2;
     if (!strcmp(args[2], "forks"))
         forks();
     else if (!strcmp(args[2], "locks"))
         locks();
+    else if (!strcmp(args[2], "opens"))
+        opens(count > 3 ? args[3] : args[1]);
+    else if (!strcmp(args[2], "reuse"))
+        reuse(count > 3 ? args[3] : args[1]);
     else if (!strcmp(args[2], "children"))
         children();
     else

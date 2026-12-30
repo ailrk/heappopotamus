@@ -437,11 +437,44 @@ __asm__(".symver find_file, dlopen@" TAP_OLDEST);
  * 0: it isn't at hand */
 global void const *(*g_registered)(void *pc, void *bases[3]);
 
+/* What the loader keeps for a debugger (struct r_debug, link.h), one for each of its namespaces. 0: not found */
+typedef struct LoaderSays {
+    struct r_debug is;
+    struct LoaderSays *next; /* from version 2 on (glibc 2.35) */
+} LoaderSays;
+global LoaderSays const *g_loader_says;
+
+/* Is the loader taking files away just now? For a moment then, _dl_find_object still names a file that is unmapped already, and its
+ * tables are gone. If somebody has put code of their own at its address and that calls us, reading them would end the program;
+ * backtrace does read them. But the loader says that it deletes before it unmaps, and that it is through after it has
+ * forgotten the file. So asked before a walk, this can't miss: the frame of such code is there already, and so is that word */
+internal b32 files_leave(void) {
+    for (LoaderSays const *l = g_loader_says; l;
+         l = l->is.r_version >= 2 ? __atomic_load_n(&l->next, __ATOMIC_ACQUIRE) : 0)
+        if (__atomic_load_n((int const *)&l->is.r_state, __ATOMIC_ACQUIRE) == RT_DELETE)
+            return b_true;
+    return b_false;
+}
+
+/* the program's own list of what the loader is to know has a place for that */
+internal void loader_found(struct dl_phdr_info const *program) {
+    for (u32 i = 0; i < program->dlpi_phnum; i++) {
+        if (program->dlpi_phdr[i].p_type != PT_DYNAMIC)
+            continue;
+        for (ElfW(Dyn) const *d = (ElfW(Dyn) const *)(program->dlpi_addr + program->dlpi_phdr[i].p_vaddr); d->d_tag;
+             d++)
+            if (d->d_tag == DT_DEBUG)
+                g_loader_says = (LoaderSays const *)d->d_un.d_ptr;
+    }
+}
+
 /* The loader lists the program first, then what is mapped with it, itself among them, and at the end what was loaded by the
  * program: that may go again */
 internal int file_noted(struct dl_phdr_info *file, size_t size, void *loader) {
     (void)size;
     ElfW(Phdr) const *tables = 0;
+    if (!g_file_count && !g_loader_says)
+        loader_found(file);
     for (u32 i = 0; i < file->dlpi_phnum; i++)
         if (file->dlpi_phdr[i].p_type == PT_GNU_EH_FRAME)
             tables = &file->dlpi_phdr[i];
@@ -499,7 +532,7 @@ internal void kept_write(u32 at, Kept const *in) {
 }
 
 /* The tables for the code at `target`, in a file loaded later. The last answer is as good for all of its file: that has a frame on this
- * very stack, so it can't go meanwhile. false: no file has it, or there is nobody to ask */
+ * very stack, so it can't go meanwhile (that it isn't gone already, files_leave tells). false: no file has it, or there is nobody to ask */
 internal b32 loaded_tables(u64 target, Loaded *last, Tables *out) {
     if (target < (u64)last->from || target >= (u64)last->to) {
         MemZero(last, sizeof(*last));
@@ -520,8 +553,9 @@ internal Rule rule_without(u64 pc) {
     return (Rule){ .kind = ends ? Rule_End : Rule_Full };
 }
 
-/* how to get to the caller from code that a call returns to, at pc */
-internal Rule rule_of(u64 pc, Loaded *last) {
+/* How to get to the caller from code that a call returns to, at pc. leaving: files are taken away just now, so of what was loaded later
+ * nothing is read */
+internal Rule rule_of(u64 pc, Loaded *last, b32 leaving) {
     u32 at = (u32)((pc * 0x9e3779b97f4a7c15ull) >> 53);
     _Static_assert(ArrayCount(g_rules) == 1u << (64 - 53), "the hash's upper bits");
     u64 target = pc - 1; /* (the call is what counts, and it may be the function's last instruction) */
@@ -531,7 +565,7 @@ internal Rule rule_of(u64 pc, Loaded *last) {
     b32 is = kept_read(at, &kept) && kept.is.pc == pc;
     if (is && !kept.is.header)
         return kept.is.rule;
-    if (is && loaded_tables(target, last, &tables) && tables.header == kept.is.header &&
+    if (is && !leaving && loaded_tables(target, last, &tables) && tables.header == kept.is.header &&
         entry_of(tables, kept.is.index, target, &entry) && entry_sum(&entry) == kept.is.sum)
         return kept.is.rule;
 
@@ -547,6 +581,8 @@ internal Rule rule_of(u64 pc, Loaded *last) {
     b32 stays = after && target < g_files[after - 1].to;
     if (stays)
         tables = g_files[after - 1].tables;
+    else if (leaving)
+        return (Rule){ .kind = Rule_Full };
     else if (!loaded_tables(target, last, &tables))
         return rule_without(pc);
     kept.is.index = function_at(tables, target);
@@ -554,9 +590,10 @@ internal Rule rule_of(u64 pc, Loaded *last) {
         kept.is.rule = rule_read(&entry, target);
         kept.is.sum = entry_sum(&entry);
     } else {
-        kept.is.rule = rule_without(pc);
-        if (!stays)
-            return kept.is.rule;
+        Rule without = leaving ? (Rule){ .kind = Rule_Full } : rule_without(pc);
+        if (!stays || leaving)
+            return without;
+        kept.is.rule = without;
     }
     kept.is.header = stays ? 0 : tables.header;
     kept_write(at, &kept);
@@ -614,16 +651,17 @@ __attribute__((noinline)) internal u32 walk_full(TapCaller const *from, u64 *fra
     return n;
 }
 
-/* 0: there is something on the way that the rules can't tell */
-internal u32 walk_by_rules(TapCaller const *from, u64 *frames, u32 cap) {
+/* 0: there is something on the way that the rules can't tell. While files are taken away it isn't backtrace's either (files_leave), and the
+ * walk ends there */
+internal u32 walk_by_rules(TapCaller const *from, u64 *frames, u32 cap, b32 leaving) {
     /* (from within the tap's own function on: where its caller's frame begins, only the tables say) */
     u64 pc = from->at, sp = from->sp, fp = from->record;
     Loaded last;
     last.from = last.to = 0;
     if (!stack_known(sp))
-        return 0;
+        return leaving;
     for (u32 n = 0;;) {
-        Rule rule = rule_of(pc, &last);
+        Rule rule = rule_of(pc, &last, leaving);
         if (rule.kind == Rule_End)
             return n;
         u64 up = (rule.by_fp ? fp : sp) + (u64)(i64)rule.cfa;
@@ -631,7 +669,7 @@ internal u32 walk_by_rules(TapCaller const *from, u64 *frames, u32 cap) {
         u64 ra_at = up + (u64)(i64)rule.ra, fp_at = rule.fp_saved ? up + (u64)(i64)rule.fp : sp;
         if (rule.kind != Rule_Step || up <= sp || up & 7 || up > t_top || ra_at < sp || ra_at > up - 8 || fp_at < sp ||
             fp_at > up - 8)
-            return 0;
+            return leaving ? Max(n, 1u) : 0;
         pc = unsigned_return(*(u64 const *)ra_at);
         if (rule.fp_saved)
             fp = *(u64 const *)fp_at;
@@ -639,7 +677,7 @@ internal u32 walk_by_rules(TapCaller const *from, u64 *frames, u32 cap) {
         if (!pc)
             return n;
         if (!n && pc != from->pc)
-            return 0;
+            return leaving;
         frames[n++] = pc;
         if (n == cap)
             return n;
@@ -687,8 +725,12 @@ u32 Tap_Walk(TapCaller const *from, u64 *frames, u32 cap) {
     u32 n = wide_stack(from->record, frames, cap);
     if (n)
         return n;
-    n = walk_by_rules(from, frames, cap);
+    frames[0] = from->pc;
+    b32 leaving = files_leave();
+    n = walk_by_rules(from, frames, cap, leaving);
 #ifdef TAP_BOTH_WAYS /* for tests: whatever the rules say, backtrace has to say, too */
+    if (leaving)
+        return n;
     u64 full[64];
     u32 m = walk_full(from, full, cap);
     __atomic_fetch_add(n ? &g_walks_by_rules : &g_walks_in_full, 1, __ATOMIC_RELAXED);
