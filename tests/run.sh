@@ -1718,6 +1718,14 @@ if command -v python3 > /dev/null &&
 else
     skip "halted at what happens in memory (no python3, or no compiler: $(head -1 "$t/cache.err" 2> /dev/null))"
 fi
+# in a real window: Space lets it go on, however quickly it is pressed (LOPAN_APP: a lopan-app of 0.12 or newer)
+if [ -x "${LOPAN_APP:-}" ] && command -v python3 > /dev/null && command -v Xvfb > /dev/null && command -v xdotool > /dev/null &&
+    ${CC:-cc} -std=c11 -D_GNU_SOURCE -g -O1 -fno-omit-frame-pointer -pthread tests/beat.c -o "$t/beat" 2> "$t/beat.err"; then
+    out=$(timeout 400 python3 tests/space.py "$hp" "$LOPAN_APP" "$t/beat" 2>&1 || echo " it ended with $?")
+    check "in a window: after a halt the program does what the window says, however quickly Space is pressed ($out)" '[ -z "$out" ]'
+else
+    skip "Space at a halt, in a real window (no LOPAN_APP, Xvfb or xdotool)"
+fi
 # from the map into gdb: at the very call, with the block and its type; and the program goes on when gdb ends
 if [ -x "$t/cache" ] && command -v python3 > /dev/null && command -v gdb > /dev/null &&
     ${CXX:-c++} -std=c++17 -g -O1 -fno-omit-frame-pointer tests/gdb.cc -o "$t/orders" 2> "$t/orders.err"; then
