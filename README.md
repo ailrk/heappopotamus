@@ -288,7 +288,7 @@ Space, wait a second, and press it again.
   A block that is freed twice in such a call is said in the log, with who freed it
   both times, as the C library mostly ends the program there.
 - Meanwhile a `malloc` and a `free` that may be the one looked for wait for
-  heappopotamus: 0.7 µs more for the two, on top of 1.2 µs as always; all others
+  heappopotamus: 0.8 µs more for the two, on top of 0.2 µs as always; all others
   0.1 µs. (Measured once, with a program that does nothing else.)
   Attached to, where the two take 7 µs as always, it is 14 µs with one thread and
   38 with four; and 0.8 ms with 24 threads on 4 processors, if they do nothing else
