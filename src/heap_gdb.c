@@ -196,7 +196,7 @@ internal TapRing *ring_of(Arena *arena, i32 pid, b32 *exists) {
 /* May gdb attach to any program of the user's, without being let in? (What counts is what a program we start has: the rights that
  * `just caps` gives are this file's, and stay with it) */
 internal b32 may_attach(Arena *arena, u32 *scope) {
-    *scope = (u32)Str8ToU64(Str8Trim(proc_text(arena, Str8Lit("/proc/sys/kernel/yama/ptrace_scope"))), 10);
+    *scope = Halt_PtraceScope();
     String8 hands_on = geteuid() == 0 ? Str8Lit("\nCapBnd:") : Str8Lit("\nCapAmb:");
     u64 caps = Str8ToU64(status_field(proc_text(arena, Str8Lit("/proc/self/status")), hands_on), 16);
     return !*scope || (*scope < 3 && (caps >> CAP_SYS_PTRACE & 1));
@@ -320,9 +320,9 @@ int Gdb_Run(String8 pid_text, String8 address) {
     u32 scope;
     b32 may = may_attach(arena, &scope);
     if (!may && scope > 1) {
-        OS_EPrintF("heappopotamus: this system lets nobody but root attach to a program "
+        OS_EPrintF("heappopotamus: this system lets nobody%s attach to a program "
                    "(/proc/sys/kernel/yama/ptrace_scope is %u)\n",
-                   scope);
+                   scope > 2 ? ", not even root," : " but root", scope);
         return 1;
     }
 

@@ -109,6 +109,15 @@ typedef enum {
     Round_Fails
 } Round;
 
+u32 Halt_PtraceScope(void) {
+    char text[16];
+    int fd = open("/proc/sys/kernel/yama/ptrace_scope", O_RDONLY | O_CLOEXEC);
+    isize got = fd < 0 ? 0 : read(fd, text, sizeof text);
+    if (fd >= 0)
+        close(fd);
+    return got > 0 ? (u32)Str8ToU64(Str8Trim(Str8((u8 *)text, (usize)got)), 10) : 0;
+}
+
 /* Each thread asked for once; those not held are told to stop. All: every one that there was is held; New: some were taken, or gone
  * before they could be. Taken first and asked about after it: one that starts the next and ends lives for microseconds, less than it
  * takes to read of it. And by the option what it starts before it stops is held from its birth on, so that such a line ends */
@@ -153,7 +162,10 @@ internal Round round_ask(Halt *h, String8 *error) {
                 Str8F(h->arena, "%.*s (pid %d) holds it already", Str8Expand(name_of(t.arena, is.tracer)), is.tracer);
             r = Round_Fails;
         } else if (forbidden) {
-            *error = Str8Lit("the system doesn't allow it to be held (`just caps`, or run as its user)");
+            *error = Halt_PtraceScope() > 2
+                         ? Str8Lit("this system lets nobody hold a program, not even root "
+                                   "(/proc/sys/kernel/yama/ptrace_scope is 3)")
+                         : Str8Lit("the system doesn't allow it to be held (`just caps`, or run as its user)");
             r = Round_Fails;
         }
     }
