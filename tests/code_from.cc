@@ -74,7 +74,9 @@ APART void beside(size_t n) {
     }
 }
 
-int main() {
+int main(int argc, char **) {
+    if (argc > 1) // (to be attached to before it makes anything)
+        sleep(4);
     for (long i = 0; i < 50; i++)
         hubs[i] = hub_new(i); // at: main
     Pool<Leaf> pool;

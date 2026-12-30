@@ -2490,6 +2490,14 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
     else
         skip "attach: halted at what happens in memory (no python3, or no compiler)"
     fi
+    # what a box is in the source, and the boxes of a line, of programs that ran before
+    if command -v python3 > /dev/null && ${CXX:-c++} -g -std=c++17 -w -O2 "$PWD/tests/code_from.cc" -o "$t/links_from" 2> "$t/links.err" &&
+        ${CXX:-c++} -s -std=c++17 -w -O2 "$PWD/tests/code_from.cc" -o "$t/links_plain" 2>> "$t/links.err"; then
+        out=$(timeout -s INT 120 python3 tests/links.py "$att" "$t/links_from" "$PWD/tests/code_from.cc" "$t/links_plain" attached 2>&1)
+        check "attach: what a box is in the source, and the boxes of a line ($out)" '[ -z "$out" ]'
+    else
+        skip "attach: what a box is in the source (no python3, or no C++ compiler)"
+    fi
     # other allocators: started with probes on theirs, as their specs say (the toy, its malloc taken over)
     for lib in "${HEAPPOPOTAMUS_TEST_MIMALLOC:-}" "${HEAPPOPOTAMUS_TEST_JEMALLOC:-}"; do
         [ -n "$lib" ] && [ -f "$lib" ] || continue
