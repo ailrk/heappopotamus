@@ -3,9 +3,9 @@
 #include <stdlib.h>
 #include <time.h>
 
+/* (long: of a block from before it was attached to, only the room is known, and three of 8 bytes would fit in it) */
 typedef struct Leaf {
-    int id;
-    int twice;
+    long id, twice;
 } Leaf;
 
 typedef struct Hub {
@@ -25,7 +25,7 @@ int main(void) {
     Leaf *leaves[LEAVES];
     for (int i = 0; i < LEAVES; i++) {
         leaves[i] = malloc(sizeof(Leaf));
-        *leaves[i] = (Leaf){ i, 2 * i };
+        *leaves[i] = (Leaf){ i, 2L * i };
     }
     Hub *hub = malloc(sizeof *hub);
     *hub = (Hub){ 77, leaves[1], leaves[1], leaves[2], leaves[3] };

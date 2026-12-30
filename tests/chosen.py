@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""chosen.py HEAPPOPOTAMUS [--still] PROGRAM [ARG...]: the lines of an object that is chosen on the map by type (tests/chosen.c, chosen_hub.py):
+"""chosen.py HEAPPOPOTAMUS [--still] [--attached] PROGRAM [ARG...]: the lines of an object that is chosen on the map by type (tests/chosen.c, chosen_hub.py):
 what it leads to and who holds it, each once with how often, as it is now; and none when it isn't chosen any more. --still: a program where
-it leads to the same all the time (toys/hs/Chosen.hs); the lines are looked at for 6 s. Prints what is wrong."""
+it leads to the same all the time (toys/hs/Chosen.hs); the lines are looked at for 6 s. --attached:
+the program runs already, and goes on afterwards. Prints what is wrong."""
 import os, re, subprocess, sys, tempfile, time
 
 hp, *program = sys.argv[1:]
-still = program[0] == "--still"
-program = program[still:]
+flags = [a for a in program[:2] if a in ("--still", "--attached")]
+still, attached, program = "--still" in flags, "--attached" in flags, program[len(flags):]
+running = subprocess.Popen(program, stdout=subprocess.DEVNULL) if attached else None
+if running:
+    time.sleep(2)
 T, NL = "\t", "\n"
 state = tempfile.mkdtemp()
 unescape = lambda t: re.sub(r"\\(.)", lambda m: {"t": T, "n": NL}.get(m[1], m[1]), t)
@@ -45,7 +49,7 @@ def of(names, lines, hub):
     return out, held
 
 
-ask("open", T.join([program[0], "type", *program[1:]]))
+ask("open", T.join([str(running.pid), "type"] if running else [program[0], "type", *program[1:]]))
 wrong, hub, turns, holders, end, since = [], None, set(), None, time.time() + 40, None
 while time.time() < end and (not hub or (time.time() < since + 6 if still else len(turns) < 3) or holders != [(100, 1), (101, 1)]):
     names, lines = look(hub or "")
@@ -80,4 +84,10 @@ if left:
     wrong.append(f"it isn't chosen any more, and {len(left)} lines stay")
 p.stdin.close()
 p.wait(20)
+if running:
+    time.sleep(0.5)
+    if running.poll() is not None:
+        wrong.append(f"the program ended ({running.returncode}) as heappopotamus left it")
+    running.kill()
+    running.wait()
 print("; ".join(wrong), end="")
