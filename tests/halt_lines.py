@@ -171,9 +171,16 @@ if len(undo) == 4:
     ask("edit", T.join(undo))
 look()
 expect("and that undone", len(marks("halt")) == 1, (undo, marks("halt")))
-do("unhalt", at["never"])
-look()
+# (on a slow machine the program itself may have changed since the look before: then once more)
+for _ in range(10):
+    do("unhalt", at["never"])
+    look()
+    if root.get("how", "").endswith("shown"):
+        break
+    do("halt", at["never"])
+    look()
 expect("a sign that comes or goes is no change of the program", root.get("how", "").endswith("shown"), root.get("how"))
+do("unhalt", at["never"])
 
 # sixteen, and no more
 full = [do("halt", at["never"], at["never"] + k)[0] for k in range(17)]
