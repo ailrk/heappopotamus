@@ -5,10 +5,18 @@ python
 import os, re
 
 def heappopotamus_whole_name(name):
-    """with what it is declared in (`shop::Order<long>`), if only one type ends so: the map leaves that out"""
-    listed = gdb.execute("info types -q " + re.sub(r"[^A-Za-z0-9_]", ".", name), to_string=True)
-    found = {l.split(":", 1)[1].strip().rstrip(";") for l in listed.splitlines() if re.match(r"\d+:", l)}
-    found = {t for t in found if t.endswith("::" + name)}
+    """with what it is declared in (`shop::Order<long>`), if only one type is called so: the map leaves that out. Some compilers write
+    `Order<long int>`, which gdb lists as `Order<long>`: so gdb is asked for the name in each place that has an Order"""
+    plain = name.split("<")[0]
+    listed = gdb.execute("info types -q " + re.sub(r"[^A-Za-z0-9_]", ".", plain), to_string=True)
+    lines = [l.split(":", 1)[1].strip().rstrip(";") for l in listed.splitlines() if re.match(r"\d+:", l)]
+    places = {l[:at.start()] for l in lines for at in re.finditer("::" + re.escape(plain) + "(?=<|$)", l)}
+    found = set()
+    for place in places:
+        try:
+            found.add(str(gdb.lookup_type(place + "::" + name)))
+        except (gdb.error, RuntimeError):
+            pass
     return found.pop() if len(found) == 1 else name
 
 def heappopotamus_arrive(tid, addr, name):
