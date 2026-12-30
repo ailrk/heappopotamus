@@ -44,6 +44,14 @@ __attribute__((noinline)) static long *kept_new(void) {
     return p;
 }
 
+/* What earlier calls left on the stack below, the tap's too: a stack is looked through whole, and a word there that happens to be an
+ * address in one of those dropped would hold it */
+__attribute__((noinline)) static void stack_wiped(void) {
+    volatile char below[16384];
+    for (unsigned i = 0; i < sizeof below; i++)
+        below[i] = 0;
+}
+
 int main(void) {
     table = table_new();
     for (long i = 0; i < 300; i++)
@@ -54,6 +62,7 @@ int main(void) {
     long *kept = kept_new();
     printf("ready\n");
     fflush(stdout);
+    stack_wiped();
     while (*kept == 7)
         pause();
     return 0;
