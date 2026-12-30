@@ -225,8 +225,8 @@ check "source: what differs by the machine is asked of arch.h alone ($out)" '[ -
 out=$(sh tests/layers.sh 2>&1)
 check "source: each part asks of the others what it may, and no more ($out)" '[ -z "$out" ]'
 # (many a test leaves its program out where that doesn't build, as a compiler or a header may be missing: so none may be broken itself.
-# at_any_rt.c is given what it includes)
-out=$(ls toys/*.c tests/*.c | grep -v at_any_rt | xargs -P 8 -I{} sh -c '"$0" -std=gnu11 -D_GNU_SOURCE -DSIZE=1 -DMARK=0 -Isrc -I"$1" -w -fsyntax-only "$2" 2> /dev/null || echo "$2"' "${CC:-cc}" "$dist" {})
+# at_any_rt.c and callers_lib.c are given what they lack)
+out=$(ls toys/*.c tests/*.c | grep -v 'at_any_rt\|callers_lib' | xargs -P 8 -I{} sh -c '"$0" -std=gnu11 -D_GNU_SOURCE -DMARK=0 -Isrc -I"$1" -w -fsyntax-only "$2" 2> /dev/null || echo "$2"' "${CC:-cc}" "$dist" {})
 check "source: each program of the tests in C compiles ($out)" '[ -z "$out" ]'
 
 if command -v python3 > /dev/null; then # (a runtime without one would never be asked for by a change to it)
