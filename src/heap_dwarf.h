@@ -39,6 +39,7 @@ typedef struct {
     b32 common; /* it is in the file that several programs have in common (Elf_Common), and so is its line table */
     u64 lines;
     String8 dir;
+    u32 language; /* as it says it (DW_AT_language); 0: it doesn't */
 } Unit;
 
 enum {

@@ -231,8 +231,8 @@ internal void at_lines(void) {
     b32 halts = When_Alloc(w, 64, 24, Call_GaveUp, is, &met) || When_Alloc(w, 128, 32, Call_GaveUp, is, &met);
     When_Remembers(next, w);
     When_Release(w);
-    expect("one missed isn't told, also if they are set anew", !halts && When_Missed(next, &met) &&
-                                                                   met.kind == When_AllocatedAt && met.size == 24);
+    expect("one missed isn't told, also if they are set anew",
+           !halts && When_Missed(next, &met) && met.kind == When_AllocatedAt && met.size == 24);
     When_Alloc(next, 192, 24, Call_GaveUp, is, &met);
     expect("each missed one is told", !When_Missed(next, &met));
     expect("the next isn't halted in", When_Alloc(next, 256, 24, Call_Stands, is, &met));

@@ -32,8 +32,6 @@ b32 Halts_Arm(Halts *h, Look *look, Proc *p);
 /* The program is halted when it allocates at these lines of its code: when they are the nearest place in it, as Code_From has it.
  * *message: what holds there, or why it can't be */
 b32 Halts_At(Halts *h, Look *look, Proc *p, Arena *arena, CodeLines const *at, String8 *message);
-/* is one of these files such that a line in it can ask malloc for memory? */
-b32 Halts_HasLines(String8 const *files, u32 count);
 /* and not any more, for all that were asked for and have one of these lines */
 b32 Halts_NotAt(Halts *h, Arena *arena, CodeLines const *at, String8 *message);
 /* the lines it is halted at: a name that stays each one's own, and where. How many */

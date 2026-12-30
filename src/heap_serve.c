@@ -1146,9 +1146,7 @@ internal String8 signs_say(Session *s, Arena *arena) {
     String8 const *unused;
     u64 files = s->halts && s->look && s->look->alive ? Code_FilesMark(s->look, Types_FilesNamed(s->map, &unused)) : 0;
     if (files && files != s->lines_of) {
-        u32 count;
-        String8 *all = Code_Files(s->look, s->proc, arena, &count);
-        s->lines_have = Halts_HasLines(all, count);
+        s->lines_have = Code_AsksMalloc(s->look, Code_Memory(s->look, s->proc));
         s->lines_of = files;
     }
     if (files && s->lines_have) {

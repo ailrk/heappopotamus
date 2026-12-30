@@ -33,11 +33,24 @@ Language const *Lang_At(u32 lang) {
     return lang && lang <= Lang_Count() ? g_lang.of[lang] : &plain;
 }
 
+/* (the second is what assemblers say. A compiler may have written that code, for any language) */
+internal b32 is_assembler(u64 said) {
+    return said == 0x31 || said == 0x8001;
+}
+
 b32 Lang_IsC(u64 said) {
     b32 c =
         said == 0x01 || said == 0x02 || said == 0x0c || said == 0x1d || said == 0x2c; /* 1989, any, 1999, 2011, 2017 */
-    b32 assembler = said == 0x31 || said == 0x8001; /* (the second is what assemblers say) */
-    return c || assembler;
+    return c || is_assembler(said);
+}
+
+CodeMemory Lang_Memory(u64 said) {
+    languages_load();
+    for (u32 i = 1; !Lang_IsC(said) && i <= Lang_Count(); i++)
+        for (u32 k = 0; k < ArrayCount(g_lang.of[i]->units) && g_lang.of[i]->units[k]; k++)
+            if (g_lang.of[i]->units[k] == said)
+                return g_lang.of[i]->own_heap ? CodeMemory_Own : CodeMemory_Malloc;
+    return Lang_IsC(said) && !is_assembler(said) ? CodeMemory_Malloc : CodeMemory_Unknown;
 }
 
 u32 Lang_OfUnit(u64 said) {

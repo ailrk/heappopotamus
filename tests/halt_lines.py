@@ -136,7 +136,6 @@ expect("a line that hasn't allocated yet", done and "never" in message and not h
 do("unhalt", at["never"])
 expect("a line without code", do("halt", at["comment"]) == (0, "no code from this line is in this program"), do("halt", at["comment"]))
 expect("another file", do("halt", 3, file="/no/such/file.c") == (0, "no code from this file is in this program"), do("halt", 3, file="/no/such/file.c"))
-expect("a language with a heap of its own", do("halt", 3, file="/src/main.go")[0] == 0)
 expect("a word that isn't offered", ask("do", "dance" + NL + T.join(["file", source, "1", "1"])).startswith("0"))
 expect("no address", ask("do", "halt").startswith("0"))
 expect("nothing to take away", do("unhalt", at["one"])[0] == 0)

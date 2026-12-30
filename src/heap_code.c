@@ -191,6 +191,38 @@ void Code_From(Look const *look, Proc *p, CodeLines const *of, Arena *arena, Cod
         Dwarf_Lines(p, look->maps, of, &out->known);
 }
 
+b32 Code_AsksMalloc(Look const *look, CodeMemory memory) {
+    if (memory != CodeMemory_Unknown)
+        return memory == CodeMemory_Malloc;
+    for (u32 id = 1; id < Alloc_Count(); id++) {
+        Runtime const *rt = look->runtimes >> id & 1 ? Look_RuntimeOf(look, id) : 0;
+        if (rt && rt->walk && !rt->regions_first)
+            return b_false;
+    }
+    return b_true;
+}
+
+/* (as has_code: heappopotamus' own is C in any program) */
+internal Mappings code_files(Look const *look, Arena *arena) {
+    Mappings maps = { .maps = PushArray(arena, Mapping, look->maps.count + 1) };
+    for (u32 i = 0; i < look->maps.count; i++) {
+        Mapping const *m = &look->maps.maps[i];
+        b32 again = !has_code(m);
+        for (u32 k = 0; k < maps.count && !again; k++)
+            again = maps.maps[k].inode == m->inode && Str8Match(maps.maps[k].path, m->path);
+        if (!again)
+            maps.maps[maps.count++] = *m;
+    }
+    return maps;
+}
+
+CodeMemory Code_Memory(Look const *look, Proc *p) {
+    ArenaTemp t = ScratchGet(0, 0);
+    CodeMemory memory = Dwarf_Memory(p, code_files(look, t.arena));
+    ScratchRelease(t);
+    return memory;
+}
+
 /* one of the lines; with a name the function's, wherever it is by now */
 internal b32 is_on(CodePlace const *is, CodeLines const *of) {
     return Dwarf_SameFile(is->file, of->file) &&
@@ -347,16 +379,7 @@ b32 Code_SameFile(String8 a, String8 b) {
 }
 
 String8 *Code_Files(Look const *look, Proc *p, Arena *arena, u32 *count) {
-    Mappings maps = { .maps = PushArray(arena, Mapping, look->maps.count + 1) };
-    for (u32 i = 0; i < look->maps.count; i++) {
-        Mapping const *m = &look->maps.maps[i];
-        b32 again = !has_code(m);
-        for (u32 k = 0; k < maps.count && !again; k++)
-            again = maps.maps[k].inode == m->inode && Str8Match(maps.maps[k].path, m->path);
-        if (!again)
-            maps.maps[maps.count++] = *m;
-    }
-    return Dwarf_SourceFiles(p, maps, arena, count);
+    return Dwarf_SourceFiles(p, code_files(look, arena), arena, count);
 }
 
 u64 Code_FilesMark(Look const *look, u32 named) {

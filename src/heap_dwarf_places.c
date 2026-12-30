@@ -518,6 +518,8 @@ internal void lines_asked(Proc *p, PlacesKept *kept, DwState *s, DwFile *df, Cod
                 is[i] = b_true;
             }
         out->file = out->file || is;
+        if (is)
+            out->memory = Max(out->memory, Lang_Memory(df->units[u].language));
         if (is && (!out->code || (of->name.size && !out->inside))) {
             u32 count = lines->row_count;
             LineStretch const *rows = lines->rows_read              ? lines->rows
@@ -573,6 +575,18 @@ void Dwarf_Lines(Proc *p, Mappings maps, CodeLines const *of, CodeKnown *out) {
         if (df && s->file_count > had)
             lines_asked(p, kept, s, df, of, out);
     }
+}
+
+CodeMemory Dwarf_Memory(Proc *p, Mappings maps) {
+    DwState *s = Dw_State(p);
+    CodeMemory most = CodeMemory_None;
+    for (u32 m = 0; m < maps.count; m++) {
+        DwFile *df = maps.maps[m].inode && maps.maps[m].executable ? Dw_File(p, s, maps.maps[m].path) : 0;
+        for (u32 u = 0; df && u < df->unit_count; u++)
+            if (df->units[u].lines != ~0ull)
+                most = Max(most, Lang_Memory(df->units[u].language));
+    }
+    return most;
 }
 
 internal int text_cmp(void const *a, void const *b, void *ctx) {

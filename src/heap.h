@@ -863,6 +863,13 @@ typedef struct {
  * own, that has the same places all along, by address. only: if not 0, of nothing but the units that have that file. Not kept */
 typedef void StretchSay(void *ctx, u64 low, u64 high, CodePlace const *places, u32 count);
 void Dwarf_Stretches(Proc *p, Mappings maps, String8 path, CodeLines const *only, StretchSay *say, void *ctx);
+/* does code ask malloc for memory, or a runtime of its language? The more of several that is said wins */
+typedef enum {
+    CodeMemory_None = 0, /* there is no such code */
+    CodeMemory_Own,      /* its runtime has a heap of its own */
+    CodeMemory_Unknown,  /* no plugin knows its language */
+    CodeMemory_Malloc,
+} CodeMemory;
 /* what the debug info of the program's files knows of them, whether or not that code has ever run */
 typedef struct {
     b32 file;        /* the file was compiled into it, */
@@ -871,8 +878,10 @@ typedef struct {
     b32 inside;      /* or the code there is of one that begins further up; */
     u32 elsewhere;   /* one does on another line of the file (0: none), */
     b32 several;     /* and more than one */
+    CodeMemory memory;
 } CodeKnown;
 void Dwarf_Lines(Proc *p, Mappings maps, CodeLines const *of, CodeKnown *out);
+CodeMemory Dwarf_Memory(Proc *p, Mappings maps); /* of all the code that has lines */
 /* the files that places may name, each once, by name */
 String8 *Dwarf_SourceFiles(Proc *p, Mappings maps, Arena *arena, u32 *count);
 /* where the types are declared that have objects, of those whose debug info says it. How many */

@@ -527,7 +527,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                 df->units = more;
             }
             Unit *unit = &df->units[df->unit_count++];
-            *unit = (Unit){ (u32)cu_at, in_common, ~0ull, { 0 } };
+            *unit = (Unit){ .off = (u32)cu_at, .common = in_common, .lines = ~0ull };
             /* its unit's DIE first, for where its strings' and addresses' indexes start */
             for (u32 pass = 0; pass < 2; pass++) {
                 u64 q = at;
@@ -729,6 +729,7 @@ b32 Dw_Read(Proc *p, Arena *a, String8 path, DwFile *df) {
                             unit->dir = Str8Copy(a, v.s);
                         break;
                     case 0x13: /* language, a unit's */
+                        unit->language = (u32)v.u;
                         lang = Lang_OfUnit(v.u);
                         in_c = Lang_IsC(v.u);
                         lang_said = b_true;

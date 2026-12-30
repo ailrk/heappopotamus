@@ -304,6 +304,8 @@ struct Language {
     u16 units[8]; /* the numbers a unit in it has in the debug info (DW_AT_language), the rest 0 */
     b32 others; /* and it takes those that no language claims, but C's, and is asked last: its names are told in short, and it has none of its library */
 
+    b32 own_heap; /* what is allocated in it is its runtime's, and no line of it asks malloc */
+
     /* ---- what holds for all of its types ---- */
 
     b32 letters; /* a number of 4 bytes that is a letter is written as one, 'x' */
@@ -378,6 +380,7 @@ Language const *Lang_At(u32 lang);
 u32 Lang_OfUnit(u64 said);
 /* C, or an assembler: that has no library either, nor types of its own */
 b32 Lang_IsC(u64 said);
+CodeMemory Lang_Memory(u64 said); /* where what is allocated in that language comes from */
 /* the numbers that units had and no plugin claimed, in a sentence; empty: none */
 String8 Lang_Missing(Arena *arena);
 /* (heap_runtime.c) loads them, into out[0...] in the order they are asked: how many. And where each is, a line each, in that

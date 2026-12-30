@@ -42,6 +42,7 @@ internal u32 go_parts(Proc *p, DwFile *df, i64 core, u8 const *b, Arena *arena, 
 internal Language const Language_Go = {
     .name = "Go",
     .units = { 0x16 },
+    .own_heap = b_true,
     .bases = b_true,
     .parts = go_parts,
 };

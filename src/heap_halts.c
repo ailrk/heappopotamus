@@ -307,29 +307,8 @@ String8 Halts_News(Halts *h, Arena *arena) {
     return news;
 }
 
-/* files whose memory no line of theirs asks malloc for: what runs them has a heap of its own */
-internal b32 is_managed(String8 file) {
-    static char const *const ends[] = { ".go",    ".hs", ".ml", ".erl", ".ex",  ".java", ".kt",
-                                        ".scala", ".py", ".js", ".ts",  ".php", ".cs",   ".fs" };
-    for (u32 i = 0; i < ArrayCount(ends); i++)
-        if (Str8Match(Str8Suffix(file, strlen(ends[i])), Str8C(ends[i])))
-            return b_true;
-    return b_false;
-}
-
-b32 Halts_HasLines(String8 const *files, u32 count) {
-    for (u32 i = 0; i < count; i++)
-        if (!is_managed(files[i]))
-            return b_true;
-    return b_false;
-}
-
 b32 Halts_At(Halts *h, Look *look, Proc *p, Arena *arena, CodeLines const *at, String8 *message) {
     Asked *a = 0;
-    if (is_managed(at->file)) {
-        *message = Str8Lit("what this language allocates doesn't come from malloc at a line: it can't be halted there");
-        return b_false;
-    }
     for (u32 i = 0; i < WHEN_MOST; i++) {
         Asked *one = &h->asked[i];
         if (one->on && one->kind == When_AllocatedAt && one->at.line0 == at->line0 && one->at.line1 == at->line1 &&
@@ -352,11 +331,14 @@ b32 Halts_At(Halts *h, Look *look, Proc *p, Arena *arena, CodeLines const *at, S
     CodeKnown known;
     b32 moved;
     lines_read(h, a, look, p, &known, &moved);
-    if (!a->lines.count) {
+    b32 asks = !known.file || Code_AsksMalloc(look, known.memory);
+    if (!a->lines.count || !asks) {
         ArenaRelease(a->code); /* (the model was never told of it) */
         a->code = 0;
-        *message = known.file ? Str8Lit("no code from this line is in this program")
-                              : Str8Lit("no code from this file is in this program");
+        *message =
+            !asks ? Str8Lit("this code's memory comes from its runtime, not from malloc: it can't be halted at a line")
+            : known.file ? Str8Lit("no code from this line is in this program")
+                         : Str8Lit("no code from this file is in this program");
         asked_empty(h, a);
         return b_false;
     }
@@ -512,8 +494,9 @@ HaltRow *Halts_Rows(Halts *h, Look *look, Proc *p, Arena *arena, String8 id, u32
                                : Str8F(arena, "%.*s allocates", Str8Expand(where));
             rows[n] = row_of(h, arena, When_AllocatedAt, Str8((u8 *)a->id, a->id_len), (char const *)says.str);
             if (unsure)
-                rows[n].beside = Str8F(arena, "of %.*s allocations it isn't known: their calls go deeper than is kept",
-                                       Str8Expand(Types_Number(arena, unsure)));
+                rows[n].beside =
+                    Str8F(arena, "of %.*s allocations it isn't known: their callers are further out than is kept",
+                          Str8Expand(Types_Number(arena, unsure)));
             n++;
         }
     } else if (Str8HasPrefix(id, Str8Lit("0x"))) {

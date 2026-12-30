@@ -31,6 +31,10 @@ typedef struct {
 void Code_From(Look const *look, Proc *p, CodeLines const *of, Arena *arena, CodeFrom *out);
 CodeBy Code_ChunkBy(Look const *look, CodeFrom const *from, u32 chunk);
 b32 Code_SameFile(String8 a, String8 b);
+/* can a line of the program's code ask malloc for memory? Not where it is a runtime's that has a heap of its own: `memory` of these
+ * lines, or of all there are */
+b32 Code_AsksMalloc(Look const *look, CodeMemory memory);
+CodeMemory Code_Memory(Look const *look, Proc *p);
 /* the files that places may name, each once, by name; and a number that is another whenever they are, found without reading them.
  * named: so many more a runtime has named */
 String8 *Code_Files(Look const *look, Proc *p, Arena *arena, u32 *count);
