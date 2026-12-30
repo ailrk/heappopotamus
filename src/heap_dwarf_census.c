@@ -1019,7 +1019,8 @@ internal Verdict judged(Census *c, DwState *s, u32 chunk) {
         Kind const *is = &c->kinds[e->weak];
         if (e->weak_several || is->row)
             return (Verdict){ e->weak, (u32)Min(k->size / is->size, (u64)0xffffffff), 0 };
-        return with_tail(c, e->weak);
+        /* (just as big: there is nothing behind it) */
+        return fits(k, is->size) ? (Verdict){ e->weak, 1, 0 } : with_tail(c, e->weak);
     }
     return none;
 }

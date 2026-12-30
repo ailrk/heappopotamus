@@ -643,6 +643,9 @@ if [ -x "$t/toy-cpp" ] && command -v python3 > /dev/null; then
     c++ -g -O2 -std=c++17 -w -fno-omit-frame-pointer -o "$t/shop-cpp-O" toys/shop.cpp 2>> "$t/cpp.log"
     out=$(python3 tests/cpp_types.py "$hp" "$t/shop-cpp" "$t/shop-cpp-O" 2>&1)
     check "c++: by type: a class by its own word, a container's nodes by what is in them, how many are in a list, what a variant and an optional have ($out)" '[ -z "$out" ]'
+    c++ -g -O1 -std=c++17 -w -o "$t/turnover" tests/turnover.cc -lpthread 2>> "$t/cpp.log"
+    out=$(timeout 60 python3 tests/turnover.py "$hp" "$t/turnover" 2>&1)
+    check "c++: by type: objects that are replaced all the time are whole ones, also with no pointer to them just then ($out)" '[ -z "$out" ]'
     c++ -g -O0 -std=c++17 -w -o "$t/values-cpp" toys/values.cpp 2>> "$t/cpp.log"
     out=$(python3 tests/cpp_values.py "$hp" "$t/values-cpp" 2>&1)
     check "c++: each kind of value of its library in one line ($out)" '[ -z "$out" ]'
