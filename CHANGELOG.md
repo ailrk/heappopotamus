@@ -117,6 +117,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   newest heap stayed on the map.
 - By type, all variables of a thread were missed when what an earlier call had left on its stack looked like its frame. So
   what only they lead to had no type, and a Rust list that had moved could show items it no longer has.
+- Blocks held only from a thread's stack are no longer said to be "not pointed to" when that stack lies beside other memory.
+  With 32 threads that was nearly all of them.
 - `heappopotamus index --pid` of a program with millions of blocks could take all the memory there is: written out, a block
   takes three times what it does in the window. It reads fewer blocks now if memory is short, and says how much it left out.
 - In an optimized Rust program two lists or two channels whose items look the same in memory could be told as one type,
