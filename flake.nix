@@ -33,8 +33,7 @@
             just cc=$CC build
             runHook postBuild
           '';
-          doCheck = true;
-          checkPhase = "sh tests/run.sh dist";
+          doCheck = false; # (who installs it runs no tests: they are checks.SYSTEM.tests)
           installPhase = ''
             install -Dm755 dist/heappopotamus $out/bin/heappopotamus
             install -Dm755 dist/libheappopotamus.so $out/lib/libheappopotamus.so
@@ -49,6 +48,14 @@
           meta.mainProgram = "heappopotamus";
         };
         default = heappopotamus;
+      });
+
+      # the same package, and the tests run on it
+      checks = forAll (pkgs: {
+        tests = self.packages.${pkgs.stdenv.hostPlatform.system}.heappopotamus.overrideAttrs {
+          doCheck = true;
+          checkPhase = "sh tests/run.sh dist";
+        };
       });
 
       devShells = forAll (pkgs: {

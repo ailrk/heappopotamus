@@ -1,7 +1,7 @@
 # heappopotamus built and tested on every push and pull request.
 #   tested      a push to master of what another branch had green already, but for words and pictures: nothing below is run again
 #   format      the C code is as `just fmt` leaves it
-#   nix         nix build: the programs, then tests/run.sh as the package's check,
+#   nix         nix build: the programs as they are installed, then the flake's check `tests` (tests/run.sh),
 #               on x86_64 and aarch64
 #   sanitizers  just test: the end-to-end tests with AddressSanitizer and UBSan on
 #   runtimes    the tests with GHC, OCaml, a JDK, PHP, Erlang, Rust and clang's C++ library, which the others skip, on both machines
@@ -66,8 +66,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
-      - name: build and test
+      - name: build, as it is installed
         run: nix build .#heappopotamus -L
+      - name: test
+        run: nix build --no-link -L ".#checks.$(uname -m)-linux.tests"
       # (its probes are another clang's than the release's)
       - name: attach to a running program with it
         run: sh tools/attaches.sh result/bin/heappopotamus
