@@ -362,7 +362,8 @@ static __always_inline int from_libc(u64 caller) {
 /* ---- the C library enters its own functions again ----
  *
  * A thread's first free sets up its cache and then jumps to its own beginning (seen in glibc 2.44); realloc(0, n) goes on
- * in malloc, and realloc(p, 0) in free. That is one call: told twice, a block is taken for one that was freed twice */
+ * in malloc, and realloc(p, 0) in free; and before glibc 2.34 a program's first realloc sets up the heap and calls realloc with the
+ * same again. That is one call: told twice, a block is taken for one that was freed twice */
 #define NEAR 4096 /* so far down the stack at most */
 
 static __always_inline int inside(struct pt_regs *ctx, u64 began_sp) {
@@ -377,6 +378,13 @@ static __noinline int is_in(struct pt_regs *ctx, u64 fn) {
     struct key k = { bpf_get_current_pid_tgid(), fn };
     struct pending *p = bpf_map_lookup_elem(&pending, &k);
     return p && inside(ctx, p->sp);
+}
+
+/* the same realloc, entered again? */
+static __noinline int is_reallocating(struct pt_regs *ctx) {
+    struct key k = { bpf_get_current_pid_tgid(), F_Realloc };
+    struct pending *p = bpf_map_lookup_elem(&pending, &k);
+    return p && p->arg == PT_REGS_PARM1(ctx) && p->size == PT_REGS_PARM2(ctx) && inside(ctx, p->sp);
 }
 
 /* the frees that go on, by thread, as long as their return is seen, too (config [4]) */
@@ -508,7 +516,7 @@ int calloc_out(struct pt_regs *ctx) {
 
 SEC("uprobe")
 int realloc_in(struct pt_regs *ctx) {
-    if (!ours())
+    if (!ours() || is_reallocating(ctx))
         return 0;
     u64 old = PT_REGS_PARM1(ctx);
     struct pending *p = begin(ctx, F_Realloc, PT_REGS_PARM2(ctx), old, 0);
