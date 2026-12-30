@@ -1146,10 +1146,6 @@ tools/embed.c          a file as a C array (the probes, into the binary)
 
 ## Known limitations
 
-- On arm64, a program with a function that has more than 256 KB of local
-  variables can end as it is started with heappopotamus, if it was built
-  with certain GCC versions (seen with 13.3): the compiler's unwind tables
-  are wrong there. To be mended after 0.5.0.
 - The map shows what points to a chunk only when the chunk that points
   is shown too (its bucket open, and near enough to be read): a
   pointer is found by reading the chunk it is in, and only chunks in
@@ -1199,7 +1195,8 @@ tools/embed.c          a file as a C array (the probes, into the binary)
   but two things aren't: a value opened whole, two steps down or more (at
   most 1 in 200), and which place in a list `held by` names (at most 1 in
   65).
-- Attaching brings back what the system had moved to swap: heappopotamus
-  reads the program's memory, so all of its heap is in memory again, after a
-  later look too. A program near a memory limit of its own can be slowed down
-  by that, or ended by the system. Don't attach to one then.
+- Attached, `by type`, `shape` and a runtime's own heap (Go, the JVM) bring back
+  what they read of what the system had moved to swap, at later looks too; by
+  call site only pages with small chunks come back, once. A program near a
+  memory limit of its own can be slowed down by that, or ended by the system.
+  Don't attach to one then.
