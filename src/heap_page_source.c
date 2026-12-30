@@ -155,7 +155,7 @@ void Map_HaltPage(Map *map, Proc *p, Arena *arena, HaltRow const *rows, u32 coun
         Span *value =
             Pen_Put(&pen, rows[i].value, Str8Match(rows[i].value, Str8Lit("no")) ? Paint_Comment : Paint_Number);
         value->key = value->edit = rows[i].edit;
-        value->note = Str8Lit("it is halted in that very call, and with Space it runs on");
+        value->note = Str8Lit("it is halted in that very call. With Space it runs on (lopan 0.11: Space twice)");
         if (rows[i].beside.size) {
             Pen_To(&pen, wide + 3 + 12);
             Pen_Put(&pen, rows[i].beside, Paint_Comment);
