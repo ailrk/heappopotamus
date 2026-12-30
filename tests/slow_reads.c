@@ -1,5 +1,6 @@
-/* Preloaded into heappopotamus: as long as the file $SLOW_WHILE is there, the first reading of the word at the address in it (hex) after
- * a while takes 300 ms, as on a machine with much else to do at that moment (tests/listed.py) */
+/* Preloaded into heappopotamus: as long as the file $SLOW_WHILE is there, its readings are held up, as on a machine with much else to do
+ * (tests/listed.py). In the file "PERMILLE MOST_US": so many of them, each for up to so long; a long one is done in pieces, each of which
+ * may be */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <stdio.h>
@@ -8,31 +9,60 @@
 #include <time.h>
 #include <unistd.h>
 
-static long now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+typedef ssize_t Reading(pid_t, struct iovec const *, unsigned long, struct iovec const *, unsigned long, unsigned long);
+
+/* what the file says now */
+typedef struct {
+    unsigned permille, most_us;
+} Slow;
+
+static Slow slow_now(void) {
+    Slow slow = { 0 };
+    char const *path = getenv("SLOW_WHILE");
+    FILE *file = path ? fopen(path, "r") : 0;
+    if (file) {
+        if (fscanf(file, "%u %u", &slow.permille, &slow.most_us) != 2)
+            slow = (Slow){ 0 };
+        fclose(file);
+    }
+    return slow;
+}
+
+static void maybe_wait(Slow slow) {
+    static unsigned seed;
+    if (!seed)
+        seed = (unsigned)time(0) ^ (unsigned)getpid() << 8;
+    if (slow.most_us && (unsigned)rand_r(&seed) % 1000 < slow.permille)
+        usleep((unsigned)rand_r(&seed) % slow.most_us);
 }
 
 ssize_t process_vm_readv(pid_t pid, struct iovec const *to, unsigned long n, struct iovec const *from, unsigned long m,
                          unsigned long flags) {
-    static ssize_t (*real)(pid_t, struct iovec const *, unsigned long, struct iovec const *, unsigned long,
-                           unsigned long);
-    static long last;
+    enum {
+        AT_ONCE = 8
+    };
+    static Reading *real;
     if (!real)
         *(void **)&real = dlsym(RTLD_NEXT, "process_vm_readv");
-    char const *path = getenv("SLOW_WHILE");
-    FILE *file = m == 1 && from->iov_len == 8 && path ? fopen(path, "r") : 0;
-    unsigned long at = 0;
-    if (file) {
-        if (fscanf(file, "%lx", &at) != 1)
-            at = 0;
-        fclose(file);
+    Slow slow = slow_now();
+    maybe_wait(slow);
+    int pieces = slow.most_us && n == m && n > AT_ONCE;
+    for (unsigned long i = 0; pieces && i < n; i++)
+        pieces = to[i].iov_len == from[i].iov_len;
+    if (!pieces)
+        return real(pid, to, n, from, m, flags);
+    ssize_t all = 0;
+    for (unsigned long i = 0; i < n; i += AT_ONCE) {
+        unsigned long k = n - i < AT_ONCE ? n - i : AT_ONCE;
+        ssize_t want = 0, got = real(pid, to + i, k, from + i, k, flags);
+        for (unsigned long j = i; j < i + k; j++)
+            want += (ssize_t)to[j].iov_len;
+        if (got < 0)
+            return all ? all : got;
+        all += got;
+        if (got < want)
+            break;
+        maybe_wait(slow);
     }
-    if (at && (unsigned long)from->iov_base == at) {
-        if (now_ms() - last > 60)
-            usleep(300000);
-        last = now_ms();
-    }
-    return real(pid, to, n, from, m, flags);
+    return all;
 }

@@ -1611,6 +1611,27 @@ internal void reading_index(GhcReading *r, Arena *arena) {
             r->read.group[(r->read.chunks[i].addr + at - r->read.lo) / GHC_BLOCK] = i + 1;
 }
 
+/* the walk that gave these chunks; 0: it was another than the last one */
+internal GhcHeap const *walk_of(Proc *p, Chunk const *chunks, u32 n) {
+    b32 fresh;
+    GhcHeap const *heap = Rt_Kept(p, "ghc heap", sizeof(GhcHeap), &fresh);
+    return heap->sum == chunks_sum(chunks, n) ? heap : 0;
+}
+
+/* Were these chunks listed since the last collection of all (strict: since the last one)? Else its objects are in other blocks by
+ * now, and those that are on the list still would look like all of it: none at all, if a collection came while it was listed */
+internal b32 reading_listed(GhcReading const *r, b32 strict) {
+    GhcHeap const *walk = walk_of(r->p, r->read.chunks, r->n);
+    return !r->when || (walk && (strict ? walk->walked == r->when : walk->big == r->big));
+}
+
+/* Was there no collection of all since it began? One puts what is kept elsewhere, too. And what each block is was read a little
+ * after it began: a block may be in use again by then, and what was kept in it would stand as passing, which may be missing */
+internal b32 reading_stayed(GhcReading const *r) {
+    u64 big, now = ghc_collections_of(r->p, &big);
+    return !r->when || (now && big == r->big);
+}
+
 /* one count of these block groups; false: a collection came between (strict: reading_holds). walked: how many there had been before
  * they were walked (ghc_collections), 0 if that isn't known */
 internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, b32 strict, u64 walked, Arena *arena, HeapTypes *out) {
@@ -1630,8 +1651,7 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, b32 strict, u64 walk
     GhcReading reading = reading_begin(p, t.arena, chunks, n);
     GhcRead *read = &reading.read;
     u8 const *young = reading.young, *before = reading.before;
-    if (reading.one &&
-        walked != reading.when) { /* (its blocks are other ones by now, and a part of them would look like all) */
+    if (!reading_listed(&reading, strict) || (reading.one && walked != reading.when)) {
         ScratchRelease(t);
         return b_false;
     }
@@ -1643,7 +1663,7 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, b32 strict, u64 walk
     /* (all of it read before any is counted, where it is all held: the less time between, the less moves) */
     if (linked)
         reading_old(&reading, data);
-    b32 read_all = !linked || reading_holds(&reading, strict);
+    b32 read_all = !linked || (reading_stayed(&reading) && reading_holds(&reading, strict));
     if (linked && read_all)
         reading_young(&reading, data);
     for (u32 from = 0; read_all && from < n;) {
@@ -1686,7 +1706,7 @@ internal b32 ghc_count(Proc *p, Chunk const *chunks, u32 n, b32 strict, u64 walk
 
     /* Read across a collection of the old, most of it is gone from where it was: no count at all is better than one of
      * what was left. (One of the young moves little) */
-    if (!reading_holds(&reading, strict)) {
+    if (!read_all || !reading_holds(&reading, strict) || (!linked && !reading_stayed(&reading))) {
         ArenaRelease(data);
         ScratchRelease(t);
         return b_false;
@@ -1820,13 +1840,6 @@ internal void moment_end(GhcMoment *m) {
     ScratchRelease(m->t);
 }
 
-/* the walk that gave these chunks; 0: it was another than the last one */
-internal GhcHeap const *walk_of(Proc *p, Chunk const *chunks, u32 n) {
-    b32 fresh;
-    GhcHeap const *heap = Rt_Kept(p, "ghc heap", sizeof(GhcHeap), &fresh);
-    return heap->sum == chunks_sum(chunks, n) ? heap : 0;
-}
-
 /* The heap at one moment: no collection came while it was read. If they come too often for that, only what is kept: that stays where
  * it is till a big one, so what it says of others that are kept is so; all that moves at every collection is then not
  * known. false: it is too big to be held, or collected all the time */
@@ -1855,11 +1868,7 @@ internal b32 moment_begin(GhcMoment *m, Proc *p, Chunk const *chunks, u32 n, Are
             m->constants = Rt_CacheMake(m->t.arena, 1 << 13);
             m->reading = reading_begin(p, m->t.arena, chunks, n);
             m->when = m->reading.when;
-            /* A collection of all since the blocks were listed has put its objects into others, and some of those on the list are in
-             * use again: that would look like all of it. A small one has added some, too */
-            GhcHeap const *walk = walk_of(p, chunks, n);
-            b32 listed = !m->when || (walk && walk->walked == m->when),
-                kept = !m->when || (walk && walk->big == m->reading.big);
+            b32 listed = reading_listed(&m->reading, b_true), kept = reading_listed(&m->reading, b_false);
             if (kept && m->reading.total <= HELD_MOST && m->reading.read.blocks <= (1u << 24)) {
                 m->data = ArenaAlloc(m->reading.total + (u64)n * 24 + GB(1));
                 reading_old(&m->reading, m->data);

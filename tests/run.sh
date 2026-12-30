@@ -459,7 +459,7 @@ if [ -x dist/toy-hs ]; then
         check "ghc: near a type a box for each object, which stays with it wherever it is moved ($(cat "$t/boxes.seen") $out)" '[ -z "$out" ]'
         if ${CC:-cc} -O1 -fPIC -shared tests/slow_reads.c -o "$t/slow_reads.so" -ldl 2> "$t/slow_reads.err"; then
             out=$(python3 tests/listed.py "$hp" "$t/slow_reads.so" "$t/toy-hs-orders" +RTS -I0.002 2> "$t/listed.seen")
-            check "ghc: its blocks are listed and read between the same two collections ($(cat "$t/listed.seen") $out)" '[ -z "$out" ]'
+            check "ghc: what lives isn't told as gone, however long the readings take ($(cat "$t/listed.seen") $out)" '[ -z "$out" ]'
         fi
     fi
     # the lines of one object that is chosen, all of them moved while one looks

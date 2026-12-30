@@ -106,6 +106,8 @@ By type:
   Paths and names of files are texts also where the library has no debug info.
 - .NET and Java: a program that allocates without a pause was missed at about every
   second look.
+- Haskell: on a busy machine a type could stand with `x0` though its objects lived, if the
+  program collected all of its heap just as heappopotamus read it.
 - Python with `PYTHONMALLOC=debug` and Haskell with `--nonmoving-gc`: some sizes went past
   an object's end.
 - An object you follow is shown in its own place, also in a type with more than 5,000 of
