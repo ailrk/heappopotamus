@@ -210,14 +210,21 @@ internal b32 rest_read(Rest *r, u64 at, u8 *bytes, u32 size) {
     return got == size;
 }
 
-/* What glibc has free beside a chunk is its own, however big: its headers say how far that goes. Asked where a gap is a big one */
+/* Is there no block that isn't known? One from before the attach may not be, nor one whose event was lost */
+internal b32 rest_all_seen(Rest const *r) {
+    Proc *live = r->memory->live;
+    return live && !Proc_Attached(live) && !r->look->stats.lost;
+}
+
+/* What glibc has free beside a chunk is its own, however big: its headers say how far that goes. Asked where a gap is a big one,
+ * and only where all blocks are known: a piece that is no chunk is a free one then, and else a table that holds others may be in it */
 internal Stretch rest_with_free(Rest *r, Chunk const *c, Stretch is) {
     Look const *look = r->look;
     u64 next = r->chunk + 1 < look->count ? Min(look->chunks[r->chunk + 1].addr, r->in->hi) : r->in->hi;
     b32 below = is.lo > r->at && is.lo - r->at >= GAP_LEAST, above = next > is.hi && next - is.hi >= GAP_LEAST;
     u8 header[HEAP_HEADER];
     u64 before;
-    if (c->allocator || !(below || above) || c->addr < r->in->lo + HEAP_HEADER ||
+    if (c->allocator || !(below || above) || !rest_all_seen(r) || c->addr < r->in->lo + HEAP_HEADER ||
         !rest_read(r, c->addr - HEAP_HEADER, header, HEAP_HEADER) || !Heap_IsHeader(header, c->size, &before))
         return is;
     if (above) {
