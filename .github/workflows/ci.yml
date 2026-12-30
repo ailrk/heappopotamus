@@ -125,6 +125,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: what it is built with
         run: sh tools/ubuntu-deps.sh
+      - name: what the tests need besides (without gdb they leave out that nobody is let into a program attached to)
+        run: sudo apt-get install -y -q gdb
       - name: build, as a release is
         run: just package
       # (attaching to a running program is tried with the archive's own program, unpacked and given the rights)
