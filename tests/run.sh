@@ -1320,14 +1320,15 @@ if command -v python3 > /dev/null; then
         out=$(python3 tests/held.py "$hp" "$t/toy-held" 2>&1)
         check "held: a site says how many of its chunks nothing points to, and none of what is held ($out)" '[ -z "$out" ]'
     fi
-    # and where a stack and what malloc has beside it are one mapping
-    if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer -o "$t/toy-held-beside" toys/held_beside.c -lpthread 2> /dev/null; then
-        out=$(python3 tests/held_beside.py "$hp" "$t/toy-held-beside" 2>&1)
+    # and where a stack and what malloc has beside it are one mapping: a thread's heap and a big block, then a main heap that brk can't grow
+    for toy_held in held_beside held_gaps; do
+        ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer -o "$t/toy-$toy_held" toys/$toy_held.c -lpthread 2> /dev/null || continue
+        out=$(python3 tests/held_beside.py "$hp" "$t/toy-$toy_held" 2>&1)
         case $? in
-        3) skip "held beside: no stack got a place beside malloc's mappings here" ;;
-        *) check "held: from a stack beside malloc's own, too, and a freed block there holds nothing ($out)" '[ -z "$out" ]' ;;
+        3) skip "$toy_held: no stack got a place beside malloc's mappings here" ;;
+        *) check "$toy_held: from a stack beside malloc's own, too, and what malloc has free holds nothing ($out)" '[ -z "$out" ]' ;;
         esac
-    fi
+    done
     # who called: the tap's own way of finding that (src/tap_walk.c) against backtrace, from where it is easily lost
     mkdir -p "$t/both" && cp -r "$hp" "$dist/runtimes" "$t/both/"
     case $(uname -m) in aarch64) taphead=arch_arm64.tap.h ;; *) taphead=arch_x86_64.tap.h ;; esac

@@ -1006,6 +1006,17 @@ typedef struct {
  * false: the headers don't lead there, or not yet, as it is a long way. out->lo is how far they led then, to go on from */
 b32 Heap_PieceAt(Proc *p, u64 from, u64 addr, u64 end, HeapPiece *out);
 
+/* From header to header, by bytes that the caller reads: `at` is the next header, or as far as malloc's memory goes once `ended` */
+typedef struct {
+    u64 at, last; /* last: the size of the piece before it; 0: none yet */
+    b32 ended;
+} HeapSteps;
+#define HEAP_HEADER 16
+/* header: the HEAP_HEADER bytes at steps->at. end: no piece reaches beyond */
+void Heap_Step(HeapSteps *steps, u8 const *header, u64 end);
+/* A chunk's header: is it one, of what was given out with that size? *before: how big the free piece right before it is (0: none) */
+b32 Heap_IsHeader(u8 const *header, u64 size, u64 *before);
+
 /* ---- events from eBPF (heap_bpf.c) ---- */
 
 typedef struct Bpf Bpf;

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""held_beside.py HEAPPOPOTAMUS TOY-HELD-BESIDE: what a thread holds from its stack is held, and what is dropped in a heap is not, also
-where the kernel has made one mapping of that stack and of what malloc has beside it (toys/held_beside.c). Prints what is wrong; exits
-1 if anything is, 3 if the toy found no place beside."""
-import os, subprocess, sys, tempfile, time
+"""held_beside.py HEAPPOPOTAMUS TOY: what a thread holds from its stack is held, and what is lost is not held by what malloc has free,
+also where the kernel has made one mapping of that stack and of what malloc has beside it (toys/held_beside.c, toys/held_gaps.c).
+Prints what is wrong; exits 1 if anything is, 3 if the toy found no place beside."""
+import os, re, subprocess, sys, tempfile, time
 
 hp, toy = sys.argv[1], sys.argv[2]
 T, NL = "\t", "\n"
@@ -37,11 +37,18 @@ if "no room" in said:
     sys.exit(3)
 wrong = []
 for site, why in [("beside_heap_new", "below a thread's heap"), ("beside_big_new", "above a big block"),
-                  ("behind_guard_new", "above a page that can't be read")]:
-    name = names.get("site-" + site, "")
-    if "300 chunks" not in name or "pointed" in name:
+                  ("behind_guard_new", "above a page that can't be read"), ("beside_gaps_new", "above malloc's main heap")]:
+    name = names.get("site-" + site)
+    if name is not None and ("300 chunks" not in name or "pointed" in name):
         wrong.append(f"held from a stack {why}: '{name}'")
-if not names.get("site-dropped_new", "").endswith("none pointed to"):
-    wrong.append(f"the 500 dropped in the heap with a stack below it: '{names.get('site-dropped_new')}'")
+# (of a table that was freed malloc may give out a part again, whose old words then hold some)
+for site, count, least in [("dropped_new", 500, 500), ("lost_between_new", 12000, 11000), ("lost_at_end_new", 12000, 11900)]:
+    name = names.get("site-" + site)
+    told = re.search(r"([\d,]+) not pointed to", name or "")
+    if name is not None and not name.endswith("none pointed to") and (not told or int(told[1].replace(",", "")) < least):
+        wrong.append(f"of {count} lost, whose addresses stand in what malloc has free: '{name}'")
+sites = sum(bool(re.match(r"site-\w+_new$", s)) for s in names)
+if sites < 3:
+    wrong.append(f"{sites} sites are on the map")
 print("; ".join(wrong), end="")
 sys.exit(1 if wrong else 0)

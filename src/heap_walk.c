@@ -504,6 +504,29 @@ b32 Heap_PieceAt(Proc *p, u64 from, u64 addr, u64 end, HeapPiece *out) {
     return b_false;
 }
 
+void Heap_Step(HeapSteps *s, u8 const *header, u64 end) {
+    u64 before = GetLE(header, 8), word = GetLE(header + 8, 8), size = word & ~SIZE_BITS;
+    /* (two of 16 end a region that could grow no more) */
+    b32 is = size >= 16 && !(size & 15) && !(word & IS_MMAPPED) && size <= end - s->at &&
+             (!s->last || (word & PREV_INUSE) || before == s->last);
+    if (is) {
+        s->last = size;
+        s->at += size;
+        s->ended = s->at + HEAP_HEADER > end;
+        return;
+    }
+    s->ended = b_true;
+    if (s->at & 4095) /* (a region's last piece ends with a page, and somebody else's memory may follow) */
+        s->at -= s->last;
+}
+
+b32 Heap_IsHeader(u8 const *header, u64 size, u64 *before) {
+    u64 word = GetLE(header + 8, 8), has = word & ~SIZE_BITS;
+    *before = word & PREV_INUSE ? 0 : GetLE(header, 8);
+    /* (8 more than was asked for, a multiple of 16, and what was left over if that was too little for a piece) */
+    return !(word & IS_MMAPPED) && !(has & 15) && has >= size + 8 && has < size + 64;
+}
+
 internal int raw_cmp(void const *a, void const *b, void *ctx) {
     Unused(ctx);
     u64 x = ((Raw const *)a)->addr, y = ((Raw const *)b)->addr;

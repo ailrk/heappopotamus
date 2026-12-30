@@ -180,7 +180,8 @@ internal b32 is_counted(Look const *look, u32 chunk) {
 
 /* What of a mapping is no chunk's and still the program's own. The kernel makes one mapping of neighbours: a thread's stack and
  * another's heap, a stack and a big block. A gap between chunks may as well be what an allocator has free, and the old words there
- * would hold what is lost: so a thread's heap (glibc's) is left out whole, and elsewhere a gap has to be a big one */
+ * would hold what is lost: so a thread's heap (glibc's) is left out whole, as is what glibc has free elsewhere, and a gap has to be a
+ * big one */
 #define GAP_LEAST KB(64)
 
 typedef struct {
@@ -201,23 +202,65 @@ internal Rest rest_of(Look const *look, Memory *memory, Mapping const *in) {
     return (Rest){ look, memory, in, in->lo, first - (first > 0), ~0ull, 0 }; /* (the one before may reach into it) */
 }
 
-/* how far that is an allocator's which a chunk is in: the thread's heap, or as much as is known, the chunk */
+/* (`bytes` of the program's memory, all of them or none) */
+internal b32 rest_read(Rest *r, u64 at, u8 *bytes, u32 size) {
+    u32 got = 0;
+    b32 late = b_false;
+    r->memory->read(r->memory, &at, &bytes, &size, &got, &late, 1);
+    return got == size;
+}
+
+/* What glibc has free beside a chunk is its own, however big: its headers say how far that goes. Asked where a gap is a big one */
+internal Stretch rest_with_free(Rest *r, Chunk const *c, Stretch is) {
+    Look const *look = r->look;
+    u64 next = r->chunk + 1 < look->count ? Min(look->chunks[r->chunk + 1].addr, r->in->hi) : r->in->hi;
+    b32 below = is.lo > r->at && is.lo - r->at >= GAP_LEAST, above = next > is.hi && next - is.hi >= GAP_LEAST;
+    u8 header[HEAP_HEADER];
+    u64 before;
+    if (c->allocator || !(below || above) || c->addr < r->in->lo + HEAP_HEADER ||
+        !rest_read(r, c->addr - HEAP_HEADER, header, HEAP_HEADER) || !Heap_IsHeader(header, c->size, &before))
+        return is;
+    if (above) {
+        u64 end = next == r->in->hi ? next : next - HEAP_HEADER;
+        HeapSteps steps = { .at = c->addr - HEAP_HEADER };
+        u8 bytes[KB(4)];
+        u64 from = 0;
+        u32 has = 0;
+        while (!steps.ended) {
+            if (steps.at < from || steps.at + HEAP_HEADER > from + has) {
+                from = steps.at;
+                has = (u32)Min((u64)sizeof(bytes), end - from);
+                if (has < HEAP_HEADER || !rest_read(r, from, bytes, has))
+                    has = 0;
+            }
+            /* (what can't be read is no header) */
+            Heap_Step(&steps, has ? bytes + (steps.at - from) : (u8[HEAP_HEADER]){ 0 }, end);
+        }
+        is.hi = Max(is.hi, steps.at);
+    }
+    if (below && before && before <= c->addr - HEAP_HEADER - r->at) {
+        HeapSteps steps = { .at = c->addr - HEAP_HEADER - before };
+        if (rest_read(r, steps.at, header, HEAP_HEADER))
+            Heap_Step(&steps, header, c->addr - HEAP_HEADER);
+        if (steps.last == before)
+            is.lo = c->addr - HEAP_HEADER - before;
+    }
+    return is;
+}
+
+/* how far that is an allocator's which a chunk is in: the thread's heap, or the chunk and what is free beside it */
 internal Stretch rest_taken(Rest *r, Chunk const *c) {
     u64 lo = c->addr & ~(u64)(HEAP_SPAN - 1);
     if (r->asked != lo) {
         u8 head[HEAP_HEAD];
-        u8 *dst = head;
-        u32 want = sizeof(head), got = 0;
-        b32 late = b_false;
         u64 arena;
-        r->memory->read(r->memory, &lo, &dst, &want, &got, &late, 1);
         r->asked = lo;
-        r->asked_size = got == want ? Heap_OfThread(head, lo, lo + HEAP_SPAN, &arena) : 0;
+        r->asked_size = rest_read(r, lo, head, sizeof(head)) ? Heap_OfThread(head, lo, lo + HEAP_SPAN, &arena) : 0;
     }
     u64 end = AlignUpPow2(c->addr + Max(c->size, 1ull), 8); /* (a pointer lies at a multiple of 8) */
     if (c->addr < lo + r->asked_size)
         return (Stretch){ lo, Max(lo + r->asked_size, end) };
-    return (Stretch){ c->addr, end };
+    return rest_with_free(r, c, (Stretch){ c->addr, end });
 }
 
 /* The next part to look through; false: there is none. A stack's chunks are its frames as far as they are understood, and a
