@@ -177,6 +177,8 @@ u32 Dw_Scopes(DwFile *df, i64 fn, u64 vaddr, i64 *out, u32 most);
 /* the same, but the entries that say where each was put in, and not what it is */
 #define SCOPES_DEEP 64 /* (Rust puts dozens into one) */
 u32 Dw_ScopesAsPut(DwFile *df, i64 fn, u64 vaddr, i64 *out, u32 most);
+/* where an entry is declared, with its last name; false: that isn't said (heap_dwarf_places.c) */
+b32 Dw_DeclaredPlace(Proc *p, DwFile *df, i64 i, CodePlace *out);
 /* the unit an entry is in, by its offset; 0: in none */
 Unit const *Dw_UnitOf(DwFile *df, u32 die_off);
 /* a file's line tables, read once: those that this unit's is among */

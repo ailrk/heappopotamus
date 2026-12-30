@@ -26,6 +26,13 @@ internal String8 last_name(String8 in) {
     return dot == STR8_NOT_FOUND || dot + 1 == in.size ? in : Str8Skip(in, dot + 1);
 }
 
+/* a runtime's file as addresses have it: GHC says `./Shop/Cart.hs`, and where that begins isn't known */
+internal String8 plain_file(String8 file) {
+    while (Str8HasPrefix(file, Str8Lit("./")))
+        file = Str8Skip(file, 2);
+    return file;
+}
+
 /* a page's cell is of one chunk: its key says which, `...@ADDRESS`. Only if the box has it */
 internal b32 chunk_of_key(Look const *look, String8 key, u32 *its, u32 count) {
     usize at = Str8FindByteRev(key, '@');
@@ -57,16 +64,22 @@ void Links_Is(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
     for (u32 i = 0; i < line_count; i++)
         if (Str8Match(lines[i].id, id)) {
             HeapPlace const *at = lines[i].at;
-            file_say(o, b_true, at->file, at->line, last_name(at->in));
+            file_say(o, b_true, plain_file(at->file), at->line, last_name(at->in));
             return;
         }
     u32 *its, count = Map_ChunksIn(map, p, arena, id, &its);
     if (count && chunk_of_key(look, key, its, count))
         count = 1;
     CodePlace *places;
-    u32 said = count ? Code_Of(look, p, its, count, arena, &places) : 0;
-    for (u32 i = 0; i < said; i++)
-        file_say(o, !i, places[i].file, places[i].line, places[i].name);
+    /* a type first where it is declared, then where its objects come from */
+    TypeBox *types;
+    u32 type_count = Str8HasPrefix(id, Str8Lit("type/")) ? Types_DeclaredBoxes(map, p, arena, &types) : 0, said = 0;
+    for (u32 i = 0; i < type_count && !said; i++)
+        if (Str8Match(types[i].id, id))
+            file_say(o, !said++, types[i].at.file, types[i].at.line, types[i].at.name);
+    u32 from = count ? Code_Of(look, p, its, count, arena, &places) : 0;
+    for (u32 i = 0; i < from && said < CODE_PLACES; i++)
+        file_say(o, !said++, places[i].file, places[i].line, places[i].name);
     if (said)
         return;
     u32 before = 0, of_runtime = 0;
@@ -120,7 +133,7 @@ internal b32 runtime_lines(LineBox const *lines, u32 count, CodeLines const *of,
     String8 elsewhere = { 0 };
     for (u32 i = 0; i < count; i++) {
         HeapPlace const *at = lines[i].at;
-        if (!Code_SameFile(at->file, of->file))
+        if (!Code_SameFile(plain_file(at->file), of->file))
             continue;
         file = b_true;
         if (!of->name.size || !Str8Match(last_name(at->in), of->name))
@@ -133,7 +146,7 @@ internal b32 runtime_lines(LineBox const *lines, u32 count, CodeLines const *of,
     b32 moved = of->line0 && !named && elsewhere.size && !several;
     for (u32 i = 0; i < count; i++) {
         HeapPlace const *at = lines[i].at;
-        b32 here = Code_SameFile(at->file, of->file) &&
+        b32 here = Code_SameFile(plain_file(at->file), of->file) &&
                    (moved ? Str8Match(at->in, elsewhere)
                           : !of->line0 || (at->line >= of->line0 && at->line <= of->line1 &&
                                            (!named || Str8Match(last_name(at->in), of->name))));
@@ -148,6 +161,32 @@ internal b32 runtime_lines(LineBox const *lines, u32 count, CodeLines const *of,
     return file;
 }
 
+/* the boxes of types that are declared there: into `boxes`, their ids. How many */
+internal u32 types_there(TypeBox const *types, u32 count, CodeLines const *of, Arena *arena, String8 **boxes,
+                         b32 *moved) {
+    b32 named = b_false, several = b_false;
+    CodePlace const *elsewhere = 0;
+    for (u32 i = 0; i < count && of->name.size; i++) {
+        CodePlace const *at = &types[i].at;
+        if (!Str8Match(at->name, of->name) || !Code_SameFile(at->file, of->file))
+            continue;
+        named = named || (at->line >= of->line0 && at->line <= of->line1);
+        several = several || (elsewhere && elsewhere->line != at->line);
+        elsewhere = at;
+    }
+    *moved = of->line0 && elsewhere && !named && !several;
+    *boxes = PushArray(arena, String8, count + 1);
+    u32 n = 0;
+    for (u32 i = 0; i < count; i++) {
+        CodePlace const *at = &types[i].at;
+        b32 there = !of->line0 || (at->line >= of->line0 && at->line <= of->line1);
+        if (Code_SameFile(at->file, of->file) &&
+            (*moved || (named && of->line0) ? Str8Match(at->name, of->name) && (*moved || there) : there))
+            (*boxes)[n++] = types[i].id;
+    }
+    return n;
+}
+
 void Links_Where(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
     Look const *look = Map_LookOf(map);
     usize more_at = OutString(o).size;
@@ -156,11 +195,19 @@ void Links_Where(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
     Boxes to = { .o = o, .most = (u32)Min(most, (u64)BOXES_MOST) };
     LineBox *lines;
     u32 line_count = Types_LineBoxes(map, arena, &lines);
+    TypeBox *types;
+    u32 type_count = Types_DeclaredBoxes(map, p, arena, &types);
     for (u32 n = 0; look && body.size && n < CODE_PLACES; n++) {
         CodeLines of;
         ArenaTemp t = ScratchGet(&arena, 1);
         if (lines_asked(t.arena, Str8Eat(&body, '\n'), &of)) {
             b32 any = b_false, file = runtime_lines(lines, line_count, &of, n, &to, &any);
+            String8 *declared;
+            b32 moved;
+            u32 declared_count = types_there(types, type_count, &of, t.arena, &declared, &moved);
+            for (u32 i = 0; i < declared_count; i++)
+                box_say(&to, n, declared[i], 1, b_false, moved);
+            any = any || declared_count;
             CodeFrom from;
             Code_From(look, p, &of, t.arena, &from);
             if (from.any) {
@@ -172,10 +219,16 @@ void Links_Where(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
                 }
                 BoxShare *boxes;
                 u32 count = Map_Shares(map, p, t.arena, here, through, &boxes);
-                for (u32 i = 0; i < count; i++)
+                for (u32 i = 0; i < count; i++) {
+                    b32 said = b_false;
+                    for (u32 k = 0; k < declared_count && !said; k++)
+                        said = Str8Match(declared[k], boxes[i].id);
+                    if (said)
+                        continue;
                     box_say(&to, n, boxes[i].id,
                             (f64)(boxes[i].here + boxes[i].through) / (f64)Max(boxes[i].bytes, 1ull), !boxes[i].here,
                             from.moved);
+                }
                 any = any || count;
             }
             if (!any && (file || from.any || from.known.file)) {
@@ -196,11 +249,14 @@ void Links_Paths(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
     Look const *look = Map_LookOf(map);
     u32 count = 0, most = (u32)Min(Str8ToU64(Str8Trim(body), 10), (u64)PATHS_MOST);
     String8 *files = look ? Code_Files(look, p, arena, &count) : 0;
-    OutF(o, "%u", count);
+    String8 const *named;
+    u32 more = Types_FilesNamed(map, &named), all = count + more;
+    OutF(o, "%u", all);
     /* (some from all over the list, if there are more) */
-    u32 said = Min(most, count);
+    u32 said = Min(most, all);
     for (u32 i = 0; i < said; i++) {
+        u32 at = (u32)((u64)i * all / said);
         OutStr(o, Str8Lit("\n"));
-        OutField(o, files[(u64)i * count / said]);
+        OutField(o, at < count ? files[at] : plain_file(named[at - count]));
     }
 }

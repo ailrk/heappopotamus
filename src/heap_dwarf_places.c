@@ -122,6 +122,18 @@ internal String8 last_name(DwFile const *df, i64 fn) {
     return without_made_for(name, 0);
 }
 
+b32 Dw_DeclaredPlace(Proc *p, DwFile *df, i64 i, CodePlace *out) {
+    *out = (CodePlace){ 0 };
+    Die const *d = i >= 0 ? &df->dies[i] : 0;
+    Unit const *unit = d && d->decl_line ? Dw_UnitOf(df, d->off) : 0;
+    if (!unit)
+        return b_false;
+    out->file = file_of(lines_of(p, places_kept(p), Dw_State(p), df, unit, b_false), d->decl_file);
+    out->line = d->decl_line;
+    out->name = d->name.size && is_letter(d->name.str[0]) ? without_made_for(d->name, 0) : Str8(0, 0);
+    return out->file.size > 0;
+}
+
 /* the name of the function at fn, or of the one around it */
 internal String8 function_name(DwFile *df, i64 fn) {
     /* of one without a name, the function around it: a function, or the module that is called as one, as `{closure#0}` is in. (A
@@ -361,22 +373,21 @@ internal int text_cmp(void const *a, void const *b, void *ctx) {
 String8 *Dwarf_SourceFiles(Proc *p, Mappings maps, Arena *arena, u32 *count) {
     DwState *s = Dw_State(p);
     PlacesKept *kept = places_kept(p);
-    own_root(p, kept, s, maps); /* (so that the program itself is read) */
-    for (u32 i = 0; i < maps.count; i++)
-        if (maps.maps[i].inode && maps.maps[i].executable)
-            Dw_File(p, s, maps.maps[i].path);
     ArenaTemp t = ScratchGet(&arena, 1);
     u32 all = 0, n = 0;
     for (u32 way = 0; way < 2; way++) {
         String8 *out = way ? PushArray(t.arena, String8, all + 1) : 0;
-        for (u32 f = 0; f < s->file_count; f++)
-            for (u32 u = 0; u < s->files[f].unit_count; u++) {
-                UnitLines *lines = lines_of(p, kept, s, &s->files[f], &s->files[f].units[u], b_false);
+        for (u32 m = 0; m < maps.count; m++) {
+            b32 code = maps.maps[m].inode && maps.maps[m].executable;
+            DwFile *df = code ? Dw_File(p, s, maps.maps[m].path) : 0;
+            for (u32 u = 0; df && u < df->unit_count; u++) {
+                UnitLines *lines = lines_of(p, kept, s, df, &df->units[u], b_false);
                 all += way ? 0 : lines->file_count;
                 for (u32 i = 0; way && i < lines->file_count; i++)
                     if (lines->files[i].size)
                         out[n++] = lines->files[i];
             }
+        }
         if (!way)
             continue;
         Sort(out, n, sizeof(*out), text_cmp, 0);

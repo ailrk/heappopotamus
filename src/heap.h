@@ -870,6 +870,12 @@ typedef struct {
 void Dwarf_Lines(Proc *p, Mappings maps, CodeLines const *of, CodeKnown *out);
 /* the files that places may name, each once, by name */
 String8 *Dwarf_SourceFiles(Proc *p, Mappings maps, Arena *arena, u32 *count);
+/* where the types are declared that have objects, of those whose debug info says it. How many */
+typedef struct {
+    String8 key; /* HeapType.key */
+    CodePlace at;
+} TypeDeclared;
+u32 Dwarf_HeapDeclared(DwHeap const *heap, Arena *arena, TypeDeclared **out);
 
 /* a frame's canonical address, where it ends (its caller's begins there), from its frame pointer: fixed by the
  * machine, or by its file's unwind tables. pc: where the function is, in the call it waits for. false: not said */
@@ -1256,6 +1262,14 @@ typedef struct {
     HeapPlace const *at;
 } LineBox;
 u32 Types_LineBoxes(Map *map, Arena *arena, LineBox **out);
+/* by type: the types' boxes, and where each is declared, as far as debug info says it */
+typedef struct {
+    String8 id;
+    CodePlace at;
+} TypeBox;
+u32 Types_DeclaredBoxes(Map *map, Proc *p, Arena *arena, TypeBox **out);
+/* the files that a runtime has named so far as those its objects are made in: only ever more */
+u32 Types_FilesNamed(Map const *map, String8 const **out);
 /* the boxes right under the program's in the last build (call sites, or regions and mappings): their
  * ids, their names as the map shows them and their kinds; how many */
 u32 Map_Tops(Map *map, Arena *arena, String8 **ids, String8 **names, String8 **kinds);

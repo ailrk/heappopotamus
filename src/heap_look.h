@@ -234,6 +234,7 @@ u32 Source_Places(TypeSource const *s, Arena *arena, String8 key, u32 max, HeapP
 /* what debug info answers for are chunks, and a type of it is some of those: their indexes in the look, by address. 0: it is a
  * runtime's */
 u32 Source_Chunks(TypeSource const *s, Look const *look, Arena *arena, String8 key, u32 **out);
+u32 Source_Declared(TypeSource const *s, Arena *arena, TypeDeclared **out); /* debug info's: where its types are */
 b32 Source_ObjectAt(TypeSource const *s, Arena *arena, u64 addr, HeapObject *out); /* the same: whose the address is */
 /* As Runtime.objects_at, of a runtime or of debug info (which names no field and knows of no life): for what is only to be named.
  * At most RUNTIME_ADDRS. What isn't known is empty. false: of none can anything be said now */

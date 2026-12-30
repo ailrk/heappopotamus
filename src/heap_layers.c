@@ -186,8 +186,9 @@ void Map_RootTabs(Map const *map, Out *o) {
          map->halts ? "\\n" TAB_HALT "\\t1\\t\\ttint" : "");
 }
 
-void Map_RootPaths(Out *o, Look const *look) {
-    u64 mark = Code_FilesMark(look->maps);
+void Map_RootPaths(Map const *map, Out *o, Look const *look) {
+    String8 const *named;
+    u64 mark = Code_FilesMark(look, Types_FilesNamed(map, &named));
     if (mark)
         OutF(o, "a\t.\tpaths\t%llx\n", (unsigned long long)mark);
 }
@@ -503,7 +504,7 @@ void Layers_Say(Map *map, Build *b, Out *o, TNode const *nodes, u32 node_count, 
         }
     }
     Map_RootTabs(map, o);
-    Map_RootPaths(o, look);
+    Map_RootPaths(map, o, look);
     OutF(o,
          "a\t.\tlayer-ran:memory\t%u\na\t.\tlayer-ran:age\t%u\na\t.\tlayer-ran:growing\t%u\na\t.\tlayer-ran:spread\t%"
          "u\n",

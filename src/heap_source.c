@@ -155,6 +155,10 @@ u32 Source_Chunks(TypeSource const *s, Look const *look, Arena *arena, String8 k
     return kept;
 }
 
+u32 Source_Declared(TypeSource const *s, Arena *arena, TypeDeclared **out) {
+    return s->rt ? 0 : Dwarf_HeapDeclared(&s->debug, arena, out);
+}
+
 b32 Source_ObjectAt(TypeSource const *s, Arena *arena, u64 addr, HeapObject *out) {
     return !s->rt && Dwarf_HeapObjectAt(&s->debug, arena, addr, out);
 }

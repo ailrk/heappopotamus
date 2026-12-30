@@ -30,6 +30,7 @@ typedef struct {
 void Code_From(Look const *look, Proc *p, CodeLines const *of, Arena *arena, CodeFrom *out);
 CodeBy Code_ChunkBy(Look const *look, CodeFrom const *from, u32 chunk);
 b32 Code_SameFile(String8 a, String8 b);
-/* the files that places may name, each once, by name; and a number that is another whenever they are: found without reading them */
+/* the files that places may name, each once, by name; and a number that is another whenever they are, found without reading them.
+ * named: so many more a runtime has named */
 String8 *Code_Files(Look const *look, Proc *p, Arena *arena, u32 *count);
-u64 Code_FilesMark(Mappings maps);
+u64 Code_FilesMark(Look const *look, u32 named);

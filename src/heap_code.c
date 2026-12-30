@@ -6,7 +6,8 @@
 #define _GNU_SOURCE
 #include "heap_code.h"
 
-#define DEEP 256 /* places of one stack: its frames, each with what was put into it */
+#define TAP_NAME Str8Lit("libheappopotamus")
+#define DEEP     256 /* places of one stack: its frames, each with what was put into it */
 
 /* a place on a stack */
 typedef struct {
@@ -18,8 +19,7 @@ typedef struct {
 internal b32 is_tap(Look const *look, Proc *p, u64 pc) {
     String8 path;
     u64 vaddr;
-    return Proc_FileAddress(p, look->maps, pc, &path, &vaddr) &&
-           Str8HasPrefix(Str8PathBase(path), Str8Lit("libheappopotamus"));
+    return Proc_FileAddress(p, look->maps, pc, &path, &vaddr) && Str8HasPrefix(Str8PathBase(path), TAP_NAME);
 }
 
 /* the places of a stack, from the allocator out; at most DEEP */
@@ -174,16 +174,31 @@ b32 Code_SameFile(String8 a, String8 b) {
     return Dwarf_SameFile(a, b);
 }
 
-String8 *Code_Files(Look const *look, Proc *p, Arena *arena, u32 *count) {
-    return Dwarf_SourceFiles(p, look->maps, arena, count);
+/* a file of the program with code in it; heappopotamus' own isn't */
+internal b32 has_code(Mapping const *m) {
+    return m->inode && m->executable && !Str8HasPrefix(Str8PathBase(m->path), TAP_NAME);
 }
 
-u64 Code_FilesMark(Mappings maps) {
+String8 *Code_Files(Look const *look, Proc *p, Arena *arena, u32 *count) {
+    Mappings maps = { .maps = PushArray(arena, Mapping, look->maps.count + 1) };
+    for (u32 i = 0; i < look->maps.count; i++) {
+        Mapping const *m = &look->maps.maps[i];
+        b32 again = !has_code(m);
+        for (u32 k = 0; k < maps.count && !again; k++)
+            again = maps.maps[k].inode == m->inode && Str8Match(maps.maps[k].path, m->path);
+        if (!again)
+            maps.maps[maps.count++] = *m;
+    }
+    return Dwarf_SourceFiles(p, maps, arena, count);
+}
+
+u64 Code_FilesMark(Look const *look, u32 named) {
     /* (in whatever order they lie, and a file only once however often it is mapped) */
-    u64 mark = 0;
+    Mappings maps = look->maps;
+    u64 mark = named * 0xd6e8feb86659fd93ull;
     for (u32 i = 0; i < maps.count; i++) {
         Mapping const *m = &maps.maps[i];
-        b32 again = !m->inode || !m->executable;
+        b32 again = !has_code(m);
         for (u32 k = 0; k < i && !again; k++)
             again = maps.maps[k].executable && maps.maps[k].inode == m->inode && Str8Match(maps.maps[k].path, m->path);
         mark += again ? 0 : Str8Hash(m->path) ^ (m->inode * 0x9e3779b97f4a7c15ull);

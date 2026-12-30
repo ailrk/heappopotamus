@@ -548,6 +548,21 @@ u32 Dwarf_HeapValues(DwHeap const *heap, Arena *arena, String8 key, u64 skip, u3
     return count;
 }
 
+u32 Dwarf_HeapDeclared(DwHeap const *heap, Arena *arena, TypeDeclared **out) {
+    Census *c = heap_kept(heap->p)->done;
+    DwState *s = Dw_State(heap->p);
+    u32 count = 0;
+    *out = PushArray(arena, TypeDeclared, c ? c->kind_count + 1 : 1);
+    for (u32 k = 0; c && k < c->kind_count; k++) {
+        Kind const *is = &c->kinds[k];
+        CodePlace at;
+        if (is->count && !is->row &&
+            Dw_DeclaredPlace(heap->p, &s->files[is->file], c->trees[is->file].die_of[is->type], &at))
+            (*out)[count++] = (TypeDeclared){ .key = Str8Copy(arena, is->key), .at = at };
+    }
+    return count;
+}
+
 u32 Dwarf_HeapChunks(DwHeap const *heap, Arena *arena, String8 key, u32 **out) {
     Census *c = heap_kept(heap->p)->done;
     u32 kind = c ? kind_by_key(c, key) : NO_KIND, name = NO_KIND, count = 0;

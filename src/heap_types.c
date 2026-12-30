@@ -98,6 +98,7 @@ typedef struct {
     b32 lost;       /* it wasn't among them */
 } Followed;
 
+#define FILES_NAMED 4096
 typedef struct TypesKept {
     Arena *said_in[2]; /* the last answer, and the one before */
     u32 cur;
@@ -154,8 +155,10 @@ typedef struct TypesKept {
     u64 split[OPEN_TYPES];        /* the types (their keys' hash) that showed thousands at the last build */
     ObjectRow page[OBJECTS_ROWS]; /* the last page of objects */
     u32 page_count;
-    u64 page_of;               /* its type's id and its number, hashed */
-    f64 own_scale;             /* how much bigger the program's own boxes are drawn */
+    u64 page_of;    /* its type's id and its number, hashed */
+    f64 own_scale;  /* how much bigger the program's own boxes are drawn */
+    String8 *files; /* that all_made ever named, at most FILES_NAMED */
+    u32 file_count;
     PlacesKept made, all_made; /* of the type somebody looks at; and of all of them, for the map by call site */
     /* by call site: the lines, and C's call sites, as rows of their own (is.key: its box's id; is.module: the box it is
      * in), so that each keeps its place and its size as a type does */
@@ -2080,6 +2083,48 @@ u32 Types_LineBoxes(Map *map, Arena *arena, LineBox **out) {
     return n;
 }
 
+u32 Types_DeclaredBoxes(Map *map, Proc *p, Arena *arena, TypeBox **out) {
+    Build const *b = &map->builds[map->cur];
+    TypesKept *k = map->types;
+    TypeSource from;
+    TypeDeclared *all;
+    *out = 0;
+    ArenaTemp t = ScratchGet(&arena, 1);
+    b32 can = k && b->by_type && b->look && k->answered && k->of_malloc && p && Source_Of(b->look, p, t.arena, &from);
+    u32 count = can ? Source_Declared(&from, t.arena, &all) : 0, n = 0;
+    *out = PushArray(arena, TypeBox, count + 1);
+    for (u32 i = 0; i < count; i++) {
+        u64 hash = Str8Hash(all[i].key);
+        u32 row = row_known(k, hash) ? *row_slot(k, hash) - 1 : ~0u,
+            node = row < b->row_count ? b->node_of_row[row] : 0;
+        /* (a small one may be in a box with others) */
+        if (node && Str8HasPrefix(b->tree[node].id, Str8Lit("type/")))
+            (*out)[n++] = (TypeBox){ b->tree[node].id, all[i].at };
+    }
+    ScratchRelease(t);
+    return n;
+}
+
+u32 Types_FilesNamed(Map const *map, String8 const **out) {
+    *out = map->types ? map->types->files : 0;
+    return map->types ? map->types->file_count : 0;
+}
+
+/* those that are named now, beside the ones before */
+internal void files_named(Map *map, TypesKept *k) {
+    for (u32 i = 0; i < k->all_made.count; i++) {
+        HeapPlace const *at = &k->all_made.places[i];
+        b32 known = !at->line || !at->file.size || k->file_count == FILES_NAMED;
+        for (u32 f = k->file_count; f-- > 0 && !known;)
+            known = Str8Match(k->files[f], at->file);
+        if (known)
+            continue;
+        if (!k->files)
+            k->files = PushArray(map->keep, String8, FILES_NAMED);
+        k->files[k->file_count++] = Str8Copy(map->keep, at->file);
+    }
+}
+
 b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by_site) {
     u64 t0 = Map_Clock();
     TypesKept *k = types_kept(map);
@@ -2102,8 +2147,11 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
     if (k->answered) {
         TypeSource from;
         if (by_site && memory->live && look->alive && Source_Of(look, memory->live, aside.arena, &from))
-            if (places_ask(&k->all_made, &from, Str8(0, 0), LINES_ASKED) && k->said.counted)
-                places_weigh(k);
+            if (places_ask(&k->all_made, &from, Str8(0, 0), LINES_ASKED)) {
+                files_named(map, k);
+                if (k->said.counted)
+                    places_weigh(k);
+            }
         tree_make(map, &tree, k, item_of_row, by_site ? look : 0);
         own_bigger(k, &tree);
         parts_make(b, k);
@@ -2507,7 +2555,7 @@ b32 Types_Build(Map *map, Look *look, Memory *memory, Visible const *vis, b32 by
         OutStr(&o, Str8Lit("a\t.\tlayer-about:growing\tWhat gained bytes and kept them. Not known yet: watched "
                            "for under five seconds.\n"));
     Map_RootTabs(map, &o);
-    Map_RootPaths(&o, look);
+    Map_RootPaths(map, &o, look);
     OutF(&o, "a\t.\tlayer-ran:memory\t%u\na\t.\tlayer-ran:growing\t%u\n", said_memory, said_growing);
     if (said_spread) {
         OutStr(&o, Str8Lit(LAYER_SPREAD));

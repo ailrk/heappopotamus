@@ -82,6 +82,7 @@ expect("nothing asked", s.where()[0] == "0" and not s.where()[1])
 files = s.ask("paths", "2000").split(NL)
 expect("the files it may name", source in files[1:] and int(files[0]) == len(files) - 1, files[:4])
 few = s.ask("paths", "3").split(NL)
+expect("none of heappopotamus' own", not any("heap_tap" in f or "/tap" in f for f in files), files[:4])
 expect("a few of them", few[0] == files[0] and len(few) == 1 + min(3, int(files[0])), few)
 
 for grain in ("address", "type", "shape", "site"):
@@ -95,6 +96,11 @@ for grain in ("address", "type", "shape", "site"):
     if grain == "type":
         expect("the type that the line makes, all of it", any(s.nodes.get(r[2], "").startswith("Leaf") and float(r[3]) > 0.8 for r in boxes), rows[:6])
     if grain == "type":
+        leaf = boxes[-1][2]
+        expect("a type is where it is declared, and then where it is made", s.is_(leaf)[0] == ["file", source, str(at["type"]), str(at["type"]), "Leaf"] and len(s.is_(leaf)) > 1, s.is_(leaf)[:2])
+        for asked, words in [((at["type"], at["type"] + 2, "Leaf"), ()), ((at["type"], at["type"]), ()), ((1, 3, "Leaf"), ("moved",))]:
+            more, rows = s.where(asked)
+            expect(f"a type's declaration {asked}", ["at", "0", leaf, "1", *words] in rows and all(r[2].startswith("type/Leaf/") for r in rows), rows[:4])  # (and Leaf[])
         s.ask("grain", "site" + T + boxes[-1][2])
         s.look()
         expect("a C++ type chosen is marked by call site", "site-my_memory" in s.lit, sorted(s.lit)[-3:])

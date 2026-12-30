@@ -314,7 +314,7 @@ u8 *Map_LitChunks(Map const *map, Arena *arena, Look const *look); /* of each ch
 void Lit_Say(Out *o, String8 id, u64 lit, u64 bytes);              /* so many of its bytes are; none: nothing */
 void Map_RootTabs(Map const *map, Out *o);                         /* the program's own box: its tabs */
 /* and that its files' paths may not be this machine's (`paths`), with a word that is another when they are others */
-void Map_RootPaths(Out *o, Look const *look);
+void Map_RootPaths(Map const *map, Out *o, Look const *look);
 
 /* ---- by type (heap_types.c) ---- */
 

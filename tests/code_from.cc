@@ -6,7 +6,7 @@
 #define APART __attribute__((noinline))
 #define PUT   inline __attribute__((always_inline))
 
-struct Leaf {
+struct Leaf { // at: type
     long a[3];
 };
 struct Hub {
