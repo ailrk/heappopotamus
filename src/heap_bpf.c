@@ -130,7 +130,7 @@ internal int on_event(void *ctx, void *data, size_t size) {
     }
     TapEvent *t = &b->batch[b->batched++];
     MemZero(t, sizeof(*t));
-    t->kind = e->kind;
+    t->kind = e->kind | (e->waits ? TAP_WAITS : 0);
     t->nframes = Min(e->nframes, (u32)Min(FRAMES, TAP_FRAMES));
     t->addr = e->addr;
     t->size = e->size;

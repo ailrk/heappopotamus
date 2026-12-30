@@ -4,9 +4,11 @@
 
 /* the last blocks that were freed, and by whom: so many are remembered while When_FreedTwice is asked. A power of two */
 #define FREED_KEPT (1u << 16)
+#define FREED_WAYS 4 /* each has so many places, and the one longest there makes room */
 
 typedef struct {
     u64 addr, era; /* in the same as When.era, or it is forgotten */
+    u64 nth;       /* When.frees then */
     Stack by;
 } Freed;
 
@@ -16,7 +18,7 @@ typedef struct {
     u64 addr, most, live;
     u64 high;   /* When_MoreLive: so many were told, or are no matter */
     b32 over;   /* When_Freed: it was, */
-    b32 missed; /* in a call that was over, and that wasn't told yet */
+    b32 missed; /* in a call that didn't stand, and that wasn't told yet. When_FreedTwice: When.gone is that */
     b32 seen_only;
 } Cond;
 
@@ -29,9 +31,12 @@ struct When {
     u64 sizes[TAP_ASK_SIZES]; /* all sizes the paths are of */
     u32 size_count;
     b32 any_size;
-    Freed *freed;       /* by address: each new one in the place of the one before */
+    Freed *freed;       /* by address (freed_places) */
     Arena *freed_arena; /* its own, as it goes from one When to the next */
-    u64 era;            /* one more each time that all of it is forgotten (When_Forget) */
+    WhenMet gone;       /* freed twice, in a call that didn't stand: the first that wasn't told yet */
+    u64 frees;          /* so many went into `freed` */
+    b32 anew; /* it was asked for before, too: a call that didn't wait was made while the tap was asked anew */
+    u64 era;  /* one more each time that all of it is forgotten (When_Forget) */
 };
 
 internal u64 mixed(u64 h, u64 x) {
@@ -194,8 +199,22 @@ void When_Remembers(When *w, When *before) {
     w->freed_arena = before->freed_arena;
     w->freed = before->freed;
     w->era = before->era;
+    w->frees = before->frees;
     before->freed_arena = arena;
     before->freed = freed;
+    /* one that wasn't told yet is told by this one */
+    b32 missed = b_false;
+    for (u32 i = 0; i < before->count; i++)
+        missed = missed || (before->conds[i].kind == When_FreedTwice && before->conds[i].missed);
+    for (u32 i = 0; i < w->count; i++) {
+        if (w->conds[i].kind != When_FreedTwice)
+            continue;
+        w->conds[i].missed = missed;
+        w->gone = before->gone;
+        w->gone.cond = i;
+        w->gone.tag = w->conds[i].tag;
+    }
+    w->anew = b_true;
 }
 
 void When_Forget(When *w) {
@@ -220,12 +239,29 @@ void When_There(When *w, Stack const *stack, u64 size) {
             w->conds[i].live++;
 }
 
-internal Freed *freed_slot(When const *w, u64 addr) {
-    return &w->freed[mixed(0, addr) & (FREED_KEPT - 1)];
+internal Freed *freed_places(When const *w, u64 addr) {
+    return &w->freed[mixed(0, addr) & (FREED_KEPT - FREED_WAYS)];
 }
-internal b32 is_freed(When const *w, u64 addr) {
-    Freed const *f = freed_slot(w, addr);
-    return f->addr == addr && f->era == w->era;
+/* what is known of this block, freed and not given out since; 0: nothing */
+internal Freed *freed_at(When const *w, u64 addr) {
+    Freed *f = w->freed ? freed_places(w, addr) : 0;
+    for (u32 i = 0; f && i < FREED_WAYS; i++)
+        if (f[i].addr == addr && f[i].era == w->era)
+            return &f[i];
+    return 0;
+}
+internal void freed_put(When *w, u64 addr, Stack const *by) {
+    Freed *places = freed_places(w, addr), *to = freed_at(w, addr);
+    for (u32 i = 0; !to && i < FREED_WAYS; i++)
+        if (!places[i].addr || places[i].era != w->era)
+            to = &places[i];
+    if (!to) {
+        to = places;
+        for (u32 i = 1; i < FREED_WAYS; i++)
+            if (places[i].nth < to->nth)
+                to = &places[i];
+    }
+    *to = (Freed){ addr, w->era, ++w->frees, *by };
 }
 
 /* the first that is met is told; the others go on counting */
@@ -241,7 +277,7 @@ internal void met_by(When const *w, u32 cond, u64 addr, u64 size, Stack const *s
     *any = b_true;
 }
 
-b32 When_Alloc(When *w, u64 addr, u64 size, b32 stands, Stack const *stack, WhenMet *met) {
+b32 When_Alloc(When *w, u64 addr, u64 size, WhenCall call, Stack const *stack, WhenMet *met) {
     b32 any = b_false;
     for (u32 i = 0; i < w->count; i++) {
         Cond *c = &w->conds[i];
@@ -249,42 +285,55 @@ b32 When_Alloc(When *w, u64 addr, u64 size, b32 stands, Stack const *stack, When
             continue;
         c->live++;
         /* (`high` is what was told: the next that can be halted in is told of the limit, too) */
-        if (!stands || (c->kind == When_MoreLive && c->live <= c->high))
+        if (call != Call_Stands || (c->kind == When_MoreLive && c->live <= c->high))
             continue;
         c->high = c->live;
         met_by(w, i, addr, size, stack, met, &any);
     }
     /* (given out anew: whoever frees it now frees this one) */
-    if (w->freed && is_freed(w, addr))
-        freed_slot(w, addr)->addr = 0;
+    Freed *was = freed_at(w, addr);
+    if (was)
+        was->addr = 0;
     return any;
 }
 
-b32 When_Free(When *w, u64 addr, b32 stands, Stack const *by, Stack const *made, u64 size, WhenMet *met) {
+internal void freed_before(When const *w, u64 addr, WhenMet *met) {
+    Freed const *was = freed_at(w, addr);
+    if (!was)
+        return;
+    met->freed_before = b_true;
+    met->before = was->by;
+}
+
+b32 When_Free(When *w, u64 addr, WhenCall call, Stack const *by, Stack const *made, u64 size, WhenMet *met) {
     b32 any = b_false;
     for (u32 i = 0; i < w->count; i++) {
         Cond *c = &w->conds[i];
         if (c->kind == When_MoreLive && made && c->live && of_paths(w, i, made, size)) {
             c->live--;
         } else if (c->kind == When_Freed && !c->over && made && c->addr == addr) {
-            if (stands)
+            if (call == Call_Stands)
                 met_by(w, i, addr, size, by, met, &any);
             else
                 c->missed = b_true;
             c->over = b_true;
-        } else if (c->kind == When_FreedTwice && stands && !made && (!c->seen_only || is_freed(w, addr))) {
-            met_by(w, i, addr, 0, by, met, &any);
+        } else if (c->kind == When_FreedTwice && !made && (!c->seen_only || freed_at(w, addr))) {
+            if (call == Call_Stands) {
+                met_by(w, i, addr, 0, by, met, &any);
+            } else if ((call == Call_GaveUp || w->anew) && !c->missed) {
+                b32 one = b_false;
+                met_by(w, i, addr, 0, by, &w->gone, &one);
+                freed_before(w, addr, &w->gone);
+                c->missed = b_true;
+            }
         }
     }
     if (!w->freed)
         return any;
-    Freed *f = freed_slot(w, addr);
-    if (any && met->kind == When_FreedTwice && is_freed(w, addr)) {
-        met->freed_before = b_true;
-        met->before = f->by;
-    }
+    if (any && met->kind == When_FreedTwice)
+        freed_before(w, addr, met);
     if (made)
-        *f = (Freed){ addr, w->era, *by };
+        freed_put(w, addr, by);
     return any;
 }
 
@@ -292,13 +341,16 @@ void When_Miss(When *w, u32 cond) {
     w->conds[cond].over = w->conds[cond].missed = b_true;
 }
 
-b32 When_Missed(When *w, u32 *tag) {
-    for (u32 i = 0; i < w->count; i++)
-        if (w->conds[i].missed) {
-            w->conds[i].missed = b_false;
-            *tag = w->conds[i].tag;
-            return b_true;
-        }
+b32 When_Missed(When *w, WhenMet *met) {
+    for (u32 i = 0; i < w->count; i++) {
+        Cond *c = &w->conds[i];
+        if (!c->missed)
+            continue;
+        c->missed = b_false;
+        *met = c->kind == When_FreedTwice ? w->gone
+                                          : (WhenMet){ .cond = i, .tag = c->tag, .kind = c->kind, .addr = c->addr };
+        return b_true;
+    }
     return b_false;
 }
 

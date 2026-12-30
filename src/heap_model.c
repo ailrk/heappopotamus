@@ -349,6 +349,7 @@ internal void model_take(Model *m, TapEvent *e) {
         return;
     }
     st->events++;
+    WhenCall call = !m->passed ? Call_Stands : e->kind & TAP_WAITS ? Call_GaveUp : Call_Over;
     if (kind == Tap_Map || kind == Tap_Unmap || kind == Tap_Brk) {
         Stack s = { 0 };
         s.nframes = Min(e->nframes, (u32)TAP_FRAMES);
@@ -401,7 +402,7 @@ internal void model_take(Model *m, TapEvent *e) {
         }
         chunks_put(&m->chunks, c);
         WhenMet met;
-        if (m->when && When_Alloc(m->when, c.addr, c.size, !m->passed, &s, &met))
+        if (m->when && When_Alloc(m->when, c.addr, c.size, call, &s, &met))
             model_halt(m, &met);
         st->allocs++;
         st->live++;
@@ -413,7 +414,7 @@ internal void model_take(Model *m, TapEvent *e) {
             Stack here = { .nframes = Min(e->nframes, (u32)TAP_FRAMES) };
             MemCopy(here.frames, e->frames, here.nframes * sizeof(u64));
             Stack const *made = there ? &m->stacks.stacks[there->stack] : 0;
-            if (When_Free(m->when, e->addr, !m->passed, &here, made, there ? there->size : 0, &met) && !m->halted) {
+            if (When_Free(m->when, e->addr, call, &here, made, there ? there->size : 0, &met) && !m->halted) {
                 model_halt(m, &met);
                 m->to_free = there ? e->addr : 0;
             }
@@ -612,9 +613,9 @@ b32 Model_CanHalt(Model *m) {
     return (m->ring && m->threaded) || m->ask;
 }
 
-b32 Model_Missed(Model *m, u32 *tag) {
+b32 Model_Missed(Model *m, WhenMet *met) {
     pthread_mutex_lock(&m->lock);
-    b32 missed = m->when && When_Missed(m->when, tag);
+    b32 missed = m->when && When_Missed(m->when, met);
     pthread_mutex_unlock(&m->lock);
     return missed;
 }

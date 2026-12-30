@@ -41,6 +41,9 @@ Stack Halts_Calls(Look const *look, Proc *p, Stack const *stack);
  * not known. gdb: the command that goes on from here in gdb; empty: there is none */
 void Map_HaltPage(Map *map, Proc *p, Arena *arena, HaltRow const *rows, u32 count, String8 why, Stack const *stack,
                   Stack const *before, String8 gdb, String8 *text, String8 *spans);
+/* a block was freed twice, and the program couldn't be halted at it (Model_Missed): that in a sentence, with who freed it. look: 0 if
+ * there is none */
+String8 Map_FreedTwice(Look const *look, Proc *p, WhenMet const *gone, Arena *arena);
 
 /* what a chunk is of, as the program calls it (heap_page_panel.c); empty: nobody knows */
 String8 Map_ChunkType(Map *map, Proc *p, Arena *arena, u64 addr);
