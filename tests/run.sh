@@ -1686,6 +1686,9 @@ if ${CC:-cc} -g -O1 -fPIC -shared "$PWD/toys/halt_lines_lib.c" -o "$t/halt_lines
         if ${CXX:-c++} -g -std=c++17 -w $how "$PWD/toys/halt_lines.cc" -o "$t/halt_lines" -ldl 2>> "$t/halt_lines.log"; then
             out=$(timeout 200 python3 tests/halt_lines.py "$hp" "$t/halt_lines" "$PWD/toys/halt_lines.cc" "$t/halt_lines.so" "$PWD/toys/halt_lines_lib.c" 2>&1)
             check "halt at a line ($how): in the call that is nearest there, and nowhere else; its signs come and go ($out)" '[ -z "$out" ]'
+            # (what a wrapper starts in its place has the tap as it was: as many callers are kept, too)
+            out=$(timeout 200 python3 tests/halt_lines.py "$hp" "$t/halt_lines" "$PWD/toys/halt_lines.cc" "$t/halt_lines.so" "$PWD/toys/halt_lines_lib.c" "$(command -v env)" 2>&1)
+            check "halt at a line ($how): and so in a program that a wrapper started in its place ($out)" '[ -z "$out" ]'
         else
             skip "halt at a line ($how): no C++ compiler for it: $(tail -1 "$t/halt_lines.log")"
         fi

@@ -333,6 +333,7 @@ typedef struct {
     b32 met_paused;   /* the window has */
     b32 met_in_gdb;   /* gdb had the program already */
     u32 met_tid;      /* by this thread */
+    b32 untapped;     /* it became another program (exec) that the tap isn't in: nothing of it can be waited for */
     b32 lines_have;   /* the program's code has lines: it can be halted at one. Found of these files (Code_FilesMark) */
     u64 lines_of;
     u64 signs;        /* what was said of offers and signs at lines last, as a number (signs_say) */
@@ -1144,7 +1145,8 @@ internal String8 signs_say(Session *s, Arena *arena) {
     Out o = OutMake();
     /* (which files the code is of is asked again when others are mapped) */
     String8 const *unused;
-    u64 files = s->halts && s->look && s->look->alive ? Code_FilesMark(s->look, Types_FilesNamed(s->map, &unused)) : 0;
+    b32 can = s->halts && s->look && s->look->alive && !s->look->held && !s->untapped;
+    u64 files = can ? Code_FilesMark(s->look, Types_FilesNamed(s->map, &unused)) : 0;
     if (files && files != s->lines_of) {
         s->lines_have = Code_AsksMalloc(s->look, Code_Memory(s->look, s->proc));
         s->lines_of = files;
@@ -1197,7 +1199,7 @@ internal void serve_do(Session *s, Arena *arena, String8 body, Out *o) {
     b32 done = b_false, halt = Str8Match(word, Str8Lit("halt"));
     if (!halt && !Str8Match(word, Str8Lit("unhalt")))
         message = Str8Lit("heappopotamus doesn't offer that");
-    else if (!s->halts || !s->look || !s->look->alive)
+    else if (!s->halts || !s->look || !s->look->alive || s->look->held || s->untapped)
         message = Str8Lit("there is no program that could be halted");
     else if (!Links_Lines(arena, Str8Eat(&body, '\n'), &at))
         message = Str8Lit("that is no line of a file");
@@ -1480,7 +1482,8 @@ internal void another_say(Session *s) {
     if (along && s->another_chosen)
         say(s, Str8Lit("."),
             Str8Lit("the program started another in its place (exec): the map is that one's from here on"));
-    if (!along && !s->bpf)
+    s->untapped = !along && !s->bpf;
+    if (s->untapped)
         say(s, Str8Lit("."),
             Str8Lit("the program started another in its place (exec), and what that one gets from malloc is not seen: "
                     "heappopotamus isn't sure to get into it unharmed (it is linked statically, say, or runs with more "

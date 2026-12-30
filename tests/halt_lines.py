@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""halt_lines.py HEAPPOPOTAMUS PROGRAM SOURCE LIBRARY LIBRARY_SOURCE: a program halted at lines of its code, over the protocol as lopan
+"""halt_lines.py HEAPPOPOTAMUS PROGRAM SOURCE LIBRARY LIBRARY_SOURCE [WRAPPER]: a program (started by WRAPPER in its place: env) that is halted at lines of its code, over the protocol as lopan
 speaks it: `do halt` and `do unhalt`, what is offered, the signs (toys/halt_lines.cc). Prints what isn't so"""
 import os, re, subprocess, sys, tempfile, time
 
-hp, program, source, library, library_source = sys.argv[1:]
+hp, program, source, library, library_source, *wrapper = sys.argv[1:]
 T, NL = "\t", "\n"
 at = {}
 for file in (source, library_source):
@@ -106,7 +106,7 @@ def tried(what, line, last=None, name="", file=source, at_line=None, secs=3):
 
 
 ask("hello", "3")
-ask("open", T.join([program, "site", library, go]))
+ask("open", T.join([*wrapper, "site", program, library, go] if wrapper else [program, "site", library, go]))
 for _ in range(100):
     look()
     if any(k.startswith("offer:") for k in root):
@@ -193,6 +193,15 @@ on()
 
 ran = [halts(0.5)]
 expect("it runs on when all are taken away", ran == [""], ran)
+
+# and nothing is offered of a program that has ended
+do("halt", at["never"])
+os.kill(int(re.search(r"pid (\d+)", " ".join(said))[1]) if re.search(r"pid (\d+)", " ".join(said)) else 0, 15)
+for _ in range(20):
+    look()
+    time.sleep(0.05)
+expect("ended: no offer and no sign", not any(k.startswith(("offer:", "mark:")) for k in root), root)
+expect("ended: it can't be halted", do("halt", at["one"])[0] == 0)
 p.stdin.close()
 p.wait(20)
 print("; ".join(wrong), end="")

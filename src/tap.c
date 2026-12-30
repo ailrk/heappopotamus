@@ -553,6 +553,17 @@ internal int start(char const *path, char const *by_name, char *const argv[], ch
     return by_name ? execvpe(by_name, argv, envp) : (int)syscall(SYS_execve, path, argv, envp);
 }
 
+/* where it ends */
+internal char *number_put(char *to, u32 n) {
+    char digits[12];
+    u32 k = 0;
+    for (; n || !k; n /= 10)
+        digits[k++] = (char)('0' + n % 10);
+    while (k)
+        *to++ = digits[--k];
+    return to;
+}
+
 /* The start of another program, with the variables that it is given and two of ours, which the tap takes out again there. If it
  * fails so, it is tried as it was asked for: what comes with ours may have been too much for the system */
 internal int start_another(char const *path, char const *by_name, char *const argv[], char *const envp[]) {
@@ -569,7 +580,7 @@ internal int start_another(char const *path, char const *by_name, char *const ar
     char **env = (char **)syscall(SYS_mmap, 0, room, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (env == MAP_FAILED)
         return start(path, by_name, argv, envp);
-    char *preload = (char *)(env + n + 3), ring[64], digits[12], *to = ring;
+    char *preload = (char *)(env + n + 3), ring[64], *to = ring;
     memcpy(preload, "LD_PRELOAD=", 11);
     memcpy(preload + 11, g_tap, mine);
     if (more) {
@@ -578,15 +589,11 @@ internal int start_another(char const *path, char const *by_name, char *const ar
     }
     memcpy(to, "HEAPPOPOTAMUS_FD=", 17);
     to += 17;
-    u32 k = 0;
-    for (int left = g_fd; left || !k; left /= 10)
-        digits[k++] = (char)('0' + left % 10);
-    while (k)
-        *to++ = digits[--k];
+    to = number_put(to, (u32)g_fd);
     *to++ = ',';
-    *to++ = g_hold ? '1' : '0';
+    to = number_put(to, g_hold);
     *to++ = ',';
-    *to++ = (char)('0' + g_frames);
+    to = number_put(to, g_frames);
     *to = 0;
     u32 count = 0;
     for (u32 i = 0; i < n; i++)
