@@ -80,7 +80,7 @@ def heappopotamus_plain_error():
     try:
         before = gdb.parameter("style error-prefix")
         gdb.execute("set style error-prefix")
-    except (gdb.error, RuntimeError):
+    except (gdb.error, RuntimeError, UnicodeError): # (the sign is no ASCII: where that is all there is, gdb doesn't print it)
         return
     def again():
         gdb.events.before_prompt.disconnect(again)
