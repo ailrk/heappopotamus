@@ -5,6 +5,8 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 ## Unreleased
 
+## 0.6.0
+
 ### New
 
 - **Halt a program at what happens in its memory**: when more than so many of a type or
