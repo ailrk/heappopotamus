@@ -99,12 +99,14 @@ void Links_Is(Map *map, Proc *p, Arena *arena, String8 body, Out *o) {
         before += !c->allocator && c->born_ns == BORN_BEFORE;
     }
     OutStr(o, Str8Lit("none\t"));
-    b32 of_chunks = Str8HasPrefix(id, Str8Lit("type/")) || Str8HasPrefix(id, Str8Lit("site-"));
-    OutStr(o, !count && of_chunks   ? Str8Lit("nothing of it is known to be alive now")
-              : !count              ? Str8Lit("no one place in the source is known of this")
-              : of_runtime == count ? Str8Lit("which line made it isn't known here")
-              : before == count     ? Str8Lit("it was there before heappopotamus looked")
-                                    : Str8Lit("no line is known: built without debug info"));
+    /* (no chunk is known in a runtime's type, however many objects it has: that says nothing of their being alive) */
+    b32 type = Str8HasPrefix(id, Str8Lit("type/")), runtimes = type && Types_OfRuntime(map);
+    b32 of_chunks = type || Str8HasPrefix(id, Str8Lit("site-"));
+    OutStr(o, !count && of_chunks && !runtimes ? Str8Lit("nothing of it is known to be alive now")
+              : !count && !runtimes            ? Str8Lit("no one place in the source is known of this")
+              : of_runtime == count            ? Str8Lit("which line made it isn't known here")
+              : before == count                ? Str8Lit("it was there before heappopotamus looked")
+                                               : Str8Lit("no line is known: built without debug info"));
 }
 
 void Links_LinesSay(Out *o, CodeLines const *at) {

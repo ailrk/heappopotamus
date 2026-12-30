@@ -2141,6 +2141,10 @@ u32 Types_FilesNamed(Map const *map, String8 const **out) {
     return map->types ? map->types->file_count : 0;
 }
 
+b32 Types_OfRuntime(Map *map) {
+    return map->types && map->builds[map->cur].by_type && !map->types->of_malloc;
+}
+
 b32 Types_IsFile(String8 named) {
     return named.size && named.str[0] != '<';
 }

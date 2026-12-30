@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """links_lines.py HEAPPOPOTAMUS NAMED PROGRAM [ARG...]: where a runtime says the lines that made its objects: each line's box is that line
 (`is`), and the line leads to it (`where`); the files are said without `.` and `..`, and what is no file isn't said to be one. NAMED: such
-an address there must be, `END-OF-PATH:LINE`. Prints what isn't so"""
+an address there must be, `END-OF-PATH:LINE`. By type, no box that has objects is said to have none alive. Prints what isn't so"""
 import os, re, subprocess, sys, tempfile, time
 
 hp, named, *program = sys.argv[1:]
@@ -45,6 +45,20 @@ for f in lines:
 wrong += [f"among the files: {f}" for f in files if odd(f)]
 if not any(s.endswith(named) for s in said):
     wrong.append(f"nothing at {named}: {said[:5]}")
+ask("grain", "type")
+types = []
+for _ in range(20):
+    time.sleep(0.7)
+    ask("refresh", NL + T.join(["0", "0", "30000", "30000", "2", "", "150"]))
+    types = [f for f in (l.split(T) for l in ask("index-delta", "0")) if f[0] == "n" and f[1].startswith("type/")]
+    if len(types) > 3:
+        break
+for f in types:
+    is_ = ask("is", f[1])[0]
+    if "alive" in is_ or not is_.startswith(("file" + T, "none" + T)):
+        wrong.append(f"{f[7]}: {is_}")
+if len(types) < 4:
+    wrong.append(f"by type only {len(types)} boxes")
 p.stdin.close()
 p.wait(20)
 print("; ".join(wrong)[:900], end="")
