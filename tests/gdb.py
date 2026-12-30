@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""gdb.py HEAPPOPOTAMUS CACHE ORDERS [CASE]: from the map into gdb (`heappopotamus gdb PID`), as the tab `halt when` gives the command: from a halt it
+"""gdb.py HEAPPOPOTAMUS CACHE ORDERS [CASE...]: from the map into gdb (`heappopotamus gdb PID`), as the tab `halt when` gives the command: from a halt it
 stands in the very call, from a block and out of a pause wherever the program is, the block is $block with its type, and when gdb ends, however
-that happens, the program goes on. CACHE: toys/cache.c, ORDERS: tests/gdb.cc, built with -g. Prints what is wrong; exits 1 if anything is."""
+that happens, the program goes on. CACHE: toys/cache.c, ORDERS: tests/gdb.cc, built with -g.
+The case attached_to is only run when named: a program attached to lets nobody in (HEAPPOPOTAMUS needs the rights to attach). Prints what is wrong; exits 1 if anything is."""
 import atexit, os, re, shutil, signal, subprocess, sys, tempfile, time
 
 hp, cache, orders = sys.argv[1:4]
@@ -33,10 +34,11 @@ def runs(pid, s=5):
     return good == 10
 
 class Source:
-    def __init__(self, program, grain, *args):
+    def __init__(self, program, grain, *args, pid=0):
         self.p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.view = ["0", "0", "30000", "30000", "1", "", ""]
-        self.pid = int(re.search(r"\(pid (\d+)\)", self.ask("open", T.join([program, grain, *args])))[1])
+        said = self.ask("open", T.join([program, grain, *args]))
+        self.pid = pid or int(re.search(r"\(pid (\d+)\)", said)[1])
         self.look("can-halt")
         time.sleep(0.5)
 
@@ -134,6 +136,11 @@ try:
 except OSError:
     pass
 guarded = scope == 1 and os.geteuid() != 0
+
+def ring_of(pid):
+    """by which the program can be asked to let somebody in: the tap's"""
+    files = [f"/proc/{pid}/fd/{n}" for n in os.listdir(f"/proc/{pid}/fd")]
+    return next((f for f in files if "heappopotamus-ring" in os.readlink(f)), "")
 
 def refused(pid):
     said = subprocess.run(["gdb", "-nx", "-q", "-batch", "-p", str(pid)], capture_output=True, text=True, env=env)
@@ -250,7 +257,7 @@ def killed_early():
     s.look("paused halt")
     expect("the command was killed before gdb came: it goes on", runs(s.pid), states(s.pid))
     # the stop comes only when the command has given up and gone
-    ring = next(f for f in (f"/proc/{s.pid}/fd/{n}" for n in os.listdir(f"/proc/{s.pid}/fd")) if "heappopotamus-ring" in os.readlink(f))
+    ring = ring_of(s.pid)
     os.kill(s.pid, signal.SIGSTOP)
     with open(ring, "r+b") as f:
         f.seek(232) # (TapRing.left)
@@ -285,7 +292,42 @@ def cannot():
     expect("one that isn't there", "no program" in say("999999999").stderr)
     expect("no number", say("me").returncode == 2)
 
-for case in (from_halt, from_block, killed_early, from_new, cannot):
-    if not only or case.__name__ in only:
+def attached_to():
+    """what the README says of a program attached to: nobody is let into it, asked or not, whatever heappopotamus does with it"""
+    its = subprocess.Popen([cache], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    atexit.register(its.kill)
+    time.sleep(0.5)
+    if guarded:
+        expect("before it is attached to, no gdb may in", refused(its.pid))
+    s = Source(str(its.pid), "site", pid=its.pid)
+    def closed(when):
+        expect(f"{when}: it has no ring to ask by", not ring_of(its.pid))
+        got = subprocess.run([hp, "gdb", str(its.pid)], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
+        expect(f"{when}: the command says that it isn't for it", got.returncode == 1 and "gdb -p" in got.stderr, got)
+        if guarded:
+            expect(f"{when}: no gdb may in", refused(its.pid))
+    end = time.time() + 20
+    while not any(n[1].startswith("site-entry_new") for n in s.nodes()) and time.time() < end:
+        s.look()
+        time.sleep(0.2)
+    site = next((n[1] for n in s.nodes() if n[1].startswith("site-entry_new")), "site-entry_new")
+    expect("attached to", s.tab(site)[1], s.told[:5])
+    closed("attached to")
+    s.set(site, 0, "yes")
+    s.until_halt()
+    s.set(site, 0, "no")
+    s.look("paused halt")
+    expect("halted, no gdb is offered", "gdb" not in s.tab(site)[0], s.tab(site)[0])
+    closed("halted")
+    s.look()
+    s.look()
+    expect("it goes on", runs(its.pid), states(its.pid))
+    closed("after a halt")
+    s.end()
+    closed("after heappopotamus")
+    expect("and it runs on", runs(its.pid), states(its.pid))
+
+for case in (from_halt, from_block, killed_early, from_new, cannot, attached_to):
+    if case.__name__ in only or (not only and case != attached_to):
         case()
 sys.exit(1 if wrong else 0)

@@ -2387,6 +2387,12 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
     elif command -v python3 > /dev/null && [ -x "$t/cache" ] && [ -x "$t/twice" ]; then
         out=$(timeout -s INT 400 python3 tests/halts.py "$att" "$t/cache" attached 2>&1 || echo "it ended with $?")
         check "attach: halted at what happens in memory, too ($out)" '[ -z "$out" ]'
+        if command -v gdb > /dev/null; then
+            out=$(timeout -s INT 200 python3 tests/gdb.py "$att" "$t/cache" - cannot attached_to 2>&1 || echo " it ended with $?")
+            check "attach: no debugger is let into a program attached to, asked or not; and the rights to attach aren't taken for gdb's ($out)" '[ -z "$out" ]'
+        else
+            skip "attach: that no debugger is let in (no gdb)"
+        fi
         out=$(timeout -s INT 120 python3 tests/again.py "$att" "$t/twice" attached 2>&1 || echo " it ended with $?")
         check "attach: what is freed twice is met, and what the C library enters again is one call ($out)" '[ -z "$out" ]'
     else
