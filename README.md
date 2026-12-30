@@ -345,9 +345,13 @@ C++ or Rust. In Python or Java gdb shows the interpreter.
   program goes on, also if gdb was killed.
 - **Who may attach**: most systems let gdb attach only to a program that it
   started. So the program itself lets this one gdb in, at its next `malloc`
-  or `free`, and the kernel forgets that when gdb has gone. Nobody is let in
-  unless asked for; but any program of yours could ask as this command does.
-  A program that allocates nothing for 5 s can't let it in, and that is said;
+  or `free`, and the kernel forgets that when gdb has gone.
+- **What that opens**: while a program that you opened with heappopotamus is on
+  the map, any other program running as you could have itself let in the same
+  way, and then read and change everything in it. Without heappopotamus the
+  system forbids that. It ends when that other program ends. A program that you
+  attached to is never opened up like this.
+- A program that allocates nothing for 5 s can't let gdb in, and that is said;
   `sudo heappopotamus gdb PID` goes without. Where
   `/proc/sys/kernel/yama/ptrace_scope` is 2 or 3, only that or nothing does.
 - While gdb has the program, a pause can't halt it, and values can be changed

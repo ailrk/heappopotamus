@@ -193,10 +193,12 @@ internal TapRing *ring_of(Arena *arena, i32 pid, b32 *exists) {
     return 0;
 }
 
-/* may gdb attach to any program of the user's, without being let in? */
+/* May gdb attach to any program of the user's, without being let in? (What counts is what a program we start has: the rights that
+ * `just caps` gives are this file's, and stay with it) */
 internal b32 may_attach(Arena *arena, u32 *scope) {
     *scope = (u32)Str8ToU64(Str8Trim(proc_text(arena, Str8Lit("/proc/sys/kernel/yama/ptrace_scope"))), 10);
-    u64 caps = Str8ToU64(status_field(proc_text(arena, Str8Lit("/proc/self/status")), Str8Lit("\nCapEff:")), 16);
+    String8 hands_on = geteuid() == 0 ? Str8Lit("\nCapBnd:") : Str8Lit("\nCapAmb:");
+    u64 caps = Str8ToU64(status_field(proc_text(arena, Str8Lit("/proc/self/status")), hands_on), 16);
     return !*scope || (*scope < 3 && (caps >> CAP_SYS_PTRACE & 1));
 }
 
