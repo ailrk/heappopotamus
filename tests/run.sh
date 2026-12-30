@@ -1328,6 +1328,25 @@ if command -v python3 > /dev/null; then
         *) check "held: from a stack beside malloc's own, too, and a freed block there holds nothing ($out)" '[ -z "$out" ]' ;;
         esac
     fi
+    # who called: the tap's own way of finding that (src/tap_walk.c) against backtrace, from where it is easily lost
+    mkdir -p "$t/both" && cp -r "$hp" "$dist/runtimes" "$t/both/"
+    case $(uname -m) in aarch64) taphead=arch_arm64.tap.h ;; *) taphead=arch_x86_64.tap.h ;; esac
+    if NIX_DONT_SET_RPATH=1 ${CC:-cc} -O2 -g -fPIC -shared -fvisibility=hidden -ftls-model=initial-exec -DTAP_BOTH_WAYS \
+        -DARCH_TAP_HEAD="\"$taphead\"" src/tap.c src/tap_walk.c -o "$t/both/libheappopotamus.so" 2> "$t/both.err" &&
+        for size in 1200 2400; do
+            ${CC:-cc} -O1 -fno-stack-protector -fomit-frame-pointer -fPIC -shared -DSIZE=$size toys/callers_lib.c -o "$t/both/$size.so" 2>> "$t/both.err" || break
+        done && mv "$t/both/1200.so" "$t/both/one.so" && mv "$t/both/2400.so" "$t/both/two.so"; then
+        for how in "-O0" "-O2 -fomit-frame-pointer" "-O2 -fno-omit-frame-pointer"; do
+            if ${CXX:-c++} -std=c++17 $how -g -w -pthread toys/callers.cpp -o "$t/both/callers" -ldl 2>> "$t/both.err"; then
+                out=$(python3 tests/callers.py "$t/both/heappopotamus" "$t/both/callers" "$t/both" 2>&1)
+                check "callers: found by the tap's rules as backtrace finds them, whatever the stack ($how) ($out)" '[ -z "$out" ]'
+            else
+                skip "callers: no C++ compiler, or it doesn't build ($how): $(tail -1 "$t/both.err")"
+            fi
+        done
+    else
+        check "callers: the tap that goes both ways builds ($(tail -3 "$t/both.err"))" false
+    fi
     # the map's own layers: memory, age, growing, on the toy whose doings are known
     out=$(python3 tests/layers.py "$hp" "$toy" 2>&1)
     check "layers: memory by the bytes, age by the birth, growing only where it grows ($out)" '[ -z "$out" ]'

@@ -42,8 +42,8 @@
 #include <stddef.h>
 
 #define TAP_MAGIC   0x74707068u /* "hppt" */
-#define TAP_VERSION 6
-#define TAP_FRAMES  8 /* return addresses kept per event: the tap's own first */
+#define TAP_VERSION 7
+#define TAP_FRAMES  12 /* return addresses kept per event: the program's own call first */
 
 enum {
     Tap_Alloc = 1, /* addr, size: a chunk was given out */

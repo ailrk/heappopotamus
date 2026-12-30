@@ -18,15 +18,15 @@
  * The environment:
  *   HEAPPOPOTAMUS_FD      `FD,HOLD`: the ring (a memfd heappopotamus made); without it the tap does nothing. HOLD 1: when the
  *                         program ends, wait there to be looked at, until killed. From a tap to the next `FD,HOLD,FRAMES`
- *   HEAPPOPOTAMUS_FRAMES  return addresses kept per call: 0 to 8 (default 8). 0: only the caller's,
- *                         which costs next to nothing; more walk the stack (backtrace), about a microsecond
+ *   HEAPPOPOTAMUS_FRAMES  return addresses kept per call: 0 to 12 (default 12). 0: only the program's own call,
+ *                         which costs next to nothing; more walk the stack (tap_walk.c)
  */
 
 #define _GNU_SOURCE
 #include "tap.h"
+#include "tap_walk.h"
 
 #include <elf.h>
-#include <execinfo.h>
 #include <fcntl.h>
 #include <link.h>
 #include <linux/futex.h>
@@ -46,8 +46,6 @@
 #include <stdint.h>
 #include <sys/syscall.h>
 #include <sys/xattr.h>
-
-#include ARCH_TAP_HEAD /* what differs by the machine: arch_x86_64.tap.h or arch_arm64.tap.h */
 
 extern void *__libc_malloc(size_t size);
 extern void __libc_free(void *ptr);
@@ -136,9 +134,8 @@ __attribute__((noinline)) internal b32 stand(TapRing *r, u64 until, b32 mine) {
     return reads;
 }
 
-/* One call, into the ring. `caller` is the return address in the program,
- * for when the stack is not walked. */
-__attribute__((noinline)) internal void tap_record(u32 kind, void *addr, u64 size, void *caller) {
+/* One call, into the ring */
+__attribute__((noinline)) internal void tap_record(u32 kind, void *addr, u64 size, TapCaller caller) {
     TapRing *r = g_ring;
     if (!r || t_busy || !addr)
         return;
@@ -149,17 +146,8 @@ __attribute__((noinline)) internal void tap_record(u32 kind, void *addr, u64 siz
         return;
     }
 
-    u64 frames[TAP_FRAMES];
-    u32 n = 0;
-    if (g_frames > 0) {
-        void *raw[TAP_FRAMES];
-        n = wide_stack((u64)__builtin_frame_address(0), frames, g_frames);
-        int got = n ? 0 : backtrace(raw, (int)g_frames);
-        for (int i = 0; i < got; i++)
-            frames[n++] = (u64)raw[i];
-    } else {
-        frames[n++] = (u64)caller;
-    }
+    u64 frames[TAP_FRAMES] = { caller.pc };
+    u32 n = g_frames ? Tap_Walk(&caller, frames, g_frames) : 1;
 
     u64 i = __atomic_fetch_add(&r->head, 1, __ATOMIC_RELAXED);
     /* full: wait for the reader, unless it has stopped beating */
@@ -312,17 +300,14 @@ __attribute__((constructor)) internal void tap_start(void) {
     }
     pthread_atfork(0, 0, tap_forked);
 
-    /* backtrace loads libgcc_s the first time, which allocates; done here,
-     * before any lock of the program's could be held around a malloc */
     if (g_frames > 0) {
-        void *one[2];
         t_busy = b_true;
-        backtrace(one, 2);
+        Tap_WalkStart();
         t_busy = b_false;
     }
     g_ring = r;
     if (before) {
-        tap_record(Tap_Another, r, 0, 0);
+        tap_record(Tap_Another, r, 0, TAP_CALLER());
         __atomic_fetch_add(&r->others, 1, __ATOMIC_RELEASE);
     }
 }
@@ -339,25 +324,24 @@ __attribute__((destructor)) internal void tap_end(void) {
 
 EXPORT void *malloc(size_t size) {
     void *p = __libc_malloc(size);
-    tap_record(Tap_Alloc, p, size, __builtin_return_address(0));
+    tap_record(Tap_Alloc, p, size, TAP_CALLER());
     return p;
 }
 
 EXPORT void free(void *ptr) {
     if (!ptr)
         return;
-    tap_record(Tap_Free, ptr, 0, __builtin_return_address(0));
+    tap_record(Tap_Free, ptr, 0, TAP_CALLER());
     __libc_free(ptr);
 }
 
 EXPORT void *calloc(size_t n, size_t size) {
     void *p = __libc_calloc(n, size);
-    tap_record(Tap_Alloc, p, (u64)n * size, __builtin_return_address(0));
+    tap_record(Tap_Alloc, p, (u64)n * size, TAP_CALLER());
     return p;
 }
 
-EXPORT void *realloc(void *ptr, size_t size) {
-    void *caller = __builtin_return_address(0);
+internal void *size_again(void *ptr, size_t size, TapCaller caller) {
     if (!ptr) {
         void *p = __libc_malloc(size);
         tap_record(Tap_Alloc, p, size, caller);
@@ -372,23 +356,27 @@ EXPORT void *realloc(void *ptr, size_t size) {
     return p;
 }
 
+EXPORT void *realloc(void *ptr, size_t size) {
+    return size_again(ptr, size, TAP_CALLER());
+}
+
 EXPORT void *reallocarray(void *ptr, size_t n, size_t size) {
     if (size && n > (size_t)-1 / size) {
         errno = ENOMEM;
         return 0;
     }
-    return realloc(ptr, n * size);
+    return size_again(ptr, n * size, TAP_CALLER());
 }
 
 EXPORT void *memalign(size_t align, size_t size) {
     void *p = __libc_memalign(align, size);
-    tap_record(Tap_Alloc, p, size, __builtin_return_address(0));
+    tap_record(Tap_Alloc, p, size, TAP_CALLER());
     return p;
 }
 
 EXPORT void *aligned_alloc(size_t align, size_t size) {
     void *p = __libc_memalign(align, size);
-    tap_record(Tap_Alloc, p, size, __builtin_return_address(0));
+    tap_record(Tap_Alloc, p, size, TAP_CALLER());
     return p;
 }
 
@@ -398,21 +386,21 @@ EXPORT int posix_memalign(void **out, size_t align, size_t size) {
     void *p = __libc_memalign(align, size);
     if (!p)
         return ENOMEM;
-    tap_record(Tap_Alloc, p, size, __builtin_return_address(0));
+    tap_record(Tap_Alloc, p, size, TAP_CALLER());
     *out = p;
     return 0;
 }
 
 EXPORT void *valloc(size_t size) {
     void *p = __libc_memalign((size_t)sysconf(_SC_PAGESIZE), size);
-    tap_record(Tap_Alloc, p, size, __builtin_return_address(0));
+    tap_record(Tap_Alloc, p, size, TAP_CALLER());
     return p;
 }
 
 EXPORT void *pvalloc(size_t size) {
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     void *p = __libc_memalign(page, (size + page - 1) & ~(page - 1));
-    tap_record(Tap_Alloc, p, size, __builtin_return_address(0));
+    tap_record(Tap_Alloc, p, size, TAP_CALLER());
     return p;
 }
 
@@ -426,20 +414,20 @@ EXPORT void *pvalloc(size_t size) {
 EXPORT void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
     void *p = (void *)syscall(SYS_mmap, addr, len, prot, flags, fd, off);
     if (p != MAP_FAILED)
-        tap_record(Tap_Map, p, len, __builtin_return_address(0));
+        tap_record(Tap_Map, p, len, TAP_CALLER());
     return p;
 }
 
 EXPORT void *mmap64(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
     void *p = (void *)syscall(SYS_mmap, addr, len, prot, flags, fd, off);
     if (p != MAP_FAILED)
-        tap_record(Tap_Map, p, len, __builtin_return_address(0));
+        tap_record(Tap_Map, p, len, TAP_CALLER());
     return p;
 }
 
 EXPORT int munmap(void *addr, size_t len) {
     /* before it goes, as a free: the range is unmapped in the ring before it can be mapped again */
-    tap_record(Tap_Unmap, addr, len, __builtin_return_address(0));
+    tap_record(Tap_Unmap, addr, len, TAP_CALLER());
     return (int)syscall(SYS_munmap, addr, len);
 }
 
@@ -453,7 +441,7 @@ EXPORT void *mremap(void *old, size_t old_len, size_t new_len, int flags, ...) {
     }
     void *p = (void *)syscall(SYS_mremap, old, old_len, new_len, flags, want);
     if (p != MAP_FAILED) {
-        void *caller = __builtin_return_address(0);
+        TapCaller caller = TAP_CALLER();
         tap_record(Tap_Unmap, old, old_len, caller);
         tap_record(Tap_Map, p, new_len, caller);
     }
@@ -465,7 +453,7 @@ extern void *__sbrk(intptr_t increment);
 EXPORT void *sbrk(intptr_t increment) {
     void *was = __sbrk(increment);
     if (was != (void *)-1 && increment)
-        tap_record(Tap_Brk, (u8 *)was + increment, 0, __builtin_return_address(0));
+        tap_record(Tap_Brk, (u8 *)was + increment, 0, TAP_CALLER());
     return was;
 }
 
@@ -474,7 +462,7 @@ EXPORT int brk(void *addr) {
     void *now = __sbrk(0);
     if (now == (void *)-1 || __sbrk((u8 *)addr - (u8 *)now) == (void *)-1)
         return -1;
-    tap_record(Tap_Brk, addr, 0, __builtin_return_address(0));
+    tap_record(Tap_Brk, addr, 0, TAP_CALLER());
     return 0;
 }
 

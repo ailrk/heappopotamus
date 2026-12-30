@@ -53,7 +53,7 @@
 typedef unsigned long long u64;
 typedef unsigned int u32;
 
-#define FRAMES 8
+#define FRAMES 12
 
 enum {
     Alloc = 1,

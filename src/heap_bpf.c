@@ -37,7 +37,7 @@
 #include "heap_bpf_o.h"       /* dist/: the compiled probes, as a C array (just bpf) */
 #include "heap_bpf_waits_o.h" /* and those that can wait for our word, for kernels that have bpf_loop */
 
-#define FRAMES 8 /* heap_bpf.bpf.c's */
+#define FRAMES 12 /* heap_bpf.bpf.c's */
 /* a heap that can't be read just then is walked again after 1 ms, 2, 4 ... so long at most; if to stop it and walk takes no longer than that */
 #define AGAIN_MS      16
 #define AGAIN_WALK_MS 50

@@ -3,6 +3,16 @@
 #pragma once
 #include "base_types.h"
 
+/* the registers a frame is found by, as the unwind tables number them */
+#define DW_FP    6 /* rbp */
+#define DW_SP    7 /* rsp */
+#define DW_RA    16
+#define DW_SIGNS 0 /* return addresses are never signed */
+
+internal u64 unsigned_return(u64 address) {
+    return address;
+}
+
 /* a stack that backtrace can't walk, by other means: there is none known here (arch_arm64.tap.h) */
 internal u32 wide_stack(u64 at, u64 *frames, u32 cap) {
     (void)at, (void)frames, (void)cap;

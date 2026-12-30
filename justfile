@@ -130,7 +130,7 @@ caps:
 # nix's linker would have it: it takes the C library that the program has, never the one it was built with
 tap flags="-O2 -g":
     mkdir -p dist
-    NIX_DONT_SET_RPATH=1 {{cc}} {{warn}} {{flags}} -fPIC -shared -fvisibility=hidden -ftls-model=initial-exec -DARCH_TAP_HEAD='"{{taphead}}"' src/tap.c -o dist/libheappopotamus.so
+    NIX_DONT_SET_RPATH=1 {{cc}} {{warn}} {{flags}} -fPIC -shared -fvisibility=hidden -ftls-model=initial-exec -DARCH_TAP_HEAD='"{{taphead}}"' src/tap.c src/tap_walk.c -o dist/libheappopotamus.so
 
 # the program to look at, built so its functions have names -> dist/toy
 toy:
@@ -274,7 +274,7 @@ compdb: bpf
         echo '['
         sep=''
         for f in {{srcs}} tools/embed.c toys/toy.c; do entry "$f" ''; done
-        entry src/tap.c '"-fPIC", "-fvisibility=hidden", "-DARCH_TAP_HEAD=\"{{taphead}}\"",'
+        for f in src/tap.c src/tap_walk.c; do entry "$f" '"-fPIC", "-fvisibility=hidden", "-DARCH_TAP_HEAD=\"{{taphead}}\"",'; done
         for f in runtimes/*.c languages/*/*.c; do entry "$f" '"-fPIC", "-fvisibility=hidden",'; done
         # the probes, as `bpf` compiles them: for the BPF machine, GNU C (no -std), their own headers
         bpf='"-target", "bpf", "-D__TARGET_ARCH_{{bpfarch}}", "-DARCH_HEAD=\"{{bpfhead}}\"", "-I.", "-O2", "-g", "-Wall"'

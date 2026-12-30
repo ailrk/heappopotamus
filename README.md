@@ -1028,8 +1028,10 @@ field by field:
   goes back and an allocation after it came out, so an address is always
   freed in the ring before it is given out again, whichever threads did
   it. The memory still comes from glibc (`__libc_malloc`...). Each call
-  keeps up to 8 return addresses (`backtrace`, about a microsecond);
-  `HEAPPOPOTAMUS_FRAMES=0` keeps only the caller, for next to nothing.
+  keeps up to 12 return addresses: the way from one to the next is worked
+  out once for each place in the code (`src/tap_walk.c`), and where that
+  isn't simple, `backtrace` finds them. `HEAPPOPOTAMUS_FRAMES=0` keeps
+  only the caller, for next to nothing.
   It stands in for `mmap`, `munmap`, `mremap`, `brk` and `sbrk` too: what
   the program maps itself. malloc's own calls of them stay inside the C
   library and never reach the tap, so they are not counted twice.
@@ -1086,6 +1088,7 @@ plain Ubuntu build, the one releases use.
 src/
   base_*, os.h, os_*   lopan's base and OS layer, copied as they are (keep them so)
   tap.h, tap.c         the tap and its ring
+  tap_walk.c           who called: the return addresses of an allocation
   heap.h               an overview of the rest
   heap_proc.c          the program: starting it, its mappings, its memory, its symbols
   heap_model.c         the live chunks

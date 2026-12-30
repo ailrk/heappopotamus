@@ -7,6 +7,12 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+/* the registers a frame is found by, as the unwind tables number them */
+#define DW_FP    29 /* x29 */
+#define DW_SP    31
+#define DW_RA    30 /* x30 */
+#define DW_SIGNS 1  /* a return address may be signed */
+
 /* May 8 bytes be read there? The kernel is asked, by a call that does nothing else: it reads the set, then finds no such `how` */
 internal b32 is_readable(u64 at) {
     int kept = errno;
