@@ -27,7 +27,7 @@ int main(void) {
         return 1;
     Arena *arena = ArenaAlloc(MB(16));
     String8 error;
-    Proc *p = Proc_Attach(pid, arena, &error);
+    Proc *p = Proc_Attach(pid, 0, arena, &error);
     b32 alive = p && Proc_Alive(p);
     Proc_Stop(p);
     usleep(50000);

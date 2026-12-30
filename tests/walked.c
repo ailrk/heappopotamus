@@ -81,7 +81,7 @@ internal b32 one_wrong(b32 thread) {
     static Made made;
     Arena *arena = ArenaAlloc(GB(1));
     String8 error;
-    Proc *p = pid > 0 && read(ends[0], &made, sizeof(made)) == sizeof(made) ? Proc_Attach(pid, arena, &error) : 0;
+    Proc *p = pid > 0 && read(ends[0], &made, sizeof(made)) == sizeof(made) ? Proc_Attach(pid, 0, arena, &error) : 0;
     b32 wrong = !p;
     u32 alike = 0, freed = 0, forked = 0;
     if (p) {

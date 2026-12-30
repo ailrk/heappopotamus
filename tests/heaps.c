@@ -295,7 +295,7 @@ internal b32 looked_at(Kind kind, char const *want) {
     Arena *arena = ArenaAlloc(GB(8));
     String8 error;
     Proc *p = pid > 0 && read(ends[0], &whom, sizeof(whom)) == sizeof(whom) && whom > 0
-                  ? Proc_Attach(whom, arena, &error)
+                  ? Proc_Attach(whom, 0, arena, &error)
                   : 0;
     b32 wrong = !p;
     for (u32 times = kind == Come_And_Go || kind == Shrinks ? 15 : 1; p && times--;) {

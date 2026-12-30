@@ -623,7 +623,11 @@ Bpf *Bpf_Attach(Proc *p, Model *m, String8 const *files, u32 nfiles, Arena *aren
 
 b32 Bpf_Privileged(void) {
     ArenaTemp t = ScratchGet(0, 0);
-    b32 all = Str8FindSubstr(caps_in_effect(t.arena), Str8Lit("no")) == STR8_NOT_FOUND;
+    /* (in a user namespace, as a container without root has one, they are in effect and of no use: the kernel wants the machine's own,
+     * where every user is themselves) */
+    String8 users = Proc_FileText(t.arena, Str8Lit("/proc/self/uid_map"));
+    b32 all = Str8FindSubstr(users, Str8Lit("4294967295")) != STR8_NOT_FOUND &&
+              Str8FindSubstr(caps_in_effect(t.arena), Str8Lit("no")) == STR8_NOT_FOUND;
     ScratchRelease(t);
     return all;
 }

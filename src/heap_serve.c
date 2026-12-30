@@ -36,6 +36,7 @@
 #include "heap_links.h"
 #include "heap_look.h"
 #include "heap_memory.h"
+#include "heap_running.h"
 #include "heap_search.h"
 #include "heap_whose.h"
 
@@ -1346,6 +1347,21 @@ internal String8 log_path(Arena *arena, String8 program) {
     return Str8PathJoin(arena, dir, Str8F(arena, "%.*s.log", Str8Expand(Str8PathBase(program))));
 }
 
+#define PLACES_MOST 20
+#define STARTED     Str8Lit("--started")
+
+/* what could be opened now, a line each: NAME SAYS OPENS PLACE [ARG...]. None without the rights to attach: rows that can only fail */
+internal void places_text(Arena *arena, u32 most, Out *o) {
+    RunningProgram now[PLACES_MOST];
+    u32 count = Bpf_Privileged() ? Running_List(arena, Min(most, PLACES_MOST), now) : 0;
+    for (u32 i = 0; i < count; i++) {
+        OutField(o, now[i].name);
+        OutStr(o, Str8Lit("\t"));
+        OutField(o, now[i].says);
+        OutF(o, "\tattaches\t%d\t%.*s\t%llu\n", now[i].pid, Str8Expand(STARTED), (unsigned long long)now[i].started);
+    }
+}
+
 internal b32 session_open(Session *s, String8 what, String8 grain, String8 const *args, u32 nargs, Arena *arena,
                           String8 *error) {
     session_close(s);
@@ -1354,7 +1370,17 @@ internal b32 session_open(Session *s, String8 what, String8 grain, String8 const
     for (usize i = 0; i < what.size; i++)
         digits = digits && what.str[i] >= '0' && what.str[i] <= '9';
     if (digits) {
-        s->proc = Proc_Attach((i32)Str8ToU64(what, 10), s->arena, error);
+        /* (as the new tab's rows have it, places_text) */
+        BootTicks started = 0;
+        if (nargs && Str8Match(args[0], STARTED)) {
+            started = nargs == 2 ? Str8ToU64(args[1], 10) : 0;
+            if (!started) {
+                *error = Str8Lit(
+                    "--started wants when the process began, in ticks since the machine did, and nothing after it");
+                return b_false;
+            }
+        }
+        s->proc = Proc_Attach((i32)Str8ToU64(what, 10), started, s->arena, error);
         if (!s->proc)
             return b_false;
         struct timespec now;
@@ -2100,6 +2126,10 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
          * says only which protocol is spoken here and by whom; whether the numbers agree is the window's
          * to judge */
         OutF(o, "%u\theappopotamus " HEAP_VERSION, LOPAN_PROTOCOL);
+        return Str8Lit("ok");
+    }
+    if (Str8Match(word, Str8Lit("places"))) {
+        places_text(arena, (u32)Min(Str8ToU64(Str8Trim(body), 10), PLACES_MOST), o);
         return Str8Lit("ok");
     }
     if (Str8Match(word, Str8Lit("open"))) {

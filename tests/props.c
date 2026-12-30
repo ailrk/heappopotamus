@@ -15,6 +15,7 @@
 #include "heap_look.h"
 #include "heap_memory.h"
 #include "heap_rt.h"
+#include "heap_running.h"
 #include "heap_same.h"
 #include "heap_when.h"
 
@@ -1083,6 +1084,17 @@ internal b32 shape_is_linear(void) {
     return ok;
 }
 
+/* running MOST: the programs that could be attached to, NAME SAYS PID STARTED (tests/could_open.py) */
+internal void running(u32 most) {
+    Arena *arena = ArenaAlloc(GB(1));
+    RunningProgram *now = PushArray(arena, RunningProgram, most);
+    u32 count = Running_List(arena, most, now);
+    for (u32 i = 0; i < count; i++)
+        printf("%.*s\t%.*s\t%d\t%llu\n", Str8Expand(now[i].name), Str8Expand(now[i].says), now[i].pid,
+               (unsigned long long)now[i].started);
+    ArenaRelease(arena);
+}
+
 /* golden: one small made-up world, said whole at each grain, far out and with every chunk shown. Not
  * what is right (the properties say that), but that nothing changed which was not meant to: compared
  * with tests/golden/ by `just test`, written again by `just golden`, and the difference read */
@@ -1246,7 +1258,7 @@ internal b32 stands_unheard(void) {
         if (holder == 0) {
             Arena *arena = ArenaAlloc(MB(8));
             String8 error = { 0 };
-            Proc *p = Proc_Attach(target, arena, &error);
+            Proc *p = Proc_Attach(target, 0, arena, &error);
             b32 paused = p && Proc_Pause(p);
             (void)!write(stands[1], paused ? "y" : "n", 1);
             struct timespec ts = { 0, 100 * 1000000 };
@@ -1288,7 +1300,7 @@ internal b32 pause_in_pause(void) {
             pause();
     Arena *arena = ArenaAlloc(MB(8));
     String8 error = { 0 };
-    Proc *p = Proc_Attach(target, arena, &error);
+    Proc *p = Proc_Attach(target, 0, arena, &error);
     Halt *halt = Halt_Begin(target, 0, b_true, 10000, arena, &error);
     b32 paused = halt && Proc_Pause(p);
     char in = state_of(target);
@@ -1354,7 +1366,7 @@ internal b32 stop_is_kept(void) {
         close(ready[1]);
         Arena *arena = ArenaAlloc(MB(8));
         String8 error = { 0 };
-        Proc *p = Proc_Attach(target, arena, &error);
+        Proc *p = Proc_Attach(target, 0, arena, &error);
         if (p && Proc_Pause(p)) {
             /* (the plain one by SIGSTOP: a SIGTSTP is not obeyed in a process group without a shell
              * over it, which is how tests are often run) */
@@ -1733,7 +1745,7 @@ internal b32 sizes_are_bounded(void) {
             pause();
     Arena *arena = ArenaAlloc(GB(1)), *small = ArenaAlloc(KB(64));
     String8 error;
-    Proc *p = target > 0 ? Proc_Attach(target, arena, &error) : 0;
+    Proc *p = target > 0 ? Proc_Attach(target, 0, arena, &error) : 0;
     u8 *before = PushArray(small, u8, 64), *right = p ? Rt_ReadBytes(p, small, (u64)(usize)theirs, 4096) : 0;
     b32 ok = right && right[0] == 0xab && right[4095] == 0xab;
     usize pos = ArenaPos(small);
@@ -1861,6 +1873,10 @@ internal b32 same_is_same(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc > 2 && !strcmp(argv[1], "running")) {
+        running((u32)atoi(argv[2]));
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "golden")) {
         golden();
         return 0;

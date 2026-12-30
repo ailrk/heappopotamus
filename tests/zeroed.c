@@ -18,7 +18,7 @@ int main(void) {
             pause();
     Arena *arena = ArenaAlloc(MB(64));
     String8 error, path;
-    Proc *p = pid > 0 ? Proc_Attach(pid, arena, &error) : 0;
+    Proc *p = pid > 0 ? Proc_Attach(pid, 0, arena, &error) : 0;
     b32 wrong = !p;
     u64 at = (u64)(usize)&zeroed[sizeof(zeroed) / 2], vaddr;
     for (u32 named = 0; p && named < 2; named++) {

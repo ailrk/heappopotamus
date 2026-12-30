@@ -5,5 +5,6 @@
 
 #include "base_types.h"
 
-typedef u64 Addr; /* a place in the program's memory as it runs */
-typedef u64 Ms;   /* a time or a span, in milliseconds */
+typedef u64 Addr;      /* a place in the program's memory as it runs */
+typedef u64 Ms;        /* a time or a span, in milliseconds */
+typedef u64 BootTicks; /* a time, in the kernel's ticks since the machine began: when a process did (/proc/PID/stat) */

@@ -127,8 +127,17 @@ u32 Proc_SymbolsEnding(Proc *p, String8 suffix, u64 *out, u32 max);
 u32 Proc_SymbolsStarting(Proc *p, String8 prefix, String8 *names, u64 *addrs, u32 max);
 /* A program already running, by pid: not started, so not ended either
  * (Proc_Stop lets it be). Reading its memory needs CAP_SYS_PTRACE unless
- * ptrace_scope is 0. 0, with *error, if there is no such process. */
-Proc *Proc_Attach(i32 pid, Arena *arena, String8 *error);
+ * ptrace_scope is 0. 0, with *error, if there is no such process, or it isn't the one that began at `started` (0: whichever it is) */
+Proc *Proc_Attach(i32 pid, BootTicks started, Arena *arena, String8 *error);
+/* what the kernel says of any process, by its pid in digits; false: there is none such. (A signal's handler may ask) */
+typedef struct {
+    i32 parent;
+    char state;
+    BootTicks started;
+} ProcStat;
+b32 Proc_StatRead(char const *pid, ProcStat *out);
+/* a file of /proc, whole; empty: it can't be read. (They say that they are empty, and OS_FileRead believes it) */
+String8 Proc_FileText(Arena *arena, String8 path);
 /* started: killed and waited for, with all that it started; attached: let be. Then freed. One is started at a
  * time: whatever is younger than it, and ours, is taken for its. This and Proc_Alive are for the thread that
  * called Proc_Start, the first: they wait for that one's children */

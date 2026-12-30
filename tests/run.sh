@@ -1229,6 +1229,12 @@ if command -v python3 > /dev/null; then
 else
     skip "the folders a program belongs to (no python3)"
 fi
+if command -v python3 > /dev/null && [ -x dist/props ]; then
+    out=$(timeout 100 python3 tests/could_open.py "$hp" dist/props "${CC:-cc}" 2>&1)
+    check "serve: places: the user's programs that could be attached to, no command line in it, and only the one that was meant ($out)" '[ -z "$out" ]'
+else
+    skip "what could be opened (no python3, or no dist/props)"
+fi
 check "serve: the root is the program asked for (lopan opens it again with it, at another grain)" 'grep -aqF "$toy${tab}toy (pid" "$t/wire"'
 check "serve: the index comes" 'grep -aq "^lopan${tab}1$" "$t/wire"'
 check "serve: after a while, something changed, and a refresh says so" 'grep -aq "^1${tab}[0-9]*${tab}[0-9]*\(ok\)\?$" "$t/wire"'

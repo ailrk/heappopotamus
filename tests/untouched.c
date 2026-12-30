@@ -74,7 +74,7 @@ int main(void) {
     usleep(100000); /* (the thread waits by then) */
     Arena *arena = ArenaAlloc(GB(4));
     String8 error;
-    Proc *p = pid > 0 && had == sizeof(kept) ? Proc_Attach(pid, arena, &error) : 0;
+    Proc *p = pid > 0 && had == sizeof(kept) ? Proc_Attach(pid, 0, arena, &error) : 0;
     b32 wrong = !p;
     if (p) {
         u64 before = status_kb(pid, "VmPTE"), in_swap = 0;

@@ -16,7 +16,7 @@ search | Source_ Look_ Watch_ Map_ Types_ Dwarf_ Runtime_
 same when | Proc_ Model_ Bpf_ Source_ Look_ Watch_ Map_ Types_ Dwarf_ Dw_ Runtime_ Rt_
 source | Map_ Types_ Proc_ Model_ Dw_ Watch_
 halts | Map_ Dwarf_ Dw_ Bpf_
-folders | Model_ Bpf_ Source_ Look_ Watch_ Map_ Types_ Dw_ Runtime_
+folders running | Model_ Bpf_ Source_ Look_ Watch_ Map_ Types_ Dw_ Runtime_
 dwarf runtime | Look_ Watch_ Map_ Types_
 dwarf_read | Proc_ Look_ Watch_ Map_ Types_ Runtime_
 dwarf_types dwarf_find dwarf_pick dwarf_say dwarf_heap dwarf_census dwarf_makers dwarf_short dwarf_places lang | Look_ Watch_ Map_ Types_ Runtime_

@@ -129,13 +129,7 @@ internal u64 g_started_at;
 
 #define END_ALL_MS 800 /* no longer than this: lopan sends SIGKILL OS_STOP_MS / 2 after its SIGTERM */
 
-typedef struct {
-    i32 parent;
-    char state;
-    u64 started; /* in ticks since the boot */
-} ProcStat;
-
-internal b32 stat_read(char const *pid, ProcStat *out) {
+b32 Proc_StatRead(char const *pid, ProcStat *out) {
     char path[32] = "/proc/", text[1024];
     usize n = strlen(path);
     for (; *pid && n < sizeof(path) - 6; pid++)
@@ -188,7 +182,7 @@ internal u32 children_kill(u64 since) {
             struct entry *e = (struct entry *)(void *)(some + at);
             at += e->len;
             ProcStat st;
-            if (e->name[0] < '1' || e->name[0] > '9' || !stat_read(e->name, &st) || st.parent != self ||
+            if (e->name[0] < '1' || e->name[0] > '9' || !Proc_StatRead(e->name, &st) || st.parent != self ||
                 st.started < since)
                 continue;
             i32 pid = (i32)Str8ToU64(Str8C(e->name), 10);
@@ -365,7 +359,7 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
         return 0;
     }
     ProcStat began = { 0 };
-    stat_read(Str8CStr(t.arena, Str8F(t.arena, "%d", pid)), &began);
+    Proc_StatRead(Str8CStr(t.arena, Str8F(t.arena, "%d", pid)), &began);
     ScratchRelease(t);
     g_started_at = began.started;
     g_started_pid = began.started ? pid : 0;
@@ -386,8 +380,6 @@ Proc *Proc_Start(String8 *argv, u32 argc, String8 tap, String8 log, u64 ring_eve
     return p;
 }
 
-internal String8 proc_file(Arena *arena, String8 path);
-
 b32 Proc_Continue(Proc *p, String8 *error) {
     if (p->report_fd < 0)
         return b_true;
@@ -405,7 +397,7 @@ b32 Proc_Continue(Proc *p, String8 *error) {
     /* exec'd: wait until the C library is mapped (the loader has done its work), a second at most */
     for (u32 i = 0; i < 1000; i++) {
         ArenaTemp t = ScratchGet(0, 0);
-        String8 maps = proc_file(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid));
+        String8 maps = Proc_FileText(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid));
         b32 ready = Str8FindSubstr(maps, Str8Lit("/libc.so")) != STR8_NOT_FOUND || i > 200;
         ScratchRelease(t);
         if (ready)
@@ -577,8 +569,7 @@ String8 *Proc_FilesOf(String8 program, Arena *arena, u32 *count) {
     return files;
 }
 
-/* the first line of a file of /proc (they say they are empty: read until the end) */
-internal String8 proc_file(Arena *arena, String8 path) {
+String8 Proc_FileText(Arena *arena, String8 path) {
     int fd = open(Str8CStr(arena, path), O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return Str8(0, 0);
@@ -588,17 +579,22 @@ internal String8 proc_file(Arena *arena, String8 path) {
 }
 
 i32 Proc_Child(Proc *p, Arena *arena, String8 *name) {
-    String8 all = proc_file(arena, Str8F(arena, "/proc/%d/task/%d/children", p->pid, p->pid));
+    String8 all = Proc_FileText(arena, Str8F(arena, "/proc/%d/task/%d/children", p->pid, p->pid));
     i32 pid = (i32)Str8ToU64(Str8Eat(&all, ' '), 10);
-    *name = pid ? Str8Trim(proc_file(arena, Str8F(arena, "/proc/%d/comm", pid))) : Str8(0, 0);
+    *name = pid ? Str8Trim(Proc_FileText(arena, Str8F(arena, "/proc/%d/comm", pid))) : Str8(0, 0);
     return name->size ? pid : 0;
 }
 
-Proc *Proc_Attach(i32 pid, Arena *arena, String8 *error) {
+Proc *Proc_Attach(i32 pid, BootTicks started, Arena *arena, String8 *error) {
     *error = Str8(0, 0);
-    String8 comm = proc_file(arena, Str8F(arena, "/proc/%d/comm", pid));
+    String8 comm = Proc_FileText(arena, Str8F(arena, "/proc/%d/comm", pid));
     if (!comm.size) {
         *error = Str8F(arena, "there is no process %d", pid);
+        return 0;
+    }
+    ProcStat is;
+    if (started && Proc_StatRead(Str8CStr(arena, Str8F(arena, "%d", pid)), &is) && is.started != started) {
+        *error = Str8F(arena, "the program that was process %d has ended, and another has its number now", pid);
         return 0;
     }
     Arena *pa = ArenaAlloc(GB(4));
@@ -640,7 +636,7 @@ b32 Proc_Attached(Proc *p) {
 /* where a thread is while it waits: 0 and 0 while it runs. The file says NR ARG1..ARG6 SP PC in a system call, else "running" or "-1 SP PC" */
 internal void thread_waits(Proc *p, i32 tid, u64 *sp, u64 *pc) {
     ArenaTemp t = ScratchGet(0, 0);
-    String8 line = Str8Trim(proc_file(t.arena, Str8F(t.arena, "/proc/%d/task/%d/syscall", p->pid, tid))), f[9];
+    String8 line = Str8Trim(Proc_FileText(t.arena, Str8F(t.arena, "/proc/%d/task/%d/syscall", p->pid, tid))), f[9];
     u32 k = 0;
     while (line.size && k < 9)
         f[k++] = Str8Eat(&line, ' ');
@@ -678,7 +674,7 @@ ProcThread *Proc_Threads(Proc *p, Arena *arena, u32 *count) {
         t->tid = (i32)Str8ToU64(tasks.names[i], 10);
         if (!t->tid)
             continue;
-        t->name = Str8Trim(proc_file(arena, Str8F(arena, "/proc/%d/task/%d/comm", p->pid, t->tid)));
+        t->name = Str8Trim(Proc_FileText(arena, Str8F(arena, "/proc/%d/task/%d/comm", p->pid, t->tid)));
         thread_waits(p, t->tid, &t->sp, &t->pc);
         n++;
     }
@@ -693,7 +689,7 @@ internal b32 all_stopped(Proc *p) {
     b32 all = tasks.count > 0;
     for (u32 i = 0; i < tasks.count && all; i++) {
         String8 stat =
-            proc_file(t.arena, Str8F(t.arena, "/proc/%d/task/%.*s/stat", p->pid, Str8Expand(tasks.names[i])));
+            Proc_FileText(t.arena, Str8F(t.arena, "/proc/%d/task/%.*s/stat", p->pid, Str8Expand(tasks.names[i])));
         /* pid (comm) S ...: the letter after the last ')' */
         usize close = Str8FindByteRev(stat, ')');
         char state = close != STR8_NOT_FOUND && close + 2 < stat.size ? (char)stat.str[close + 2] : '?';
@@ -799,7 +795,7 @@ internal u32 proc_execs(Proc *p) {
         /* (its memory is gone: by an exec if it has another now. One that was killed or crashed has
          * none, and is no other program: it is gone, and told as that) */
         ArenaTemp t = ScratchGet(0, 0);
-        b32 has_memory = proc_file(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid)).size > 0;
+        b32 has_memory = Proc_FileText(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid)).size > 0;
         ScratchRelease(t);
         if (!has_memory)
             return p->execs;
@@ -817,7 +813,7 @@ internal u32 proc_execs(Proc *p) {
         char path[64];
         snprintf(path, sizeof path, "/proc/%d/mem", p->pid);
         int fd = open(path, O_RDONLY | O_CLOEXEC), why = errno;
-        String8 maps = proc_file(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid)),
+        String8 maps = Proc_FileText(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid)),
                 ring = Str8Lit("memfd:heappopotamus");
         u64 probe = Str8ToU64(Str8Prefix(maps, Min(maps.size, Str8FindByte(maps, '-'))), 16);
         /* It may be another by now, whose own memory was never noted. The tap says who it is in, once its ring is mapped
@@ -825,7 +821,7 @@ internal u32 proc_execs(Proc *p) {
         b32 another = !p->execs && p->ring && __atomic_load_n(&p->ring->pid, __ATOMIC_ACQUIRE) &&
                       Str8FindSubstr(maps, ring) == STR8_NOT_FOUND;
         if (another) {
-            maps = proc_file(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid));
+            maps = Proc_FileText(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid));
             another = Str8FindSubstr(maps, ring) == STR8_NOT_FOUND;
         }
         b32 mapped = maps.size > 0, stays = fd >= 0 && mapped && pread(fd, &byte, 1, (off_t)probe) != 0;
@@ -852,7 +848,7 @@ TapState Proc_Tapped(Proc *p) {
     if (!p->ring || p->dead)
         return Tap_Absent;
     ArenaTemp t = ScratchGet(0, 0);
-    String8 maps = proc_file(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid));
+    String8 maps = Proc_FileText(t.arena, Str8F(t.arena, "/proc/%d/maps", p->pid));
     /* (its loader maps the tap's file, then all libraries are made ready, one after another, then the tap maps the ring) */
     TapState is = Str8FindSubstr(maps, Str8Lit("memfd:heappopotamus")) != STR8_NOT_FOUND ? Tap_There
                   : Str8FindSubstr(maps, Str8Lit("/libheappopotamus")) != STR8_NOT_FOUND ? Tap_Coming
@@ -875,7 +871,7 @@ b32 Proc_Alive(Proc *p) {
     if (p->attached) {
         /* not our child: there while /proc has it, and it is not a zombie */
         ArenaTemp t = ScratchGet(0, 0);
-        String8 stat = proc_file(t.arena, Str8F(t.arena, "/proc/%d/stat", p->pid));
+        String8 stat = Proc_FileText(t.arena, Str8F(t.arena, "/proc/%d/stat", p->pid));
         usize close = Str8FindByteRev(stat, ')');
         char state = close != STR8_NOT_FOUND && close + 2 < stat.size ? (char)stat.str[close + 2] : 'X';
         p->dead = state == 'Z' || state == 'X';
@@ -997,7 +993,8 @@ Pages Proc_Pages(Proc *p, Arena *arena) {
     pages.fd = open(Str8CStr(t.arena, Str8F(t.arena, "/proc/%d/pagemap", (int)p->pid)), O_RDONLY | O_CLOEXEC);
     /* What is told as swapped may be something else: a page that is being moved at that moment, and before Linux 6.15 a guard
      * page. How much really is in swap stands elsewhere */
-    String8 status = proc_file(t.arena, Str8F(t.arena, "/proc/%d/status", (int)p->pid)), line = Str8Lit("\nVmSwap:");
+    String8 status = Proc_FileText(t.arena, Str8F(t.arena, "/proc/%d/status", (int)p->pid)),
+            line = Str8Lit("\nVmSwap:");
     usize at = Str8FindSubstr(status, line);
     if (at != STR8_NOT_FOUND) {
         String8 kb = Str8Trim(Str8Prefix(Str8Skip(status, at + line.size), 16));

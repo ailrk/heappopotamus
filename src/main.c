@@ -265,7 +265,7 @@ internal int cmd_index(int argc, char **argv) {
     Model *m = 0;
     Bpf *bpf = 0;
     if (pid) {
-        p = Proc_Attach(pid, arena, &error);
+        p = Proc_Attach(pid, 0, arena, &error);
         if (p) {
             struct timespec now;
             clock_gettime(CLOCK_MONOTONIC, &now);
