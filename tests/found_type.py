@@ -19,8 +19,11 @@ def unescape(t):
     return re.sub(r"\\(.)", lambda m: {"t": "\t", "n": "\n"}.get(m[1], m[1]), t)
 
 
+# (toys/node/shop/shop.js makes this file when it has started and V8 has collected: a text that is moved between the search and the
+# reading isn't where it was found)
+ready = os.path.join(state, "ready")
 p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                     env=dict(os.environ, XDG_STATE_HOME=state, XDG_CONFIG_HOME=state, PYTHONDONTWRITEBYTECODE="1"))
+                     env=dict(os.environ, XDG_STATE_HOME=state, XDG_CONFIG_HOME=state, SHOP_READY=ready, PYTHONDONTWRITEBYTECODE="1"))
 
 
 def ask(word, body=""):
@@ -66,6 +69,8 @@ until = time.time() + 60
 want = {"python": "Slotted", "haskell": "Account"}.get(language, "type/")
 while time.time() < until and want not in look():
     time.sleep(0.5)
+while time.time() < until and program[-1].endswith("shop.js") and not os.path.exists(ready):
+    time.sleep(0.1)
 time.sleep(1)
 look()
 if language == "python":

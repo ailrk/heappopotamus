@@ -30,6 +30,14 @@ const counters = Array.from({ length: 70 }, (_, i) => { const held = new Held(i)
 if (process.argv.includes("gc")) global.gc(), global.gc();
 global.shop = { customers, orders, tills, sizes, seen, late, table, said, counters };
 console.log("open");
+if (process.env.SHOP_READY) {                       // a file to be made once nothing more is moved: all that stays is old by then
+  const { setFlagsFromString } = require("v8");
+  setFlagsFromString("--no-compact");               // (V8 collects twice more after 8 s at rest, and moved all names then, now and then)
+  setFlagsFromString("--expose-gc");
+  const collect = require("vm").runInNewContext("gc");
+  collect(), collect();
+  require("fs").writeFileSync(process.env.SHOP_READY, "");
+}
 if (process.argv.includes("snapshot")) require("v8").writeHeapSnapshot(process.argv[process.argv.indexOf("snapshot") + 1]);
 if (process.argv.includes("busy")) {
   const leak = [];
