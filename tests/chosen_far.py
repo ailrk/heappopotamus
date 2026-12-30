@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""chosen_far.py HEAPPOPOTAMUS PROGRAM: the line of a chosen object to one of 12,000 (tests/chosen_far.c) ends at the thousand that
-one is in, also after others before it were freed. Prints what is wrong."""
+"""chosen_far.py HEAPPOPOTAMUS [--attached] PROGRAM: the line of a chosen object to one of 12,000 (tests/chosen_far.c) ends at the thousand that
+one is in, also after others before it were freed. --attached: the program runs already. Prints what is wrong."""
 import os, re, signal, subprocess, sys, tempfile, time
 
-hp, program = sys.argv[1:]
+hp, *attached, program = sys.argv[1:]
+running = subprocess.Popen([program]) if attached else None
+if running:
+    time.sleep(1)
 T, NL = "\t", "\n"
 state = tempfile.mkdtemp()
 unescape = lambda t: re.sub(r"\\(.)", lambda m: {"t": T, "n": NL}.get(m[1], m[1]), t)
@@ -43,7 +46,8 @@ def ends_at(hub, thousand):
     return f"the line ends at {seen}, not at {thousand}"
 
 
-pid = int(re.search(r"\(pid (\d+)\)", ask("open", T.join([program, "type"])))[1])
+said = ask("open", T.join([str(running.pid) if running else program, "type"]))
+pid = running.pid if running else int(re.search(r"\(pid (\d+)\)", said)[1])
 wrong, hub, end = None, None, time.time() + 40
 while not hub and time.time() < end:
     time.sleep(0.3)
@@ -57,4 +61,7 @@ if not wrong:
     wrong = wrong and "2000 before it are freed: " + wrong
 p.stdin.close()
 p.wait(20)
+if running:
+    running.kill()
+    running.wait()
 print(wrong or "", end="")

@@ -2269,6 +2269,16 @@ if getcap "$att" 2>/dev/null | grep -q cap_bpf; then
     else
         skip "attach: a program in front of its terminal (no python3)"
     fi
+    # by type, the lines of one object that is chosen, of a program that ran before
+    if command -v python3 > /dev/null && ${CC:-cc} -g -O1 tests/chosen.c -o "$t/chosen" 2> "$t/chosen.err" &&
+        ${CC:-cc} -g -O1 tests/chosen_far.c -o "$t/chosen_far" 2>> "$t/chosen.err"; then
+        out=$(python3 tests/chosen.py "$att" --attached "$t/chosen" 2>&1)
+        check "attach: c by type: a chosen object's lines, to what it leads to and from who holds it, as they are now ($out)" '[ -z "$out" ]'
+        out=$(python3 tests/chosen_far.py "$att" --attached "$t/chosen_far" 2>&1)
+        check "attach: c by type: its line ends at the thousand its other end is in, also after others were freed ($out)" '[ -z "$out" ]'
+    else
+        skip "attach: a chosen object's lines (no python3, or no compiler: $(head -1 "$t/chosen.err" 2> /dev/null))"
+    fi
     # many threads at once: nothing of one's call in another's, every block with its own size and place
     if ${CC:-cc} -O1 -g -fno-omit-frame-pointer -o "$t/threads" toys/threads.c -lpthread 2> "$t/threads.log"; then
         "$t/threads" &
