@@ -1114,6 +1114,7 @@ src/
   heap_hold.c          a page made of many readings that shows one moment of the program
   heap_halt.c          the program held, every thread of it, until it is let go
   heap_gdb.c           from the map into gdb: the command, and who is let in (heap_gdb.gdb: what gdb does first)
+  heap_folders.c       which folders a program belongs to, for lopan's list of agents
   heap_memory.c        the program's bytes, from wherever they come: as it runs, or kept for a pause
   heap_types.c         the map by type (the grain `type`), as a runtime says it
                        (docs/by-type.md: what one has to answer)

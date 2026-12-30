@@ -233,6 +233,10 @@ internal String8 own_root(Proc *p, PlacesKept *kept, DwState *s, Mappings maps) 
     return kept->root;
 }
 
+String8 Dwarf_Folder(Proc *p, Mappings maps) {
+    return own_root(p, places_kept(p), Dw_State(p), maps);
+}
+
 /* ---- an address ---- */
 
 internal u32 places_read(Proc *p, PlacesKept *kept, DwState *s, DwFile *df, u64 vaddr, String8 root, CodePlace *out) {

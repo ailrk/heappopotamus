@@ -30,6 +30,7 @@
  */
 
 #define _GNU_SOURCE
+#include "heap_folders.h"
 #include "heap_gdb.h"
 #include "heap_halts.h"
 #include "heap_links.h"
@@ -2102,7 +2103,7 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
         return Str8Lit("ok");
     }
     if (Str8Match(word, Str8Lit("open"))) {
-        /* open WHAT GRAIN [ARG...]: ok ROOT NAME FLAGS GRAINS. WHAT is the program (or a pid);
+        /* open WHAT GRAIN [ARG...]: ok ROOT NAME FLAGS GRAINS MISSING FOLDERS. WHAT is the program (or a pid);
          * each argument for it a field of its own after the grain, whole */
         String8 rest = body;
         u32 tabs = 0, nargs = 0;
@@ -2132,6 +2133,12 @@ internal String8 serve_one(Session *s, Arena *arena, String8 word, String8 body,
              Proc_Attached(s->proc) ? ":ask" : "", typed ? "type " : "", others, types && !typed ? " type" : "");
         /* and what can't be had, with what would make it possible */
         OutStr(o, types ? Str8Lit("\t") : Str8Lit("\ttype build the program with debug info (cc -g)"));
+        String8 folders[FOLDERS_MOST], lines = Str8(0, 0);
+        u32 count = Folders_Of(s->proc, Proc_Maps(s->proc, arena), arena, folders);
+        for (u32 i = 0; i < count; i++)
+            lines = Str8F(arena, "%.*s%s%.*s", Str8Expand(lines), i ? "\n" : "", Str8Expand(folders[i]));
+        OutStr(o, Str8Lit("\t"));
+        OutField(o, lines);
         return Str8Lit("ok");
     }
     if (!s->proc) {

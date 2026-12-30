@@ -1222,7 +1222,13 @@ for size in 99999999999999999999 80000000000 12x; do
     if [ "$rc" != 0 ] || [ -z "$pid" ] || kill -0 "$pid" 2> /dev/null; then bad="$bad $size(exit $rc)"; fi
 done
 check "serve: a message of an absurd size ends the talk and the program, without a crash ($bad)" '[ -z "$bad" ]'
-check "serve: open answers four fields (root, name, flags, grains), layout-given" 'grep -aq "(pid [0-9]*)${tab}layout-given boxes-relative in-sight find lit is where can-halt${tab}type site address shape" "$t/wire"'
+check "serve: open answers the root, name, flags and grains, layout-given" 'grep -aq "(pid [0-9]*)${tab}layout-given boxes-relative in-sight find lit is where can-halt${tab}type site address shape" "$t/wire"'
+if command -v python3 > /dev/null; then
+    out=$(timeout 100 python3 tests/folders.py "$hp" "${CC:-cc}" 2>&1)
+    check "serve: open says which folders the program belongs to: its code's, its file's, what it runs ($out)" '[ -z "$out" ]'
+else
+    skip "the folders a program belongs to (no python3)"
+fi
 check "serve: the root is the program asked for (lopan opens it again with it, at another grain)" 'grep -aqF "$toy${tab}toy (pid" "$t/wire"'
 check "serve: the index comes" 'grep -aq "^lopan${tab}1$" "$t/wire"'
 check "serve: after a while, something changed, and a refresh says so" 'grep -aq "^1${tab}[0-9]*${tab}[0-9]*\(ok\)\?$" "$t/wire"'

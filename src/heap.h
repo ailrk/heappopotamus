@@ -855,6 +855,9 @@ typedef struct {
 /* the functions that the code at pc is of, as they were written: the innermost first, each that the compiler put into another before
  * that one, which has the line of the call. How many; 0: not known. Kept as long as the program is read */
 u32 Dwarf_Places(Proc *p, Mappings maps, u64 pc, Arena *arena, CodePlace const **out);
+/* the folder of the program's own code, as its compiler had it: what the folder its `main` was compiled in and that file have in common.
+ * Empty: not known. Reads the program's debug info whole, the first time */
+String8 Dwarf_Folder(Proc *p, Mappings maps);
 /* the same file? One without a `/` in front is, if the other ends in it */
 b32 Dwarf_SameFile(String8 a, String8 b);
 /* lines of a file, both included, 0: all of it; and what is defined there, its last name; empty: not said */

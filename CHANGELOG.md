@@ -9,9 +9,20 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
 
 - **From a halt into gdb, `next` and `step` go on in your own lines**, without a step
   through heappopotamus' own code first.
+- **A program opened with heappopotamus runs faster**: a `malloc` and its `free` take 0.2 µs
+  more than without it, where it was 1.2 µs. Each chunk also keeps up to 12 callers, where it was 8.
+- **Attached to a C++ or Rust program, chunks stand at your function** also where the library
+  keeps no frame pointer. Before, all of them could stand under `operator new`. Where not every
+  caller is found, the map says so.
+- **In lopan's chat, the agents that work on the program stand first** (`i`, lopan 0.11):
+  heappopotamus says in which folders the program's code is.
 
 ### Fixed
 
+- A program opened with heappopotamus could hang if it loaded a library in one thread and
+  allocated or forked in another. With a glibc older than 2.35 it still can.
+- By call site, a lost chunk no longer counts as held because of an old word below the main
+  thread's stack, or because of what `malloc` itself has free.
 - Haskell: on a busy machine a type could stand with `x0` though its objects lived, if the
   program collected all of its heap just as heappopotamus read it.
 - By type, an object that you chose keeps its box when others of its type come and go, or
