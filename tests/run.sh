@@ -1917,6 +1917,12 @@ if command -v python3 > /dev/null && ${CC:-cc} -g -O1 -fno-omit-frame-pointer te
     check "texts: every text in the memory, its copies, its places, and one whole ($out)" '[ -z "$out" ]'
     out=$(python3 tests/found.py "$hp" "$t/texts" 2>&1)
     check "found: a word or a number looked for in all of the memory, and where it stands ($out)" '[ -z "$out" ]'
+    if ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g tests/written_over.c -o "$t/written-over" 2> "$t/over.err"; then
+        out=$(python3 tests/written_over.py "$hp" "$t/written-over" 2>&1)
+    else
+        out=$(cat "$t/over.err")
+    fi
+    check "found: what was written over since it was found is said to be, and never shown as letters ($out)" '[ -z "$out" ]'
     whose_cpp=
     command -v c++ > /dev/null && c++ -g -O1 -fno-omit-frame-pointer tests/whose.cpp -o "$t/whose-cpp" 2> /dev/null && whose_cpp="$t/whose-cpp"
     ${CC:-cc} -g -O1 -D_GNU_SOURCE -fno-omit-frame-pointer tests/whose.c -o "$t/whose" -pthread 2> "$t/whose.err" && out=$(python3 tests/whose.py "$hp" "$t/whose" $whose_cpp 2>&1) || out="$out$(cat "$t/whose.err")"

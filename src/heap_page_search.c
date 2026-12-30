@@ -523,9 +523,39 @@ internal u32 letter_at(u8 const *p, usize left) {
     return n;
 }
 
-/* the text a place is in: what of it stands before it, and it with what comes after. Up to `most` bytes to each side; false: it
- * isn't there any more */
-internal b32 found_around(Proc *p, Arena *arena, SearchHit const *hit, u32 most, String8 *before, String8 *after) {
+/* a place found is read again as it is shown, and the program ran on meanwhile */
+typedef enum {
+    Again_Unread, /* it can't be read any more */
+    Again_NoText, /* something else was written there, which is no text */
+    Again_Text,
+} ReadAgain;
+
+internal String8 again_word(ReadAgain is) {
+    return is == Again_NoText ? Str8Lit("(no text any more: it was written over)")
+                              : Str8Lit("(can't be read any more)");
+}
+
+/* how far there are only letters, ends of lines and tabs, for `len` bytes and to the end of the last letter, of `there` that were
+ * read; 0: something among them is none */
+internal u32 letters_to(u8 const *p, u32 len, u32 there, u32 wide) {
+    u32 at = 0;
+    for (u32 n; at < len; at += n) {
+        u64 c = wide == 2 ? GetLE(p + at, 2) : p[at];
+        if (c == '\n' || c == '\t' || c == '\r')
+            n = wide;
+        else if (wide == 2)
+            n = c >= 32 && c != 127 ? 2 : 0;
+        else
+            n = letter_at(p + at, there - at);
+        if (!n)
+            return 0;
+    }
+    return at;
+}
+
+/* the text a place is in: what of it stands before it, and it with what comes after. Up to `most` bytes to each side */
+internal ReadAgain found_around(Proc *p, Arena *arena, SearchHit const *hit, u32 most, String8 *before,
+                                String8 *after) {
     u32 wide = hit->as == As_Utf16 ? 2 : 1;
     u64 back = Min(hit->addr, (u64)most / wide * wide);
     u32 len = hit->len + most / wide * wide;
@@ -545,9 +575,11 @@ internal b32 found_around(Proc *p, Arena *arena, SearchHit const *hit, u32 most,
         here = Rt_ReadBytes(p, arena, hit->addr, len);
     }
     if (!here)
-        return b_false;
+        return Again_Unread;
+    u32 from = (u32)back, to = letters_to(here, hit->len, len, wide);
+    if (!to)
+        return Again_NoText;
     behind = back ? behind : here;
-    u32 from = (u32)back, to = hit->len;
     for (u32 n = 1; wide == 1 && n;) {
         u32 at = from;
         while (at && from - at < 4 && (at == from || (behind[at] & 0xc0) == 0x80))
@@ -567,7 +599,7 @@ internal b32 found_around(Proc *p, Arena *arena, SearchHit const *hit, u32 most,
         *before = from_utf16(arena, before->str, before->size);
         *after = from_utf16(arena, after->str, after->size);
     }
-    return b_true;
+    return Again_Text;
 }
 
 /* a number as it stands there now, or bytes, and those after them; empty: it can't be read */
@@ -708,11 +740,12 @@ b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, Strin
         Pen_Put(&pen, place_in(&in, arena, hit->addr, IN), who <= WHOSE_FREED ? Paint_Comment : 0)->key = key;
         Pen_To(&pen, 17 + IN + 2);
         String8 before, after;
+        ReadAgain again = Again_Unread;
         if (!found_as_text(hit)) {
             String8 now = found_number(p, arena, hit, of->held);
             Pen_Put(&pen, now.size ? now : Str8Lit("(can't be read any more)"), now.size ? Paint_Number : Paint_Comment)
                 ->key = key;
-        } else if (found_around(p, arena, hit, 4 * THERE, &before, &after)) {
+        } else if ((again = found_around(p, arena, hit, 4 * THERE, &before, &after)) == Again_Text) {
             before = Ends_Shown(arena, before);
             usize from = before.size > BEFORE ? before.size - BEFORE : 0;
             while (from < before.size && (before.str[from] & 0xc0) == 0x80)
@@ -723,7 +756,7 @@ b32 Map_Found(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, Strin
             Pen_Put(&pen, Pen_CutTo(arena, Ends_Shown(arena, after), THERE - Pen_Cells(before)), Paint_String)->key =
                 key;
         } else {
-            Pen_Put(&pen, Str8Lit("(can't be read any more)"), Paint_Comment)->key = key;
+            Pen_Put(&pen, again_word(again), Paint_Comment)->key = key;
         }
         Pen_To(&pen, 17 + IN + 2 + THERE + 2);
         Pen_Put(&pen, as_word(hit->as), Paint_Comment)->key = key;
@@ -769,14 +802,15 @@ b32 Map_FoundPanel(Map *map, Proc *p, FoundWord const *of, Arena *arena, u64 k, 
     Pen_Topic(&pen, as_word(hit.as), Str8F(arena, "%u byte%s", hit.len, hit.len == 1 ? "" : "s"));
     Pen_Part(&pen, Str8Lit("value"));
     String8 before, after;
+    ReadAgain again = Again_Unread;
     if (!found_as_text(&hit)) {
         String8 now = found_number(p, arena, &hit, of->held);
         Pen_Line(&pen, now.size ? now : Str8Lit("(it can't be read any more)"),
                  now.size ? Paint_Number : Paint_Comment);
-    } else if (found_around(p, arena, &hit, AROUND, &before, &after)) {
+    } else if ((again = found_around(p, arena, &hit, AROUND, &before, &after)) == Again_Text) {
         Pen_Lines(&pen, Str8Cat2(arena, before, after));
     } else {
-        Pen_Line(&pen, Str8Lit("(it can't be read any more)"), Paint_Comment);
+        Pen_Line(&pen, again_word(again), Paint_Comment);
     }
     Places in = places_of(map, p, of->whose, arena);
     places_ask(&in, arena, &hit, 1);
