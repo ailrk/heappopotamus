@@ -42,9 +42,9 @@ under "Unreleased" goes out with the next version (`just release X.Y.Z`).
   For C, C++ and Rust programs opened with heappopotamus.
 - Halted in the very call, also right after you set it: a block that was made a moment
   before could be taken for the one waited for, and the program stood somewhere else.
-- **A pause can halt the program itself**, opened or attached to, where lopan has
-  the setting for it (after 0.11): the map and all its pages are of one moment, and
-  it goes on with Space, or by itself whatever ends heappopotamus.
+- **A pause can halt the program itself**, opened or attached to: the map and all its
+  pages are of one moment, and it goes on with Space, or by itself whatever ends
+  heappopotamus. This needs a lopan newer than 0.11; with 0.11 Space pauses only the map.
 - **What you chose stays marked** when you go to another grain, with lopan 0.11: a
   struct's chunks among all others by address, or whose call site they are. And `g`
   says what is missing where `type` can't be had.
