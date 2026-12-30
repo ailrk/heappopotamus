@@ -58,6 +58,7 @@ extern void *__libc_memalign(size_t align, size_t size);
 global TapRing *g_ring;
 global u32 g_frames = TAP_FRAMES;
 global b32 g_hold;
+global u32 *g_ours;         /* 1 in the process that the ring is for; a child of its has 0 there (page_ours) */
 global int g_fd = -1;       /* the ring's, kept for the next program (close-on-exec: nobody else gets it) */
 global struct stat g_was;   /* what it is of: the program may have closed it, and another file have its number */
 global char g_tap[1024];    /* the tap's own file, as LD_PRELOAD had it; empty: it is not handed on */
@@ -137,7 +138,7 @@ __attribute__((noinline)) internal b32 stand(TapRing *r, u64 until, b32 mine) {
 /* One call, into the ring */
 __attribute__((noinline)) internal void tap_record(u32 kind, void *addr, u64 size, TapCaller caller) {
     TapRing *r = g_ring;
-    if (!r || t_busy || !addr)
+    if (!r || t_busy || !addr || !*g_ours)
         return;
     t_busy = b_true;
     if ((__atomic_load_n(&r->halt, __ATOMIC_ACQUIRE) || Tap_Wanted(r)) && !stand(r, 0, b_false)) {
@@ -184,9 +185,20 @@ __attribute__((noinline)) internal void tap_record(u32 kind, void *addr, u64 siz
     t_busy = b_false;
 }
 
-/* a child made by fork shares the ring's memory but not the address space: it stays quiet */
+/* A child made by fork shares the ring's memory but not the address space: it stays quiet */
 internal void tap_forked(void) {
     g_ring = 0;
+}
+
+/* That is not called in one made by _Fork or by a bare clone. So there is a page that the kernel empties in every child with a memory of its
+ * own (Linux 4.14 on; before that such a child goes on writing). One that shares the memory (vfork) finds it as it is */
+internal u32 *page_ours(void) {
+    void *page = (void *)syscall(SYS_mmap, 0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (page == MAP_FAILED)
+        return 0;
+    madvise(page, 4096, MADV_WIPEONFORK);
+    *(u32 *)page = 1;
+    return page;
 }
 
 /* a number of the environment's, up to what is no digit. Not atoi: built with glibc 2.38 or later it needs that one, and in a
@@ -297,7 +309,7 @@ __attribute__((constructor)) internal void tap_start(void) {
     u32 before = r->pid, pid = (u32)getpid();
     /* Not the process the ring is for: one that was started statically linked has no tap to take our variables out, so what it
      * runs is given them. Or nobody reads */
-    if (r->meant != pid || (before && !holes_fill(r))) {
+    if (r->meant != pid || (before && !holes_fill(r)) || !(g_ours = page_ours())) {
         munmap(mem, TAP_RING_BYTES(head.cap));
         close(fd);
         return;
@@ -322,7 +334,7 @@ __attribute__((constructor)) internal void tap_start(void) {
 }
 
 __attribute__((destructor)) internal void tap_end(void) {
-    if (!g_ring || !g_hold)
+    if (!g_ring || !g_hold || !*g_ours)
         return;
     __atomic_store_n(&g_ring->held, 1, __ATOMIC_RELEASE);
     for (;;)
@@ -544,7 +556,7 @@ internal b32 takes_tap(char const *path) {
 /* is it this process that the ring is for, and is the ring still at hand? */
 internal b32 tap_at_hand(void) {
     struct stat is;
-    return g_ring && g_tap[0] && g_fd >= 0 && (u32)getpid() == g_ring->pid && stat_of(g_fd, &is) &&
+    return g_ring && *g_ours && g_tap[0] && g_fd >= 0 && (u32)getpid() == g_ring->pid && stat_of(g_fd, &is) &&
            is.st_dev == g_was.st_dev && is.st_ino == g_was.st_ino;
 }
 

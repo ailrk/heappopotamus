@@ -37,5 +37,5 @@ def run(way):
         print(f"{way}: {'; '.join(wrong) or 'it did not come to its end: ' + repr(text[-200:])}", end=" ")
 
 
-for way in ["forks", "locks", "stack"]:
+for way in ["forks", "locks", "stack", "children"]:
     run(way)

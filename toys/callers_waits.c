@@ -2,7 +2,7 @@
  * What a program may do while others of its threads allocate, and what a tap that waits for the loader, or trusts the unwind tables
  * too far, would hang or crash it by (src/tap_walk.c). Found by reading, each with a program, of which these are made.
  *
- * toy-callers-waits LIB forks|locks|stack: LIB is this file, too, built with -DLIBRARY. Says "done" at its end, or what went wrong.
+ * toy-callers-waits LIB forks|locks|stack|children: LIB is this file, too, built with -DLIBRARY. Says "done" at its end, or what went wrong.
  */
 #define _GNU_SOURCE
 #include <stdlib.h>
@@ -25,6 +25,7 @@ void work(long n) {
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -95,7 +96,7 @@ static void *makes(void *x) {
 
 static void hangs(int sig) {
     (void)sig;
-    static char const text[] = "wrong: the two threads wait for each other\n";
+    static char const text[] = "wrong: it waits for ever\n";
     _exit(write(1, text, sizeof(text) - 1) < 0);
 }
 
@@ -177,6 +178,25 @@ static void stack(void) {
 }
 #endif
 
+/* ---- children: made without the C library's knowing (a bare clone: no handler of a fork's runs), and killed while they allocate. What
+ * they leave half done isn't to be waited for ---- */
+
+static void children(void) {
+    for (int i = 0; i < 60; i++) {
+        pid_t child = (pid_t)syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+        if (!child)
+            for (;;)
+                work(1000);
+        usleep(1000 + 37 * (unsigned)i);
+        kill(child, SIGKILL);
+        waitpid(child, 0, __WALL);
+    }
+    /* (more than there is room for, if nobody takes it) */
+    signal(SIGALRM, hangs);
+    alarm(60);
+    work(3000000);
+}
+
 int main(int count, char **args) {
     setvbuf(stdout, 0, _IOLBF, 0);
     void *lib = count > 2 ? dlopen(args[1], RTLD_NOW) : 0;
@@ -187,6 +207,8 @@ int main(int count, char **args) {
         forks();
     else if (!strcmp(args[2], "locks"))
         locks();
+    else if (!strcmp(args[2], "children"))
+        children();
     else
         stack();
     puts("done");
