@@ -175,6 +175,65 @@ internal void paths_told(void) {
     ArenaRelease(arena);
 }
 
+/* a block freed twice in a call that waited, but not until we came: it can't be halted in any more, and is told, once, with who freed it
+ * both times. Not if the call never waited: it may be one that only looks like it, from before that could be told */
+internal void judged_too_late(void) {
+    WhenCond twice = { .kind = When_FreedTwice, .tag = 7, .seen_only = b_true };
+    Stack made = { .nframes = 1, .frames = { 1 } }, first = { .nframes = 1, .frames = { 2 } };
+    Stack second = { .nframes = 1, .frames = { 3 } };
+    WhenMet met = { 0 };
+    for (WhenCall call = Call_Over; call <= Call_Stands; call++) {
+        When *w = When_Make(&twice, 1);
+        b32 early = When_Free(w, 64, Call_GaveUp, &first, &made, 8, &met) || When_Missed(w, &met);
+        b32 halts = When_Free(w, 64, call, &second, 0, 0, &met), told = When_Missed(w, &met);
+        expect("freed once is told as freed twice", !early);
+        expect("only a call that stands is halted in", halts == (call == Call_Stands));
+        expect("freed twice in a call that gave up isn't told", told == (call == Call_GaveUp));
+        expect("who freed it both times isn't told with it",
+               call == Call_Over || (met.kind == When_FreedTwice && met.tag == 7 && met.addr == 64 &&
+                                     met.freed_before && met.before.frames[0] == 2 && met.stack.frames[0] == 3));
+        expect("it is told twice", !When_Missed(w, &met));
+        When_Release(w);
+    }
+}
+
+/* the conditions are set anew as calls from new places come: nothing is lost by that */
+internal void set_anew(void) {
+    WhenCond twice = { .kind = When_FreedTwice, .tag = 7, .seen_only = b_true };
+    Stack made = { .nframes = 1, .frames = { 1 } }, by = { .nframes = 1, .frames = { 2 } };
+    WhenMet met = { 0 };
+    When *was = When_Make(&twice, 1), *w = When_Make(&twice, 1);
+    When_Free(was, 64, Call_Stands, &by, &made, 8, &met);
+    When_Free(was, 64, Call_GaveUp, &by, 0, 0, &met);
+    When_Remembers(w, was);
+    When_Release(was);
+    expect("freed twice just before they were set anew isn't told", When_Missed(w, &met) && met.addr == 64);
+    expect("it is told twice", !When_Missed(w, &met));
+    When_Free(w, 64, Call_Over, &by, 0, 0, &met);
+    expect("freed twice while they were set anew isn't told", When_Missed(w, &met) && met.freed_before);
+    When_Release(w);
+}
+
+/* thousands of others are freed between: it is still known then (65,536 are remembered; so many in order that none is lost by chance) */
+internal void others_between(void) {
+    WhenCond twice = { .kind = When_FreedTwice, .seen_only = b_true };
+    Stack made = { .nframes = 1, .frames = { 1 } }, by = { .nframes = 1, .frames = { 2 } };
+    WhenMet met = { 0 };
+    u32 lost = 0;
+    When *w = When_Make(&twice, 1);
+    for (u64 k = 0; k < 200; k++) {
+        u64 addr = 0x55d3a1c02000 + k * 3008, other = 0x7f1200000000 + (k << 24);
+        When_Free(w, addr, Call_Stands, &by, &made, 8, &met);
+        for (u64 i = 0; i < 2000; i++)
+            When_Free(w, other + i * 48, Call_Stands, &by, &made, 8, &met);
+        lost += !When_Free(w, addr, Call_Stands, &by, 0, 0, &met) || !met.freed_before;
+    }
+    When_Release(w);
+    if (lost)
+        printf("(%u of 200) ", lost);
+    expect("freed twice with 2,000 others freed between isn't met", !lost);
+}
+
 int main(int argc, char **argv) {
     char name[64];
     if (argc == 2) {
@@ -182,6 +241,9 @@ int main(int argc, char **argv) {
         program();
     }
     paths_told();
+    judged_too_late();
+    set_anew();
+    others_between();
     int fd = memfd_create("shared", 0);
     if (fd < 0 || ftruncate(fd, sizeof(Shared)) != 0)
         return 1;

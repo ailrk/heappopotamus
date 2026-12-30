@@ -1126,11 +1126,15 @@ internal void met_see(Session *s, Arena *arena) {
             Str8F(arena, "**the program stands still**: %.*s. Press Space twice and it runs on", Str8Expand(why)));
 }
 
-/* blocks that were waited for, and gone before the program could be halted */
+/* what was waited for, and over before the program could be halted */
 internal void met_missed(Session *s, Arena *arena) {
-    u32 tag;
-    while (s->halts && Model_Missed(s->model, &tag)) {
-        String8 block = Halts_Unset(s->halts, tag, arena);
+    WhenMet gone;
+    while (s->halts && Model_Missed(s->model, &gone)) {
+        if (gone.kind == When_FreedTwice) {
+            say(s, Str8Lit("."), Map_FreedTwice(s->look, s->proc, &gone, arena));
+            continue;
+        }
+        String8 block = Halts_Unset(s->halts, gone.tag, arena);
         if (block.size)
             say(s, Str8Lit("."),
                 Str8F(arena,

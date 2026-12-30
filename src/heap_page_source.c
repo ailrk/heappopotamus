@@ -167,6 +167,23 @@ void Map_HaltPage(Map *map, Proc *p, Arena *arena, HaltRow const *rows, u32 coun
     OutRelease(&pen.out);
 }
 
+/* who made a call, as a sentence has it; empty: nobody knows */
+internal String8 made_by(Look const *look, Proc *p, Stack const *stack, Arena *arena) {
+    Stack calls = look ? Halts_Calls(look, p, stack) : (Stack){ 0 };
+    String8 path;
+    u32 line;
+    return calls.nframes ? Str8F(arena, " by %.*s",
+                                 Str8Expand(Source_CallPlace(arena, p, look->maps, calls.frames[0], &path, &line)))
+                         : Str8(0, 0);
+}
+
+String8 Map_FreedTwice(Look const *look, Proc *p, WhenMet const *gone, Arena *arena) {
+    String8 first = gone->freed_before ? made_by(look, p, &gone->before, arena) : Str8(0, 0);
+    return Str8F(arena, "**0x%llx was freed a second time**%.*s, before the program could be halted%s%.*s",
+                 (unsigned long long)gone->addr, Str8Expand(made_by(look, p, &gone->stack, arena)),
+                 first.size ? ". The first time it was freed" : "", Str8Expand(first));
+}
+
 b32 Map_LinePage(Map *map, Arena *arena, String8 id, u64 k, String8 *text, String8 *spans) {
     enum {
         AROUND = 6, /* lines of the source above and below */

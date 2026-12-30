@@ -319,6 +319,8 @@ it go on.
   Not blocks of another allocator than the C library's.
   A call waits for heappopotamus for 20 ms at most, and only 1 ms where many do.
   On a machine that is too busy for that it may go on, and the next one is halted.
+  A block that is freed twice in such a call is said in the log, with who freed it
+  both times, as the C library mostly ends the program there.
 - Meanwhile a `malloc` and a `free` that may be the one looked for wait for
   heappopotamus: 0.7 µs more for the two, on top of 1.2 µs as always; all others
   0.1 µs. (Measured once, with a program that does nothing else.)

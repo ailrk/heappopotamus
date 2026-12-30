@@ -62,23 +62,32 @@ typedef struct {
     Stack before;     /* here. Else nothing is known of it, or that was long ago */
 } WhenMet;
 
+/* a call that is judged. One that may meet a condition waits for the word on it, but not for long (heap_bpf.bpf.c) */
+typedef enum {
+    Call_Over,   /* it didn't wait: made before it was asked to, say */
+    Call_GaveUp, /* it waited, and went on before we came to it */
+    Call_Stands  /* the program can be halted in it */
+} WhenCall;
+
 typedef struct When When;
 When *When_Make(WhenCond const *conds, u32 count);
 void When_Release(When *w);
-/* what the one before knows of blocks that were freed goes over to this one, if both are asked for what is freed twice */
+/* What the one before knows of blocks that were freed goes over to this one, if both are asked for what is freed twice. So does one that
+ * was and wasn't told yet; and as no call waits while the tap is asked anew, one that didn't is told from now on, too */
 void When_Remembers(When *w, When *before);
 /* events were lost: what was freed may have been made anew since, and nothing of it is known any more */
 void When_Forget(When *w);
 /* a chunk that lives as the conditions are set: it counts among the living */
 void When_There(When *w, Stack const *stack, u64 size);
-/* what happens, in order. b_true: a condition is met (the first of them, if several are). stands: it can be halted in this call; if
- * not, the call is over: it counts, but meets nothing */
-b32 When_Alloc(When *w, u64 addr, u64 size, b32 stands, Stack const *stack, WhenMet *met);
+/* what happens, in order. b_true: a condition is met (the first of them, if several are). Only a call
+ * that stands can meet one; any other counts */
+b32 When_Alloc(When *w, u64 addr, u64 size, WhenCall call, Stack const *stack, WhenMet *met);
 /* by: who frees. made, size: who allocated it, and how much; 0: there is no such block */
-b32 When_Free(When *w, u64 addr, b32 stands, Stack const *by, Stack const *made, u64 size, WhenMet *met);
-/* a When_Freed can't be met any more: its block was freed in a call that was over. *tag: whose; each is told once */
+b32 When_Free(When *w, u64 addr, WhenCall call, Stack const *by, Stack const *made, u64 size, WhenMet *met);
+/* What was waited for and is over, each told once: a When_Freed's block was freed in a call that didn't stand, and it can't be met any
+ * more; or a block was freed twice in one that gave up (or see When_Remembers). The program mostly ends by that: so met says who freed it, both times */
 void When_Miss(When *w, u32 cond);
-b32 When_Missed(When *w, u32 *tag);
+b32 When_Missed(When *w, WhenMet *met);
 u64 When_Live(When const *w, u32 cond); /* so many live now of a When_MoreLive's */
 /* which calls may meet one, for the tap: all others needn't wait. b_true: what is freed twice is among it */
 b32 When_Asks(When const *w, TapAsk *ask);
@@ -96,8 +105,8 @@ b32 Model_CanHalt(Model *m); /* by one or the other */
 b32 Model_Halted(Model *m, WhenMet *met, u32 *tid);
 /* told by the thread that reads the ring, as soon as it stands. 0: nobody any more */
 void Model_OnHalt(Model *m, void (*told)(void *ctx), void *ctx);
-/* a block that was waited for was gone before the program could be halted (When_Missed) */
-b32 Model_Missed(Model *m, u32 *tag);
+/* what was waited for was over before the program could be halted (When_Missed) */
+b32 Model_Missed(Model *m, WhenMet *met);
 void Model_GoOn(Model *m, u64 nth); /* that halt, if it still stands (WhenMet.nth); 0: whichever */
 /* It goes on by itself if this isn't said again within so long (HALT_FOR_MS as it begins): whoever asked for it may be gone */
 #define HALT_FOR_MS 30000
