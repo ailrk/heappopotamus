@@ -164,6 +164,9 @@ NOINLINE static struct odd *odd_new(struct odd *next, long n) {
 }
 
 int main(int argc, char **argv) {
+    /* (not one from malloc, which would be a chunk of main's or of printf's, as the compiler has it) */
+    static char out[4096];
+    setvbuf(stdout, out, _IOFBF, sizeof out);
     /* shape N: nothing but a list of N, to see what a list longer than the map takes does */
     if (argc > 1) {
         struct item *first = 0, *last = 0;
