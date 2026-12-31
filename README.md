@@ -539,7 +539,9 @@ point to which.
 Reading a heap by type takes a while (seconds, for a million objects), so it is
 done again only when ten times as long has passed. When what you see is five
 seconds old or more, the program's box says so, and the window's panel:
-`as it was 12 s ago`.
+`as it was 12 s ago`. In a Haskell program with millions of objects that
+collects its whole heap all the time, a count can be half a minute old or more,
+as a reading that such a collection runs into is thrown away.
 
 A C, C++ or Rust program that ends is read once more, with all its threads
 standing still: then the map shows just what was never freed. A language with
