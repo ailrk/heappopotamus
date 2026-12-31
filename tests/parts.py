@@ -18,8 +18,8 @@ BUILT = {"toys/hs/": "ghc views", "toys/ml/": "ocaml", "toys/go/": "go grains", 
 APART = re.compile(r"tests/(props\.c|prop\.h|search\.c|golden/)")  # run by `just test` before the suite, each time
 
 # seconds, of the longest (with the sanitizers and all languages, December 2026); any other is taken for a short one
-TAKES = {"jvm": 640, "ghc": 480, "node": 430, "views": 560, "types": 395, "python": 210, "walked": 165, "dotnet": 160, "rust": 120, "dwarf": 85,
-         "go": 70, "cpp": 65, "halt": 60, "attach": 60, "badreads": 60, "tight": 45, "php": 40, "ocaml": 35}
+TAKES = {"jvm": 640, "ghc": 480, "node": 430, "views": 560, "types": 395, "python": 210, "walked": 165, "dotnet": 160, "rust": 120, "dwarf": 155,
+         "go": 70, "cpp": 65, "halt": 235, "attach": 60, "badreads": 60, "tight": 45, "php": 40, "ocaml": 35}
 SHORT = 15
 
 
