@@ -3,7 +3,7 @@
 memory. What was learned of the first is true of nothing there: it is said, and an id from a page read
 before is not written into the new program, though a chunk of its own is at that address now (toys/told.c,
 `x`). And a script that starts the program in its place is said too. Prints what is wrong; exits 1 if anything is."""
-import os, re, subprocess, sys, tempfile, time
+import os, re, shutil, subprocess, sys, tempfile, time
 
 hp, told = sys.argv[1], sys.argv[2]
 T, NL = "\t", "\n"
@@ -92,8 +92,9 @@ p.stdin.close()
 p.wait(20)
 
 # a script that starts the program in its place, as wrappers do: said, as somebody chose a grain for the one before
+# (by the PATH's shell: a sandbox's /bin/sh may be linked statically, and take no tap)
 wrapper = os.path.join(d, "wrapper")
-open(wrapper, "w").write(f'#!/bin/sh\nexec {told} "$@"\n')
+open(wrapper, "w").write(f'#!{shutil.which("sh")}\nexec {told} "$@"\n')
 os.chmod(wrapper, 0o755)
 p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                      env=dict(os.environ, XDG_STATE_HOME=d))

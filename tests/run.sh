@@ -1402,7 +1402,12 @@ if command -v python3 > /dev/null; then
         if ${CC:-cc} -O1 -g -fno-omit-frame-pointer -o "$t/another" toys/another.c -lpthread 2> "$t/another.log"; then
             # (not everywhere is there a C library to link statically: without that case then)
             ${CC:-cc} -O1 -static -o "$t/another-static" toys/another.c -lpthread 2> /dev/null || rm -f "$t/another-static"
-            out=$(python3 tests/another.py "$hp" "$t/another" "$t/another-static" /bin/sh $(command -v bash dash zsh) 2>&1)
+            # (nor may a setuid program be made everywhere: a sandbox may refuse it)
+            setuid=setuid
+            cp "$t/another" "$t/raised"
+            chmod 4755 "$t/raised" 2> /dev/null || { setuid=-; skip "exec: into a setuid program (none can be made here)"; }
+            rm -f "$t/raised"
+            out=$(python3 tests/another.py "$hp" "$t/another" "$t/another-static" $setuid $(command -v sh bash dash zsh) 2>&1)
             check "exec: the tap goes on into the other, by every way to start one, and only where it is sure to be taken ($out)" '[ -z "$out" ]'
         else
             skip "exec: followed (toys/another.c could not be built: $(tail -1 "$t/another.log"))"
@@ -1526,7 +1531,9 @@ else
 fi
 
 # where chunks come from in the source, and which come from a line: the functions put into others, the callers, what only wraps malloc
-if ${CC:-cc} -std=gnu11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/code.c $globals_srcs -rdynamic -ldl -lm \
+if ! command -v python3 > /dev/null; then
+    skip "lines and links: where chunks come from (no python3)"
+elif ${CC:-cc} -std=gnu11 -g -O1 -fsanitize=address,undefined -Isrc -I"$dist" -DHEAP_VERSION='"test"' tests/code.c $globals_srcs -rdynamic -ldl -lm \
     -lpthread -lz -lzstd $(pkg-config --cflags --libs libbpf) -o "$t/code" 2> "$t/code.err"; then
     if ${CC:-cc} -g -w -O1 "$PWD/tests/links_deep.c" -o "$t/links_deep" 2>> "$t/code.err"; then
         out=$(timeout 60 python3 tests/links_deep.py "$hp" "$t/links_deep" "$PWD/tests/links_deep.c" 2>&1)
@@ -1720,7 +1727,9 @@ else
     skip "halt: over the protocol (no python3, or toys/moving.c did not build)"
 fi
 # halted when it allocates at a line of its code, as lopan asks for it from a map of the source
-if ${CC:-cc} -g -O1 -fPIC -shared "$PWD/toys/halt_lines_lib.c" -o "$t/halt_lines.so" 2> "$t/halt_lines.log"; then
+if ! command -v python3 > /dev/null; then
+    skip "halt at a line (no python3)"
+elif ${CC:-cc} -g -O1 -fPIC -shared "$PWD/toys/halt_lines_lib.c" -o "$t/halt_lines.so" 2> "$t/halt_lines.log"; then
     for how in "-O0" "-O2 -fomit-frame-pointer"; do
         if ${CXX:-c++} -g -std=c++17 -w $how "$PWD/toys/halt_lines.cc" -o "$t/halt_lines" -ldl 2>> "$t/halt_lines.log"; then
             out=$(timeout 200 python3 tests/halt_lines.py "$hp" "$t/halt_lines" "$PWD/toys/halt_lines.cc" "$t/halt_lines.so" "$PWD/toys/halt_lines_lib.c" 2>&1)
@@ -1749,8 +1758,11 @@ if command -v python3 > /dev/null &&
 else
     skip "halted at what happens in memory (no python3, or no compiler: $(head -1 "$t/cache.err" 2> /dev/null))"
 fi
-# in a real window: Space lets it go on, however quickly it is pressed (LOPAN_APP: a lopan-app of 0.12 or newer)
-if [ -x "${LOPAN_APP:-}" ] && command -v python3 > /dev/null && command -v Xvfb > /dev/null && command -v xdotool > /dev/null &&
+# in a real window: Space lets it go on, however quickly it is pressed (LOPAN_APP: a lopan-app of 0.12 or newer; an older one can't
+# say that a program stands, and has no word for it)
+if [ -x "${LOPAN_APP:-}" ] && ! grep -qa can-halt "$LOPAN_APP"; then
+    skip "Space at a halt, in a real window (this lopan is older than 0.12)"
+elif [ -x "${LOPAN_APP:-}" ] && command -v python3 > /dev/null && command -v Xvfb > /dev/null && command -v xdotool > /dev/null &&
     ${CC:-cc} -std=c11 -D_GNU_SOURCE -g -O1 -fno-omit-frame-pointer -pthread tests/beat.c -o "$t/beat" 2> "$t/beat.err"; then
     out=$(timeout 400 python3 tests/space.py "$hp" "$LOPAN_APP" "$t/beat" 2>&1 || echo " it ended with $?")
     check "in a window: after a halt the program does what the window says, however quickly Space is pressed ($out)" '[ -z "$out" ]'

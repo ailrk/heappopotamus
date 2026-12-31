@@ -2,17 +2,18 @@
 """ends.py HEAPPOPOTAMUS: a program that is killed, crashes or ends by itself is told as gone or ended,
 never as having started another in its place (a dead program has no memory either, as one that was
 replaced by an exec). Found by the tester. Prints what is wrong; exits 1 if anything is."""
-import os, re, resource, signal, subprocess, sys, tempfile, time
+import os, re, resource, shutil, signal, subprocess, sys, tempfile, time
 
 # no core is written by the program crashed here: one holds the environment of whoever runs the tests,
 # and lay in this folder to be committed
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 hp = sys.argv[1]
+SLEEP = shutil.which("sleep")  # (not everywhere in /bin)
 T, NL = "\t", "\n"
 wrong = []
-for name, cmd, sig in [("killed (SIGKILL)", ["/bin/sleep", "60"], signal.SIGKILL), ("crashed (SIGSEGV)", ["/bin/sleep", "60"], signal.SIGSEGV),
-                       ("ended (SIGTERM)", ["/bin/sleep", "60"], signal.SIGTERM), ("ended by itself", ["/bin/sleep", "1"], None)]:
+for name, cmd, sig in [("killed (SIGKILL)", [SLEEP, "60"], signal.SIGKILL), ("crashed (SIGSEGV)", [SLEEP, "60"], signal.SIGSEGV),
+                       ("ended (SIGTERM)", [SLEEP, "60"], signal.SIGTERM), ("ended by itself", [SLEEP, "1"], None)]:
     p = subprocess.Popen([hp, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                          env=dict(os.environ, XDG_STATE_HOME=tempfile.mkdtemp()))
 

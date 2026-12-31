@@ -54,6 +54,7 @@
       checks = forAll (pkgs: {
         tests = self.packages.${pkgs.stdenv.hostPlatform.system}.heappopotamus.overrideAttrs {
           doCheck = true;
+          nativeCheckInputs = [ pkgs.python3 pkgs.util-linux ]; # (most of them are written in it; setsid)
           checkPhase = "sh tests/run.sh dist";
         };
       });

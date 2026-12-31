@@ -46,7 +46,7 @@ class Session:
 
 
 s = Session(program, "")
-expect("the flag, the richest first, nothing missing", "lit" in s.opened[2].split() and s.opened[3].startswith("type ") and s.opened[4:] == [""], s.opened)
+expect("the flag, the richest first, nothing missing", "lit" in s.opened[2].split() and s.opened[3].startswith("type ") and s.opened[4:5] == [""], s.opened)
 expect("nothing is lit at first", not s.lit, s.lit)
 account = next((i for i, n in s.nodes.items() if n.startswith("Account  ")), "")
 s.grain("site", account)

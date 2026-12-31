@@ -4,9 +4,10 @@ background, in a session of its own, after the script itself is gone, and one wh
 heappopotamus is told to end (SIGTERM). And nothing else: not what was there before, not a program only attached to nor
 its child. None is left as a zombie meanwhile, and a slow helper of heappopotamus's own holds nothing up. Every program
 here is a sleep of a length of its own. Prints what is wrong; exits 1 if anything is."""
-import ctypes, os, signal, subprocess, sys, tempfile, time
+import ctypes, os, shutil, signal, subprocess, sys, tempfile, time
 
 hp = sys.argv[1]
+SLEEP, TRUE = shutil.which("sleep"), shutil.which("true")  # (not everywhere in /bin)
 T, NL = "\t", "\n"
 wrong = []
 folder = tempfile.mkdtemp()
@@ -51,23 +52,23 @@ def ask(p, word, body=""):
 def script(name, text):
     path = os.path.join(folder, name)
     with open(path, "w") as f:
-        f.write("#!/bin/sh\n" + text)
+        f.write(f"#!{shutil.which('sh')}\n{text}")  # (a sandbox's /bin/sh may be linked statically, and take no tap)
     os.chmod(path, 0o755)
     return path
 
 kinds = [
-    ("a script's program", f"/bin/sleep {base + 1}\nexit 0\n"),
-    ("one in the background", f"/bin/sleep {base + 1} &\n/bin/sleep {base + 1}\nexit 0\n"),
-    ("one in a session of its own", f"setsid /bin/sleep {base + 1} &\nwait\nexit 0\n"),
-    ("one whose script is gone", f"setsid /bin/sleep {base + 1} &\nexit 0\n"),
-    ("one whose parent went first", f"( ( setsid /bin/sleep {base + 1} & ) & )\n/bin/sleep {base + 1}\nexit 0\n"),
+    ("a script's program", f"{SLEEP} {base + 1}\nexit 0\n"),
+    ("one in the background", f"{SLEEP} {base + 1} &\n{SLEEP} {base + 1}\nexit 0\n"),
+    ("one in a session of its own", f"setsid {SLEEP} {base + 1} &\nwait\nexit 0\n"),
+    ("one whose script is gone", f"setsid {SLEEP} {base + 1} &\nexit 0\n"),
+    ("one whose parent went first", f"( ( setsid {SLEEP} {base + 1} & ) & )\n{SLEEP} {base + 1}\nexit 0\n"),
 ]
-others = [subprocess.Popen(["/bin/sleep", str(base + 2)])]  # (somebody else's, by its side)
+others = [subprocess.Popen([SLEEP, str(base + 2)])]  # (somebody else's, by its side)
 try:
     for name, text in kinds:
-        many = text.count("/bin/sleep")
+        many = text.count(SLEEP)
         for how in ("closed", "told to end"):
-            p = serve(before=f"/bin/sleep {base + 3} &")  # (there before heappopotamus, and its child all the same)
+            p = serve(before=f"{SLEEP} {base + 3} &")  # (there before heappopotamus, and its child all the same)
             until(lambda: sleeping(3))
             ask(p, "hello", "3")
             ask(p, "open", T.join([script("start", text), "site"]))
@@ -97,7 +98,7 @@ try:
     # there before, but only just: the shell starts it and becomes heappopotamus at once (zsh does so unasked)
     ended = 0
     for _ in range(20):
-        subprocess.run(["/bin/sh", "-c", f'/bin/sleep {base + 3} & exec "$0" index --after 20 /bin/sleep {base + 1}', hp],
+        subprocess.run(["/bin/sh", "-c", f'{SLEEP} {base + 3} & exec "$0" index --after 20 {SLEEP} {base + 1}', hp],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ, XDG_STATE_HOME=folder))
         ended += not sleeping(3)
         if sleeping(1):
@@ -111,7 +112,7 @@ try:
     ask(p, "hello", "3")
     ask(p, "open", T.join([script("first", kinds[3][1]), "site"]))
     until(lambda: sleeping(1))
-    ask(p, "open", T.join(["/bin/sleep", "site", str(base + 4)]))
+    ask(p, "open", T.join([SLEEP, "site", str(base + 4)]))
     if sleeping(1) or not until(lambda: sleeping(4)):
         wrong.append("another opened: the first one's runs on, or the new one doesn't run")
     p.stdin.close()
@@ -121,7 +122,7 @@ try:
     # a script that starts many short ones and leaves each: they are waited for, none stands as a zombie
     p = serve()
     ask(p, "hello", "3")
-    ask(p, "open", T.join([script("many", f"for i in 1 2 3 4 5 6 7 8 9 10; do ( /bin/true & ) & done\nwait\n/bin/sleep {base + 1}\nexit 0\n"), "site"]))
+    ask(p, "open", T.join([script("many", f"for i in 1 2 3 4 5 6 7 8 9 10; do ( {TRUE} & ) & done\nwait\n{SLEEP} {base + 1}\nexit 0\n"), "site"]))
     until(lambda: sleeping(1))
     time.sleep(0.2)
     ask(p, "refresh", NL + T.join(["0", "0", "30000", "30000", "0.05", "", "150"]))
@@ -140,7 +141,7 @@ try:
     # a helper of heappopotamus's own that is at work, and slow: closing doesn't wait for it, nor leaves it
     specs = os.path.join(folder, "config/heappopotamus/allocators")
     os.makedirs(specs)
-    helper = script("helper", f"/bin/sleep {base + 5}\nexit 0\n")
+    helper = script("helper", f"{SLEEP} {base + 5}\nexit 0\n")
     with open(os.path.join(specs, "slow.spec"), "w") as f:
         f.write(f"allocator slow\ndetect getenv\nhelper {helper}\n")
     os.environ["XDG_CONFIG_HOME"] = os.path.join(folder, "config")

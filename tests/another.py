@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""another.py HEAPPOPOTAMUS ANOTHER STATIC [SHELL...]: a program that starts another in its place (exec; toys/another.c) is
+"""another.py HEAPPOPOTAMUS ANOTHER STATIC setuid|- [SHELL...]: a program that starts another in its place (exec; toys/another.c) is
 followed into that one: what the last one has from malloc is on the map, 300 blocks by last_ones, and nothing of those
 before it. By each way to start one; behind a script of each SHELL, `env -i` and several in a row; with threads that are in the
 middle of an allocation; if the start fails, it goes on being seen. What it runs besides (fork, vfork, posix_spawn) is not
@@ -8,7 +8,7 @@ Prints what is wrong; exits 1 if anything is."""
 import os, re, shutil, subprocess, sys, tempfile, time
 
 hp, toy, static = sys.argv[1:4]
-shells = sys.argv[4:]
+shells = sys.argv[5:]
 T, NL = "\t", "\n"
 wrong = []
 d = tempfile.mkdtemp()
@@ -105,7 +105,8 @@ m.close()
 
 raised = os.path.join(d, "raised")  # (setuid, though to nobody else)
 shutil.copy(toy, raised)
-os.chmod(raised, 0o4755)
+if sys.argv[4] == "setuid":
+    os.chmod(raised, 0o4755)
 
 # asked for a page at any moment of it, by type and by address too: it answers, and never with what the first one had
 for grain in ("site", "type", "address"):
@@ -125,7 +126,7 @@ for name, argv in {"one linked statically": [toy, "v", static, "last", said_by_i
                    "a setuid one": [toy, "v", raised, "last", said_by_it],
                    "arguments nearly too long": [toy, "much", *LAST],
                    "the ring closed before": [toy, "closed", *LAST]}.items():
-    if static in argv and not os.path.exists(static):
+    if static in argv and not os.path.exists(static) or raised in argv and sys.argv[4] != "setuid":
         continue
     m = Map(*argv)
     news, by = m.until(None, 2)
